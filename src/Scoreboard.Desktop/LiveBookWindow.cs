@@ -241,6 +241,14 @@ public sealed class LiveBookWindow : Window
         var copyStream = new Button { Content = "Copy stream URL", MinHeight = 30, Margin = new Thickness(0, 5, 0, 0) };
         copyStream.Click += (_, _) => Copy(_streamUrl.Text);
         panel.Children.Add(copyStream);
+        var watch = new Button { Content = "Open browser player", MinHeight = 30, Margin = new Thickness(0, 3, 0, 0) };
+        watch.ToolTip = "A letterboxed player page that never shows an endless transferring-data status";
+        watch.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(_headend.PlayerUrl(FirstStreamDestination().Id)) { UseShellExecute = true }); }
+            catch (Exception ex) { _status.Text = "PLAYER · could not open a browser: " + ex.Message; }
+        };
+        panel.Children.Add(watch);
         panel.Children.Add(Section("DESTINATIONS"));
         panel.Children.Add(_destinationPanel);
         panel.Children.Add(Section("3RD-PARTY PROVIDER"));

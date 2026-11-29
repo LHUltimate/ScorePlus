@@ -64,17 +64,23 @@ public sealed class LiveClipsWindow : Window
     int? _cameraIndexB;
     MediaEntry? _entryA;
     MediaEntry? _entryB;
+    readonly UserPreferences _preferences;
+    readonly ComboBox _tagA = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
+    readonly ComboBox _tagB = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
+    bool _tagLoading;
+    int _onAirFill = -1;
 
     static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
 
     public LiveClipsWindow(MediaSession? session, MediaPlayback? playback, VenueStore venue,
-        ScorebugCatalog? catalog = null, GameEngine? engine = null)
+        ScorebugCatalog? catalog = null, GameEngine? engine = null, UserPreferences? preferences = null)
     {
         _session = session;
         _playback = playback;
         _venue = venue;
         _catalog = catalog;
         _engine = engine;
+        _preferences = preferences ?? PreferencesStore.Load();
         Title = "ScorePlus — Live Clips";
         Width = 1320;
         Height = 900;
@@ -116,10 +122,14 @@ public sealed class LiveClipsWindow : Window
         Closed += (_, _) => Shutdown();
         RefreshChoices();
         SelectTarget(0);
+        RefreshTagBoxes();
     }
 
     public ClipChannelPlayer ChannelA => _channelA;
     public ClipChannelPlayer ChannelB => _channelB;
+    /// <summary>The tag pickers on each fill card, exposed so a check can confirm both are offered.</summary>
+    public ComboBox TagBoxA => _tagA;
+    public ComboBox TagBoxB => _tagB;
     public int ClipTileCount => _clipPanel.Children.Count;
     public int CameraTileCount => _cameraPanel.Children.Count;
     public string? TargetChannel => _target == 0 ? "A" : "B";
@@ -137,6 +147,8 @@ public sealed class LiveClipsWindow : Window
         returnLive.Click += (_, _) =>
         {
             _session?.ReturnToLive();
+            CameraRouting.Clear();
+            _onAirFill = -1;
             _onAir.Text = "PROGRAMME · layout returned";
             LiveClipsBus.Shared.SetLive("Layout", null);
             _status.Text = "PROGRAMME · returned to the published layout";
@@ -469,6 +481,21 @@ public sealed class LiveClipsWindow : Window
         status.Margin = new Thickness(2, 4, 0, 0);
         status.Text = "No clip loaded";
         stack.Children.Add(status);
+        // Which scorebug video box this fill takes to. Default follows the loaded clip or camera;
+        // another tag sends the same picture to a different box without retagging the library.
+        var tagRow = new DockPanel { Margin = new Thickness(2, 4, 0, 0) };
+        var tagLabel = new TextBlock
+        {
+            Text = "TAG", Width = 30, FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(tagLabel, Dock.Left);
+        tagRow.Children.Add(tagLabel);
+        var tagBox = channel == 0 ? _tagA : _tagB;
+        tagBox.Tag = "output-tag";
+        tagBox.SelectionChanged += (_, _) => TagChanged(channel);
+        tagRow.Children.Add(tagBox);
+        stack.Children.Add(tagRow);
         card.Child = stack;
         card.MouseLeftButtonDown += (_, _) => SelectTarget(channel);
         return card;
@@ -499,6 +526,76 @@ public sealed class LiveClipsWindow : Window
         _cardA.BorderBrush = channel == 0 ? Solid("#38D7A3") : Brushes.Transparent;
         _cardB.BorderBrush = channel == 1 ? Solid("#38D7A3") : Brushes.Transparent;
         _status.Text = $"FILL {(channel == 0 ? "A" : "B")} selected";
+    }
+
+    void RefreshTagBoxes()
+    {
+        RefreshTagBox(0);
+        RefreshTagBox(1);
+    }
+
+    /// <summary>
+    /// Keeps one fill's tag picker on the loaded clip or camera. The Default row names the tag the
+    /// item already carries, so an operator can see where a take will land without opening the dock.
+    /// </summary>
+    void RefreshTagBox(int channel)
+    {
+        var entry = channel == 0 ? _entryA : _entryB;
+        var box = channel == 0 ? _tagA : _tagB;
+        var fallback = entry is { IsCamera: true } ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
+        _tagLoading = true;
+        try
+        {
+            MediaTagPicker.Fill(box, _session, MediaTagPicker.DefaultLabel(entry, fallback),
+                MediaTagPicker.Saved(_preferences, entry));
+            box.IsEnabled = entry is not null;
+            box.ToolTip = entry is null
+                ? "Load a clip or camera to choose the tag it takes to"
+                : $"Which scorebug video box this take lands in. Default uses {MediaLibrary.NormalizeTag(fallback ?? entry.Tag)}.";
+        }
+        finally { _tagLoading = false; }
+    }
+
+    void TagChanged(int channel)
+    {
+        if (_tagLoading) return;
+        var entry = channel == 0 ? _entryA : _entryB;
+        var box = channel == 0 ? _tagA : _tagB;
+        if (entry is null || box.SelectedItem is not MediaTagChoice choice) return;
+        MediaTagPicker.Remember(_preferences, entry, choice.Tag);
+        try { PreferencesStore.Save(_preferences); } catch { }
+        var tag = MediaLibrary.NormalizeTag(Tagged(entry).Tag);
+        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · {entry.Label} will take to tag {tag}";
+    }
+
+    /// <summary>The library item as it should go to air: its own tag, or the chosen output tag.</summary>
+    MediaEntry Tagged(MediaEntry entry)
+    {
+        var fallback = entry.IsCamera ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
+        var tag = MediaTagPicker.Resolve(_preferences, entry, fallback);
+        return tag is null ? entry : entry with { Tag = tag };
+    }
+
+    /// <summary>
+    /// A camera taken from Live Clips follows the same route as Camera Switch: the displays and
+    /// venue channels its route names, or the house pattern. Without this a camera could go live in
+    /// the fill and never reach the venues that are supposed to show it.
+    /// </summary>
+    void RouteCameraTake(MediaEntry entry)
+    {
+        var route = _preferences.CameraRoutes.FirstOrDefault(item => item.CameraIndex == entry.CameraIndex)
+            ?? new CameraRoute { CameraIndex = entry.CameraIndex };
+        var programme = _preferences.ProgrammeRoute ?? new ProgrammeRoute();
+        var displays = _catalog is null
+            ? Array.Empty<string>()
+            : _catalog.Displays.Where(display => route.RoutesDisplay(programme, display.Id))
+                .Select(display => display.Id).ToArray();
+        CameraRouting.Set(displays, entry.CameraIndex);
+        if (_venue is null) return;
+        var channels = _venue.State.Channels.Where(channel => route.RoutesChannel(programme, channel.Id)).ToArray();
+        if (channels.Length == 0) return;
+        foreach (var channel in channels) channel.CameraIndex = entry.CameraIndex;
+        try { _venue.Save(); } catch { }
     }
 
     void SessionChanged()
@@ -693,7 +790,8 @@ public sealed class LiveClipsWindow : Window
         else { _entryB = entry; _cameraIndexB = null; _channelBStatus.Text = $"{entry.Label} · loaded"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, _session?.Thumbnail(entry));
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · loaded {entry.Label} · press TAKE (or double-click) to go live";
+        RefreshTagBox(channel);
+        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
     void LoadCamera(MediaEntry entry, int channel)
@@ -721,7 +819,8 @@ public sealed class LiveClipsWindow : Window
         else { _entryB = entry; _cameraIndexB = entry.CameraIndex; _channelBStatus.Text = $"{entry.Label} · camera"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} · press TAKE to go live";
+        RefreshTagBox(channel);
+        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
     }
 
     void Clear(int channel)
@@ -735,6 +834,13 @@ public sealed class LiveClipsWindow : Window
         else { _entryB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
+        RefreshTagBox(channel);
+        if (_onAirFill == channel)
+        {
+            _onAirFill = -1;
+            CameraRouting.Clear();
+            _onAir.Text = "PROGRAMME · layout";
+        }
         _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · cleared";
     }
 
@@ -747,15 +853,20 @@ public sealed class LiveClipsWindow : Window
             _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · nothing loaded";
             return;
         }
+        var routed = Tagged(entry);
         player.Play();
-        if (_session is not null) _session.Play(entry);
+        // The chosen box goes with the take, not into the library: Default keeps the clip's own
+        // tag, and another tag (GLOBAL included) only changes where this take lands.
+        _session?.Play(entry, routed.Tag);
+        if (entry.IsCamera) RouteCameraTake(entry);
+        _onAirFill = channel;
         SetBadge(channel, "ON AIR", "#FF9B9B", "#2A1214");
         SetBadge(channel == 0 ? 1 : 0, (channel == 0 ? _entryB : _entryA) is null ? "CLEAR" : "PREVIEW",
             (channel == 0 ? _entryB : _entryA) is null ? "#93A0B2" : "#8DEBCB",
             (channel == 0 ? _entryB : _entryA) is null ? "#0B0B0B" : "#10231D");
-        _onAir.Text = $"ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · {entry.Label}";
-        LiveClipsBus.Shared.SetLive($"{entry.Label} · {entry.KindLabel}", _session?.Thumbnail(entry));
-        _status.Text = $"TAKEN · {entry.Label} · fill {(channel == 0 ? "A" : "B")} is on the programme bus";
+        _onAir.Text = $"ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · {routed.Label} · tag {routed.Tag}";
+        LiveClipsBus.Shared.SetLive($"{routed.Label} · {routed.KindLabel}", _session?.Thumbnail(entry));
+        _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {(channel == 0 ? "A" : "B")} is on the programme bus";
     }
 
     void ChannelChanged()

@@ -46,6 +46,11 @@ public sealed class MotionMakerWindow : Window
     readonly TextBox _pieceTriggerAmount = Field("0");
     readonly ComboBox _pieceTriggerSide = new() { MinHeight = 28, Width = 108 };
     readonly TextBox _staggerBox = Field("0.08");
+    // Animations: how long a take runs for a score change. +3 can take two seconds, +6 one.
+    readonly TextBox _scoreSpeedAmount = Field("3");
+    readonly TextBox _scoreSpeedSeconds = Field("2");
+    readonly StackPanel _scoreSpeedRows = new() { Margin = new Thickness(0, 2, 0, 0) };
+    readonly TextBlock _scoreSpeedHint = new() { FontSize = 10, Opacity = 0.68, TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _timelineSummary = new() { FontSize = 10, Opacity = 0.68, TextWrapping = TextWrapping.Wrap };
     readonly ComboBox _presetPicker = new() { MinHeight = 28 };
     readonly ListBox _presetList = new() { Height = 260, Margin = new Thickness(0, 4, 0, 4) };
@@ -157,11 +162,14 @@ public sealed class MotionMakerWindow : Window
     bool _timelineSlideHadOwnStart;
     double _timelineDragStartX;
     double _timelineSlideStart;
-    // The grip at a take's end: dragging it adds or removes time from that leg.
+    // The grip at a take's end: dragging it adds or removes time from that leg. The ruler's span is
+    // frozen for the drag, so the grip moves under the pointer instead of the whole timeline
+    // rescaling around a changing total.
     MotionPhase? _endDragPhase;
     double _endDragStartX;
     double _endDragStartSeconds;
     double _endDragSecondsPerPixel;
+    double? _endDragTotal;
 
     public MotionMakerWindow(MotionKind kind, ScorebugCatalog catalog, GameEngine engine, string theme, MotionClip? start = null, string? layoutId = null)
     {
@@ -681,6 +689,31 @@ public sealed class MotionMakerWindow : Window
             TextWrapping = TextWrapping.Wrap
         });
         panel.Children.Add(ActionButton("Apply phase", ApplyPhaseSettings));
+
+        if (_kind == MotionKind.Animation)
+        {
+            // A score celebration can share one take and still read differently: a +6 finishes
+            // faster than a +3. A correction gets its own row by entering a minus amount.
+            panel.Children.Add(Section("SCORE SPEED"));
+            panel.Children.Add(new TextBlock
+            {
+                Text = "How long this animation runs for a score. Enter the points added (a minus for a correction) and the seconds it should take; the same take then plays at that speed. Main uses the take's own length.",
+                FontSize = 10, Opacity = 0.65, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4)
+            });
+            _scoreSpeedAmount.Width = 54;
+            _scoreSpeedAmount.ToolTip = "Points added: 3 for +3, -3 for a correction";
+            _scoreSpeedSeconds.Width = 54;
+            _scoreSpeedSeconds.ToolTip = "How long the take should last for that score";
+            var speedFields = new WrapPanel();
+            speedFields.Children.Add(FieldLabel("Points"));
+            speedFields.Children.Add(_scoreSpeedAmount);
+            speedFields.Children.Add(FieldLabel("  Seconds"));
+            speedFields.Children.Add(_scoreSpeedSeconds);
+            speedFields.Children.Add(ActionButton("Add speed", AddScoreSpeed));
+            panel.Children.Add(speedFields);
+            panel.Children.Add(_scoreSpeedRows);
+            panel.Children.Add(_scoreSpeedHint);
+        }
 
         panel.Children.Add(Section("SELECTED ITEM"));
         panel.Children.Add(_pieceHint);
@@ -1405,10 +1438,9 @@ public sealed class MotionMakerWindow : Window
             Opacity = 0.65,
             Margin = new Thickness(0, 0, 0, 3)
         });
-        _timeline.MouseLeftButtonDown += TimelineDown;
-        _timeline.MouseMove += TimelineMove;
-        _timeline.MouseLeftButtonUp += TimelineUp;
-        _timeline.LostMouseCapture += (_, _) => EndDrag();
+        // The timeline is one canvas shared by both editors, so its gestures are wired once, above.
+        // Registering them again here fired every drag twice and made a grabbed end feel like it
+        // was dragging the whole piece.
         panel.Children.Add(new Border
         {
             Child = new Viewbox { Child = _timeline, Stretch = Stretch.Uniform, MaxHeight = 150 },
@@ -1617,6 +1649,61 @@ public sealed class MotionMakerWindow : Window
         RefreshTimeline();
         SelectTimelineItem();
         _status.Text = "Timeline cleared: every item starts together in layout order.";
+    }
+
+    /// <summary>Adds (or replaces) one row of the animation's score-speed table.</summary>
+    void AddScoreSpeed()
+    {
+        if (_clip is null) return;
+        var amount = (int)Math.Round(Number(_scoreSpeedAmount.Text, 3, -999, 999));
+        var seconds = Number(_scoreSpeedSeconds.Text, 2, 0.05, 30);
+        if (amount == 0)
+        {
+            _status.Text = "Enter the points added, for example 3 for +3 or -3 for a correction.";
+            return;
+        }
+        _clip.ScoreSpeeds.RemoveAll(rule => rule.Amount == amount);
+        _clip.ScoreSpeeds.Add(new ScoreSpeedRule { Amount = amount, Seconds = seconds });
+        _clip.Normalize();
+        _scoreSpeedAmount.Text = amount.ToString(CultureInfo.CurrentCulture);
+        _scoreSpeedSeconds.Text = seconds.ToString("0.##", CultureInfo.CurrentCulture);
+        RefreshScoreSpeeds();
+        _status.Text = $"{(amount > 0 ? "+" : "−")}{Math.Abs(amount)} now runs the take in {seconds:0.##}s.";
+    }
+
+    void RemoveScoreSpeed(int amount)
+    {
+        if (_clip is null) return;
+        if (_clip.ScoreSpeeds.RemoveAll(rule => rule.Amount == amount) == 0) return;
+        RefreshScoreSpeeds();
+        _status.Text = "Speed row removed; that score plays the take at its authored length.";
+    }
+
+    void RefreshScoreSpeeds()
+    {
+        if (_scoreSpeedRows is null) return;
+        _scoreSpeedRows.Children.Clear();
+        if (_clip is null) return;
+        if (_clip.ScoreSpeeds.Count == 0)
+        {
+            _scoreSpeedHint.Text = "No score speeds yet: every score plays the take at its authored length.";
+            return;
+        }
+        _scoreSpeedHint.Text = "Bigger scores can be brisker; the animation keeps its look and only changes pace.";
+        foreach (var rule in _clip.ScoreSpeeds.OrderByDescending(rule => rule.Amount))
+        {
+            var amount = rule.Amount;
+            var line = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+            var remove = ActionButton("Remove", () => RemoveScoreSpeed(amount));
+            DockPanel.SetDock(remove, Dock.Right);
+            line.Children.Add(remove);
+            line.Children.Add(new TextBlock
+            {
+                Text = $"{(amount > 0 ? "+" : "−")}{Math.Abs(amount)} · {rule.Seconds:0.##}s",
+                FontSize = 11, VerticalAlignment = VerticalAlignment.Center
+            });
+            _scoreSpeedRows.Children.Add(line);
+        }
     }
 
     void ApplyTimelineGap()
@@ -1940,6 +2027,7 @@ public sealed class MotionMakerWindow : Window
         }
         DrawTimeline();
         RefreshAllKeys();
+        RefreshScoreSpeeds();
     }
 
     void LoadTrack()
@@ -3176,7 +3264,7 @@ public sealed class MotionMakerWindow : Window
     /// </summary>
     double MaxOrderDelay => _timelineItems.Select(item => DelayFor(item.Id)).DefaultIfEmpty(0).Max();
 
-    double TimelineTotalSeconds => Math.Max(0.1, _clip.TotalSeconds + MaxOrderDelay);
+    double TimelineTotalSeconds => _endDragTotal ?? Math.Max(0.1, _clip.TotalSeconds + MaxOrderDelay);
 
     double XForGlobal(double time) =>
         TimelineGutter + Math.Clamp(time / TimelineTotalSeconds, 0, 1) * TimelineTrackWidth;
@@ -3946,6 +4034,7 @@ public sealed class MotionMakerWindow : Window
         if (_endDragPhase is not null)
         {
             _endDragPhase = null;
+            _endDragTotal = null;
             _timeline.ReleaseMouseCapture();
             DrawTimeline();
             BuildStage();
@@ -4038,6 +4127,7 @@ public sealed class MotionMakerWindow : Window
         _dragColorTrack = null;
         _dragDiamond = null;
         _endDragPhase = null;
+        _endDragTotal = null;
         if (_timelineDragId is not null)
         {
             _timelineDragId = null;
@@ -4062,17 +4152,20 @@ public sealed class MotionMakerWindow : Window
         if (point.Y > TimelineHeader) return false;
         for (var index = 0; index < _clip.Phases.Count; index++)
         {
-            if (Math.Abs(point.X - XForGlobal(PhaseEndGlobal(index))) > 8) continue;
+            if (Math.Abs(point.X - XForGlobal(PhaseEndGlobal(index))) > 10) continue;
             if (index != _phaseIndex)
             {
                 _phaseIndex = index;
                 _phaseList.SelectedIndex = index;
                 LoadPhase();
             }
+            // Freeze the time-to-pixel scale for this drag: trimming a leg must move its own edge,
+            // not rescale every other row around a shrinking total.
+            _endDragTotal = TimelineTotalSeconds;
             _endDragPhase = _clip.Phases[index];
             _endDragStartX = point.X;
             _endDragStartSeconds = _endDragPhase.Seconds;
-            _endDragSecondsPerPixel = TimelineTotalSeconds / Math.Max(1, TimelineTrackWidth);
+            _endDragSecondsPerPixel = _endDragTotal.Value / Math.Max(1, TimelineTrackWidth);
             _timeline.CaptureMouse();
             _status.Text = $"Resizing {_endDragPhase.Name} — drag the end grip to add or remove time.";
             return true;

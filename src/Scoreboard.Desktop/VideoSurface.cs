@@ -94,7 +94,11 @@ public sealed class VideoSurface : Grid
             // audience feed's stutter, so Play() switches it back off.
             ScrubbingEnabled = false
         };
-        _videoDrawing = new VideoDrawing { Player = _player, Rect = new Rect(0, 0, 1, 1) };
+        // The drawing's rect is the picture's own shape. Drawing a clip into a 1x1 unit square
+        // squashed it before the brush ever saw it, so a preserved-aspect box still squeezed the
+        // picture and a fill box cropped the wrong edges. 16:9 stands in until MediaOpened reports
+        // the real frame size.
+        _videoDrawing = new VideoDrawing { Player = _player, Rect = new Rect(0, 0, 16, 9) };
         _videoBrush = new DrawingBrush(_videoDrawing)
         {
             Stretch = item.PreserveVideoAspect ? Stretch.Uniform : Stretch.UniformToFill,
@@ -132,6 +136,7 @@ public sealed class VideoSurface : Grid
         _player.MediaOpened += (_, _) =>
         {
             _opened = true;
+            SyncNaturalSize();
             // Open where the clip actually is: a rebuilt scorebug resumes the picture instead of
             // restarting it, and a fresh cue still starts from the operator's last seek.
             var resume = _playback?.LivePosition ?? 0;
@@ -527,6 +532,22 @@ public sealed class VideoSurface : Grid
     }
 
     /// <summary>
+    /// Points the drawing rect at the decoded frame's real size. That is what lets the brush's
+    /// Stretch letterbox a whole picture (Uniform) or fill the box by cropping evenly
+    /// (UniformToFill); with a fixed unit rect both modes worked on a square and the clip came out
+    /// cropped or squashed.
+    /// </summary>
+    void SyncNaturalSize()
+    {
+        var width = _player.NaturalVideoWidth;
+        var height = _player.NaturalVideoHeight;
+        if (width <= 0 || height <= 0) return;
+        if (Math.Abs(_videoDrawing.Rect.Width - width) < 0.5 && Math.Abs(_videoDrawing.Rect.Height - height) < 0.5) return;
+        _videoDrawing.Rect = new Rect(0, 0, width, height);
+        ApplyCrop();
+    }
+
+    /// <summary>
     /// Plays (or pauses, seeks) this element's clip on its own speaker. Doing nothing when the
     /// element has no speaker is deliberate: that case keeps the player's sound.
     /// </summary>
@@ -715,10 +736,18 @@ public sealed class VideoSurface : Grid
         var height = (int)Math.Round(ActualHeight);
         if (width < 2 || height < 2) return false;
         var player = new MediaPlayer { IsMuted = true, ScrubbingEnabled = false };
-        var brush = new DrawingBrush(new VideoDrawing { Player = player, Rect = new Rect(0, 0, 1, 1) })
+        // Draw the hand-over clip at its own shape and cover the box with it, so a switch video
+        // that is not 16:9 neither squashes nor letterboxes over the incoming replay.
+        var drawing = new VideoDrawing { Player = player, Rect = new Rect(0, 0, 16, 9) };
+        var brush = new DrawingBrush(drawing) { Stretch = Stretch.UniformToFill };
+        void FitVideo()
         {
-            Stretch = Stretch.Fill
-        };
+            var videoWidth = player.NaturalVideoWidth;
+            var videoHeight = player.NaturalVideoHeight;
+            if (videoWidth > 0 && videoHeight > 0) drawing.Rect = new Rect(0, 0, videoWidth, videoHeight);
+        }
+        FitVideo();
+        player.MediaOpened += (_, _) => FitVideo();
         var cover = new Rectangle { Fill = brush, IsHitTestVisible = false };
         Panel.SetZIndex(cover, 1001);
         Children.Add(cover);

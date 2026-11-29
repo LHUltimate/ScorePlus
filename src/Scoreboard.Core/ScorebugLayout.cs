@@ -613,6 +613,14 @@ public sealed class LayoutState
 
     public List<LayoutStateLayer> Layers { get; set; } = [];
 
+    /// <summary>
+    /// The whole artwork as it looked when this state was captured: every element's text, colour,
+    /// font, size and place. A state is a complete look, so changing a score colour or a stat line
+    /// and updating the state keeps that change with the state instead of every state sharing the
+    /// design. Null on states saved before this existed; those still apply their layers.
+    /// </summary>
+    public List<ScorebugElement>? Look { get; set; }
+
     public LayoutState Copy() => new()
     {
         Id = Id,
@@ -620,6 +628,9 @@ public sealed class LayoutState
         Transition = Transition,
         Seconds = Seconds,
         TransitionClip = TransitionClip?.Snapshot(),
+        Look = Look?.Where(element => element is not null)
+            .Select(element => JsonSerializer.Deserialize<ScorebugElement>(JsonSerializer.Serialize(element))!)
+            .ToList(),
         Layers = (Layers ?? []).Select(layer => new LayoutStateLayer
         {
             ElementId = layer.ElementId, Visible = layer.Visible, X = layer.X, Y = layer.Y
@@ -635,6 +646,11 @@ public sealed class LayoutState
         if (!Enum.IsDefined(Transition)) Transition = LayoutTransition.Fade;
         Seconds = Math.Clamp(double.IsFinite(Seconds) ? Seconds : 0.35, 0, 5);
         TransitionClip?.Normalize();
+        if (Look is not null)
+            Look = Look.Where(element => element is not null
+                    && elementIds.Contains(element.Id, StringComparer.OrdinalIgnoreCase))
+                .GroupBy(element => element.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First()).Take(200).ToList();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Layers = (Layers ?? [])
             .Where(layer => layer is not null)
@@ -780,6 +796,15 @@ public sealed class ScorebugLayout
     /// </summary>
     public List<LayoutState> States { get; set; } = [];
 
+    /// <summary>The id every picker uses for the designed look, the state that always comes first.</summary>
+    public const string MainStateId = "main";
+
+    /// <summary>
+    /// The layout as it was designed. It is captured the first time a state is added, so returning
+    /// to Main after a state has moved the clocks and hidden layers restores the original look.
+    /// </summary>
+    public LayoutState? MainState { get; set; }
+
     /// <summary>Names for element groups, so a group reads as a layer in Live Switch.</summary>
     public Dictionary<string, string> GroupNames { get; set; } = [];
 
@@ -802,9 +827,12 @@ public sealed class ScorebugLayout
         .Select(id => (id, GroupNameOf(id)))
         .ToArray();
 
-    public LayoutState? StateFor(string? id) => id is null ? null : States.FirstOrDefault(state =>
-        string.Equals(state.Id, id, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(state.Name, id, StringComparison.OrdinalIgnoreCase));
+    public LayoutState? StateFor(string? id) => id is null ? null
+        : string.Equals(id, MainStateId, StringComparison.OrdinalIgnoreCase)
+            ? MainState
+            : States.FirstOrDefault(state =>
+                string.Equals(state.Id, id, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(state.Name, id, StringComparison.OrdinalIgnoreCase));
 
     public static ScorebugLayout Default() => new()
     {
@@ -833,9 +861,14 @@ public sealed class ScorebugLayout
         var freshIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var element in copy.Elements) freshIds[element.Id] = Guid.NewGuid().ToString("N");
         foreach (var element in copy.Elements) element.Id = freshIds[element.Id];
-        foreach (var state in copy.States ?? [])
-            foreach (var layer in state.Layers ?? [])
-                if (freshIds.TryGetValue(layer.ElementId, out var freshLayerId)) layer.ElementId = freshLayerId;
+        foreach (var state in (copy.States ?? []).Append(copy.MainState))
+            if (state is not null)
+            {
+                foreach (var layer in state.Layers ?? [])
+                    if (freshIds.TryGetValue(layer.ElementId, out var freshLayerId)) layer.ElementId = freshLayerId;
+                foreach (var element in state.Look ?? [])
+                    if (freshIds.TryGetValue(element.Id, out var freshLookId)) element.Id = freshLookId;
+            }
         // Every clip in the layout was keyed against the old ids. Remap them in the same breath, or
         // per-item keys silently vanish the moment a layout is duplicated or imported.
         copy.RemapMotionReferences(Id, copy.Id, freshIds);
@@ -880,6 +913,16 @@ public sealed class ScorebugLayout
         Remap(FieldGoalAnimation);
         foreach (var entry in Handover ?? [])
             entry.ElementId = Map(entry.ElementId);
+        // A state's captured artwork carries its own per-item clips; they belong to the copy too.
+        foreach (var state in (States ?? []).Append(MainState))
+        {
+            if (state is null) continue;
+            foreach (var element in state.Look ?? [])
+            {
+                Remap(element.MotionTransition);
+                Remap(element.MotionAnimation);
+            }
+        }
     }
 }
 
@@ -957,6 +1000,9 @@ public sealed class ScorebugDocument
 
 public sealed class ScorebugCatalog
 {
+    /// <summary>The id a picker passes for the designed look rather than a saved state.</summary>
+    public const string MainStateId = ScorebugLayout.MainStateId;
+
     readonly string _path;
 
     /// <summary>Every program feed in this game. A new game starts with one display.</summary>
@@ -1471,6 +1517,7 @@ public sealed class ScorebugCatalog
                 layout.Handover ??= [];
                 layout.Handover = layout.Handover.Where(entry => entry is not null).Take(200).ToList();
                 foreach (var entry in layout.Handover) entry.ElementId = (entry.ElementId ?? "").Trim();
+                layout.MainState?.Normalize(layout.Elements.Select(element => element.Id).ToList());
                 layout.States ??= [];
                 layout.States = layout.States.Where(state => state is not null).Take(24).ToList();
                 var elementIds = layout.Elements.Select(element => element.Id).ToList();
@@ -2316,35 +2363,150 @@ public sealed class ScorebugCatalog
         return true;
     }
 
+    /// <summary>One look, captured from the layout exactly as it stands right now.</summary>
+    static LayoutState CaptureLook(ScorebugLayout layout, string name, string id) => new()
+    {
+        Id = id,
+        Name = name,
+        Transition = layout.Transition,
+        Seconds = layout.TransitionSeconds > 0 ? layout.TransitionSeconds : 0.35,
+        TransitionClip = layout.TransitionClip?.Snapshot(),
+        Look = layout.Elements.Select(SnapshotElement).ToList(),
+        Layers = layout.Elements.Select(element => new LayoutStateLayer
+        {
+            ElementId = element.Id, Visible = element.Visible, X = element.X, Y = element.Y
+        }).ToList()
+    };
+
+    /// <summary>A deep copy of an element, keeping its identity inside the layout.</summary>
+    static ScorebugElement SnapshotElement(ScorebugElement element) =>
+        JsonSerializer.Deserialize<ScorebugElement>(JsonSerializer.Serialize(element))!;
+
+    /// <summary>
+    /// Copies a captured element's look onto the live element in place, so selection, links and the
+    /// studio's visual tree keep pointing at the same instance while every property returns to the
+    /// state that was saved.
+    /// </summary>
+    static void CopyElementLook(ScorebugElement target, ScorebugElement snapshot)
+    {
+        var copy = SnapshotElement(snapshot);
+        foreach (var property in typeof(ScorebugElement).GetProperties(
+                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (!property.CanWrite || property.GetIndexParameters().Length > 0) continue;
+            try { property.SetValue(target, property.GetValue(copy)); } catch { }
+        }
+        target.Id = snapshot.Id;
+    }
+
+    /// <summary>
+    /// Keeps the designed look as the Main state the first time another state is added, so Main can
+    /// always be taken back to after a state has hidden a layer or moved a clock.
+    /// </summary>
+    public bool EnsureMainState(ScorebugLayout layout)
+    {
+        if (layout.MainState is not null) return false;
+        var main = CaptureLook(layout, "Main", MainStateId);
+        main.Normalize(layout.Elements.Select(element => element.Id).ToList());
+        layout.MainState = main;
+        return true;
+    }
+
     /// <summary>
     /// Captures the layout as it looks right now — every layer's visibility and position, plus the
-    /// hand-over it would use — as a named state. A state is a look, not a copy of the layout.
+    /// hand-over it would use — as a new named state. A state is a look, not a copy of the layout.
     /// </summary>
-    public bool SaveLayoutState(string? layoutId, string? name)
+    public bool AddLayoutState(string? layoutId, string? name, out string stateId)
+    {
+        stateId = "";
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        EnsureMainState(layout);
+        if (layout.States.Count >= 24) layout.States.RemoveAt(0);
+        var label = string.IsNullOrWhiteSpace(name) ? $"State {layout.States.Count + 1}" : name.Trim();
+        var state = CaptureLook(layout, label, Guid.NewGuid().ToString("N"));
+        state.Normalize(layout.Elements.Select(element => element.Id).ToList());
+        layout.States.Add(state);
+        stateId = state.Id;
+        return Dirty();
+    }
+
+    /// <summary>The old save entry point; a state added here is a new state, never an update.</summary>
+    public bool SaveLayoutState(string? layoutId, string? name) => AddLayoutState(layoutId, name, out _);
+
+    /// <summary>Recaptures the current look into an existing state (or into Main).</summary>
+    public bool UpdateLayoutState(string? layoutId, string? stateId, string? name = null)
     {
         var layout = FindLayout(layoutId);
         if (layout is null) return false;
-        if (layout.States.Count >= 24) layout.States.RemoveAt(0);
-        var label = string.IsNullOrWhiteSpace(name) ? $"State {layout.States.Count + 1}" : name.Trim();
-        layout.States.Add(new LayoutState
+        var elementIds = layout.Elements.Select(element => element.Id).ToList();
+        if (string.Equals(stateId, MainStateId, StringComparison.OrdinalIgnoreCase))
         {
-            Name = label,
-            Transition = layout.Transition,
-            Seconds = layout.TransitionSeconds > 0 ? layout.TransitionSeconds : 0.35,
-            TransitionClip = layout.TransitionClip?.Snapshot(),
-            Layers = layout.Elements.Select(element => new LayoutStateLayer
+            var main = CaptureLook(layout, "Main", MainStateId);
+            main.Normalize(elementIds);
+            layout.MainState = main;
+            return Dirty();
+        }
+        var state = layout.StateFor(stateId);
+        if (state is null) return false;
+        var look = CaptureLook(layout, state.Name, state.Id);
+        if (!string.IsNullOrWhiteSpace(name)) look.Name = name.Trim();
+        look.Normalize(elementIds);
+        state.Name = look.Name;
+        state.Transition = look.Transition;
+        state.Seconds = look.Seconds;
+        state.TransitionClip = look.TransitionClip;
+        state.Look = look.Look;
+        state.Layers = look.Layers;
+        return Dirty();
+    }
+
+    public bool RenameLayoutState(string? layoutId, string? stateId, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (string.Equals(stateId, MainStateId, StringComparison.OrdinalIgnoreCase)) return false;
+        var layout = FindLayout(layoutId);
+        var state = layout?.StateFor(stateId);
+        if (state is null) return false;
+        state.Name = name.Trim();
+        state.Normalize(layout!.Elements.Select(element => element.Id).ToList());
+        return Dirty();
+    }
+
+    /// <summary>
+    /// Sets the hand-over a state arrives with. Main edits the layout's own transition, which is the
+    /// hand-over used when the layout goes on air in its designed look.
+    /// </summary>
+    public bool SetLayoutStateTransition(string? layoutId, string? stateId,
+        LayoutTransition transition, double seconds, MotionClip? clip = null)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        seconds = Math.Clamp(double.IsFinite(seconds) ? seconds : 0.35, 0, 5);
+        if (string.Equals(stateId, MainStateId, StringComparison.OrdinalIgnoreCase))
+        {
+            layout.Transition = transition;
+            layout.TransitionSeconds = seconds;
+            layout.TransitionClip = clip?.Snapshot();
+            if (layout.MainState is { } main)
             {
-                ElementId = element.Id, Visible = element.Visible, X = element.X, Y = element.Y
-            }).ToList()
-        });
-        layout.States[^1].Normalize(layout.Elements.Select(element => element.Id).ToList());
-        Save();
-        Changed?.Invoke();
-        return true;
+                main.Transition = transition;
+                main.Seconds = seconds;
+                main.TransitionClip = clip?.Snapshot();
+            }
+            return Dirty();
+        }
+        var state = layout.StateFor(stateId);
+        if (state is null) return false;
+        state.Transition = transition;
+        state.Seconds = seconds;
+        state.TransitionClip = clip?.Snapshot();
+        return Dirty();
     }
 
     public bool RemoveLayoutState(string? layoutId, string? stateId)
     {
+        if (string.Equals(stateId, MainStateId, StringComparison.OrdinalIgnoreCase)) return false;
         var layout = FindLayout(layoutId);
         if (layout is null) return false;
         return layout.States.RemoveAll(state =>
@@ -2362,20 +2524,13 @@ public sealed class ScorebugCatalog
     public bool ApplyLayoutState(string? layoutId, string? stateId, bool publish = true)
     {
         var layout = FindLayout(layoutId);
-        var state = layout?.StateFor(stateId);
-        if (layout is null || state is null) return false;
-        foreach (var layer in state.Layers)
-        {
-            var element = layout.Elements.FirstOrDefault(item =>
-                string.Equals(item.Id, layer.ElementId, StringComparison.OrdinalIgnoreCase));
-            if (element is null) continue;
-            element.Visible = layer.Visible;
-            if (layer.X is { } x) element.X = Math.Clamp(x, 0, layout.Width);
-            if (layer.Y is { } y) element.Y = Math.Clamp(y, 0, layout.Height);
-        }
-        layout.Transition = state.Transition;
-        layout.TransitionSeconds = Math.Clamp(state.Seconds, 0, 5);
-        if (state.TransitionClip is { } clip) layout.TransitionClip = clip.Snapshot();
+        if (layout is null) return false;
+        var wanted = string.IsNullOrWhiteSpace(stateId) ? MainStateId : stateId;
+        var isMain = string.Equals(wanted, MainStateId, StringComparison.OrdinalIgnoreCase);
+        EnsureMainState(layout);
+        var state = layout.StateFor(wanted);
+        if (state is null) return false;
+        RestoreStateLook(layout, state, isMain);
         Save();
         if (!publish) { Changed?.Invoke(); return true; }
         var display = FindDisplayOfLayout(layout.Id) ?? ActiveDisplay;
@@ -2391,6 +2546,52 @@ public sealed class ScorebugCatalog
         Changed?.Invoke();
         ShowBus.Shared.Publish(ShowEventKind.Layout, "Layout state", $"{display.Name} · {layout.Name} · {state.Name}");
         return true;
+    }
+
+    /// <summary>
+    /// A detached copy of a layout with one saved state applied. Live Switch stages a state in its
+    /// preview monitor with this copy, so the design and the programme stay untouched until the
+    /// operator presses TAKE.
+    /// </summary>
+    public ScorebugLayout? CopyLayoutWithState(string? layoutId, string? stateId)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return null;
+        var copy = JsonSerializer.Deserialize<ScorebugLayout>(JsonSerializer.Serialize(layout))!;
+        var wanted = string.IsNullOrWhiteSpace(stateId) ? MainStateId : stateId;
+        var state = copy.StateFor(wanted);
+        if (state is not null)
+            RestoreStateLook(copy, state, string.Equals(wanted, MainStateId, StringComparison.OrdinalIgnoreCase));
+        return copy;
+    }
+
+    /// <summary>Restores one state's artwork, layers and hand-over onto a layout, in place.</summary>
+    static void RestoreStateLook(ScorebugLayout layout, LayoutState state, bool isMain)
+    {
+        // A state is the whole look: restore the captured artwork first, so text, colours and
+        // effects come back too, not only which layers were up and where they sat.
+        foreach (var snapshot in state.Look ?? [])
+        {
+            var element = layout.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, snapshot.Id, StringComparison.OrdinalIgnoreCase));
+            if (element is not null) CopyElementLook(element, snapshot);
+        }
+        foreach (var layer in state.Layers)
+        {
+            var element = layout.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, layer.ElementId, StringComparison.OrdinalIgnoreCase));
+            if (element is null) continue;
+            element.Visible = layer.Visible;
+            if (layer.X is { } x) element.X = Math.Clamp(x, 0, layout.Width);
+            if (layer.Y is { } y) element.Y = Math.Clamp(y, 0, layout.Height);
+        }
+        // Main keeps the layout's own hand-over; a state carries the transition it was saved with.
+        if (!isMain)
+        {
+            layout.Transition = state.Transition;
+            layout.TransitionSeconds = Math.Clamp(state.Seconds, 0, 5);
+            layout.TransitionClip = state.TransitionClip?.Snapshot();
+        }
     }
 
     public bool ActivateLayout(string? displayId, string? layoutId, bool publish)

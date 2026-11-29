@@ -7,7 +7,8 @@ using System.Text.Json;
 
 namespace Scoreboard.Desktop;
 
-public sealed record ChannelHealth(string Id, string Name, string Layout, string Status, string Url, string AudioUrl = "");
+public sealed record ChannelHealth(string Id, string Name, string Layout, string Status, string Url, string AudioUrl = "",
+    string PlayerUrl = "");
 
 /// <summary>
 /// A small local HTTP/MJPEG headend. Every display gets a real stream URL that VLC, a browser or a
@@ -75,6 +76,14 @@ public sealed class ChannelStreamServer : IDisposable
     }
 
     public string DisplayUrl(string displayId) => $"{BaseUrl}/display/{Uri.EscapeDataString(displayId)}.mjpeg";
+    /// <summary>
+    /// A browser page for one stream. It draws completed JPEG frames instead of holding a
+    /// multipart connection open, so a TV or browser shows no endless "transferring data" status,
+    /// and it letterboxes the whole programmed picture instead of clipping the edges.
+    /// </summary>
+    public string PlayerUrl(string id) => $"{BaseUrl}/player/{Uri.EscapeDataString(id)}";
+    /// <summary>A single still of one stream, for the player page.</summary>
+    public string FrameUrl(string id) => $"{BaseUrl}/frame/{Uri.EscapeDataString(id)}.jpg";
     /// <summary>The programme audio for one display or channel, as a continuous WAV stream.</summary>
     public string AudioUrl(string id) => $"{BaseUrl}/audio/{Uri.EscapeDataString(id)}.wav";
 
@@ -116,6 +125,32 @@ public sealed class ChannelStreamServer : IDisposable
                     await WriteResponse(stream, "application/json", Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
                     return;
                 }
+                if (path is "/" or "/index.html")
+                {
+                    await WriteResponse(stream, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(IndexPage())).ConfigureAwait(false);
+                    return;
+                }
+                if (path.StartsWith("/player/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var playerId = Uri.UnescapeDataString(path["/player/".Length..].Trim('/'));
+                    await WriteResponse(stream, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(PlayerPage(playerId))).ConfigureAwait(false);
+                    return;
+                }
+                if (path.StartsWith("/frame/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var raw = path["/frame/".Length..];
+                    var frameId = Uri.UnescapeDataString(raw.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ? raw[..^4] : raw);
+                    var frame = FrameProvider?.Invoke(frameId);
+                    if (frame is null) _frames.TryGetValue(frameId, out frame);
+                    if (frame is not { Length: > 0 })
+                    {
+                        await WriteResponse(stream, "text/plain; charset=utf-8",
+                            Encoding.UTF8.GetBytes($"No frame for {frameId}."), "404 Not Found").ConfigureAwait(false);
+                        return;
+                    }
+                    await WriteResponse(stream, "image/jpeg", frame).ConfigureAwait(false);
+                    return;
+                }
                 if (path.StartsWith("/fill/", StringComparison.OrdinalIgnoreCase)
                     || path.StartsWith("/key/", StringComparison.OrdinalIgnoreCase))
                 {
@@ -140,8 +175,8 @@ public sealed class ChannelStreamServer : IDisposable
                 }
                 if (!path.EndsWith(".mjpeg", StringComparison.OrdinalIgnoreCase))
                 {
-                    await WriteResponse(stream, "text/plain", Encoding.UTF8.GetBytes(
-                        "ScorePlus channel headend. Use /health, /display/{display}.mjpeg, /channel/{channel}.mjpeg, /audio/{id}.wav, /fill/{id}.png or /key/{id}.png")).ConfigureAwait(false);
+                    await WriteResponse(stream, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(
+                        "ScorePlus channel headend. Use / (player list), /player/{id}, /health, /display/{display}.mjpeg, /channel/{channel}.mjpeg, /audio/{id}.wav, /fill/{id}.png or /key/{id}.png")).ConfigureAwait(false);
                     return;
                 }
                 var id = path.StartsWith("/display/", StringComparison.OrdinalIgnoreCase)
@@ -209,6 +244,111 @@ public sealed class ChannelStreamServer : IDisposable
             audio.RemoveClient();
         }
     }
+
+    /// <summary>
+    /// The page a browser or TV opens for one stream. Frames arrive as completed JPEGs, so the
+    /// browser never sits in a permanent "transferring data" state, and the picture is letterboxed
+    /// with object-fit:contain instead of being clipped by the viewport.
+    /// </summary>
+    string PlayerPage(string id)
+    {
+        var title = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(id) ? "Programme" : id);
+        return PlayerTemplate
+            .Replace("__ID__", JsonSerializer.Serialize(id))
+            .Replace("__TITLE__", title)
+            .Replace("__MJPEG__", System.Net.WebUtility.HtmlEncode(DisplayUrl(id)))
+            .Replace("__AUDIO__", JsonSerializer.Serialize(AudioUrl(id)));
+    }
+
+    const string PlayerTemplate = """
+        <!doctype html><html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>ScorePlus — __TITLE__</title><style>
+        *{box-sizing:border-box}html,body{margin:0;height:100%;background:#000;overflow:hidden}
+        #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+        #shot{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+        #note{position:fixed;inset:0;display:none;align-items:center;justify-content:center;color:#8c9bad;font:600 15px/1.5 'Segoe UI',Arial,sans-serif;text-align:center;padding:24px}
+        #badge{position:fixed;top:12px;right:14px;padding:4px 9px;border-radius:4px;background:#2a1214;color:#ff9b9b;font:700 10px/1.4 'Segoe UI',Arial,sans-serif;letter-spacing:.08em}
+        #badge.on{background:#123c33;color:#8debcb}
+        #sound{position:fixed;top:12px;left:14px;padding:5px 10px;border-radius:4px;border:1px solid #2e3b4a;background:#111821;color:#d2e1ee;font:600 10px/1.4 'Segoe UI',Arial,sans-serif;cursor:pointer}
+        #sound:hover{border-color:#38d7a3}
+        </style></head><body>
+        <div id="stage"><img id="shot" alt="ScorePlus programme stream"></div>
+        <div id="note">Waiting for the programme picture.<br><span style="font-size:11px;opacity:.75">Start the stream in ScorePlus and give it a moment.</span></div>
+        <div id="badge">CONNECTING</div>
+        <button id="sound" type="button">Sound on</button>
+        <audio id="audio" preload="none"></audio>
+        <script>(function(){
+          var id=__ID__;
+          var shot=document.getElementById('shot'),note=document.getElementById('note'),badge=document.getElementById('badge');
+          var holding='',fails=0;
+          function tick(){
+            fetch('/frame/'+encodeURIComponent(id)+'.jpg?t='+Date.now(),{cache:'no-store'})
+              .then(function(r){if(!r.ok)throw new Error('frame');return r.blob();})
+              .then(function(blob){
+                var next=URL.createObjectURL(blob);
+                shot.onload=function(){
+                  if(holding)URL.revokeObjectURL(holding);
+                  holding=next;note.style.display='none';badge.textContent='LIVE · '+(id||'programme');badge.className='on';
+                };
+                shot.src=next;fails=0;
+              })
+              .catch(function(){
+                if(++fails===8){badge.textContent='WAITING';badge.className='';note.style.display='flex';}
+              })
+              .then(function(){setTimeout(tick,120);});
+          }
+          var audio=document.getElementById('audio'),sound=document.getElementById('sound');
+          sound.addEventListener('click',function(){
+            if(audio.paused){audio.src=__AUDIO__;audio.play().then(function(){sound.textContent='Sound off';}).catch(function(){});}
+            else{audio.pause();sound.textContent='Sound on';}
+          });
+          document.addEventListener('keydown',function(e){
+            if(e.key==='f'||e.key==='F'){
+              if(document.fullscreenElement)document.exitFullscreen();
+              else if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen();
+            }
+          });
+          tick();
+        })();</script></body></html>
+        """;
+
+    /// <summary>The headend's front page: one link per display and channel.</summary>
+    string IndexPage()
+    {
+        IReadOnlyList<ChannelHealth> rows = HealthProvider?.Invoke() ?? Array.Empty<ChannelHealth>();
+        var list = new StringBuilder();
+        foreach (var row in rows)
+        {
+            var player = string.IsNullOrWhiteSpace(row.PlayerUrl) ? PlayerUrl(row.Id) : row.PlayerUrl;
+            list.Append($"<a class=\"row\" href=\"{System.Net.WebUtility.HtmlEncode(player)}\">")
+                .Append($"<b>{System.Net.WebUtility.HtmlEncode(row.Name)}</b>")
+                .Append($"<span>{System.Net.WebUtility.HtmlEncode(row.Layout)} · {System.Net.WebUtility.HtmlEncode(row.Status)}</span>")
+                .Append("</a>");
+        }
+        if (rows.Count == 0) list.Append("<p class=\"muted\">No displays or channels are registered yet. Start a stream in ScorePlus.</p>");
+        return IndexTemplate
+            .Replace("__ROWS__", list.ToString())
+            .Replace("__BASE__", System.Net.WebUtility.HtmlEncode(BaseUrl));
+    }
+
+    const string IndexTemplate = """
+        <!doctype html><html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>ScorePlus — Streams</title><style>
+        *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#070a0e;color:#eaf1f8;font:14px/1.4 'Segoe UI',Arial,sans-serif}
+        main{max-width:760px;margin:0 auto;padding:28px 18px}
+        h1{font-size:19px;margin:0 0 4px;letter-spacing:.04em}.muted{color:#8c9bad;font-size:12px;margin:0 0 18px}
+        .row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;margin:0 0 8px;border:1px solid #293443;border-radius:8px;background:#121922;color:inherit;text-decoration:none}
+        .row:hover{border-color:#38d7a3}.row b{font-size:14px}.row span{color:#8c9bad;font-size:11px;text-align:right}
+        footer{color:#5c6b7e;font-size:11px;margin-top:18px}
+        </style></head><body><main>
+        <h1>SCOREPLUS · STREAMS</h1>
+        <p class="muted">Open a stream in any browser or TV. Press F for fullscreen · arrow-free viewing · sound is a button.</p>
+        __ROWS__
+        <footer>__BASE__ · also serves /display/{id}.mjpeg and /audio/{id}.wav for VLC, OBS and hardware decoders.</footer>
+        </main></body></html>
+        """;
 
     static async Task WriteResponse(NetworkStream stream, string contentType, byte[] body, string status = "200 OK")
     {

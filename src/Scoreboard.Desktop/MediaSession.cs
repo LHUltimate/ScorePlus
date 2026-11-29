@@ -2540,10 +2540,21 @@ public sealed class MediaSession
     /// <summary>Cues a clip: opens it, plays it and tells every video element on the scorebug.</summary>
     public void Play(MediaEntry entry) => PlayClip(entry, null, -1);
 
-    void PlayClip(MediaEntry entry, MediaPlaylist? playlist, int index)
+    /// <summary>
+    /// Cues a clip or camera under an output tag chosen at the desk (Live Clips, Camera Switch).
+    /// The tag applies to this take only; the library item keeps its own tag.
+    /// </summary>
+    public void Play(MediaEntry entry, string? outputTag) => PlayClip(entry, null, -1, outputTag);
+
+    void PlayClip(MediaEntry entry, MediaPlaylist? playlist, int index, string? outputTag = null)
     {
         // Any explicit cue replaces the item that was waiting for Update Output.
         _pendingQuickMedia = null;
+        // A take may choose a different scorebug video box than the clip's own tag. The choice
+        // belongs to this cue, and it has to be applied again after Resolve() below, otherwise the
+        // refreshed library record put the clip back on its stored tag and a GLOBAL take never
+        // reached the boxes it was meant for.
+        var cueTag = string.IsNullOrWhiteSpace(outputTag) ? null : MediaLibrary.NormalizeTag(outputTag);
         // A speaker bus is a level/routing control, not a file. Selecting it and pressing play
         // should not report a missing media file.
         if (entry.IsSpeaker)
@@ -2553,7 +2564,11 @@ public sealed class MediaSession
             Status?.Invoke($"SPEAKER BUS · {entry.Label} → {entry.AudioLabel} · use VOLUME to set its level");
             return;
         }
-        if (entry.IsCamera) { PlayCamera(entry, playlist, index); return; }
+        if (entry.IsCamera)
+        {
+            PlayCamera(cueTag is null ? entry : entry with { Tag = cueTag }, playlist, index);
+            return;
+        }
         if (entry.IsMicrophone) { PlayMicrophone(entry); return; }
         if (entry.IsImage)
         {
@@ -2569,6 +2584,10 @@ public sealed class MediaSession
         // screen was turned away as a missing media file, so it never reached the audience.
         if (entry.IsScreen) { PlayScreen(entry, playlist, index); return; }
         entry = Resolve(entry);
+        // Selection stays on the library record; the chosen output tag lives on this cue only, so
+        // the dock's tag editor never shows the take's routing as the clip's stored tag.
+        var libraryEntry = entry;
+        if (cueTag is not null) entry = entry with { Tag = cueTag };
         if (!File.Exists(entry.Path))
         {
             Status?.Invoke("MEDIA FILE IS MISSING");
@@ -2579,7 +2598,7 @@ public sealed class MediaSession
         var liveSourceOnAir = Current is { IsVideo: true } or { IsCamera: true } or { IsMicrophone: true };
         if (!entry.IsVideo && liveSourceOnAir)
         {
-            Selected = entry;
+            Selected = libraryEntry;
             Scoreboard.Core.AdLogStore.Count(entry.Path, entry.Label);
             StartBackgroundAudio(entry);
             Status?.Invoke($"PLAYING · AUDIO · {entry.Label} · alongside {Current!.Label}");
@@ -2597,7 +2616,7 @@ public sealed class MediaSession
         // A seek queued for the previous clip must not land on this one.
         _seekApply.Stop();
         _seekTarget = 0;
-        Selected = entry;
+        Selected = libraryEntry;
         Current = entry;
         // One impression: this clip has now gone to air. Cued by hand, from a playlist or from a
         // quick-media button, it is the same play as far as the advertisement log is concerned.
@@ -2991,7 +3010,22 @@ public sealed class MediaSession
                 {
                     const int width = 240, height = 135;
                     var visual = new DrawingVisual();
-                    using (var context = visual.RenderOpen()) context.DrawVideo(player, new Rect(0, 0, width, height));
+                    using (var context = visual.RenderOpen())
+                    {
+                        context.DrawRectangle(Brushes.Black, null, new Rect(0, 0, width, height));
+                        // DrawVideo stretches into its rect, so the rect has to carry the clip's own
+                        // shape. A centred cover rect keeps a non-16:9 clip from looking squashed
+                        // in every thumbnail tile that uses it.
+                        var sourceWidth = (double)player.NaturalVideoWidth;
+                        var sourceHeight = (double)player.NaturalVideoHeight;
+                        if (sourceWidth <= 0 || sourceHeight <= 0) { sourceWidth = width; sourceHeight = height; }
+                        var scale = Math.Max(width / sourceWidth, height / sourceHeight);
+                        var drawWidth = sourceWidth * scale;
+                        var drawHeight = sourceHeight * scale;
+                        context.PushClip(new RectangleGeometry(new Rect(0, 0, width, height)));
+                        context.DrawVideo(player, new Rect((width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight));
+                        context.Pop();
+                    }
                     var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(visual);
                     bitmap.Freeze();

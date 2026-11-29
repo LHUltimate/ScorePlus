@@ -1336,7 +1336,10 @@ public sealed class ScorebugTextBlock : TextBlock
         var state = StateProvider?.Invoke();
         var phase = clip.ValuePhaseFor(state);
         ValueMotionPlayed?.Invoke(clip, before, after);
-        MotionPlayback.PlayClip(this, clip, Opacity, ambient: false, phase: phase);
+        // The clip's score-speed table decides how long this change takes: a bigger score can be
+        // brisker, and a correction (a down change) can keep its own pace.
+        var speed = clip.SpeedForScore(state?.LastScoreAmount ?? 0, phase?.Seconds ?? 0);
+        MotionPlayback.PlayClip(this, clip, Opacity, ambient: false, phase: phase, speed: speed);
     }
 
     void PlayQueued()

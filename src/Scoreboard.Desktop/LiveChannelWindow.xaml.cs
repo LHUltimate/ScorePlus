@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using System.Diagnostics;
 using System.IO;
 using Scoreboard.Core;
 
@@ -309,8 +310,8 @@ public partial class LiveChannelWindow : Window
         {
             EnsureCameras();
             _streamTimer.Start();
-            StreamStatusText.Text = $"STREAM ON · {_stream.BaseUrl}/health";
-            StatusText.Text = $"LIVE CHANNEL · headend on {_stream.BaseUrl} · every display has an .mjpeg URL";
+            StreamStatusText.Text = $"STREAM ON · {_stream.BaseUrl}/ · browser players letterbox the whole picture";
+            StatusText.Text = $"LIVE CHANNEL · headend on {_stream.BaseUrl} · every display has a browser player and an .mjpeg URL";
             CaptureStreamFrames();
             BuildHealth();
         }
@@ -417,8 +418,8 @@ public partial class LiveChannelWindow : Window
         {
             var layout = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1)));
             rows.Add(new ChannelHealth(display.Id, display.Name, layout?.Name ?? "no layout",
-                _stream.IsRunning ? "LIVE" : "READY", $"{_stream.BaseUrl}/display/{display.Id}.mjpeg",
-                _stream.AudioUrl(display.Id)));
+                _stream.IsRunning ? "LIVE" : "READY", _stream.DisplayUrl(display.Id),
+                _stream.AudioUrl(display.Id), _stream.PlayerUrl(display.Id)));
         }
         foreach (var channel in _venue.State.Channels)
         {
@@ -427,7 +428,8 @@ public partial class LiveChannelWindow : Window
             rows.Add(new ChannelHealth(channel.Id, channel.Name,
                 $"{layout?.Name ?? display?.Name ?? "unassigned"} · CAM {Math.Clamp(channel.CameraIndex, 1, 64)}",
                 channel.Enabled ? (_stream.IsRunning ? "LIVE" : "READY") : "OFF",
-                $"{_stream.BaseUrl}/channel/{channel.Id}.mjpeg", _stream.AudioUrl(channel.Id)));
+                $"{_stream.BaseUrl}/channel/{channel.Id}.mjpeg", _stream.AudioUrl(channel.Id),
+                _stream.PlayerUrl(channel.Id)));
         }
         return rows;
     }
@@ -465,11 +467,20 @@ public partial class LiveChannelWindow : Window
             entry.Children.Add(line);
             var urlLine = new DockPanel { Margin = new Thickness(13, 2, 0, 0) };
             var copy = new Button { Content = "COPY", MinHeight = 20, MinWidth = 38, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top };
-            var urls = $"VIDEO  {row.Url}" + (string.IsNullOrWhiteSpace(row.AudioUrl) ? "" : $"\nAUDIO  {row.AudioUrl}");
+            var player = string.IsNullOrWhiteSpace(row.PlayerUrl) ? _stream.PlayerUrl(row.Id) : row.PlayerUrl;
+            var urls = $"PLAYER  {player}\nMJPEG  {row.Url}" + (string.IsNullOrWhiteSpace(row.AudioUrl) ? "" : $"\nAUDIO  {row.AudioUrl}");
             copy.ToolTip = urls;
             copy.Click += (_, _) => { try { Clipboard.SetText(urls); } catch { } };
+            var open = new Button { Content = "OPEN", MinHeight = 20, MinWidth = 40, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Open the browser player for this stream" };
+            open.Click += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(player) { UseShellExecute = true }); }
+                catch (Exception ex) { StatusText.Text = "PLAYER · could not open a browser: " + ex.Message; }
+            };
             DockPanel.SetDock(copy, Dock.Right);
             urlLine.Children.Add(copy);
+            DockPanel.SetDock(open, Dock.Right);
+            urlLine.Children.Add(open);
             urlLine.Children.Add(new TextBlock
             {
                 Text = urls, FontFamily = new FontFamily("Consolas"), FontSize = 8, TextWrapping = TextWrapping.Wrap,
@@ -479,7 +490,7 @@ public partial class LiveChannelWindow : Window
             HealthPanel.Children.Add(entry);
         }
         StreamStatusText.Text = _stream.IsRunning
-            ? $"STREAM ON · {_stream.BaseUrl}/health · video + system audio"
+            ? $"STREAM ON · {_stream.BaseUrl}/ · browser players letterbox the whole picture · video + system audio"
             : "STREAM OFF · Start stream to publish every display";
     }
 

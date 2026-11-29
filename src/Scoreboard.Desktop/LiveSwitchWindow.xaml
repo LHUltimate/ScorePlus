@@ -265,18 +265,23 @@
             <TextBlock Text="GROUPS" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
             <WrapPanel x:Name="GroupPanel"/>
           </DockPanel>
-          <!-- Saved layout states: a whole look, taken with its own hand-over. -->
-          <DockPanel Margin="0,2,0,0">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-              <TextBox x:Name="StateNameBox" Width="120" MinHeight="24" Margin="0,0,4,0"
-                       ToolTip="Name for the look saved from this layout"/>
-              <Button Content="+ Save state" MinHeight="24" Padding="8,2" FontSize="9"
-                      Click="SaveState_Click"
-                      ToolTip="Capture this layout's current layers and positions as a state"/>
-            </StackPanel>
-            <TextBlock Text="STATES" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+          <!-- Layout states are made in Display Studio; here they are just the looks to take. -->
+          <StackPanel Margin="0,2,0,0">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="STATES ARE MADE IN DISPLAY STUDIO"
+                         Foreground="#5C6B7E" FontSize="9" VerticalAlignment="Center"/>
+              <Button x:Name="StateCollapseButton" Click="StateCollapse_Click" Padding="0"
+                      Background="Transparent" BorderThickness="0" HorizontalAlignment="Left"
+                      Cursor="Hand" ToolTip="Collapse or show the layout states">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="STATES" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="StateChevron" Text="▾" FontSize="9" Foreground="#7C8A9C"
+                             VerticalAlignment="Center" Margin="0,0,0,0"/>
+                </StackPanel>
+              </Button>
+            </DockPanel>
             <WrapPanel x:Name="StatePanel"/>
-          </DockPanel>
+          </StackPanel>
         </StackPanel>
       </DockPanel>
     </Border>

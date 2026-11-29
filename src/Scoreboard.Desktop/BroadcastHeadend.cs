@@ -116,6 +116,11 @@ public sealed class BroadcastHeadend : IDisposable
     }
 
     public string StreamUrl(string id) => $"{BaseUrl}/display/{Uri.EscapeDataString(CleanId(id))}.mjpeg";
+    /// <summary>
+    /// The browser player for this output: completed JPEG frames, letterboxed, with no endless
+    /// multipart connection and no "transferring data" status in the corner of a TV or browser.
+    /// </summary>
+    public string PlayerUrl(string id) => $"{BaseUrl}/player/{Uri.EscapeDataString(CleanId(id))}";
     /// <summary>The same stream address on loopback, for an encoder running on this machine.</summary>
     public string LocalStreamUrl(string id) => $"http://127.0.0.1:{Port}/display/{Uri.EscapeDataString(CleanId(id))}.mjpeg";
     /// <summary>The programme's system-audio mix on loopback, for the provider encoder.</summary>
@@ -151,7 +156,8 @@ public sealed class BroadcastHeadend : IDisposable
     {
         var viewers = ViewerCount(output.Id);
         var status = IsRunning ? $"LIVE · {viewers} viewer{(viewers == 1 ? "" : "s")}" : "READY";
-        return new ChannelHealth(output.Id, output.Name, output.Kind.ToString(), status, StreamUrl(output.Id));
+        return new ChannelHealth(output.Id, output.Name, output.Kind.ToString(), status, StreamUrl(output.Id),
+            $"{BaseUrl}/audio/{Uri.EscapeDataString(output.Id)}.wav", _server.PlayerUrl(output.Id));
     }).ToArray();
 
     static string CleanId(string? id) => (id ?? "").Trim();

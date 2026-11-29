@@ -350,6 +350,197 @@ public partial class ScorebugEditorWindow : Window
                 : $"  Video hand-over · {System.IO.Path.GetFileName(path)}";
     }
 
+    // ---------- layout states ----------
+
+    string _stateSelectionId = ScorebugLayout.MainStateId;
+    bool _stateLoading;
+    string _stateSignature = "";
+
+    LayoutState? SelectedLayoutState => _catalog.Layout.StateFor(_stateSelectionId);
+
+    /// <summary>
+    /// The STATES strip: Main first, then every saved look. A chip only chooses which state the
+    /// buttons and the hand-over row edit; Take applies its look in the studio so it can be checked.
+    /// </summary>
+    void RefreshStates()
+    {
+        if (StateStrip is null || StateTransitionBox is null) return;
+        var layout = _catalog.Layout;
+        if (layout.StateFor(_stateSelectionId) is null) _stateSelectionId = ScorebugLayout.MainStateId;
+        var signature = layout.Id + "|" + _stateSelectionId + "|" + (layout.MainState is { } main
+            ? $"{main.Name}:{main.Transition}:{main.Seconds:0.##}"
+            : "-") + "|" + string.Join(";", layout.States.Select(state =>
+                $"{state.Id}:{state.Name}:{state.Transition}:{state.Seconds:0.##}"));
+        if (!string.Equals(signature, _stateSignature))
+        {
+            _stateSignature = signature;
+            StateStrip.Children.Clear();
+            StateStrip.Children.Add(StateChip(ScorebugLayout.MainStateId, "Main"));
+            foreach (var state in layout.States) StateStrip.Children.Add(StateChip(state.Id, state.Name));
+            if (layout.States.Count == 0)
+                StateStrip.Children.Add(new TextBlock
+                {
+                    Text = "no saved looks yet", FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
+                });
+        }
+        _stateLoading = true;
+        try
+        {
+            if (StateTransitionBox.Items.Count == 0)
+                StateTransitionBox.ItemsSource = LayoutTransitions.Cast<object>()
+                    .Concat(_catalog.Transitions.Select(clip => new MotionClipChoice(clip, "Saved · " + clip.Name))).ToArray();
+            var state = SelectedLayoutState;
+            var transition = state?.Transition ?? layout.Transition;
+            StateTransitionBox.SelectedItem = state?.TransitionClip is { } custom
+                ? (object)MotionChoice(StateTransitionBox, custom)
+                : LayoutTransitions.FirstOrDefault(option => option.Transition == transition) ?? LayoutTransitions[1];
+            if (!StateTransitionSecondsInput.IsKeyboardFocusWithin)
+                StateTransitionSecondsInput.Text = (state?.Seconds ?? layout.TransitionSeconds).ToString("0.##");
+            var selectedName = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+                ? "Main" : state?.Name ?? "Main";
+            StateHintText.Text = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+                ? $"  Main is the layout as designed · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s. Click a state to load its look."
+                : $"  {selectedName} · loaded in the studio · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s · Update saves the canvas back into it.";
+        }
+        finally { _stateLoading = false; }
+    }
+
+    Button StateChip(string id, string label)
+    {
+        var selected = string.Equals(id, _stateSelectionId, StringComparison.OrdinalIgnoreCase);
+        var button = new Button
+        {
+            Content = label, FontSize = 10, Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 0, 4, 0),
+            MinHeight = 26, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            BorderThickness = new Thickness(selected ? 2 : 1),
+            ToolTip = selected ? $"{label} — being edited" : $"Choose {label} to edit its hand-over, take it, or update it"
+        };
+        if (selected) button.SetResourceReference(Control.BorderBrushProperty, "Accent");
+        else button.BorderBrush = new SolidColorBrush(Color.FromRgb(0x2E, 0x3B, 0x4A));
+        button.Click += (_, _) =>
+        {
+            _stateSelectionId = id;
+            _stateSignature = "";
+            // Picking a state loads its saved look into the studio canvas, so every state can be
+            // inspected and edited on its own instead of every chip showing the same design. This
+            // is the preview step: nothing goes on air until Take is pressed.
+            _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false);
+            Render();
+            RefreshStates();
+            StateHintText.Text = $"  {label} previewed in the studio · press Take to put it on air · Update saves the canvas into it.";
+        };
+        return button;
+    }
+
+    /// <summary>Collapses the states block so the layer list gets the full column.</summary>
+    void StateCollapse_Click(object sender, RoutedEventArgs e)
+    {
+        if (StateBody is null || StateChevron is null) return;
+        var show = StateBody.Visibility != Visibility.Visible;
+        StateBody.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        StateChevron.Text = show ? "▾" : "▸";
+        StateCollapseButton.ToolTip = show ? "Collapse the layout states" : "Show the layout states";
+    }
+
+    void StateAdd_Click(object sender, RoutedEventArgs e)
+    {
+        var name = TextPromptWindow.Ask(this, "Layout state",
+            "Name this look (for example: Clock only)", $"State {_catalog.Layout.States.Count + 1}");
+        if (name is null) return;
+        if (!_catalog.AddLayoutState(_catalog.Layout.Id, name, out var id)) return;
+        _stateSelectionId = id;
+        _stateSignature = "";
+        Render();
+        StateHintText.Text = $"  {name} saved from the canvas · change the layers and press Update to save a new version of it.";
+    }
+
+    void StateUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        var isMain = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase);
+        var name = isMain ? "Main" : SelectedLayoutState?.Name ?? "the state";
+        if (!_catalog.UpdateLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
+        _stateSignature = "";
+        RefreshStates();
+        StateHintText.Text = $"  Updated {name} with the current canvas · it keeps this text, colour, size and position every time it is taken.";
+    }
+
+    void StateRename_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase))
+        {
+            StateHintText.Text = "  Main is the designed look; rename a saved state instead.";
+            return;
+        }
+        var state = SelectedLayoutState;
+        if (state is null) return;
+        var name = TextPromptWindow.Ask(this, "Rename state", "New name", state.Name);
+        if (name is null) return;
+        if (!_catalog.RenameLayoutState(_catalog.Layout.Id, _stateSelectionId, name)) return;
+        _stateSignature = "";
+        RefreshStates();
+    }
+
+    void StateRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase))
+        {
+            StateHintText.Text = "  Main cannot be removed — it is the layout as designed.";
+            return;
+        }
+        if (!_catalog.RemoveLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
+        _stateSelectionId = ScorebugLayout.MainStateId;
+        _stateSignature = "";
+        RefreshStates();
+    }
+
+    void StateTake_Click(object sender, RoutedEventArgs e)
+    {
+        // The chip stages a look in the studio; Take is the button that puts that look on air.
+        if (!_catalog.ApplyLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
+        _stateSignature = "";
+        RefreshStates();
+        Render();
+        var name = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+            ? "Main" : SelectedLayoutState?.Name ?? "the state";
+        StateHintText.Text = $"  {name} is on air. Click another state to preview it, then Take to switch.";
+    }
+
+    void StateTransition_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_stateLoading || _loading) return;
+        var layout = _catalog.Layout;
+        var state = SelectedLayoutState;
+        var transition = state?.Transition ?? layout.Transition;
+        MotionClip? clip = null;
+        switch (StateTransitionBox.SelectedItem)
+        {
+            case MotionClipChoice choice:
+                clip = choice.Clip;
+                break;
+            case LayoutTransitionOption option:
+                transition = option.Transition;
+                break;
+            default:
+                return;
+        }
+        _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId, transition,
+            state?.Seconds ?? layout.TransitionSeconds, clip);
+        _stateSignature = "";
+        RefreshStates();
+    }
+
+    void StateTransitionSeconds_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_stateLoading || _loading) return;
+        if (!double.TryParse(StateTransitionSecondsInput.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)) return;
+        var layout = _catalog.Layout;
+        var state = SelectedLayoutState;
+        _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId,
+            state?.Transition ?? layout.Transition, seconds, state?.TransitionClip);
+        _stateSignature = "";
+    }
+
     /// <summary>
     /// Fills the score-video rows for this layout. Each row is one exact signed score change, so a
     /// +6 touchdown and a -6 correction can play different clips. Rows are only rebuilt when the
@@ -839,6 +1030,7 @@ public partial class ScorebugEditorWindow : Window
         SyncLayoutPicker();
         SyncDisplayPicker();
         SyncScoreVideos();
+        RefreshStates();
         SyncLinkPicker();
         var previousVideos=new Dictionary<string,VideoSurface>(_videoSurfaces);
         var previousVisuals=new Dictionary<string,(Border Host, FrameworkElement Content, Border Handle, ScorebugElementKind Kind)>(_visuals);
@@ -4023,7 +4215,7 @@ public partial class ScorebugEditorWindow : Window
             var current=_catalog.Layout.Elements.FirstOrDefault(x=>x.Id==primary.Id);
             if(current is not null&&!_loading){_loading=true;XInput.Text=current.X.ToString("0");YInput.Text=current.Y.ToString("0");_loading=false;}
         }
-        PushLivePreview();
+        PushLivePreview(refreshVisuals:false);
     }
 
     void Element_MouseUp(object sender,MouseButtonEventArgs e)
@@ -4248,12 +4440,15 @@ public partial class ScorebugEditorWindow : Window
     /// preview follows the new box before the operator lets go. Nothing is saved here, so an
     /// in-progress drag never records an undo point or writes the layout file.
     /// </summary>
-    void PushLivePreview()
+    void PushLivePreview(bool refreshVisuals=true)
     {
         var now=_livePreviewClock.ElapsedMilliseconds;
         if(now-_lastLivePreviewMs<60)return;
         _lastLivePreviewMs=now;
-        RefreshAllVisuals();
+        // A drag only moves boxes: their geometry is already set, so re-binding every text and
+        // icon sixteen times a second is wasted work and makes placement feel heavy. A resize
+        // still refreshes, because size and font have changed too.
+        if(refreshVisuals)RefreshAllVisuals();
         _catalog.NotifyLivePreview();
     }
 

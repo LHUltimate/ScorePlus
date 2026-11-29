@@ -792,9 +792,16 @@ public sealed class GameEngine
 
     public void SetScore(bool home, int value)
     {
-        SaveUndo("Score correction"); if (home) State.HomeScore = Math.Max(0, value); else State.AwayScore = Math.Max(0, value);
-        State.LastScoreAmount = 0; State.LastScoreHome = home;
-        Log("Score", $"{(home ? State.HomeTeam : State.AwayTeam)} score set to {Math.Max(0, value)}"); Changed?.Invoke();
+        SaveUndo("Score correction");
+        var before = home ? State.HomeScore : State.AwayScore;
+        if (home) State.HomeScore = Math.Max(0, value); else State.AwayScore = Math.Max(0, value);
+        var after = home ? State.HomeScore : State.AwayScore;
+        // A score typed into the console is still a score change: the same +6 celebration plays
+        // whether the button was pressed or the new total was entered by hand.
+        State.LastScoreAmount = after - before;
+        State.LastScoreHome = home;
+        if (after != before) State.LastScoreSequence++;
+        Log("Score", $"{(home ? State.HomeTeam : State.AwayTeam)} score set to {after}"); Changed?.Invoke();
     }
 
     public void ToggleClock()

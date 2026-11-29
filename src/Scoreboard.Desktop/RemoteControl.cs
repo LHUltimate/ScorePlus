@@ -105,11 +105,26 @@ public sealed class RemoteControlServer : IDisposable
             var suffix=query.toString();
             return suffix?path+'?'+suffix:path;
           }
+          var holding='';
           function tick(){
             fetch(url('/api/watch/version'),{cache:'no-store'}).then(function(r){return r.ok?r.json():null;})
-              .then(function(v){if(!v||!v.version)return;var next=String(v.version);if(next===now)return;now=next;
-                shot.onload=function(){shot.style.display='block';wait.style.display='none';};
-                shot.src=url('/watch.png',next);}).catch(function(){})
+              .then(function(v){
+                if(!v||!v.version)return;
+                var next=String(v.version);
+                if(next===now)return;
+                now=next;
+                // Fetch the picture as a blob instead of pointing an <img> at it. The request
+                // completes every time, so a TV or browser never sits in the permanent
+                // "transferring data" corner that a reloading image leaves behind.
+                return fetch(url('/watch.png',next),{cache:'no-store'})
+                  .then(function(r){return r.ok?r.blob():null;})
+                  .then(function(blob){
+                    if(!blob)return;
+                    var src=URL.createObjectURL(blob);
+                    shot.onload=function(){if(holding)URL.revokeObjectURL(holding);holding=src;shot.style.display='block';wait.style.display='none';};
+                    shot.src=src;
+                  });
+              }).catch(function(){})
               .then(function(){setTimeout(tick,1000);});
           }
           tick();

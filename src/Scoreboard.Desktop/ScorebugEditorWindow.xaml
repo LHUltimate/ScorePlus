@@ -234,6 +234,55 @@
     <Border Grid.Row="1" Background="#171C25" Margin="0,0,10,0" CornerRadius="9" Padding="8">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top">
+          <!-- States are authored here: the designed Main look, then any number of saved looks,
+               each with the hand-over it arrives with. Live Switch only chooses between them. -->
+          <!-- The whole states block collapses, so the layer list can take the full column
+               height while an operator works on the artwork itself. -->
+          <DockPanel Margin="2,2,2,4">
+            <TextBlock DockPanel.Dock="Right" Text="MAIN + LOOKS" FontSize="9" Foreground="#5C6B7E" VerticalAlignment="Center"/>
+            <Button x:Name="StateCollapseButton" Click="StateCollapse_Click" Padding="0"
+                    Background="Transparent" BorderThickness="0" HorizontalAlignment="Left"
+                    Cursor="Hand" ToolTip="Collapse or show the layout states">
+              <StackPanel Orientation="Horizontal">
+                <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource Accent}" Margin="0,0,6,0"/>
+                <TextBlock Text="STATES" FontSize="11" FontWeight="Bold" Foreground="#93A0B2" VerticalAlignment="Center"/>
+                <TextBlock x:Name="StateChevron" Text="▾" FontSize="9" Foreground="#93A0B2"
+                           VerticalAlignment="Center" Margin="5,0,0,0"/>
+              </StackPanel>
+            </Button>
+          </DockPanel>
+          <StackPanel x:Name="StateBody">
+          <WrapPanel x:Name="StateStrip" Margin="0,0,0,5"/>
+          <UniformGrid Columns="3" Margin="0,0,0,4">
+            <Button Content="+ State" FontSize="10" Padding="4,5" Margin="0,0,2,0" Click="StateAdd_Click"
+                    ToolTip="Save the layout exactly as it looks now as a new state"/>
+            <Button Content="Update" FontSize="10" Padding="4,5" Margin="2,0,2,0" Click="StateUpdate_Click"
+                    ToolTip="Recapture the current look into the selected state"/>
+            <Button Content="Remove" FontSize="10" Padding="4,5" Margin="2,0,0,0" Click="StateRemove_Click"
+                    ToolTip="Remove the selected state; Main always stays"/>
+          </UniformGrid>
+          <UniformGrid Columns="2" Margin="0,0,0,5">
+            <Button Content="Rename…" FontSize="10" Padding="4,5" Margin="0,0,2,0" Click="StateRename_Click"/>
+            <Button Content="Take" FontSize="10" Padding="4,5" Margin="2,0,0,0" Click="StateTake_Click"
+                    ToolTip="Put the previewed state's look on air"/>
+          </UniformGrid>
+          <DockPanel Margin="2,0,2,3">
+            <TextBlock DockPanel.Dock="Left" Text="ARRIVES ON" FontSize="9" FontWeight="Bold" Foreground="#5C6B7E"
+                       VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <ComboBox x:Name="StateTransitionBox" FontSize="10" MinHeight="26" SelectionChanged="StateTransition_Changed"
+                      ToolTip="How this state arrives from the state on air: a dissolve, a swing, a cut or a saved hand-over"/>
+          </DockPanel>
+          <DockPanel Margin="2,0,2,5">
+            <TextBlock DockPanel.Dock="Left" Text="IN" FontSize="9" FontWeight="Bold" Foreground="#5C6B7E"
+                       VerticalAlignment="Center" Margin="0,0,5,0"/>
+            <TextBox x:Name="StateTransitionSecondsInput" Width="52" FontSize="10" TextChanged="StateTransitionSeconds_Changed"
+                     ToolTip="Seconds this state's hand-over takes"/>
+            <TextBlock Text=" s" FontSize="9" Foreground="#5C6B7E" VerticalAlignment="Center"/>
+            <TextBlock x:Name="StateHintText" Text="Main is the design; a state is another look."
+                       Foreground="#5C6B7E" FontSize="9" TextWrapping="Wrap" VerticalAlignment="Center" Margin="6,0,0,0"/>
+          </DockPanel>
+          </StackPanel>
+          <Border Height="1" Background="#28323F" Margin="2,0,2,6"/>
           <DockPanel Margin="2,2,2,6">
             <TextBlock x:Name="LayerCount" DockPanel.Dock="Right" Text="" FontSize="10" Foreground="#5C6B7E" VerticalAlignment="Center"/>
             <StackPanel Orientation="Horizontal">

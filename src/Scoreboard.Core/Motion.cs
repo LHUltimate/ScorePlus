@@ -374,6 +374,21 @@ public sealed class MotionPhase
 }
 
 /// <summary>
+/// One row of an animation's score-speed table: a signed score change and how long the take should
+/// run for it. Amounts are matched exactly first, then by size, so +6 can be brisker than +3 and a
+/// correction can keep its own pace.
+/// </summary>
+public sealed class ScoreSpeedRule
+{
+    public int Amount { get; set; } = 3;
+    public double Seconds { get; set; } = 1;
+
+    public ScoreSpeedRule Copy() => new() { Amount = Amount, Seconds = Seconds };
+
+    public string Label => $"{(Amount > 0 ? "+" : "−")}{Math.Abs(Amount)} · {Seconds:0.##}s";
+}
+
+/// <summary>
 /// A saved transition (<c>.spt</c>) or animation (<c>.spa</c>): the phases a graphic runs through,
 /// the keyframes on every property in each phase, and the colour keys that travel with them.
 /// It is stored on the element or layout that uses it, so saving a layout or a game saves it too,
@@ -413,6 +428,12 @@ public sealed class MotionClip
     /// </summary>
     public Dictionary<string, double> ItemStarts { get; set; } = [];
 
+    /// <summary>
+    /// How long an animation runs for a score change. A bigger score can finish faster: +3 over
+    /// two seconds, +6 over one. The amount is signed, so a correction can have its own speed.
+    /// </summary>
+    public List<ScoreSpeedRule> ScoreSpeeds { get; set; } = [];
+
     /// <summary>The start offset for an item: an explicit start first, else its slot in the order.</summary>
     public double StartFor(string? id, int order)
     {
@@ -435,6 +456,29 @@ public sealed class MotionClip
     }
 
     public double TotalSeconds => Phases.Where(phase => phase.Enabled).Sum(phase => Math.Max(0, phase.Seconds));
+
+    /// <summary>
+    /// The length picked for a score change, or null when the clip keeps its authored length. An
+    /// exact signed rule wins (+3 and -3 can differ); otherwise the same size of change matches.
+    /// </summary>
+    public double? SecondsForScore(int amount)
+    {
+        if (amount == 0 || ScoreSpeeds is not { Count: > 0 }) return null;
+        var rule = ScoreSpeeds.FirstOrDefault(candidate => candidate.Amount == amount)
+            ?? ScoreSpeeds.FirstOrDefault(candidate => Math.Abs(candidate.Amount) == Math.Abs(amount));
+        return rule is null ? null : Math.Clamp(rule.Seconds, 0.05, 30);
+    }
+
+    /// <summary>
+    /// The playback rate that turns a take's authored length into the length picked for this score.
+    /// A +6 with a two-second take and a one-second rule plays at 2× so the celebration still fits.
+    /// </summary>
+    public double SpeedForScore(int amount, double authoredSeconds)
+    {
+        var wanted = SecondsForScore(amount);
+        if (wanted is null || authoredSeconds < 0.001) return 1;
+        return Math.Clamp(authoredSeconds / wanted.Value, 0.1, 8);
+    }
 
     public MotionPhase? Phase(string name) =>
         Phases.FirstOrDefault(phase => string.Equals(phase.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -505,6 +549,18 @@ public sealed class MotionClip
         ItemStagger = Math.Clamp(double.IsFinite(ItemStagger) ? ItemStagger : 0.08, 0, 1.5);
         PieceOrder ??= [];
         PieceOrder = PieceOrder.Take(60).Where(id => !string.IsNullOrWhiteSpace(id)).ToList();
+        ScoreSpeeds ??= [];
+        ScoreSpeeds = ScoreSpeeds
+            .Where(rule => rule is not null && rule.Amount != 0)
+            .Select(rule => new ScoreSpeedRule
+            {
+                Amount = Math.Clamp(rule.Amount, -999, 999),
+                Seconds = Math.Clamp(double.IsFinite(rule.Seconds) ? rule.Seconds : 1, 0.05, 30)
+            })
+            .GroupBy(rule => rule.Amount)
+            .Select(group => group.First())
+            .Take(12)
+            .ToList();
         ItemStarts ??= [];
         ItemStarts = ItemStarts
             .Where(pair => !string.IsNullOrWhiteSpace(pair.Key) && double.IsFinite(pair.Value))

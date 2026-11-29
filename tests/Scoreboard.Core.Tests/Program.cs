@@ -293,7 +293,8 @@ var tickerPath=Path.Combine(Path.GetTempPath(),$"ticker-{Guid.NewGuid():N}.json"
 engine.NewGame("football");Check(engine.State.HomeTimeouts==3&&engine.State.AwayTimeouts==3,"new games take the timeout count from the sport profile");var timeoutCatalogPath=Path.Combine(Path.GetTempPath(),$"timeouts-{Guid.NewGuid():N}.json");try{var timeouts=new SportCatalog(timeoutCatalogPath);timeouts.SaveProfile(timeouts.Find("football")! with { Timeouts=7 });var reloaded=new SportCatalog(timeoutCatalogPath);Check(reloaded.Find("football")!.Timeouts==3,"editing a football profile clamps its timeout override to three");var overrideGame=new GameEngine(reloaded);overrideGame.NewGame("football");Check(overrideGame.State.HomeTimeouts==3&&overrideGame.State.HomeTimeoutLimit==3,"football timeouts never exceed three in a new game");Check(reloaded.ResetOverride("football")&&reloaded.Find("football")!.Timeouts==3,"resetting an override restores the preset");}finally{if(File.Exists(timeoutCatalogPath))File.Delete(timeoutCatalogPath);}
 engine.NewGame("soccer");var stat=engine.AddStat("Turnovers");engine.AdjustStat(stat.Id,2);engine.AdjustStat(stat.Id,1);Check(engine.State.Stats.First(s=>s.Id==stat.Id).Value==3,"custom values track a single value");Check(ScoreboardTemplates.Bind("{{STAT:Turnovers}}",engine.State)=="3"&&ScoreboardTemplates.Bind("{{stat:turnovers}}",engine.State)=="3","custom value tokens display the value");Check(ScoreboardTemplates.Bind("{{STAT:Missing}}",engine.State)=="","missing custom value tokens render empty");Check(engine.Undo()&&engine.State.Stats.First(s=>s.Id==stat.Id).Value==2,"custom value changes are undoable");var statsReport=GameReport.Build(engine.State);Check(statsReport.Contains("Custom values")&&statsReport.Contains("Turnovers: 2"),"game report lists custom values");engine.RemoveStat(stat.Id);Check(engine.State.Stats.All(s=>s.Id!=stat.Id)&&engine.State.Stats.Count>0,"custom values can be removed without clearing the starters");
 var snapClock=engine.AddStat("Last ball snapped",clock:true,startSeconds:45,pinned:true);Check(snapClock.Display=="00:45"&&snapClock.Pinned&&snapClock.IsClock,"a custom value can start as a pinned clock with its own starting time");engine.ToggleStatClock(snapClock.Id);Thread.Sleep(1100);engine.Tick();var tickingSnap=engine.State.Stats.First(s=>s.Id==snapClock.Id);Check(tickingSnap.ClockSeconds==44&&tickingSnap.ClockRunning,"a running custom clock counts down when the game ticks");var clockTarget=new GameEngine();clockTarget.LoadFromState(engine.CloneState());engine.SetStatText(snapClock.Id,"00:30");clockTarget.UpdateLiveScoreClock(engine.State);Check(clockTarget.State.Stats.First(s=>s.Id==snapClock.Id).ClockSeconds==30,"a custom clock value publishes live like the game clock");engine.ResetStatClock(snapClock.Id);Check(engine.State.Stats.First(s=>s.Id==snapClock.Id).ClockSeconds==45&&!engine.State.Stats.First(s=>s.Id==snapClock.Id).ClockRunning,"resetting a custom clock returns it to its starting time and stops it");engine.SetStatPinned(snapClock.Id,false);Check(!engine.State.Stats.First(s=>s.Id==snapClock.Id).Pinned,"a custom value can be unpinned from the first page");
-engine.NewGame("football");Check(CommonStats.DefaultsFor("football").Contains("Field goal attempts")&&CommonStats.DefaultsFor("football").Contains("Turnovers")&&engine.State.Stats.Select(s=>s.Name).SequenceEqual(CommonStats.DefaultsFor("football")),"new football games start with useful custom values");var exact=engine.AddStat("Penalties");engine.SetStat(exact.Id,4);Check(engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values set the exact count");engine.SetStat(exact.Id,1);Check(engine.Undo()&&engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values are undoable");var scoreSequenceBefore=engine.State.LastScoreSequence;engine.Score(true,6);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1&&engine.State.LastScoreAmount==6,"a scoring action carries a sequence the graphic can react to");engine.SetClock(42);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1,"clock updates do not fire another score event");engine.SetScore(true,7);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1,"a score correction is not treated as a scoring play");var stagedBefore=GameEngine.StagedSignature(engine.State);engine.Score(true,6);engine.SetClock(42);engine.SetPlayClock(12);Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"score and clocks are published live instead of staged");engine.SetTeams("Home","Away");Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"team name changes publish live like scores");engine.AdvanceDown();Check(GameEngine.StagedSignature(engine.State)!=stagedBefore,"down and distance wait for an explicit output update");
+engine.NewGame("football");Check(CommonStats.DefaultsFor("football").Contains("Field goal attempts")&&CommonStats.DefaultsFor("football").Contains("Turnovers")&&engine.State.Stats.Select(s=>s.Name).SequenceEqual(CommonStats.DefaultsFor("football")),"new football games start with useful custom values");var exact=engine.AddStat("Penalties");engine.SetStat(exact.Id,4);Check(engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values set the exact count");engine.SetStat(exact.Id,1);Check(engine.Undo()&&engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values are undoable");var scoreSequenceBefore=engine.State.LastScoreSequence;engine.Score(true,6);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1&&engine.State.LastScoreAmount==6,"a scoring action carries a sequence the graphic can react to");engine.SetClock(42);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1,"clock updates do not fire another score event");engine.SetScore(true,7);Check(engine.State.LastScoreSequence==scoreSequenceBefore+2&&engine.State.LastScoreAmount==1&&engine.State.LastScoreHome,"typing a new total is a score change, so its celebration can play");
+engine.SetScore(true,7);Check(engine.State.LastScoreSequence==scoreSequenceBefore+2,"typing the score it already is does not fire another celebration");var stagedBefore=GameEngine.StagedSignature(engine.State);engine.Score(true,6);engine.SetClock(42);engine.SetPlayClock(12);Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"score and clocks are published live instead of staged");engine.SetTeams("Home","Away");Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"team name changes publish live like scores");engine.AdvanceDown();Check(GameEngine.StagedSignature(engine.State)!=stagedBefore,"down and distance wait for an explicit output update");
 var liveNames=new GameEngine();liveNames.NewGame("football");var nameTarget=new GameEngine();nameTarget.LoadFromState(liveNames.CloneState());liveNames.SetTeams("Home Team","Away Team");nameTarget.UpdateLiveScoreClock(liveNames.State);Check(nameTarget.State.HomeTeam=="Home Team"&&nameTarget.State.HomeAbbreviation=="HT","live publishing carries renamed teams to the output");
 var typedNames=new GameEngine();typedNames.NewGame("football");var typedTarget=new GameEngine();typedTarget.LoadFromState(typedNames.CloneState());typedNames.SetTeams("New England","ny giants");Check(ScoreboardTemplates.Bind("{{HOME_TEAM}} vs {{AWAY_TEAM}}",typedNames.State)=="New England vs ny giants","scorebug renders the full team name in the case the operator typed");Check(ScoreboardTemplates.Bind("{{HOME_ABBR}}/{{AWAY_ABBR}}",typedNames.State)=="NE/NG","abbreviation tokens still render initials for compact labels");typedTarget.UpdateLiveScoreClock(typedNames.State);Check(ScoreboardTemplates.Bind("{{HOME_TEAM}} vs {{AWAY_TEAM}}",typedTarget.State)=="New England vs ny giants","live publishing carries the typed team name to the on-air graphic");
 engine.NewGame("football");engine.SetFootballDistance(3,74);Check(engine.State.YardsToGoal==50,"the ball spot stops at the 50-yard line");engine.SetPossession(false);Check(engine.State.YardsToGoal==50&&ScoreboardTemplates.Bind("{{BALL_ON}}",engine.State)=="50","the ball spot is not tied to possession");engine.SetFootballDistance(3,-6);Check(engine.State.YardsToGoal==0,"the ball spot stops at the goal line");
@@ -1980,11 +1981,69 @@ finally
         Check(copy.States.Count==1&&copy.States[0].Layers.Count==copy.Elements.Count
             &&copy.States[0].Layers.All(layer=>copy.Elements.Any(element=>element.Id==layer.ElementId)),
             "a duplicated layout remaps its state layers to the fresh element ids");
+        // Main is the designed look: it is kept beside the states and always comes back first.
+        Check(layout.MainState is not null&&Math.Abs((layout.MainState.Layers.First(layer=>layer.ElementId==layout.Elements[0].Id).X??0)
+                -layout.Elements[0].X)<0.001,"adding a state keeps the designed look as Main");
+        Check(!catalog.RenameLayoutState(layout.Id,ScorebugLayout.MainStateId,"Nope")
+            &&!catalog.RemoveLayoutState(layout.Id,ScorebugLayout.MainStateId),
+            "Main cannot be renamed or removed");
+        layout.Elements[0].Visible=true;
+        layout.Elements[1].X=500;
+        Check(catalog.ApplyLayoutState(layout.Id,ScorebugLayout.MainStateId)
+            &&!layout.Elements[0].Visible&&Math.Abs(layout.Elements[1].X-40)<0.001,
+            "taking Main restores the designed look");
+        // A state made in Display Studio keeps its own hand-over and can be updated, added and removed.
+        Check(catalog.AddLayoutState(layout.Id,"Stats too",out var addedState)&&addedState.Length>0
+            &&layout.States.Count==2,"Display Studio can add another state");
+        Check(catalog.SetLayoutStateTransition(layout.Id,addedState,LayoutTransition.Zoom,0.8)
+            &&layout.StateFor(addedState) is {Transition:LayoutTransition.Zoom,Seconds:0.8},
+            "a state keeps the hand-over chosen for it");
+        layout.Elements[1].Y=20;
+        Check(catalog.UpdateLayoutState(layout.Id,addedState)
+            &&layout.StateFor(addedState)!.Layers.First(layer=>layer.ElementId==layout.Elements[1].Id).Y==20,
+            "update recaptures the current look into a state");
+        // A state is the whole look, not only a visibility list: two states can carry different
+        // text and colours, and each one updates independently of the other.
+        layout.Elements[0].Content="FIRST LOOK";
+        layout.Elements[0].Foreground="#FFFF0000";
+        Check(catalog.UpdateLayoutState(layout.Id,state.Id),"the first state can be updated on its own");
+        Check(catalog.AddLayoutState(layout.Id,"Second look",out var secondState)&&secondState.Length>0,
+            "a second state can be added from the changed design");
+        layout.Elements[0].Content="SECOND LOOK";
+        layout.Elements[0].Foreground="#FF00FF00";
+        Check(catalog.UpdateLayoutState(layout.Id,secondState),"the second state can be updated on its own");
+        Check(layout.StateFor(state.Id)!.Look!.First(item=>item.Id==layout.Elements[0].Id).Content=="FIRST LOOK"
+            &&layout.StateFor(secondState)!.Look!.First(item=>item.Id==layout.Elements[0].Id).Content=="SECOND LOOK",
+            "two states keep different text and colour instead of sharing the design");
+        layout.Elements[0].Content="DESIGN";
+        Check(catalog.ApplyLayoutState(layout.Id,state.Id,publish:false)
+            &&layout.Elements[0].Content=="FIRST LOOK"&&layout.Elements[0].Foreground=="#FFFF0000",
+            "taking a state restores its own text and colour");
+        Check(catalog.ApplyLayoutState(layout.Id,secondState,publish:false)
+            &&layout.Elements[0].Content=="SECOND LOOK"&&layout.Elements[0].Foreground=="#FF00FF00",
+            "the other state restores its own look");
+        var previewCopy=catalog.CopyLayoutWithState(layout.Id,state.Id)!;
+        Check(previewCopy.Elements[0].Content=="FIRST LOOK"&&layout.Elements[0].Content=="SECOND LOOK",
+            "a staged preview copy applies a state without changing the layout on air");
+        Check(catalog.RemoveLayoutState(layout.Id,secondState),"the second state can be removed");
+        Check(catalog.RemoveLayoutState(layout.Id,addedState)&&layout.States.Count==1,
+            "a saved state can be removed");
+        // Bigger scores can finish faster: the same take plays at the pace picked for that score.
+        var speedClip=MotionClip.AnimationPreset("Pop");
+        speedClip.ScoreSpeeds.Add(new ScoreSpeedRule{Amount=3,Seconds=2});
+        speedClip.ScoreSpeeds.Add(new ScoreSpeedRule{Amount=6,Seconds=1});
+        speedClip.Normalize();
+        Check(Math.Abs(speedClip.SecondsForScore(6).GetValueOrDefault()-1)<0.001&&Math.Abs(speedClip.SecondsForScore(-6).GetValueOrDefault()-1)<0.001,
+            "a score-speed row sets the length for that score, including a correction");
+        Check(Math.Abs(speedClip.SpeedForScore(3,2)-1)<0.001&&speedClip.SpeedForScore(6,2)>1.9,
+            "a two-second take plays normally for +3 and twice as fast for +6");
+        Check(speedClip.SecondsForScore(2) is null,"an unlisted score keeps the take's authored length");
         var reopened=new ScorebugCatalog(stateFile);
         var reopenedLayout=reopened.Layout;
         Check(reopenedLayout.States.Count==1&&reopenedLayout.States[0].Name=="Clock only"
+            &&reopenedLayout.MainState is not null
             &&reopenedLayout.GroupNames.ContainsKey("stat-group"),
-            "states and group names survive a save and reopen");
+            "states, Main and group names survive a save and reopen");
     }
     finally { try{if(File.Exists(stateFile))File.Delete(stateFile);}catch{} }
 }

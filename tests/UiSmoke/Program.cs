@@ -510,7 +510,25 @@ internal static class Program
                     .Invoke(remadeMaker, [100.0]);
                 if (slidePhase.Seconds >= afterSlide || slidePhase.Seconds < 0.05)
                     throw new Exception($"FAIL: the end grip did not remove time ({afterSlide:0.##}s to {slidePhase.Seconds:0.##}s)");
-                Console.WriteLine("PASS: a row start adds take time and the end grip trims a leg");
+                // The ruler's span is frozen during an end drag, so the grip moves under the pointer
+                // instead of every block rescaling around the shrinking total.
+                var frozenTotal = (double)typeof(MotionMakerWindow)
+                    .GetProperty("TimelineTotalSeconds", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(remadeMaker)!;
+                typeof(MotionMakerWindow).GetField("_endDragTotal", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(remadeMaker, frozenTotal);
+                typeof(MotionMakerWindow).GetField("_endDragPhase", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(remadeMaker, slidePhase);
+                typeof(MotionMakerWindow).GetMethod("ResizePhaseTo", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(remadeMaker, [60.0]);
+                var draggedTotal = (double)typeof(MotionMakerWindow)
+                    .GetProperty("TimelineTotalSeconds", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(remadeMaker)!;
+                if (Math.Abs(draggedTotal - frozenTotal) > 0.0001)
+                    throw new Exception($"FAIL: dragging an end rescaled the whole timeline ({frozenTotal:0.##}s to {draggedTotal:0.##}s)");
+                typeof(MotionMakerWindow).GetField("_endDragPhase", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(remadeMaker, null);
+                typeof(MotionMakerWindow).GetField("_endDragTotal", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(remadeMaker, null);
+                Console.WriteLine("PASS: a row start adds take time, the end grip trims a leg and the ruler holds still");
                 Console.WriteLine("PASS: one keys panel lists motion and colour keys, and a row slides to start later");
                 remadeMaker.Close();
                 Console.WriteLine("PASS: the remade timeline has frames, zoom, a graph editor, one keys panel and direct stage keying");
@@ -1987,6 +2005,71 @@ internal static class Program
 
             editor.Close();
             Console.WriteLine("PASS: Display Studio loads");
+
+            // ---------- Display Studio states: collapse, load and update each look ----------
+            var studioStateFile = Path.Combine(Path.GetTempPath(), $"sp-studio-states-{Guid.NewGuid():N}.json");
+            try
+            {
+                var studioCatalog = new ScorebugCatalog(studioStateFile);
+                var studioEngine = new GameEngine();
+                studioEngine.NewGame("football");
+                var studio = new ScorebugEditorWindow(studioCatalog, studioEngine);
+                ShowForSmoke(studio);
+                studio.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(120));
+                var stateBody = (FrameworkElement)studio.FindName("StateBody")!;
+                var collapse = (Button)studio.FindName("StateCollapseButton")!;
+                if (stateBody.Visibility != Visibility.Visible)
+                    throw new Exception("FAIL: the Display Studio states section does not start open");
+                collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (stateBody.Visibility != Visibility.Collapsed)
+                    throw new Exception("FAIL: the Display Studio states section does not collapse");
+                collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (stateBody.Visibility != Visibility.Visible)
+                    throw new Exception("FAIL: the Display Studio states section does not reopen");
+                var lookLayout = studioCatalog.Layout;
+                lookLayout.Elements[0].Content = "MAIN LOOK";
+                studioCatalog.AddLayoutState(lookLayout.Id, "Look one", out var lookOne);
+                lookLayout.Elements[0].Content = "LOOK ONE";
+                studioCatalog.UpdateLayoutState(lookLayout.Id, lookOne);
+                lookLayout.Elements[0].Content = "LOOK TWO";
+                studioCatalog.AddLayoutState(lookLayout.Id, "Look two", out var lookTwo);
+                studioCatalog.UpdateLayoutState(lookLayout.Id, lookTwo);
+                studio.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(120));
+                var stateStrip = (WrapPanel)studio.FindName("StateStrip")!;
+                var oneChip = stateStrip.Children.OfType<Button>().FirstOrDefault(button => (button.Content as string) == "Look one")
+                    ?? throw new Exception("FAIL: a saved look has no chip in Display Studio");
+                oneChip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(120));
+                if (studioCatalog.Layout.Elements[0].Content != "LOOK ONE")
+                    throw new Exception($"FAIL: choosing a state did not load its look ({studioCatalog.Layout.Elements[0].Content})");
+                var twoChip = stateStrip.Children.OfType<Button>().FirstOrDefault(button => (button.Content as string) == "Look two")
+                    ?? throw new Exception("FAIL: the second saved look has no chip in Display Studio");
+                twoChip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(120));
+                if (studioCatalog.Layout.Elements[0].Content != "LOOK TWO")
+                    throw new Exception("FAIL: each state did not load its own look");
+                studioCatalog.Layout.Elements[0].Content = "LOOK TWO EDITED";
+                var stateUpdateButton = FindAll<Button>(studio).First(button => (button.Content as string) == "Update");
+                stateUpdateButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(120));
+                if (lookLayout.StateFor(lookTwo)!.Look!.First(element => element.Id == lookLayout.Elements[0].Id).Content != "LOOK TWO EDITED")
+                    throw new Exception("FAIL: Update did not save the canvas into the selected state");
+                if (lookLayout.StateFor(lookOne)!.Look!.First(element => element.Id == lookLayout.Elements[0].Id).Content != "LOOK ONE")
+                    throw new Exception("FAIL: updating one state changed another state");
+                // A chip only previews; Take is what publishes the previewed look.
+                var takeState = FindAll<Button>(studio).FirstOrDefault(button => (button.Content as string) == "Take")
+                    ?? throw new Exception("FAIL: Display Studio has no Take button for a previewed state");
+                takeState.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(180));
+                var publishedDisplay = studioCatalog.ActiveDisplay;
+                if (publishedDisplay.Layouts[publishedDisplay.PublishedIndex].Elements[0].Content != "LOOK TWO EDITED")
+                    throw new Exception("FAIL: Take did not put the previewed state on air");
+                studio.Close();
+                Console.WriteLine("PASS: Display Studio states collapse, load their own look, and update one at a time");
+            }
+            finally { try { if (File.Exists(studioStateFile)) File.Delete(studioStateFile); } catch { } }
 
             // ---------- studio artwork polish: lines, timeout bars, shape paint and rotation ----------
             {
@@ -5723,8 +5806,12 @@ internal static class Program
                 var picture = FindAll<System.Windows.Shapes.Rectangle>(surface).FirstOrDefault(rect => rect.Fill is DrawingBrush)
                     ?? throw new Exception("FAIL: a video element has no decoded picture surface");
                 var pictureBrush = (DrawingBrush)picture.Fill;
-                if (pictureBrush.Drawing is not VideoDrawing)
+                if (pictureBrush.Drawing is not VideoDrawing videoDrawing)
                     throw new Exception("FAIL: the video picture is not drawn through a VideoDrawing, so effects cannot reach the frames");
+                // The drawing rect is the picture's shape. A square stand-in squashed every clip
+                // before the brush could letterbox or crop it evenly.
+                if (videoDrawing.Rect.Width <= videoDrawing.Rect.Height)
+                    throw new Exception($"FAIL: the video drawing rect is {videoDrawing.Rect}, so clips cannot keep their shape");
                 if (pictureBrush.Stretch != Stretch.Uniform)
                     throw new Exception($"FAIL: a preserved-aspect video letterboxes with {pictureBrush.Stretch}");
                 video.PreserveVideoAspect = false;
@@ -5737,6 +5824,8 @@ internal static class Program
                 if (pictureBrush.Stretch != Stretch.UniformToFill)
                     throw new Exception($"FAIL: a cropped video should fill its frame proportionally, not {pictureBrush.Stretch}");
                 var crop = pictureBrush.Viewbox;
+                if (pictureBrush.ViewboxUnits != BrushMappingMode.RelativeToBoundingBox)
+                    throw new Exception($"FAIL: video cropping switched to {pictureBrush.ViewboxUnits}, so the cut depends on the clip's pixel size");
                 if (Math.Abs(crop.X - 0.1) > 0.001 || Math.Abs(crop.Y - 0.2) > 0.001
                     || Math.Abs(crop.Width - 0.6) > 0.001 || Math.Abs(crop.Height - 0.65) > 0.001)
                     throw new Exception($"FAIL: video crop changes did not reach the brush ({crop})");
@@ -7533,9 +7622,13 @@ internal static class Program
             ShowForSmoke(liveClips);
             liveClips.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(150));
-            if (liveClips.ChannelA is null || liveClips.ChannelB is null
-                || FindAll<ComboBox>(liveClips).Any())
-                throw new Exception("FAIL: Live Clips is not a two-channel thumbnail launcher");
+            var clipTagBoxes = FindAll<ComboBox>(liveClips)
+                .Where(box => (box.Tag as string) == "output-tag").ToList();
+            if (liveClips.ChannelA is null || liveClips.ChannelB is null || clipTagBoxes.Count != 2)
+                throw new Exception($"FAIL: Live Clips does not offer one output-tag picker per fill ({clipTagBoxes.Count})");
+            if (clipTagBoxes.Any(box => !box.Items.Cast<object>().Any(item =>
+                    (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal))))
+                throw new Exception("FAIL: the Live Clips tag picker has no Default row");
             if (!FindAll<TextBlock>(liveClips).Any(text => text.Text.Contains("FILL A", StringComparison.Ordinal))
                 || !FindAll<TextBlock>(liveClips).Any(text => text.Text.Contains("FILL B", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Live Clips has no fill A and fill B channels");
@@ -7545,6 +7638,33 @@ internal static class Program
             if (!FindAll<Button>(liveClips).Any(button => (button.Content as string) == "RESUME")
                 || !FindAll<Button>(liveClips).Any(button => (button.Content as string) == "STOP"))
                 throw new Exception("FAIL: Live Clips does not offer both RESUME and STOP");
+            // A take follows the output tag chosen at the desk. The cue used to be re-resolved
+            // against the library, which put the clip back on its stored tag, so a take pointed at
+            // GLOBAL never reached the boxes it was meant for.
+            var tagTakePath = Path.Combine(Path.GetTempPath(), $"smoke-tag-take-{Guid.NewGuid():N}.mp4");
+            File.WriteAllBytes(tagTakePath, new byte[] { 0 });
+            var tagTakeSession = new MediaSession(new UserPreferences());
+            try
+            {
+                var tagClip = new MediaEntry(tagTakePath, "Highlights");
+                tagTakeSession.Library.Add(tagClip);
+                tagTakeSession.Play(tagClip, MediaLibrary.AnyTag);
+                var cuedTake = tagTakeSession.Playback.ActiveFor("Ads");
+                if (cuedTake is null
+                    || !string.Equals(cuedTake.Path, tagTakePath, StringComparison.OrdinalIgnoreCase)
+                    || !MediaLibrary.IsAnyTag(cuedTake.Tag))
+                    throw new Exception($"FAIL: a GLOBAL take reached an Ads box as '{cuedTake?.Tag}'");
+                if (!string.Equals(tagTakeSession.Library.Single(item => item.Path == tagTakePath).Tag,
+                        "Highlights", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("FAIL: a take wrote its output tag into the library clip");
+                Console.WriteLine("PASS: a take plays under the output tag chosen at the desk, not the clip's stored tag");
+            }
+            finally
+            {
+                tagTakeSession.Stop();
+                tagTakeSession.Dispose();
+                try { File.Delete(tagTakePath); } catch { }
+            }
             liveClips.Close();
             try { File.Delete(clipVenueFile); } catch { }
             clipSession.Dispose();
@@ -7602,6 +7722,9 @@ internal static class Program
             Pump(TimeSpan.FromMilliseconds(120));
             if (!FindAll<Button>(cameraSwitch).Any(button => (button.ToolTip as string ?? "").StartsWith("Routing ·", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Camera Switch does not offer a routing control on its camera tiles");
+            if (cameraSwitch.OutputTagBox is not ComboBox cameraTagBox
+                || !cameraTagBox.Items.Cast<object>().Any(item => (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal)))
+                throw new Exception("FAIL: Camera Switch does not offer a Default output tag");
             // Any slot can be assigned any camera; moving a camera swaps it with the slot it lands on.
             var slotBoxes = FindAll<ComboBox>(cameraSwitch)
                 .Where(box => box.Items.Cast<object>().Any(item => (item.ToString() ?? "") == "— empty —")).ToList();
@@ -8036,6 +8159,13 @@ internal static class Program
                     ?? throw new Exception("FAIL: a saved layout state did not appear in Live Switch");
                 stateChip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(150));
+                if (!stateLayout.Elements[0].Visible)
+                    throw new Exception("FAIL: choosing a state changed the programme before TAKE");
+                // The chip stages the look in preview; TAKE is what takes it to air.
+                var stateTake = FindAll<Button>(stateSwitch).FirstOrDefault(button => (button.Content as string) == "TAKE")
+                    ?? throw new Exception("FAIL: Live Switch has no TAKE button for a staged state");
+                stateTake.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(180));
                 if (stateLayout.Elements[0].Visible)
                     throw new Exception("FAIL: taking a state did not restore its hidden layer");
                 var groupChip = groupPanel.Children.OfType<Button>()
@@ -8045,13 +8175,26 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(150));
                 if (!stateLayout.Elements[0].Visible || !stateLayout.Elements[1].Visible)
                     throw new Exception("FAIL: the group layer did not turn every member on");
-                ((TextBox)stateSwitch.FindName("StateNameBox")!).Text = "Stats too";
-                typeof(LiveSwitchWindow).GetMethod("SaveState_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(stateSwitch, [null!, new RoutedEventArgs()]);
-                if (stateLayout.States.Count != 2)
-                    throw new Exception($"FAIL: saving from Live Switch did not add a state ({stateLayout.States.Count})");
+                if (!statePanel.Children.OfType<Button>().Any(button => (button.Content as string) == "Main"))
+                    throw new Exception("FAIL: Live Switch did not list the layout's Main state");
+                if (stateSwitch.FindName("StateNameBox") is not null)
+                    throw new Exception("FAIL: Live Switch still authors states instead of only taking them");
+                // States are made in Display Studio: add one there, give it a hand-over, and Live
+                // Switch picks the new chip up on its next refresh.
+                if (!stateCatalog.AddLayoutState(stateLayout.Id, "Stats too", out var addedStateId)
+                    || addedStateId.Length == 0 || stateLayout.States.Count != 2)
+                    throw new Exception($"FAIL: Display Studio did not add a state ({stateLayout.States.Count})");
+                if (!stateCatalog.SetLayoutStateTransition(stateLayout.Id, addedStateId, LayoutTransition.Zoom, 0.8)
+                    || stateLayout.StateFor(addedStateId) is not { Transition: LayoutTransition.Zoom, Seconds: 0.8 })
+                    throw new Exception("FAIL: a Display Studio state did not keep its own hand-over");
+                stateSwitch.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(120));
+                if (!statePanel.Children.OfType<Button>().Any(button => (button.Content as string) == "Stats too"))
+                    throw new Exception("FAIL: a state made in Display Studio did not appear in Live Switch");
+                if (stateCatalog.RemoveLayoutState(stateLayout.Id, ScorebugLayout.MainStateId))
+                    throw new Exception("FAIL: the Main state could be removed");
                 stateSwitch.Close();
-                Console.WriteLine("PASS: Live Switch lists groups as layers and saves and takes layout states");
+                Console.WriteLine("PASS: Display Studio makes layout states and Live Switch takes them, with groups as layers");
 
                 // A macro can hide a layer or group, then take a state that brings the look back.
                 var layerCatalog = new ScorebugCatalog(layerFile);
@@ -8464,6 +8607,17 @@ internal static class Program
                 if (!health.Contains("Program", StringComparison.Ordinal) || !health.Contains("Broadcast Classic", StringComparison.Ordinal))
                     throw new Exception("FAIL: the channel headend did not report display health");
                 headend.UpdateFrame("program", [0xFF, 0xD8, 0xFF, 0xD9]);
+                var playerPage = client.GetStringAsync("http://127.0.0.1:18099/player/program").GetAwaiter().GetResult();
+                if (!playerPage.Contains("object-fit:contain", StringComparison.Ordinal)
+                    || !playerPage.Contains("/frame/", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the channel headend has no letterboxed browser player");
+                using var frameResponse = client.GetAsync("http://127.0.0.1:18099/frame/program.jpg").GetAwaiter().GetResult();
+                if (!frameResponse.IsSuccessStatusCode
+                    || frameResponse.Content.Headers.ContentType?.MediaType != "image/jpeg")
+                    throw new Exception("FAIL: the channel headend did not serve a single player frame");
+                if (!client.GetStringAsync("http://127.0.0.1:18099/").GetAwaiter().GetResult()
+                        .Contains("/player/program", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the channel headend front page does not link the browser player");
                 using var streamResponse = client.GetAsync("http://127.0.0.1:18099/display/program.mjpeg",
                     HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
                 if (!streamResponse.IsSuccessStatusCode

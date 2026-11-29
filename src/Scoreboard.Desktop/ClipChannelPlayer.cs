@@ -38,7 +38,10 @@ public sealed class ClipChannelPlayer : IDisposable
     public ClipChannelPlayer(string channelName)
     {
         _channelName = string.IsNullOrWhiteSpace(channelName) ? "CLIP" : channelName.Trim().ToUpperInvariant();
-        _drawing = new VideoDrawing { Player = _player, Rect = new Rect(0, 0, 1, 1) };
+        // The drawing rect carries the picture's own shape. A unit square made every clip square,
+        // so the fill monitor's Uniform stretch letterboxed a squashed picture instead of the
+        // clip. 16:9 stands in until MediaOpened reports the real frame size.
+        _drawing = new VideoDrawing { Player = _player, Rect = new Rect(0, 0, 16, 9) };
         _brush = new DrawingBrush(_drawing)
         {
             Stretch = Stretch.Uniform,
@@ -91,7 +94,14 @@ public sealed class ClipChannelPlayer : IDisposable
         };
         _visual.Children.Add(_namePlate);
 
-        _player.MediaOpened += (_, _) => { _picture.Visibility = Visibility.Visible; _placeholder.Visibility = Visibility.Collapsed; UpdateTime(); Changed?.Invoke(); };
+        _player.MediaOpened += (_, _) =>
+        {
+            SyncNaturalSize();
+            _picture.Visibility = Visibility.Visible;
+            _placeholder.Visibility = Visibility.Collapsed;
+            UpdateTime();
+            Changed?.Invoke();
+        };
         _player.MediaEnded += (_, _) => { _player.Position = TimeSpan.Zero; _player.Pause(); Changed?.Invoke(); };
         _player.MediaFailed += (_, e) => { Error = e.ErrorException?.Message ?? "the clip could not be decoded"; _player.Close(); _picture.Visibility = Visibility.Hidden; _placeholder.Visibility = Visibility.Visible; Changed?.Invoke(); };
         _tick.Tick += (_, _) => UpdateTime();
@@ -221,6 +231,19 @@ public sealed class ClipChannelPlayer : IDisposable
         _normalize = normalize;
         _player.Volume = _muted ? 0 : Math.Clamp(_volume * (_normalize ? 0.89 : 1), 0, 1);
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Matches the drawing rect to the decoded frame so the fill monitor shows the whole clip at
+    /// its own shape instead of a squashed square stretched into the 16:9 card.
+    /// </summary>
+    void SyncNaturalSize()
+    {
+        var width = _player.NaturalVideoWidth;
+        var height = _player.NaturalVideoHeight;
+        if (width <= 0 || height <= 0) return;
+        if (Math.Abs(_drawing.Rect.Width - width) < 0.5 && Math.Abs(_drawing.Rect.Height - height) < 0.5) return;
+        _drawing.Rect = new Rect(0, 0, width, height);
     }
 
     void UpdateTime()

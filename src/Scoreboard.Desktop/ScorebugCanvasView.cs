@@ -840,9 +840,12 @@ public sealed class ScorebugCanvasView : Grid
     /// later item follows, sharing half the leg between them, so the order is visible but the leg
     /// still finishes on time. A clip with no order keeps its single, simultaneous beat.
     /// </summary>
-    void PlayStaggered(List<(string Id,Action Play)> steps,double leg,MotionClip clip)
+    void PlayStaggered(List<(string Id,Action Play)> steps,double leg,MotionClip clip,double speed=1)
     {
         if(steps.Count==0)return;
+        // A score-speed rule shortens (or lengthens) the whole take, so every item's start moves
+        // with it instead of the last item spilling past the end of the celebration.
+        speed=Math.Clamp(speed<=0?1:speed,0.1,8);
         var ranks=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         if(clip.PieceOrder is not null)
             foreach(var id in clip.PieceOrder)
@@ -857,8 +860,9 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var step in ordered)
         {
             var play=step.Play;
-            if(step.Delay<=0.001){play();continue;}
-            var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(step.Delay)};
+            var delay=step.Delay/speed;
+            if(delay<=0.001){play();continue;}
+            var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(delay)};
             timer.Tick+=(_,_)=>{timer.Stop();play();};
             timer.Start();
         }
@@ -888,6 +892,7 @@ public sealed class ScorebugCanvasView : Grid
         if(pieces.Count==0)return;
         var phase=clip.ValuePhaseFor(amount,state.LastScoreHome);
         if(phase is null||!phase.Enabled)return;
+        var speed=clip.SpeedForScore(amount,phase.Seconds);
         ClearValuePieces();
         var canvas=new Canvas{Width=Math.Max(1,_canvas.Width),Height=Math.Max(1,_canvas.Height),IsHitTestVisible=false};
         Panel.SetZIndex(canvas,10000);
@@ -898,12 +903,12 @@ public sealed class ScorebugCanvasView : Grid
             canvas.Children.Add(host);
             var pieceId=piece.Id;
             var opacity=Math.Clamp(piece.Opacity,0,1);
-            steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,phase,opacity,pieceId:pieceId)));
+            steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,phase,opacity,speed:speed,pieceId:pieceId)));
         }
-        PlayStaggered(steps,phase.Seconds,clip);
+        PlayStaggered(steps,phase.Seconds,clip,speed);
         _stage.Children.Add(canvas);
         _valuePieces=canvas;
-        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(Math.Max(0.05,phase.Seconds+StaggerFor(steps,clip)))};
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(Math.Max(0.05,(phase.Seconds+StaggerFor(steps,clip))/speed))};
         _valueTimer=timer;
         timer.Tick+=(_,_) => { timer.Stop(); if(ReferenceEquals(_valueTimer,timer)) ClearValuePieces(); };
         timer.Start();
@@ -945,8 +950,13 @@ public sealed class ScorebugCanvasView : Grid
         var still=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill};
         var prepared=TakePreparedTransition(path);
         var player=prepared??new MediaPlayer{IsMuted=true,ScrubbingEnabled=false};
-        var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,1,1)};
-        var brush=new DrawingBrush(drawing){Stretch=Stretch.Fill};
+        // The drawing rect is the clip's own shape. A unit square squashed the picture before the
+        // brush stretched it, so the hand-over video covered the layout distorted.
+        var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,16,9)};
+        var brush=new DrawingBrush(drawing){Stretch=Stretch.UniformToFill};
+        void FitVideo(){var videoWidth=player.NaturalVideoWidth;var videoHeight=player.NaturalVideoHeight;if(videoWidth>0&&videoHeight>0)drawing.Rect=new Rect(0,0,videoWidth,videoHeight);}
+        FitVideo();
+        player.MediaOpened+=(_,_)=>FitVideo();
         var video=new Rectangle{Width=width,Height=height,Fill=brush,IsHitTestVisible=false};
         // The hand-over video can be shot against a green screen just like a camera or a replay.
         // The shader is the same one used by video elements, so the key colour reaches the pixels.
@@ -1574,8 +1584,13 @@ public sealed class ScorebugCanvasView : Grid
         var boxWidth=Math.Min(width*0.46,height*0.64*16/9);
         var boxHeight=boxWidth*9/16;
         var player=new MediaPlayer{IsMuted=true,ScrubbingEnabled=false};
-        var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,1,1)};
-        var brush=new DrawingBrush(drawing){Stretch=Stretch.Fill};
+        // Keep the celebration clip's own shape. The 16:9 box letterboxes a differently shaped
+        // clip over its black frame instead of stretching or cropping it.
+        var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,16,9)};
+        var brush=new DrawingBrush(drawing){Stretch=Stretch.Uniform};
+        void FitVideo(){var videoWidth=player.NaturalVideoWidth;var videoHeight=player.NaturalVideoHeight;if(videoWidth>0&&videoHeight>0)drawing.Rect=new Rect(0,0,videoWidth,videoHeight);}
+        FitVideo();
+        player.MediaOpened+=(_,_)=>FitVideo();
         var picture=new Rectangle{Width=boxWidth,Height=boxHeight,Fill=brush,IsHitTestVisible=false};
         if(TryParseColor(video.ChromaKeyColor,out var keyColour)&&video.ChromaKeyTolerance>0)
             picture.Effect=new ChromaKeyEffect{KeyColor=keyColour,Tolerance=video.ChromaKeyTolerance};
@@ -1677,13 +1692,16 @@ public sealed class ScorebugCanvasView : Grid
         var phase=clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty&&!candidate.IsTriggered)
             ??clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty);
         if(phase is null)return;
+        // The clip's score-speed table sets how long this celebration runs: a +6 can finish twice
+        // as fast as a +3 at the same authored length, and a minus can have its own timing.
+        var speed=clip.SpeedForScore(amount,phase.Seconds);
         ClearScoreAnimation();
         var steps=new List<(string Id,Action Play)>();
         var canvasPhase=ScoreCanvasPhase(phase);
         if(canvasPhase is not null)
         {
             _scoreCanvasAnimated=true;
-            MotionPlayback.PlayPhaseRootOnly(_canvas,canvasPhase,1);
+            MotionPlayback.PlayPhaseRootOnly(_canvas,canvasPhase,1,speed:speed);
         }
         foreach(var item in Layout.Elements)
         {
@@ -1696,7 +1714,7 @@ public sealed class ScorebugCanvasView : Grid
             if(visual.Content is ScorebugTextBlock settling)settling.Settle();
             var host=visual.Host;var id=item.Id;var opacity=Math.Clamp(item.Opacity,0,1);
             _scoreAnimated.Add((item,host));
-            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,pieceId:id)));
+            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,speed:speed,pieceId:id)));
         }
         Canvas? overlay=null;
         var pieces=clip.PiecesForTrigger(state.LastScoreAmount,state.LastScoreHome);
@@ -1711,7 +1729,7 @@ public sealed class ScorebugCanvasView : Grid
                 var piecePhase=ScoreItemPhase(phase,piece.Id);
                 if(piecePhase is null)continue;
                 var pieceId=piece.Id;var opacity=Math.Clamp(piece.Opacity,0,1);
-                steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,piecePhase,opacity,pieceId:pieceId)));
+                steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,piecePhase,opacity,speed:speed,pieceId:pieceId)));
             }
             // The overlay lives inside the animated canvas so a whole-graphic scale, spin or slide
             // carries the temporary card with it instead of leaving it behind.
@@ -1719,8 +1737,8 @@ public sealed class ScorebugCanvasView : Grid
             _scorePieces=overlay;
         }
         if(canvasPhase is null&&steps.Count==0&&overlay is null)return;
-        if(steps.Count>0)PlayStaggered(steps,phase.Seconds,clip);
-        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(Math.Max(0.05,phase.Seconds+StaggerFor(steps,clip)))};
+        if(steps.Count>0)PlayStaggered(steps,phase.Seconds,clip,speed);
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(Math.Max(0.05,(phase.Seconds+StaggerFor(steps,clip))/speed))};
         _scoreTimer=timer;
         timer.Tick+=(_,_)=>{timer.Stop();if(ReferenceEquals(_scoreTimer,timer))ClearScoreAnimation();};
         timer.Start();

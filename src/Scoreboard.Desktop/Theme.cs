@@ -136,6 +136,12 @@ public sealed class UserPreferences
     /// </summary>
     public List<string> CameraSlots { get; set; } = [];
 
+    /// <summary>
+    /// The output tag chosen for a clip or camera in Live Clips / Camera Switch, by library path.
+    /// A missing path is the Default: the item keeps the tag it already carries.
+    /// </summary>
+    public Dictionary<string, string> MediaTags { get; set; } = [];
+
     /// <summary>Where the operator's ffmpeg.exe lives, when it is not on PATH or beside the app.</summary>
     public string FfmpegPath { get; set; } = "";
 
@@ -299,6 +305,7 @@ public sealed class UserPreferences
         CameraRoutes = CameraRoutes.Select(route => route.Copy()).ToList(),
         ProgrammeRoute = ProgrammeRoute.Copy(),
         CameraSlots = [.. CameraSlots],
+        MediaTags = new Dictionary<string, string>(MediaTags ?? new(), StringComparer.OrdinalIgnoreCase),
         FfmpegPath = FfmpegPath,
         ReplayBoothShowLabels = ReplayBoothShowLabels,
         ReplaySeconds = ReplaySeconds,
@@ -447,6 +454,14 @@ public static class PreferencesStore
         preferences.ProgrammeRoute.Normalize();
         preferences.CameraSlots ??= [];
         while (preferences.CameraSlots.Count < 8) preferences.CameraSlots.Add(string.Empty);
+        // A tag map points library paths at an output tag. Hand-edited duplicates or blanks are
+        // normalised here so the pickers always open on a valid row.
+        preferences.MediaTags ??= [];
+        preferences.MediaTags = preferences.MediaTags
+            .Where(pair => !string.IsNullOrWhiteSpace(pair.Key) && !string.IsNullOrWhiteSpace(pair.Value))
+            .GroupBy(pair => pair.Key.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => MediaLibrary.NormalizeTag(group.Last().Value),
+                StringComparer.OrdinalIgnoreCase);
         preferences.FfmpegPath ??= string.Empty;
         preferences.ReplayBoothColumns = Math.Clamp(preferences.ReplayBoothColumns, 0, 6);
         // Only the wall sizes the UI offers are legal: automatic, quarter screen, or a quarter of

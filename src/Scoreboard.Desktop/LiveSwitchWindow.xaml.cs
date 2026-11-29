@@ -159,16 +159,31 @@ public partial class LiveSwitchWindow : Window
             var preview = layouts[_previewIndex];
             var program = layouts[publishedIndex];
             DisposeViews();
+            // A state chip stages a look in the preview monitor only. The preview renders a
+            // detached copy, so the programme keeps the published look until TAKE is pressed.
+            if (_previewStateId is not null
+                && (!string.Equals(preview.Id, _previewStateLayoutId, StringComparison.OrdinalIgnoreCase)
+                    || preview.StateFor(_previewStateId) is null))
+            {
+                _previewStateId = null;
+                _previewStateLayoutId = "";
+            }
+            var staged = _previewStateId is null ? null : preview.StateFor(_previewStateId);
+            var previewLook = staged is null
+                ? preview
+                : _catalog.CopyLayoutWithState(preview.Id, _previewStateId) ?? preview;
 
             DisplayBox.ItemsSource = _catalog.Displays.Select((item, index) => new DisplayChoice(item.Id, $"{index + 1} · {item.Name}")).ToArray();
             DisplayBox.SelectedItem = DisplayBox.Items.OfType<DisplayChoice>().FirstOrDefault(choice => choice.Id == display.Id);
             MultiviewDisplayName.Text = $"   {display.Name}";
             ProgramLabel.Text = $"PROGRAM · {program.Name}";
-            PreviewLabel.Text = $"PREVIEW · {preview.Name}";
+            PreviewLabel.Text = staged is null
+                ? $"PREVIEW · {preview.Name}"
+                : $"PREVIEW · {preview.Name} · {staged.Name}";
 
             RefreshTransitions();
             SetHost(ProgramHost, program);
-            SetHost(PreviewHost, preview, showAllLayers: true);
+            SetHost(PreviewHost, previewLook, showAllLayers: staged is null);
             BuildMultiview(layouts, publishedIndex);
             BuildSources(layouts, publishedIndex);
             BuildLayers(preview);
@@ -176,9 +191,11 @@ public partial class LiveSwitchWindow : Window
             RefreshProductionStatus();
             UpdateClock();
             RefreshGameData();
-            SwitchStatus.Text = publishedIndex == _previewIndex
-                ? $"{program.Name} is on air. Choose another source to preview."
-                : $"Next: {preview.Name}";
+            SwitchStatus.Text = staged is not null
+                ? $"Previewing {staged.Name}. TAKE puts it on air."
+                : publishedIndex == _previewIndex
+                    ? $"{program.Name} is on air. Choose another source to preview."
+                    : $"Next: {preview.Name}";
             StatusText.Text = $"LIVE SWITCH · {display.Name} · {layouts.Count} layouts · program {publishedIndex + 1} · preview {_previewIndex + 1}";
             _colourSignature = ColourSignature();
         }
@@ -728,6 +745,9 @@ public partial class LiveSwitchWindow : Window
     }
 
     string _stateLayoutId = "";
+    // A state chosen here is staged in the preview, not applied, until TAKE publishes it.
+    string? _previewStateId;
+    string _previewStateLayoutId = "";
 
     void BuildLayers(ScorebugLayout layout)
     {
@@ -747,6 +767,8 @@ public partial class LiveSwitchWindow : Window
             button.Click += (_, _) =>
             {
                 var id = item.Id;
+                _previewStateId = null;
+                _previewStateLayoutId = "";
                 _catalog.UpdateLayout(layout.Id, edit =>
                 {
                     var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
@@ -774,6 +796,8 @@ public partial class LiveSwitchWindow : Window
             button.SetResourceReference(StyleProperty, "LayerChip");
             button.Click += (_, _) =>
             {
+                _previewStateId = null;
+                _previewStateLayoutId = "";
                 _catalog.SetGroupVisible(layout.Id, id, !visible);
                 StatusText.Text = $"GROUP · {name} {(visible ? "hidden" : "shown")}";
                 Refresh();
@@ -787,46 +811,53 @@ public partial class LiveSwitchWindow : Window
                 FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
                 VerticalAlignment = VerticalAlignment.Center
             });
-        // Saved states are whole looks: taking one dissolves/animates to its layers and positions.
-        foreach (var state in layout.States.Take(12))
-        {
-            var stateId = state.Id;
-            var button = new Button
-            {
-                Content = state.Name,
-                ToolTip = $"Take {state.Name} with a {state.Transition} hand-over over {state.Seconds:0.##}s",
-                Opacity = 1
-            };
-            button.SetResourceReference(StyleProperty, "LayerChip");
-            button.Click += (_, _) =>
-            {
-                if (_catalog.ApplyLayoutState(layout.Id, stateId))
-                    StatusText.Text = $"STATE · {state.Name} on air · {state.Transition} {state.Seconds:0.##}s";
-                Refresh();
-            };
-            StatePanel.Children.Add(button);
-        }
-        if (StatePanel.Children.Count == 0)
+        // Saved states are whole looks, made in Display Studio: Main is the designed look, then one
+        // chip for every saved state. Taking one dissolves/animates to its layers and positions.
+        AddStateChip(layout, ScorebugLayout.MainStateId, "Main",
+            layout.MainState is { } main
+                ? $"Take the designed look with a {main.Transition} hand-over over {main.Seconds:0.##}s"
+                : "Take the layout as designed", layout.MainState?.Transition.ToString() ?? layout.Transition.ToString(),
+            layout.MainState?.Seconds ?? layout.TransitionSeconds);
+        foreach (var state in layout.States.Take(11))
+            AddStateChip(layout, state.Id, state.Name,
+                $"Take {state.Name} with a {state.Transition} hand-over over {state.Seconds:0.##}s",
+                state.Transition.ToString(), state.Seconds);
+        if (layout.States.Count == 0 && layout.MainState is null)
             StatePanel.Children.Add(new TextBlock
             {
-                Text = "No states yet — name one and press Save state",
+                Text = "No states yet — add looks and transitions in Display Studio",
                 FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
                 VerticalAlignment = VerticalAlignment.Center
             });
     }
 
-    void SaveState_Click(object sender, RoutedEventArgs e)
+    /// <summary>Collapses the state chips, leaving the layer and group rows in view.</summary>
+    void StateCollapse_Click(object sender, RoutedEventArgs e)
     {
-        if (_stateLayoutId.Length == 0) return;
-        var name = (StateNameBox.Text ?? "").Trim();
-        if (!_catalog.SaveLayoutState(_stateLayoutId, name))
+        if (StatePanel is null || StateChevron is null) return;
+        var show = StatePanel.Visibility != Visibility.Visible;
+        StatePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        StateChevron.Text = show ? "▾" : "▸";
+        StateCollapseButton.ToolTip = show ? "Collapse the layout states" : "Show the layout states";
+    }
+
+    /// <summary>One chip per look. The hand-over named in the tooltip is the one it arrives with.</summary>
+    void AddStateChip(ScorebugLayout layout, string stateId, string name, string tip, string transition, double seconds)
+    {
+        var id = stateId;
+        var label = name;
+        var button = new Button { Content = label, ToolTip = tip, Opacity = 1 };
+        button.SetResourceReference(StyleProperty, "LayerChip");
+        button.Click += (_, _) =>
         {
-            StatusText.Text = "STATE · no layout is previewed";
-            return;
-        }
-        StatusText.Text = $"STATE · saved {(name.Length == 0 ? "the current look" : name)} · take it from the STATES row";
-        StateNameBox.Text = "";
-        Refresh();
+            // Stage the look in the preview monitor. TAKE is what puts it on the programme bus,
+            // matching the way every other source is previewed before it is taken.
+            _previewStateId = id;
+            _previewStateLayoutId = layout.Id;
+            StatusText.Text = $"STATE · {label} in preview · press TAKE to put it on air · {transition} {seconds:0.##}s";
+            Refresh();
+        };
+        StatePanel.Children.Add(button);
     }
 
     ImageSource Thumbnail(ScorebugLayout layout, int width, int height)
@@ -1002,10 +1033,30 @@ public partial class LiveSwitchWindow : Window
     void UpdateOutput_Click(object sender, RoutedEventArgs e) => Take(_previewIndex);
     void Clear_Click(object sender, RoutedEventArgs e) => Publish(0, cut: true);
 
-    void Take(int index) => Publish(index, cut: false);
+    void Take(int index)
+    {
+        // A staged state is applied for real here, with its own saved hand-over, and published.
+        if (_previewStateId is { } stateId)
+        {
+            var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
+            var layout = index >= 0 && index < display.Layouts.Count ? display.Layouts[index] : null;
+            _previewStateId = null;
+            _previewStateLayoutId = "";
+            if (layout is not null && _catalog.ApplyLayoutState(layout.Id, stateId))
+            {
+                _previewIndex = index;
+                StatusText.Text = $"TAKEN · {display.Name} · {layout.Name} · state on air";
+                Refresh();
+                return;
+            }
+        }
+        Publish(index, cut: false);
+    }
 
     void Publish(int index, bool cut)
     {
+        _previewStateId = null;
+        _previewStateLayoutId = "";
         var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
         if (index < 0 || index >= display.Layouts.Count) return;
         var transition = cut

@@ -64,8 +64,8 @@ internal static class MotionPlayback
     /// Plays whole-graphic motion on the layout canvas without walking into the items. Colour
     /// and content keys still travel through <see cref="PlayPhase"/> on each item.
     /// </summary>
-    internal static void PlayPhaseRootOnly(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null)
-        => PlayPhaseCore(host, phase, baseOpacity, null, 1, false, false, pieceId, includeDescendants: false);
+    internal static void PlayPhaseRootOnly(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null, double speed = 1)
+        => PlayPhaseCore(host, phase, baseOpacity, null, speed, false, false, pieceId, includeDescendants: false);
 
     static void PlayPhaseCore(FrameworkElement host, MotionPhase? phase, double baseOpacity, Action? done, double speed, bool repeat, bool pingPong, string? pieceId, bool includeDescendants)
     {
@@ -261,7 +261,7 @@ internal static class MotionPlayback
     }
 
     /// <summary>Plays an animation clip's motion, either once or for as long as the graphic is up.</summary>
-    public static void PlayClip(FrameworkElement host, MotionClip? clip, double baseOpacity, bool ambient, Action? done = null, MotionPhase? phase = null)
+    public static void PlayClip(FrameworkElement host, MotionClip? clip, double baseOpacity, bool ambient, Action? done = null, MotionPhase? phase = null, double speed = 1)
     {
         if (clip is null || clip.IsEmpty) { done?.Invoke(); return; }
         phase ??= ambient
@@ -269,7 +269,7 @@ internal static class MotionPlayback
               ?? clip.Phases.FirstOrDefault(candidate => candidate.Enabled && !candidate.IsEmpty)
             : clip.EnterPhase;
         if (phase is null) { done?.Invoke(); return; }
-        PlayPhase(host, phase, baseOpacity, done, 1, repeat: ambient && clip.Loop, pingPong: ambient && clip.PingPong);
+        PlayPhase(host, phase, baseOpacity, done, speed, repeat: ambient && clip.Loop, pingPong: ambient && clip.PingPong);
     }
 
     /// <summary>Stops every animation this player put on an element and leaves it at rest.</summary>
