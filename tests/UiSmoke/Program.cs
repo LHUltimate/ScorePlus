@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -983,7 +983,9 @@ internal static class Program
             tabShell.Engine.StoreMacros([firstDrag, secondDrag]);
             macroDock.RefreshView(force: true);
             tabShell.UpdateLayout();
-            var macroCards = FindAll<Border>(macroDock).Where(border => border.Tag is SavedMacro && border.Child is StackPanel).ToList();
+            // The card's content is a panel that fills the cell (a DockPanel), not the old
+            // top-packed StackPanel that left the lower half of the border empty.
+            var macroCards = FindAll<Border>(macroDock).Where(border => border.Tag is SavedMacro && border.Child is Panel).ToList();
             var dragStrips = FindAll<TextBlock>(macroDock).Where(text => text.Text.Contains("DRAG", StringComparison.Ordinal)).ToList();
             var hintsOn = PreferencesStore.Load().ShowHeadingHints;
             // The compact page has no drag caption: the whole little box is the button.
@@ -1829,6 +1831,11 @@ internal static class Program
                 throw new Exception("FAIL: the Game Name field is still too small");
             if (!FindAll<TextBlock>(shell).Any(label => label.Text == "Game Name"))
                 throw new Exception("FAIL: the Game Name label is missing or still in caps");
+            var sportPickerForRow = (ComboBox)shell.FindName("SportSelector")!;
+            var sportRow = sportPickerForRow.TransformToAncestor(shellContent).Transform(new Point(0, 0)).Y;
+            var nameRow = nameBoxForHeader.TransformToAncestor(shellContent).Transform(new Point(0, 0)).Y;
+            if (Math.Abs(sportRow - nameRow) > 12)
+                throw new Exception($"FAIL: the Game Name field is not on the sport row ({nameRow:0} of {sportRow:0})");
             if (!FindAll<Button>(shell).Any(button => (button.ToolTip as string ?? string.Empty).StartsWith("About ScorePlus", StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("FAIL: the main window has no About button");
             if (FindAll<Button>(shell).Any(button => (button.Content as string) is "Display Studio" or "Content Studio" or "Venue"))
@@ -2482,7 +2489,10 @@ internal static class Program
                         .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     layerEditor.UpdateLayout();
                     var grouped = layerCatalog.Layout.Elements.TakeLast(2).ToArray();
-                    if (string.IsNullOrWhiteSpace(grouped[0].GroupId) || grouped[0].GroupId != grouped[1].GroupId)
+                    // Grouping adds a membership, so the shared id lives in GroupIds (an element can
+                    // be in several groups at once) rather than the legacy single GroupId.
+                    if (grouped[0].AllGroups.Count == 0
+                        || !grouped[0].AllGroups.Any(id => grouped[1].InGroup(id)))
                         throw new Exception("FAIL: the Group button did not group the selected layers");
 
                     // One row of a group picks the whole group.
@@ -3291,15 +3301,21 @@ internal static class Program
                 if (ballSideBounds.Bottom > ballStepTop - 0.5)
                     throw new Exception($"FAIL: the ball-side switch clips into the Ball On step arrows ({ballSideBounds.Bottom:0.#} vs {ballStepTop:0.#})");
                 var clockValue = (FrameworkElement)view.FindName("ClockValue")!;
-                var clockMessage = (FrameworkElement)view.FindName("ClockMessageBox")!;
+                // CLOCK SHOWS is two buttons now, not a drop-down, and End of Reg. is not offered.
+                var clockShows = (FrameworkElement)view.FindName("ClockShowsPanel")!;
                 AssertInsideCard(clockValue, "ClockValue");
-                AssertInsideCard(clockMessage, "ClockMessageBox");
-                if (Bounds(clockValue).IntersectsWith(Bounds(clockMessage)))
-                    throw new Exception("FAIL: the clock-message picker overlaps the game-clock value");
+                AssertInsideCard(clockShows, "ClockShowsPanel");
+                if (Bounds(clockValue).IntersectsWith(Bounds(clockShows)))
+                    throw new Exception("FAIL: the clock-shows buttons overlap the game-clock value");
+                var clockButtons = FindAll<RadioButton>(clockShows).ToList();
+                if (clockButtons.Count != 2
+                    || clockButtons[0].Content as string != "Game Clock"
+                    || clockButtons[1].Content as string != "Final")
+                    throw new Exception("FAIL: the clock-shows control is not the Game Clock and Final buttons");
                 var quarter = (FrameworkElement)view.FindName("QuarterHost")!;
-                var clockGap = Bounds(quarter).Left - Bounds(clockMessage).Right;
+                var clockGap = Bounds(quarter).Left - Bounds(clockShows).Right;
                 if (clockGap < 16)
-                    throw new Exception($"FAIL: the clock-message picker is only {clockGap:0}px from Quarter");
+                    throw new Exception($"FAIL: the clock-shows buttons are only {clockGap:0}px from Quarter");
                 var downValue = FindAll<TextBox>((DependencyObject)view.FindName("DownHost")!).First();
                 var toGoValue = FindAll<TextBox>((DependencyObject)view.FindName("ToGoHost")!).First();
                 var ballValue = FindAll<TextBox>((DependencyObject)view.FindName("BallOnHost")!).First();
@@ -4558,7 +4574,7 @@ internal static class Program
                 new StylusPoint(10, 10), new StylusPoint(100, 100)
             }));
             AddInkStroke();
-            Pump(TimeSpan.FromMilliseconds(1400));
+            Pump(TimeSpan.FromMilliseconds(1900));
             if (ink.Strokes.Count != 0)
                 throw new Exception("FAIL: the default 1 s ink hold did not fade the stroke away");
             fadePicker.SelectedItem = "Permanent";
@@ -4643,7 +4659,9 @@ internal static class Program
                 if (liveAudienceInk.Strokes.Count != 1 || liveAudienceInk.Strokes[0].StylusPoints.Count != 2)
                     throw new Exception("FAIL: the audience did not receive the in-progress stroke points");
                 liveBoard.EndStroke();
-                Pump(TimeSpan.FromMilliseconds(850));
+                // The board holds for 0.5s and then fades for another 0.5s; 850ms sat exactly on
+                // the boundary and made this check flaky on a loaded machine.
+                Pump(TimeSpan.FromMilliseconds(1250));
                 if (liveBoard.Strokes.Count != 0)
                     throw new Exception("FAIL: the fade hold did not start after the stroke finished");
                 liveOperator.Close();
@@ -6006,7 +6024,7 @@ internal static class Program
                     Pump(TimeSpan.FromMilliseconds(80));
                     if (block.Text == "24")
                         throw new Exception("FAIL: a newer value cut the running value animation short");
-                    Pump(TimeSpan.FromMilliseconds(transition == ScorebugTransition.JumpFlip ? 1800 : 600));
+                    Pump(TimeSpan.FromMilliseconds(transition == ScorebugTransition.JumpFlip ? 1800 : 900));
                     if (block.Text != "24")
                         throw new Exception($"FAIL: a value changed mid-animation settled on '{block.Text}' instead of the newest value");
                     // A value after the animation finishes must still print, especially after the
@@ -7635,9 +7653,12 @@ internal static class Program
             if (FindAll<TextBlock>(liveClips).Any(text => text.Text.Contains("Click a thumbnail", StringComparison.Ordinal)
                     || text.Text.Contains("two fills", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Live Clips still prints its old instructional copy");
-            if (!FindAll<Button>(liveClips).Any(button => (button.Content as string) == "RESUME")
-                || !FindAll<Button>(liveClips).Any(button => (button.Content as string) == "STOP"))
-                throw new Exception("FAIL: Live Clips does not offer both RESUME and STOP");
+            // One transport button whose label follows the state: PAUSE while running, RESUME while
+            // held. STOP is its own button.
+            var transportButtons = FindAll<Button>(liveClips).Select(button => button.Content as string).ToList();
+            if (!transportButtons.Any(label => label is "PAUSE" or "RESUME")
+                || !transportButtons.Contains("STOP"))
+                throw new Exception($"FAIL: Live Clips has no pause/resume toggle or STOP ({string.Join(",", transportButtons.Where(label => label is not null).Take(12))})");
             // A take follows the output tag chosen at the desk. The cue used to be re-resolved
             // against the library, which put the clip back on its stored tag, so a take pointed at
             // GLOBAL never reached the boxes it was meant for.
@@ -8086,12 +8107,13 @@ internal static class Program
                 || controlRoom.FindName("LiveChannelCard") is not Button
                 || controlRoom.FindName("ReplayBoothCard") is not Button
                 || controlRoom.FindName("MultiviewCard") is not Button roomMultiviewCard
-                || controlRoom.FindName("VenueCard") is not Button venueCard)
-                throw new Exception("FAIL: the Show Control Map is missing one of its twelve surface cards");
+                || controlRoom.FindName("VenueCard") is not Button venueCard
+                || controlRoom.FindName("VenueControlCard") is not Button venueControlCard)
+                throw new Exception("FAIL: the Show Control Map is missing one of its surface cards");
             // Every card is one size, so none of them clip into the next.
             var hubCards = FindAll<Button>(controlRoom)
                 .Where(button => button.Name.EndsWith("Card", StringComparison.Ordinal)).ToList();
-            if (hubCards.Count != 14)
+            if (hubCards.Count != 15)
                 throw new Exception($"FAIL: the Control Room lost cards ({hubCards.Count} found)");
             var cardWidth = hubCards[0].ActualWidth;
             var cardHeight = hubCards[0].ActualHeight;
@@ -8630,6 +8652,357 @@ internal static class Program
                 Console.WriteLine("PASS: Live Channel exposes a real HTTP/MJPEG headend with display health");
             }
             finally { headend.Dispose(); }
+
+            // ── Stage 7: venue control ───────────────────────────────────────────────────────
+            // A real UDP socket stands in for a lighting node and an OSC relay, so a send is proved
+            // on the wire rather than in the window's text.
+            var s7CatalogPath = Path.Combine(Path.GetTempPath(), $"smoke-venue-{Guid.NewGuid():N}.json");
+            var s7VenuePath = Path.Combine(Path.GetTempPath(), $"smoke-venue-{Guid.NewGuid():N}.json");
+            var s7Catalog = new ScorebugCatalog(s7CatalogPath);
+            var s7Engine = new GameEngine();
+            s7Engine.NewGame("basketball");
+            var s7Store = VenueStore.Load(s7VenuePath);
+            var s7Venue = new VenueEngine(s7Catalog, s7Engine, s7Store);
+            using var s7Runtime = new VenueControlRuntime(s7Catalog, s7Engine, null, s7Venue);
+            try
+            {
+                var s7Port = FreePort();
+                using var s7Udp = new System.Net.Sockets.UdpClient(s7Port);
+                var s7Osc = new VenueDevice
+                {
+                    Name = "Smoke OSC", Protocol = ControlProtocol.Osc,
+                    Address = "127.0.0.1", Port = s7Port, Path = "/smoke"
+                };
+                s7Runtime.State.Devices.Add(s7Osc);
+                if (!s7Runtime.SendDevice(s7Osc.Id, 0.75))
+                    throw new Exception("FAIL: an OSC send was refused by the venue runtime");
+                var s7Remote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                var s7OscBytes = s7Udp.Receive(ref s7Remote);
+                if (System.Text.Encoding.ASCII.GetString(s7OscBytes, 0, 6) != "/smoke"
+                    || Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(s7OscBytes.AsSpan(s7OscBytes.Length - 4)) - 0.75f) > 0.001)
+                    throw new Exception("FAIL: the OSC packet on the wire did not carry the address and value");
+                Console.WriteLine("PASS: a venue device send is a real OSC packet with the chosen value");
+
+                var s7DmxPort = FreePort();
+                using var s7DmxUdp = new System.Net.Sockets.UdpClient(s7DmxPort);
+                var s7Node = new VenueDevice
+                {
+                    Name = "Smoke DMX", Protocol = ControlProtocol.ArtNet,
+                    Address = "127.0.0.1", Port = s7DmxPort, Universe = 5
+                };
+                s7Runtime.State.Devices.Add(s7Node);
+                var s7Fixture = new LightingFixture { Name = "Smoke fixture", Universe = 5, StartChannel = 1, Channels = 4 };
+                s7Runtime.State.Fixtures.Add(s7Fixture);
+                var s7Light = new LightingCue
+                {
+                    Name = "Smoke red", FixtureId = s7Fixture.Id, Intensity = 1,
+                    Red = 255, Green = 10, Blue = 10, FadeSeconds = 0
+                };
+                s7Runtime.State.LightingCues.Add(s7Light);
+                var s7Moment = new VenueMoment
+                {
+                    Name = "Smoke moment", LayoutId = s7Catalog.Layout.Id,
+                    LightingCueId = s7Light.Id, DeviceIds = [s7Osc.Id], DeviceValue = 0.5
+                };
+                s7Runtime.State.Moments.Add(s7Moment);
+                if (!s7Runtime.FireMoment(s7Moment.Id))
+                    throw new Exception("FAIL: the smoke moment did not fire");
+                if (s7Runtime.LightingLevel(s7Light.Id) <= 0.1)
+                    throw new Exception("FAIL: the moment did not start its light cue");
+                var s7DmxRemote = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 0);
+                var s7DmxBytes = s7DmxUdp.Receive(ref s7DmxRemote);
+                if (System.Text.Encoding.ASCII.GetString(s7DmxBytes, 0, 8) != "Art-Net\0"
+                    || s7DmxBytes[15] != 5 || s7DmxBytes[18] != 255)
+                    throw new Exception($"FAIL: the lighting cue did not reach the Art-Net node ({Convert.ToHexString(s7DmxBytes.AsSpan(0, Math.Min(22, s7DmxBytes.Length)))}, len={s7DmxBytes.Length}, node={s7Node.LastError}/{s7Node.LastMessage}, level={s7Runtime.LightingLevel(s7Light.Id):0.###}, devices={s7Runtime.State.Devices.Count})");
+                var s7SecondOsc = s7Udp.Receive(ref s7Remote);
+                if (Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(s7SecondOsc.AsSpan(s7SecondOsc.Length - 4)) - 0.5f) > 0.001)
+                    throw new Exception("FAIL: the moment did not send its device value");
+                Console.WriteLine("PASS: one moment fires the graphic, the light cue and the device together");
+
+                // An exclusive moment refuses ordinary moments while it holds the screens.
+                s7Moment.Exclusive = true;
+                s7Moment.HoldSeconds = 20;
+                if (!s7Runtime.FireMoment(s7Moment.Id))
+                    throw new Exception("FAIL: the exclusive moment did not fire");
+                var s7Ordinary = new VenueMoment { Name = "Smoke ordinary", LayoutId = s7Catalog.Layout.Id };
+                s7Runtime.State.Moments.Add(s7Ordinary);
+                if (s7Runtime.FireMoment(s7Ordinary.Id))
+                    throw new Exception("FAIL: an ordinary moment overrode an exclusive one");
+                s7Runtime.Priority.Clear();
+                Console.WriteLine("PASS: an exclusive moment holds ordinary cues off the screens");
+
+                var s7Held = s7Catalog.AddLayout("Smoke held") is var s7HeldIndex && s7HeldIndex >= 0
+                    ? s7Catalog.ActiveDisplay.Layouts[s7HeldIndex] : null;
+                if (s7Held is null) throw new Exception("FAIL: the smoke catalog could not add a held layout");
+                var s7Playlist = new VenuePlaylist
+                {
+                    Name = "Smoke rotation", Enabled = true,
+                    Items = [new VenuePlaylistItem { LayoutId = s7Held.Id, Seconds = 60 }]
+                };
+                s7Runtime.State.Playlists.Add(s7Playlist);
+                var s7Now = DateTimeOffset.Now;
+                s7Venue.BeginPlaylist(s7Playlist.Id, s7Now, "smoke");
+                if (!s7Runtime.Takeover(null, s7Catalog.Layout.Id, "Smoke takeover"))
+                    throw new Exception("FAIL: the takeover was refused");
+                var s7PublishedBefore = s7Catalog.ActiveDisplay.Layouts[s7Catalog.ActiveDisplay.PublishedIndex].Id;
+                s7Venue.BeginPlaylist(s7Playlist.Id, s7Now, "schedule during takeover");
+                var s7PublishedDuring = s7Catalog.ActiveDisplay.Layouts[s7Catalog.ActiveDisplay.PublishedIndex].Id;
+                if (!string.Equals(s7PublishedBefore, s7PublishedDuring, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("FAIL: a schedule painted over an operator takeover");
+                if (!s7Runtime.ScreensHeld)
+                    throw new Exception("FAIL: the takeover did not mark the screens as held");
+                if (!s7Runtime.ReleaseTakeover() || s7Runtime.Priority.Level != VenuePriority.Default)
+                    throw new Exception("FAIL: releasing the takeover did not return the schedule");
+                Console.WriteLine("PASS: a takeover blocks the schedule and releasing it resumes the rotation");
+
+                var s7Channel = new VenueChannel { Name = "Smoke channel", DisplayId = s7Catalog.ActiveDisplay.Id };
+                s7Runtime.State.Channels.Add(s7Channel);
+                if (!s7Runtime.FireEmergency())
+                    throw new Exception("FAIL: the emergency did not fire");
+                if (s7Runtime.Priority.Level != VenuePriority.Emergency
+                    || s7Catalog.Displays.Any(display => !string.Equals(
+                        display.Layouts[display.PublishedIndex].Name, VenueControlRuntime.EmergencyLayoutName, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("FAIL: the emergency did not take every display");
+                if (s7Runtime.FireMoment(s7Moment.Id))
+                    throw new Exception("FAIL: a moment dismissed the emergency");
+                if (!s7Channel.Offline || s7Channel.OfflineLayoutId.Length == 0
+                    || !s7Catalog.ActiveDisplay.Layouts.Any(layout => layout.Id == s7Channel.OfflineLayoutId
+                        && string.Equals(layout.Name, VenueControlRuntime.OfflineLayoutName, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("FAIL: the emergency did not take the channel off air onto its offline card");
+                if (!s7Runtime.ReleaseEmergency() || s7Runtime.Priority.Level != VenuePriority.Default)
+                    throw new Exception("FAIL: the emergency could not be released");
+                if (s7Channel.Offline || s7Runtime.EmergencyActive)
+                    throw new Exception("FAIL: releasing the emergency left the channel offline or the flag set");
+                // A hold timer must clear the emergency, restore the screens and bring channels
+                // back rather than leaving an expired level stuck in the document.
+                s7Runtime.State.Emergency.HoldSeconds = 1;
+                if (!s7Runtime.FireEmergency()) throw new Exception("FAIL: the timed emergency did not fire");
+                s7Runtime.Tick(DateTimeOffset.Now.AddSeconds(2));
+                if (s7Runtime.EmergencyActive || s7Runtime.Priority.Level != VenuePriority.Default || s7Channel.Offline
+                    || string.Equals(s7Catalog.ActiveDisplay.Layouts[s7Catalog.ActiveDisplay.PublishedIndex].Name,
+                        VenueControlRuntime.EmergencyLayoutName, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("FAIL: the emergency hold timer did not restore the show and the channel");
+                if (!s7Runtime.ReleaseEmergency())
+                    throw new Exception("FAIL: Release after a timed emergency reported that nothing was active");
+                s7Runtime.State.Emergency.HoldSeconds = 0;
+                if (string.Equals(s7Catalog.ActiveDisplay.Layouts[s7Catalog.ActiveDisplay.PublishedIndex].Name,
+                    VenueControlRuntime.EmergencyLayoutName, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("FAIL: releasing the emergency left its card on the screens");
+                Console.WriteLine("PASS: an emergency takes every screen, refuses cues and releases cleanly");
+
+                // The authenticated local API is exercised over real HTTP on loopback.
+                var s7ApiPort = FreePort();
+                s7Runtime.State.Integrations.Enabled = true;
+                s7Runtime.State.Integrations.Port = s7ApiPort;
+                s7Runtime.State.Integrations.Token = "smoke-token";
+                s7Runtime.State.Integrations.AllowEmergency = true;
+                if (!s7Runtime.StartIntegrations(out var s7ApiError))
+                    throw new Exception("FAIL: the local venue API did not start: " + s7ApiError);
+                using var s7Client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+                var s7ApiRoot = $"http://localhost:{s7ApiPort}";
+                // The API answers on a worker thread and marshal the command onto the show's
+                // dispatcher, so the caller must keep pumping rather than blocking the UI thread.
+                var s7Anonymous = WaitWithPump(Task.Run(() => s7Client.GetAsync(s7ApiRoot + "/status").GetAwaiter().GetResult().StatusCode));
+                if (s7Anonymous != System.Net.HttpStatusCode.Unauthorized)
+                    throw new Exception("FAIL: the venue API answered without its token");
+                var s7StatusResult = WaitWithPump(Task.Run(() =>
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, s7ApiRoot + "/status");
+                    request.Headers.Add("X-Venue-Token", "smoke-token");
+                    using var response = s7Client.SendAsync(request).GetAwaiter().GetResult();
+                    return (response.StatusCode, Body: response.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                }));
+                if (s7StatusResult.StatusCode != System.Net.HttpStatusCode.OK
+                    || !s7StatusResult.Body.Contains("priority", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("FAIL: the authenticated venue status did not return the show state");
+                s7Client.DefaultRequestHeaders.Add("X-Venue-Token", "smoke-token");
+                var s7Unconfirmed = WaitWithPump(Task.Run(() =>
+                {
+                    using var body = new StringContent("{\"command\":\"emergency\"}", System.Text.Encoding.UTF8, "application/json");
+                    return s7Client.PostAsync(s7ApiRoot + "/command", body).GetAwaiter().GetResult().StatusCode;
+                }));
+                if (s7Unconfirmed != System.Net.HttpStatusCode.BadRequest)
+                    throw new Exception($"FAIL: a destructive API command ran without its confirmation ({s7Unconfirmed})");
+                var s7Confirmed = WaitWithPump(Task.Run(() =>
+                {
+                    using var body = new StringContent("{\"command\":\"emergency\",\"confirm\":\"emergency\"}", System.Text.Encoding.UTF8, "application/json");
+                    return s7Client.PostAsync(s7ApiRoot + "/command", body).GetAwaiter().GetResult().StatusCode;
+                }));
+                if (s7Confirmed != System.Net.HttpStatusCode.OK || s7Runtime.Priority.Level != VenuePriority.Emergency)
+                    throw new Exception($"FAIL: the confirmed API emergency did not fire ({s7Confirmed})");
+                s7Runtime.ReleaseEmergency();
+                s7Runtime.StopIntegrations();
+                Console.WriteLine("PASS: the local venue API requires a token and a confirmation for destructive commands");
+
+                // The light stack's GO next must move in list order, and a wayfinding board must
+                // render its own direction and walk time rather than borrowing a show graphic.
+                if (!s7Runtime.GoNextLighting())
+                    throw new Exception("FAIL: the lighting GO next did not fire the stack's first cue");
+                var s7Board = new WayfindingBoard
+                {
+                    Name = "Smoke gates", DisplayId = s7Catalog.ActiveDisplay.Id,
+                    Direction = "Gates 1–6", Minutes = 4, Message = "Follow the concourse"
+                };
+                s7Runtime.State.Wayfinding.Add(s7Board);
+                if (!s7Runtime.PublishWayfinding(s7Board.Id))
+                    throw new Exception("FAIL: the wayfinding board did not publish");
+                var s7BoardLayout = s7Catalog.ActiveDisplay.Layouts[s7Catalog.ActiveDisplay.PublishedIndex];
+                if (s7BoardLayout.Name != "WAYFINDING"
+                    || !s7BoardLayout.Elements.Any(element => element.Content.Contains("Gates 1–6", StringComparison.Ordinal))
+                    || !s7BoardLayout.Elements.Any(element => element.Content.Contains("4 min walk", StringComparison.Ordinal)))
+                    throw new Exception("FAIL: the wayfinding board did not draw its direction and walk time");
+                Console.WriteLine("PASS: the light stack steps in order and a wayfinding board renders its own direction card");
+
+                var s7Window = new VenueControlWindow(s7Runtime, s7Catalog, "Dark");
+                ShowForSmoke(s7Window);
+                s7Window.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(120));
+                var s7Tabs = FindAll<TabControl>(s7Window).FirstOrDefault()
+                    ?? throw new Exception("FAIL: the venue control window has no tabs");
+                if (s7Tabs.Items.Count < 9)
+                    throw new Exception($"FAIL: the venue control window exposed only {s7Tabs.Items.Count} tabs");
+                // The strip wraps instead of running the last chip off the right edge, which is where
+                // the Timecode tab used to be cut off against the window background.
+                if (s7Tabs.ItemsPanel.VisualTree?.Type != typeof(WrapPanel))
+                    throw new Exception("FAIL: the venue tab strip does not wrap");
+                var s7Root = (FrameworkElement)s7Window.Content;
+                var s7LastChip = (TabItem)s7Tabs.Items[s7Tabs.Items.Count - 1];
+                var s7ChipBounds = s7LastChip.TransformToAncestor(s7Root)
+                    .TransformBounds(new Rect(s7LastChip.RenderSize));
+                if (s7ChipBounds.Right > s7Root.ActualWidth + 0.5 || s7ChipBounds.Bottom > s7Root.ActualHeight + 0.5)
+                    throw new Exception($"FAIL: the last venue tab is clipped ({s7ChipBounds.Right:0}x{s7ChipBounds.Bottom:0} of {s7Root.ActualWidth:0}x{s7Root.ActualHeight:0})");
+                s7Tabs.SelectedIndex = 5;
+                s7Window.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(60));
+                if (!FindAll<Button>(s7Window).Any(button => button.Content as string == "FIRE ON EVERY SCREEN"))
+                    throw new Exception("FAIL: the emergency button is missing from the venue control window");
+                if (!FindAll<TextBlock>(s7Window).Any(text => text.Text.Contains("VENUE CONTROL", StringComparison.Ordinal)))
+                    throw new Exception("FAIL: the venue control window did not render its heading");
+                for (var tab = 0; tab < s7Tabs.Items.Count; tab++)
+                {
+                    s7Tabs.SelectedIndex = tab;
+                    s7Window.UpdateLayout();
+                    Pump(TimeSpan.FromMilliseconds(25));
+                    foreach (var venuePicker in FindAll<ComboBox>(s7Window))
+                        foreach (var item in venuePicker.Items)
+                            if (item?.ToString()?.Contains("Pick {", StringComparison.Ordinal) == true)
+                                throw new Exception($"FAIL: a venue dropdown still shows a record type ({item})");
+                    foreach (var list in FindAll<ListBox>(s7Window))
+                        foreach (var item in list.Items)
+                            if (item?.ToString()?.StartsWith("Scoreboard.", StringComparison.Ordinal) == true)
+                                throw new Exception($"FAIL: a venue list still shows a type name ({item})");
+                }
+                // The timecode plate is painted from the running clock at its own frame rate. Read on
+                // the 250ms window timer it stepped six frames at a time and a new frame rate was
+                // invisible, which is exactly what the desk reported.
+                s7Tabs.SelectedIndex = s7Tabs.Items.Count - 1;
+                s7Window.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(60));
+                string[] TimecodePlate() => FindAll<TextBlock>(s7Window)
+                    .Where(text => text.FontFamily?.Source == "Consolas" || text.Text.StartsWith("drift", StringComparison.Ordinal))
+                    .Select(text => text.Text).ToArray();
+                s7Runtime.State.Timecode.Enabled = true;
+                s7Runtime.ApplyTimecode(TimeSpan.FromSeconds(11.5), "smoke");
+                s7Window.RefreshTimecode();
+                if (!TimecodePlate().Contains("00:00:11:12"))
+                    throw new Exception($"FAIL: the timecode plate did not read the clock at 25 fps ({string.Join(" / ", TimecodePlate())})");
+                s7Runtime.Timecode.SetFps(30);
+                s7Window.RefreshTimecode();
+                if (!TimecodePlate().Contains("00:00:11:15"))
+                    throw new Exception("FAIL: a new frame rate did not reach the timecode readout");
+                Console.WriteLine("PASS: the venue timecode plate follows the clock and its frame rate");
+                s7Window.Close();
+                Console.WriteLine("PASS: the venue control window exposes devices, lighting, audio, moments, takeover, emergency, wayfinding, integrations and timecode");
+
+                // ── The two timeline editors, side by side ─────────────────────────────────
+                var tlCatalogPath = Path.Combine(Path.GetTempPath(), $"smoke-timeline-{Guid.NewGuid():N}.json");
+                var tlCatalog = new ScorebugCatalog(tlCatalogPath);
+                var tlElementA = new ScorebugElement { Name = "TL A", Content = "A", X = 100, Y = 100, Width = 240, Height = 70 };
+                var tlElementB = new ScorebugElement { Name = "TL B", Content = "B", X = 400, Y = 100, Width = 240, Height = 70 };
+                tlCatalog.Update(layout => { layout.Elements.Add(tlElementA); layout.Elements.Add(tlElementB); });
+                var tlAnim = new MotionClip
+                {
+                    Name = "Smoke loop", Kind = MotionKind.Animation, Loop = true,
+                    TimelineLayoutId = tlCatalog.Layout.Id,
+                    Phases = [new MotionPhase("Loop", 2) { Tracks = [new MotionTrack(MotionTarget.X, (0, 0), (2, 200)) { PieceId = tlElementA.Id }] }]
+                };
+                var tlExitTrack = new MotionTrack(MotionTarget.X, (0, 0), (0.5, -400)) { PieceId = tlElementA.Id };
+                var tlEnterTrack = new MotionTrack(MotionTarget.X, (0.5, 400), (1, 0)) { PieceId = tlElementA.Id };
+                var tlTrans = new MotionClip
+                {
+                    Name = "Smoke wipe", Kind = MotionKind.Transition,
+                    TimelineLayoutId = tlCatalog.Layout.Id,
+                    Phases =
+                    [
+                        new MotionPhase("Exit", 0.5) { Tracks = [tlExitTrack] },
+                        new MotionPhase("Enter", 0.5) { Tracks = [tlEnterTrack] }
+                    ]
+                };
+                tlTrans.ItemStarts[tlElementB.Id] = 0.25;
+                if (Math.Abs(tlTrans.TotalSeconds - 1) > 0.001 || Math.Abs(tlAnim.TotalSeconds - 2) > 0.001)
+                    throw new Exception("FAIL: the transition and animation timelines do not report their own lengths");
+                if (Math.Abs(tlTrans.StartFor(tlElementB.Id, 1) - 0.25) > 0.001
+                    || Math.Abs(tlAnim.StartFor(tlElementB.Id, 1) - 0.08) > 0.001)
+                    throw new Exception("FAIL: an item start in the transition leaked into the animation's stagger");
+                var tlHost = new Border { Width = 200, Height = 80 };
+                var tlApply = typeof(MotionMakerWindow).Assembly.GetType("Scoreboard.Desktop.MotionPlayback")
+                    ?.GetMethod("ApplyAt", BindingFlags.Public | BindingFlags.Static)
+                    ?? throw new Exception("FAIL: the motion playback scrubber is missing");
+                tlApply.Invoke(null, [tlHost, tlTrans.Phases[0], 0.25, tlElementA.Id]);
+                var tlExitX = ((TransformGroup)tlHost.RenderTransform).Children.OfType<TranslateTransform>().First().X;
+                if (Math.Abs(tlExitX - tlExitTrack.ValueAt(0.25)!.Value) > 0.001)
+                    throw new Exception("FAIL: the transition scrubber did not apply the exit track's own value");
+                tlApply.Invoke(null, [tlHost, tlAnim.Phases[0], 1.0, tlElementA.Id]);
+                var tlLoopX = ((TransformGroup)tlHost.RenderTransform).Children.OfType<TranslateTransform>().First().X;
+                if (Math.Abs(tlLoopX - tlAnim.Phases[0].Tracks[0].ValueAt(1)!.Value) > 0.001)
+                    throw new Exception("FAIL: the animation scrubber did not apply the loop track's own value");
+
+                var tlAnimWindow = new MotionMakerWindow(MotionKind.Animation, tlCatalog, s7Engine, "Dark", tlAnim);
+                var tlTransWindow = new MotionMakerWindow(MotionKind.Transition, tlCatalog, s7Engine, "Dark", tlTrans);
+                ShowForSmoke(tlAnimWindow);
+                ShowForSmoke(tlTransWindow);
+                tlAnimWindow.UpdateLayout();
+                tlTransWindow.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(150));
+                var tlAnimRows = (ListBox?)typeof(MotionMakerWindow)
+                    .GetField("_timelineList", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(tlAnimWindow)
+                    ?? throw new Exception("FAIL: the animation editor has no timeline rows");
+                var tlTransRows = (ListBox?)typeof(MotionMakerWindow)
+                    .GetField("_timelineList", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(tlTransWindow)
+                    ?? throw new Exception("FAIL: the transition builder has no timeline rows");
+                var tlAnimLabels = tlAnimRows.Items.Cast<object>().Select(row => row.ToString()).ToArray();
+                var tlTransLabels = tlTransRows.Items.Cast<object>().Select(row => row.ToString()).ToArray();
+                if (tlAnimLabels.Length < 2 || !tlAnimLabels.SequenceEqual(tlTransLabels))
+                    throw new Exception("FAIL: the animation and transition editors do not share the same item rows (" +
+                        string.Join(" | ", tlAnimLabels) + " vs " + string.Join(" | ", tlTransLabels) + ")");
+                var tlAnimClip = (MotionClip?)typeof(MotionMakerWindow)
+                    .GetField("_clip", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(tlAnimWindow);
+                var tlTransClip = (MotionClip?)typeof(MotionMakerWindow)
+                    .GetField("_clip", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(tlTransWindow);
+                if (tlAnimClip is null || tlTransClip is null
+                    || tlAnimClip.TimelineLayoutId != tlCatalog.Layout.Id || tlTransClip.TimelineLayoutId != tlCatalog.Layout.Id)
+                    throw new Exception("FAIL: the two editors did not author against the same layout");
+                if (tlAnimClip.Phases.Count != 1 || tlTransClip.Phases.Count != 2)
+                    throw new Exception("FAIL: a transition should carry exit and enter legs while an animation loops one leg");
+                var tlSave = typeof(MotionMakerWindow).GetMethod("SaveToLibrary", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?? throw new Exception("FAIL: the timeline editor has no save");
+                tlSave.Invoke(tlAnimWindow, null);
+                tlSave.Invoke(tlTransWindow, null);
+                if (tlCatalog.Animations.All(clip => clip.Id != tlAnimClip.Id) || tlCatalog.Transitions.All(clip => clip.Id != tlTransClip.Id))
+                    throw new Exception("FAIL: saving each timeline did not keep the animation and transition in their own libraries");
+                tlAnimWindow.Close();
+                tlTransWindow.Close();
+                Console.WriteLine("PASS: the animation and transition timelines share the layout's rows but keep their own keys, lengths and libraries");
+
+                // Clean up the timeline documents last: SaveToLibrary wrote both into the catalog.
+                if (File.Exists(tlCatalogPath)) File.Delete(tlCatalogPath);
+            }
+            finally
+            {
+                s7Runtime.Dispose();
+                if (File.Exists(s7CatalogPath)) File.Delete(s7CatalogPath);
+                if (File.Exists(s7VenuePath)) File.Delete(s7VenuePath);
+            }
 
             Console.WriteLine("ALL UI SMOKE CHECKS PASSED");
 

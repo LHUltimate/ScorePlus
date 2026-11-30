@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Scoreboard.Core;
 // Keep the suite's default paths (sports.json, scorebug.json, autosaves) in a throwaway folder.
 var appDataPath=Path.Combine(Path.GetTempPath(),$"core-appdata-{Guid.NewGuid():N}");
@@ -66,6 +66,85 @@ try
         +(lostFields.Length==0?"":$" (lost: {string.Join(", ",lostFields)})"));
 }
 finally { if(File.Exists(gameShapePath))File.Delete(gameShapePath); }
+// A .spv is the venue control document: every device, fixture, cue, moment, zone, board and the
+// timecode, integration, priority and broadcast settings have to survive the round trip.
+var venueSpvPath=Path.Combine(Path.GetTempPath(),$"venue-{Guid.NewGuid():N}.spv");
+try
+{
+    var venueShop=new VenueState();
+    venueShop.Devices.Add(new VenueDevice{Name="Console",Protocol=ControlProtocol.ArtNet,Address="10.0.0.9",Port=6454});
+    venueShop.Fixtures.Add(new LightingFixture{Name="Key light",Universe=2,StartChannel=11});
+    venueShop.LightingCues.Add(new LightingCue{Name="House down"});
+    venueShop.AudioCues.Add(new AudioSceneCue{Name="Walk on",MediaPath="walk.mp3"});
+    venueShop.Moments.Add(new VenueMoment{Name="Kick-off"});
+    venueShop.Zones.Add(new VenueZone{Name="North stand"});
+    venueShop.Wayfinding.Add(new WayfindingBoard{Name="Gate 4",Direction="North",Minutes=6});
+    venueShop.Playlists.Add(new VenuePlaylist{Name="Pre-game"});
+    venueShop.Schedules.Add(new VenueSchedule{Name="Open doors"});
+    venueShop.Channels.Add(new VenueChannel{Name="Main"});
+    venueShop.Sponsors.Add(new VenueSponsor{Name="Sponsor"});
+    venueShop.SyncGroups.Add(new SyncGroup{Name="Wall"});
+    venueShop.Nodes.Add(new DisplayNode{Name="Node 1",Address="127.0.0.1"});
+    venueShop.LayoutColors["layout-1"]="#FF38D7A3";
+    venueShop.Timecode.Fps=30;
+    venueShop.Timecode.Source=TimecodeSource.Mtc;
+    venueShop.Timecode.Enabled=true;
+    venueShop.Integrations.Port=8799;
+    venueShop.Priority.Level=VenuePriority.Takeover;
+    venueShop.Emergency.Name="Fire";
+    var venueExporter=new VenueStore(Path.Combine(Path.GetTempPath(),$"venue-source-{Guid.NewGuid():N}.json"));
+    venueExporter.Replace(venueShop);
+    venueExporter.ExportTo(venueSpvPath);
+    var venueImporter=new VenueStore(Path.Combine(Path.GetTempPath(),$"venue-target-{Guid.NewGuid():N}.json"));
+    Check(venueImporter.ImportFrom(venueSpvPath),"a venue settings file imports into a fresh desk");
+    var venueFields=typeof(VenueState).GetProperties()
+        .Where(property=>property.CanRead&&property.CanWrite)
+        .ToArray();
+    var lostVenueFields=venueFields.Where(property=>
+        JsonSerializer.Serialize(property.GetValue(venueShop))!=JsonSerializer.Serialize(property.GetValue(venueImporter.State)))
+        .Select(property=>property.Name).ToArray();
+    Check(lostVenueFields.Length==0,$"every venue field survives a .spv export and import ({venueFields.Length} fields checked"
+        +(lostVenueFields.Length==0?")":$"; lost: {string.Join(", ",lostVenueFields)})"));
+    Check(venueImporter.State.Devices.Count==1&&venueImporter.State.Devices[0].Port==6454
+        &&venueImporter.State.Timecode.Source==TimecodeSource.Mtc
+        &&venueImporter.State.Timecode.Fps==30&&venueImporter.State.Integrations.Port==8799,
+        "the .spv carries the venue control desk: devices, timecode and integrations");
+}
+finally { if(File.Exists(venueSpvPath))File.Delete(venueSpvPath); }
+// The venue is part of the show, so it travels in the .spg: devices, fixtures, light and sound
+// cues, moments, zones, wayfinding boards, timecode and integrations all come back with the game.
+var venueShapePath=Path.Combine(Path.GetTempPath(),$"venue-shape-{Guid.NewGuid():N}.spg");
+try
+{
+    var venueEngine=new GameEngine();
+    venueEngine.NewGame("football");
+    var venue=new VenueState();
+    venue.Devices.Add(new VenueDevice{Name="Console",Protocol=ControlProtocol.ArtNet,Address="10.0.0.9",Port=6454});
+    venue.Fixtures.Add(new LightingFixture{Name="Key light",Universe=2,StartChannel=11});
+    venue.LightingCues.Add(new LightingCue{Name="House down"});
+    venue.AudioCues.Add(new AudioSceneCue{Name="Walk on"});
+    venue.Moments.Add(new VenueMoment{Name="Kick-off"});
+    venue.Zones.Add(new VenueZone{Name="North stand"});
+    venue.Wayfinding.Add(new WayfindingBoard{Name="Gate 4",Direction="North",Minutes=6});
+    venue.Timecode.Fps=30;
+    venue.Integrations.Port=8799;
+    venueEngine.Save(venueShapePath,null,venue);
+    var (venueGame,venueDesign)=GameFiles.Read(venueShapePath);
+    var carriedVenue=GameFiles.ReadVenue(venueShapePath);
+    Check(venueGame.SportId=="football"&&venueDesign is null,"a .spg written with a venue still reads its game half");
+    Check(carriedVenue is not null
+        &&carriedVenue.Devices.Count==1&&carriedVenue.Devices[0].Name=="Console"&&carriedVenue.Devices[0].Port==6454
+        &&carriedVenue.Fixtures.Count==1&&carriedVenue.Fixtures[0].StartChannel==11
+        &&carriedVenue.LightingCues.Count==1&&carriedVenue.AudioCues.Count==1
+        &&carriedVenue.Moments.Count==1&&carriedVenue.Zones.Count==1&&carriedVenue.Wayfinding.Count==1
+        &&Math.Abs(carriedVenue.Timecode.Fps-30)<0.001&&carriedVenue.Integrations.Port==8799,
+        "the venue — devices, fixtures, cues, moments, zones, boards, timecode and integrations — is saved in the .spg");
+    var venueStore=new VenueStore(Path.Combine(Path.GetTempPath(),$"venue-replace-{Guid.NewGuid():N}.json"));
+    venueStore.Replace(carriedVenue);
+    Check(venueStore.State.Devices.Count==1&&venueStore.State.Devices[0].Port==6454
+        &&Math.Abs(venueStore.State.Timecode.Fps-30)<0.001,"opening a game replaces the desk with the venue the file carries");
+}
+finally { if(File.Exists(venueShapePath))File.Delete(venueShapePath); }
 // The ticker can rotate through only the games the operator chose, then their news, while score
 // alerts remain a separate interruption.
 var tickerEngine=new GameEngine();tickerEngine.NewGame("basketball");tickerEngine.SetTeams("Eagles","Tigers");
@@ -147,7 +226,7 @@ CueLists.Normalize(cueState);
 Check(cueState.CueIndex==1,"a stale cue marker is clamped to the end of the list on load");
 var v2Document=new GameFileDocument{Version=2,Game=new GameState{Macros=[new SavedMacro{Id="m1",Label="Open",Row=0},new SavedMacro{Id="m2",Label="Close",Row=1}]}};
 Check(ShowSchema.Migrate(v2Document),"a version 2 game file is migrated when the run of show arrives");
-Check(v2Document.Version==3&&v2Document.Game!.Cues.Count==2&&v2Document.Game.Cues[0].MacroId=="m1",
+Check(v2Document.Version==ShowSchema.CurrentGameFileVersion&&v2Document.Game!.Cues.Count==2&&v2Document.Game.Cues[0].MacroId=="m1",
     "migration gives an older game one cue per macro without copying the steps");
 var emptyCuesDocument=new GameFileDocument{Version=3,Game=new GameState{Macros=[new SavedMacro{Id="m1"}]}};
 ShowSchema.Migrate(emptyCuesDocument);
@@ -1942,6 +2021,53 @@ finally
     Check(Math.Abs((scaleTrack.ValueAt(0)??0)-0.2)<0.001&&Math.Abs((scaleTrack.ValueAt(1)??0)-1)<0.001
         &&halfScale>0.2&&halfScale<1,
         "a scale track expands a shape from its first key to its last");
+
+    // A whole-graphic key is a default, not an override. The operator's report was that every item
+    // still appeared and disappeared together after a row was dragged later: the graphic-wide
+    // opacity track was played on top of each item's own keys, so it won every time.
+    var scopePhase=new MotionPhase("Enter",1)
+    {
+        Tracks=
+        [
+            new MotionTrack(MotionTarget.Opacity,(0,1),(1,0)),
+            new MotionTrack(MotionTarget.X,(0,0),(1,40)){PieceId="home"},
+            new MotionTrack(MotionTarget.Opacity,(0,0),(1,1)){PieceId="home"}
+        ]
+    };
+    var homeTracks=scopePhase.TracksFor("home");
+    Check(homeTracks.Count(track=>track.Target==MotionTarget.X)==1
+        &&homeTracks.Count(track=>track.Target==MotionTarget.Opacity)==1
+        &&homeTracks.Single(track=>track.Target==MotionTarget.Opacity).PieceId=="home",
+        "an item's own opacity keys win over the whole-graphic fade instead of being played over by it");
+    var wholeTracks=scopePhase.TracksFor("");
+    Check(wholeTracks.Count==1&&wholeTracks[0].Target==MotionTarget.Opacity
+        &&string.IsNullOrWhiteSpace(wholeTracks[0].PieceId),
+        "the whole-graphic row still plays only its own keys and never one item's keys");
+    Check(scopePhase.TracksFor("clock").Count==1
+        &&scopePhase.TracksFor("clock")[0].Target==MotionTarget.Opacity,
+        "an item with no keys of its own still follows the whole-graphic keys");
+    var colourScope=new MotionPhase("Enter",1)
+    {
+        Colors=
+        [
+            new ColorTrack(MotionColorRole.Text,(0,"#FFFFFFFF"),(1,"#FF38D7A3")),
+            new ColorTrack(MotionColorRole.Text,(0,"#FFFF0000"),(1,"#FF0000FF")){PieceId="home"}
+        ]
+    };
+    Check(colourScope.ColorsFor("home").Count==1&&colourScope.ColorsFor("home")[0].PieceId=="home"
+        &&colourScope.ColorsFor("clock").Count==1&&colourScope.ColorsFor("clock")[0].PieceId=="",
+        "an item's colour key wins over the whole-graphic colour of the same role");
+
+    // The timeline has to cover a row dragged later, or the scrubber can never reach its end.
+    var spanClip=MotionClip.NewTransition("Span");
+    spanClip.ItemStagger=0.2;
+    spanClip.PieceOrder=["a","b"];
+    spanClip.ItemStarts["b"]=1.5;
+    Check(Math.Abs(spanClip.LongestStart(["b","stranger"])-1.5)<0.001
+        &&Math.Abs(spanClip.LongestStart(["stranger"]))<0.001,
+        "the longest start follows a row's own time and ignores an item that is not on the timeline");
+    Check(Math.Abs(spanClip.TimelineSeconds-(spanClip.TotalSeconds+1.5))<0.001,
+        "the timeline end includes a row dragged later, so the whole clip can be scrubbed");
 }
 
 // Layout states and groups: one layout can hold several looks, a group behaves as one layer, and a
@@ -2047,3 +2173,150 @@ finally
     }
     finally { try{if(File.Exists(stateFile))File.Delete(stateFile);}catch{} }
 }
+
+// ── Stage 7: venue control ────────────────────────────────────────────────────────────────────
+// The protocol bytes are checked exactly, because a lighting node or a relay will not forgive a
+// header that only looks right in the window.
+var venueDevice = new VenueDevice { Name = "  ", Protocol = ControlProtocol.Sacn, Universe = 99999, Channel = 900, Note = 300, Port = 0 };
+venueDevice.Normalize();
+Check(venueDevice.Name.Length > 0 && venueDevice.Universe == 63999 && venueDevice.Channel == 512
+    && venueDevice.Note == 127 && venueDevice.Port == 1,
+    "a venue device repairs its name, universe, channel, note and port instead of sending out of range");
+
+var oscPacket = ControlPackets.Osc("/cue/1", 0.75);
+Check(oscPacket.Length == 16 && System.Text.Encoding.ASCII.GetString(oscPacket, 0, 6) == "/cue/1"
+    && oscPacket[8] == (byte)',' && oscPacket[9] == (byte)'f'
+    && Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(oscPacket.AsSpan(12)) - 0.75f) < 0.0001,
+    "an OSC send is a padded address, a float tag and a big-endian value");
+
+var artPacket = ControlPackets.ArtDmx(7, [10, 20, 30], sequence: 4);
+Check(System.Text.Encoding.ASCII.GetString(artPacket, 0, 8) == "Art-Net\0"
+    && artPacket[12] == 4 && artPacket[15] == 7
+    && artPacket[16] == 0 && artPacket[17] == 3
+    && artPacket[18] == 10 && artPacket[20] == 30,
+    "an Art-Net packet carries the universe, sequence and DMX slots");
+
+var sacnPacket = ControlPackets.Sacn(3, [9, 8, 7], Guid.Empty, sequence: 2, priority: 120);
+Check(sacnPacket.Length == 638 && sacnPacket[17] == 0x6E && sacnPacket[18] == 0
+    && sacnPacket[111] == 2 && sacnPacket[108] == 120 && sacnPacket[113] == 0 && sacnPacket[114] == 3
+    && sacnPacket[125] == 0 && sacnPacket[126] == 9 && sacnPacket[128] == 7 && sacnPacket[637] == 0,
+    "an E1.31 packet is 638 bytes with its start code, universe, priority and 512 slots");
+
+var notePacket = ControlPackets.MidiNote(60, 100);
+var ccPacket = ControlPackets.MidiController(7, 50);
+Check(notePacket.SequenceEqual(new byte[] { 0x90, 60, 100 }) && ccPacket.SequenceEqual(new byte[] { 0xB0, 7, 50 }),
+    "a MIDI note and controller change use the channel-1 status bytes");
+
+var enttec = ControlPackets.EnttecDmxUsbPro([1, 2, 3]);
+Check(enttec.Length == 518 && enttec[0] == 0x7E && enttec[1] == 6 && enttec[2] == 1 && enttec[3] == 2
+    && enttec[4] == 0 && enttec[5] == 1 && enttec[7] == 3 && enttec[^1] == 0xE7,
+    "an Enttec DMX USB Pro frame has its header, 512 slots and footer");
+var artPoll = ControlPackets.ArtPoll();
+Check(artPoll.Length == 14 && System.Text.Encoding.ASCII.GetString(artPoll, 0, 8) == "Art-Net\0"
+    && artPoll[8] == 0x00 && artPoll[9] == 0x20 && artPoll[11] == 14,
+    "an ArtPoll asks every Art-Net node to identify itself");
+
+var fadeCue = new LightingCue { FixtureId = "f1", Intensity = 1, FadeSeconds = 2, HoldSeconds = 3, Red = 200, Green = 100, Blue = 50, White = 25 };
+var rgbw = new LightingFixture { StartChannel = 10, Channels = 4 };
+Check(LightingMath.LevelAt(fadeCue, 0) == 0 && Math.Abs(LightingMath.LevelAt(fadeCue, 1) - 0.5) < 0.001
+    && Math.Abs(LightingMath.LevelAt(fadeCue, 2) - 1) < 0.001 && LightingMath.LevelAt(fadeCue, 5) == 0,
+    "a light cue fades up, holds and then goes out");
+var universe = new byte[512];
+DmxUniverse.Write(universe, rgbw, LightingMath.Channels(fadeCue, rgbw, 2));
+Check(universe[9] == 200 && universe[10] == 100 && universe[11] == 50 && universe[12] == 25,
+    "a four-channel cue lands on the fixture's own DMX slots");
+var snapCue = new LightingCue { Intensity = 1, FadeSeconds = 0, Red = 255 };
+Check(Math.Abs(LightingMath.LevelAt(snapCue, 0) - 1) < 0.001 && LightingMath.Channels(snapCue, rgbw, 0)[0] == 255,
+    "a zero-fade cue is at full level on its first DMX frame");
+var chaseCue = new LightingCue { Intensity = 1, FadeSeconds = 0.01, ChaseSeconds = 1 };
+Check(Math.Abs(LightingMath.LevelAt(chaseCue, 0.26) - LightingMath.LevelAt(chaseCue, 0.51)) > 0.05,
+    "a chase cycles the look instead of holding it steady");
+var movingHead = new LightingFixture { StartChannel = 40, Profile = LightingProfile.MovingHead };
+movingHead.Normalize();
+var movingValues = LightingMath.Channels(new LightingCue { Intensity = 1, FadeSeconds = 0, Red = 255, Pan = 10, Tilt = 200 }, movingHead, 0);
+Check(movingHead.Channels == 6 && movingValues.Length == 6 && movingValues[0] == 255
+    && movingValues[4] == 10 && movingValues[5] == 200,
+    "a moving-head profile writes dimmer, RGB, pan and tilt");
+var dimmerFixture = new LightingFixture { Profile = LightingProfile.Dimmer };
+dimmerFixture.Normalize();
+Check(dimmerFixture.Channels == 1 && LightingMath.Channels(snapCue, dimmerFixture, 0).Length == 1,
+    "a dimmer profile writes exactly one channel");
+var multiCue = new LightingCue { FixtureId = "f1", FixtureIds = ["f1", "f2"] };
+multiCue.Normalize();
+Check(multiCue.Targets(new LightingFixture { Id = "f2" }) && !multiCue.Targets(new LightingFixture { Id = "f3" }),
+    "a cue can target more than one fixture");
+
+var mtc = new MtcDecoder();
+TimeSpan? decoded = null;
+for (var piece = 0; piece < 8; piece++)
+{
+    var value = piece switch
+    {
+        0 => 4, 1 => 0, 2 => 3, 3 => 0, 4 => 2, 5 => 0, 6 => 1, 7 => 2, _ => 0
+    };
+    decoded = mtc.Feed(0xF1, (piece << 4) | value, 0);
+    if (piece < 7) Check(decoded is null, $"MTC quarter frame {piece + 1} waits for the rest of the frame");
+}
+Check(decoded is { } position && Math.Abs(position.TotalSeconds - (3600 + 123 + 4 / 25.0)) < 0.001 && mtc.Fps == 25,
+    "eight MTC quarter frames decode to 01:02:03:04 at 25fps");
+
+var clock = new TimecodeClock();
+var started = DateTimeOffset.Now;
+clock.SetFps(25);
+clock.Update(TimeSpan.FromSeconds(10), started);
+clock.Update(TimeSpan.FromSeconds(11), started.AddSeconds(2));
+Check(Math.Abs(clock.Drift.TotalSeconds - (-1)) < 0.001 && clock.Running,
+    "a slow timecode source shows one second of drift after two seconds");
+clock.ReChase(TimeSpan.FromSeconds(11), started.AddSeconds(2));
+Check(clock.Drift == TimeSpan.Zero && clock.PositionLabel == "00:00:11:00",
+    "re-chase locks the clock to the source and clears the drift");
+Check(LtcText.Parse("01:02:03:12") is { } ltc && ltc.Hours == 1 && ltc.Minutes == 2 && ltc.Seconds == 3,
+    "an external LTC reader's HH:MM:SS:FF line is parsed");
+Check(LtcText.Parse("not timecode") is null, "a foreign serial line is ignored instead of moving the clock");
+
+var emergencyState = new VenuePriorityState { Level = VenuePriority.Emergency, Label = "Evacuate", ExpiresAt = DateTimeOffset.Now.AddMinutes(1) };
+var nowPriority = DateTimeOffset.Now;
+Check(!VenueArbiter.Allows(emergencyState, VenuePriority.Cue, nowPriority, out _)
+    && !VenueArbiter.Allows(emergencyState, VenuePriority.Takeover, nowPriority, out _)
+    && VenueArbiter.Allows(emergencyState, VenuePriority.Emergency, nowPriority, out _),
+    "an emergency cannot be intercepted by a cue, a schedule or a takeover");
+var takeoverState = new VenuePriorityState { Level = VenuePriority.Takeover, Label = "Halftime" };
+Check(!VenueArbiter.Allows(takeoverState, VenuePriority.Schedule, nowPriority, out var takeoverReason)
+    && takeoverReason.Length > 0 && VenueArbiter.Allows(takeoverState, VenuePriority.Takeover, nowPriority, out _),
+    "an operator takeover refuses schedule changes and says why");
+var exclusiveState = new VenuePriorityState { ExclusiveUntil = nowPriority.AddSeconds(5) };
+Check(!VenueArbiter.Allows(exclusiveState, VenuePriority.Cue, nowPriority, out _)
+    && VenueArbiter.Allows(exclusiveState, VenuePriority.Takeover, nowPriority, out _),
+    "an exclusive moment holds ordinary cues but not an operator takeover");
+var expiredEmergency = new VenuePriorityState { Level = VenuePriority.Emergency, ExpiresAt = nowPriority.AddSeconds(-1) };
+Check(VenueArbiter.Allows(expiredEmergency, VenuePriority.Schedule, nowPriority, out _),
+    "an expired emergency releases the screens");
+
+var stage7VenueFile = Path.Combine(Path.GetTempPath(), $"venue-{Guid.NewGuid():N}.json");
+try
+{
+    var stage7Store = VenueStore.Load(stage7VenueFile);
+    stage7Store.State.Devices.Add(new VenueDevice { Id = "d1", Name = "Lighting node", Protocol = ControlProtocol.ArtNet });
+    stage7Store.State.Devices.Add(new VenueDevice { Id = "d1", Name = "Duplicate" });
+    stage7Store.State.LightingCues.Add(new LightingCue { Id = "l1", Name = "Houselights down", FixtureId = "f1" });
+    stage7Store.State.AudioCues.Add(new AudioSceneCue { Id = "a1", Name = "Walk-in", Action = AudioSceneAction.Play });
+    stage7Store.State.Moments.Add(new VenueMoment { Id = "m1", Name = "Kickoff", LayoutId = "layout", LightingCueId = "l1", AudioCueId = "a1", DeviceIds = ["d1", "d1"], Exclusive = true });
+    stage7Store.State.Zones.Add(new VenueZone { Id = "z1", Name = "Bowl", DisplayIds = ["display"] });
+    stage7Store.State.Wayfinding.Add(new WayfindingBoard { Id = "w1", Name = "Gate board", Direction = "Gates 1–6" });
+    stage7Store.Save();
+    var reopenedVenue = VenueStore.Load(stage7VenueFile);
+    Check(reopenedVenue.State.Devices.Count == 1 && reopenedVenue.State.Moments.Count == 1
+        && reopenedVenue.State.Moments[0].DeviceIds.Count == 1 && reopenedVenue.State.Moments[0].Exclusive
+        && reopenedVenue.State.Zones[0].DisplayIds.SequenceEqual(["display"])
+        && reopenedVenue.State.AudioCues[0].Action == AudioSceneAction.Play,
+        "devices, lighting, audio, moments, zones and wayfinding survive a venue save and reopen");
+    Check(reopenedVenue.State.Integrations.Port == 8790 && reopenedVenue.State.Emergency.HoldSeconds == 0
+        && reopenedVenue.State.Emergency.ChannelsOffline
+        && reopenedVenue.State.Timecode.Fps == 25,
+        "a venue written before Stage 7 gains working emergency, integration and timecode defaults");
+}
+finally { try { if (File.Exists(stage7VenueFile)) File.Delete(stage7VenueFile); } catch { } }
+
+Check(VenueCommands.All.Any(command => command.Id == "emergency" && command.Destructive)
+    && VenueCommands.All.Count(command => command.Destructive) == 4,
+    "the local command list marks exactly the takeover and emergency commands destructive");

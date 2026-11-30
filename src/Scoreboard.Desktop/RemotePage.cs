@@ -659,6 +659,17 @@ public static class RemotePage
           </div>
         </div>
 
+        <div class="card" id="venueEmergencyCard">
+          <div class="title">VENUE <span class="right">EMERGENCY</span></div>
+          <div class="muted">Fires every screen at once. A cue, schedule or moment cannot override it.</div>
+          <div class="row">
+            <button data-act="venue.emergency" style="flex:2;background:#b3261e;color:#fff;font-weight:800"
+                    title="Put the emergency message on every screen">EMERGENCY</button>
+            <button data-act="venue.emergency.clear" style="flex:1"
+                    title="Release the emergency and return every screen to the show">RELEASE</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="title">CLOCKS</div>
           <div class="grid">

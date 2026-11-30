@@ -782,8 +782,7 @@ public partial class LiveSwitchWindow : Window
         foreach (var (groupId, name) in layout.Groups().Take(12))
         {
             var id = groupId;
-            var members = layout.Elements.Where(element =>
-                string.Equals(element.GroupId, id, StringComparison.OrdinalIgnoreCase)).ToList();
+            var members = layout.Elements.Where(element => element.InGroup(id)).ToList();
             var visible = members.Count > 0 && members.All(element => element.Visible);
             var button = new Button
             {

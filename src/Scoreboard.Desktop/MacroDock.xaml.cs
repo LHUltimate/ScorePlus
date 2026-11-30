@@ -38,6 +38,7 @@ public partial class MacroDock : UserControl
     readonly Func<bool>? _liveState;
     readonly Action<bool>? _setLive;
     readonly Action? _openConditionals;
+    readonly VenueControlRuntime? _venue;
     List<SavedMacro> _macros = [];
     SavedMacro? _draft;
     SavedMacro? _dragMacro;
@@ -182,7 +183,7 @@ public partial class MacroDock : UserControl
     public MacroDock(GameEngine engine, MediaSession session, string? theme = null, Action<string>? executeControl = null,
         ScorebugCatalog? catalog = null, Action? publishOutput = null,
         Func<bool>? liveState = null, Action<bool>? setLive = null, Action? openConditionals = null,
-        bool compact = false)
+        bool compact = false, VenueControlRuntime? venueControl = null)
     {
         _compact = compact;
         InitializeComponent();
@@ -195,7 +196,8 @@ public partial class MacroDock : UserControl
         _publishOutput = publishOutput;
         _liveState = liveState;
         _setLive = setLive;
-        _runner = new MacroRunner(engine, session, executeControl, catalog, publishOutput);
+        _venue = venueControl;
+        _runner = new MacroRunner(engine, session, executeControl, catalog, publishOutput, venueControl);
         _cues = new CueRunner(engine, _runner);
         _practice.Tick += RefreshPracticeStatus;
         AttachEngine();
@@ -247,7 +249,9 @@ public partial class MacroDock : UserControl
             new KindChoice(MacroActionKind.TickerNews, "Ticker — replace the news headlines"),
             new KindChoice(MacroActionKind.RunMacro, "Run macro — chain another macro's steps"),
             new KindChoice(MacroActionKind.Note, "Note — a heading in the step list"),
-            new KindChoice(MacroActionKind.Replay, "Replay — speed, set up a replay, or start it")
+            new KindChoice(MacroActionKind.Replay, "Replay — speed, set up a replay, or start it"),
+            new KindChoice(MacroActionKind.VenueMoment, "Venue — fire a saved moment"),
+            new KindChoice(MacroActionKind.VenueSend, "Venue — send a value to one device")
         };
         KindBox.SelectedIndex = 0;
         ReplayActionBox.ItemsSource = new[]
@@ -843,7 +847,10 @@ public partial class MacroDock : UserControl
     void SizeShowMonitors()
     {
         if (ShowMonitors.ActualWidth <= 0) return;
-        var wanted = Math.Max(48, Math.Round(ShowMonitors.ActualWidth / 4 * 9 / 16));
+        // Four 16:9 pictures, but never taller than a preview strip: on a wide screen the old
+        // uncapped height turned each fill monitor into a billboard and pushed the macro board
+        // off the page.
+        var wanted = Math.Clamp(Math.Round(ShowMonitors.ActualWidth / 4 * 9 / 16), 48, 112);
         if (Math.Abs(ShowMonitors.Height - wanted) > 0.5) ShowMonitors.Height = wanted;
     }
 
@@ -977,16 +984,19 @@ public partial class MacroDock : UserControl
         try
         {
             var layout = _catalog.PublishedCompositeOf(_catalog.ActiveDisplay.Id);
+            // Render at twice the monitor's size so the live and preview pictures stay sharp when
+            // the strip is on a wide screen; a 320-wide snapshot was visibly soft.
+            const int width = 640, height = 360;
             var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
                 playback: null, layoutProvider: () => layout)
             {
-                Width = 320, Height = 180
+                Width = width, Height = height
             };
             view.ShowAllLayers();
-            view.Measure(new Size(320, 180));
-            view.Arrange(new Rect(0, 0, 320, 180));
+            view.Measure(new Size(width, height));
+            view.Arrange(new Rect(0, 0, width, height));
             view.UpdateLayout();
-            var bitmap = new RenderTargetBitmap(320, 180, 96, 96, PixelFormats.Pbgra32);
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(view);
             bitmap.Freeze();
             view.Dispose();
@@ -1073,7 +1083,10 @@ public partial class MacroDock : UserControl
         // Use the bubbling event here, not the preview event: the header's MouseUp needs to
         // arrive before the card clears the press, otherwise a header click never edits.
         card.MouseLeftButtonUp += MacroCard_MouseUp;
-        var stack = new StackPanel();
+        // The card's child fills the whole cell. A StackPanel packed the header and the button at
+        // the top and left the rest of the tinted card showing below it, so the card border read as
+        // twice as thick along the bottom half of every button.
+        var stack = new DockPanel { LastChildFill = true };
         // The handle is a real, always-visible drag surface. The old card-only preview handler
         // was swallowed by the run Button, which is why dragging a macro did nothing.
         var header = new Border
@@ -1111,6 +1124,7 @@ public partial class MacroDock : UserControl
         }
         header.MouseLeftButtonDown += MacroHeader_MouseDown;
         header.MouseLeftButtonUp += MacroHeader_MouseUp;
+        DockPanel.SetDock(header, Dock.Top);
         stack.Children.Add(header);
         var content = new StackPanel();
         var media = MediaFor(macro);
@@ -1129,7 +1143,9 @@ public partial class MacroDock : UserControl
             var image = new Image { Source = MediaThumbnail(media), Stretch = Stretch.UniformToFill };
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
             picture.Child = image;
-            content.Children.Add(picture);
+            // The poster keeps its height; the label button takes whatever the cell has left.
+            DockPanel.SetDock(picture, Dock.Top);
+            stack.Children.Add(picture);
         }
         content.Children.Add(new TextBlock
         {
@@ -1161,6 +1177,7 @@ public partial class MacroDock : UserControl
             run.Foreground = ColorBrush(Readable(fill));
         }
         run.Click += RunMacro_Click;
+        run.VerticalAlignment = VerticalAlignment.Stretch;
         stack.Children.Add(run);
         card.Child = stack;
         AttachMacroMenu(card, macro);
@@ -1309,6 +1326,10 @@ public partial class MacroDock : UserControl
         RunMacroPanel.Visibility = kind == MacroActionKind.RunMacro ? Visibility.Visible : Visibility.Collapsed;
         NotePanel.Visibility = kind == MacroActionKind.Note ? Visibility.Visible : Visibility.Collapsed;
         ReplayPanel.Visibility = kind == MacroActionKind.Replay ? Visibility.Visible : Visibility.Collapsed;
+        VenuePanel.Visibility = kind is MacroActionKind.VenueMoment or MacroActionKind.VenueSend
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (kind is MacroActionKind.VenueMoment or MacroActionKind.VenueSend) RefreshVenueChoices();
+        if (kind == MacroActionKind.VenueSend) ValuePanel.Visibility = Visibility.Visible;
         ReplaySecondsRow.Visibility = kind == MacroActionKind.Replay && ReplayActionBox.SelectedIndex == 0
             ? Visibility.Visible : Visibility.Collapsed;
         ReplaySpeedRow.Visibility = kind == MacroActionKind.Replay && ReplayActionBox.SelectedIndex is 0 or 4
@@ -1357,7 +1378,8 @@ public partial class MacroDock : UserControl
         or MacroActionKind.PutOnAir or MacroActionKind.TakeOffAir or MacroActionKind.SwitchLayout
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
-        or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState;
+        or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
+        or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
 
     /// <summary>The step path for each entry in the replay action picker.</summary>
     static string ReplayPath(int index) => Math.Clamp(index, 0, 4) switch
@@ -1380,6 +1402,20 @@ public partial class MacroDock : UserControl
         if (VolumePercentRow is null) return;
         VolumePercentRow.Visibility = VolumeModeBox.SelectedIndex <= 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// <summary>The venue's saved moments and devices, so a macro can fire either without typing an id.</summary>
+    void RefreshVenueChoices()
+    {
+        var selected = (VenueTargetBox.SelectedItem as VenuePick)?.Id;
+        var choices = SelectedKind == MacroActionKind.VenueMoment
+            ? _venue?.State.Moments.Where(moment => moment.Enabled).Select(moment => new VenuePick(moment.Id, moment.Name)).ToList() ?? []
+            : _venue?.State.Devices.Select(device => new VenuePick(device.Id, $"{device.Name} · {device.ProtocolLabel}")).ToList() ?? [];
+        VenueTargetBox.ItemsSource = choices;
+        VenueTargetBox.DisplayMemberPath = "Label";
+        VenueTargetBox.SelectedItem = choices.FirstOrDefault(choice => choice.Id == selected) ?? choices.FirstOrDefault();
+    }
+
+    sealed record VenuePick(string Id, string Label) { public override string ToString() => Label; }
 
     /// <summary>Lists every library item, so a level step can name a clip or a bus by its label.</summary>
     void RefreshVolumeChoices()
@@ -2326,6 +2362,7 @@ public partial class MacroDock : UserControl
                 MacroActionKind.MediaVolume => volumeMedia?.Path ?? "",
                 MacroActionKind.RunMacro => chained?.Id ?? "",
                 MacroActionKind.Replay => ReplayPath(ReplayActionBox.SelectedIndex),
+                MacroActionKind.VenueMoment or MacroActionKind.VenueSend => (VenueTargetBox.SelectedItem as VenuePick)?.Id ?? "",
                 _ => ""
             },
             Label = kind == MacroActionKind.Control ? command?.Label ?? ""
@@ -2342,6 +2379,8 @@ public partial class MacroDock : UserControl
                 : kind == MacroActionKind.PenaltyFlag ? flagType
                 : kind == MacroActionKind.MediaVolume ? volumeMedia?.Label ?? ""
                 : kind == MacroActionKind.RunMacro ? chained?.Label ?? ""
+                : kind is MacroActionKind.VenueMoment or MacroActionKind.VenueSend
+                    ? (VenueTargetBox.SelectedItem as VenuePick)?.Label ?? ""
                 : mediaStep && media is not null
                     && string.Equals(media.Path, VideoPathBox.Text.Trim(), StringComparison.OrdinalIgnoreCase)
                     ? media.Label
@@ -2423,6 +2462,13 @@ public partial class MacroDock : UserControl
             MediaBox.SelectedItem = MediaBox.Items.OfType<MediaChoice>()
                 .FirstOrDefault(choice => string.Equals(choice.Path, action.Path, StringComparison.OrdinalIgnoreCase));
             DeltaBox.IsChecked = action.Delta;
+            if (action.Kind is MacroActionKind.VenueMoment or MacroActionKind.VenueSend)
+            {
+                RefreshVenueChoices();
+                VenueTargetBox.SelectedItem = VenueTargetBox.Items.OfType<VenuePick>()
+                    .FirstOrDefault(choice => string.Equals(choice.Id, action.Path, StringComparison.OrdinalIgnoreCase));
+                ValueBox.Text = action.Value.ToString();
+            }
             if (action.Kind == MacroActionKind.Control)
             {
                 RefreshCommandChoices();

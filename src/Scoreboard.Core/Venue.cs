@@ -140,6 +140,13 @@ public sealed class VenueChannel
     public string LayoutId { get; set; } = "";
     public int CameraIndex { get; set; } = 1;
     public bool Enabled { get; set; } = true;
+    /// <summary>Set while an emergency holds the venue. The channel feed then uses
+    /// <see cref="OfflineLayoutId"/> instead of the display's on-air layout.</summary>
+    public bool Offline { get; set; }
+    public string OfflineLayoutId { get; set; } = "";
+
+    public override string ToString() => $"{Name} · CAM {Math.Clamp(CameraIndex, 1, 64)}"
+        + (Offline ? " · OFFLINE" : Enabled ? "" : " · off");
 }
 
 /// <summary>Everything the Venue window owns. Kept as one document so a venue can be copied to
@@ -166,6 +173,30 @@ public sealed class VenueState
 
     /// <summary>Saved vision outputs: the local stream, fill/key destinations and overlay choices.</summary>
     public BroadcastSettings Broadcast { get; set; } = new();
+
+    // Stage 7: the venue control document. It shares venue.json with the playlists so a venue
+    // moves between machines as one file, and a show's control surface is never a second backup.
+    public List<VenueDevice> Devices { get; set; } = [];
+    public List<LightingFixture> Fixtures { get; set; } = [];
+    public List<LightingCue> LightingCues { get; set; } = [];
+    public List<AudioSceneCue> AudioCues { get; set; } = [];
+    public List<VenueMoment> Moments { get; set; } = [];
+    public List<VenueZone> Zones { get; set; } = [];
+    public List<WayfindingBoard> Wayfinding { get; set; } = [];
+    public VenuePriorityState Priority { get; set; } = new();
+    public EmergencyPreset Emergency { get; set; } = new();
+    public TimecodeSettings Timecode { get; set; } = new();
+    public IntegrationSettings Integrations { get; set; } = new();
+}
+
+/// <summary>One venue settings file (.spv): the app marker, when it was written and the whole
+/// venue document.</summary>
+public sealed class VenueBundle
+{
+    public string App { get; set; } = "ScorePlus";
+    public int Format { get; set; } = 1;
+    public DateTimeOffset ExportedAt { get; set; } = DateTimeOffset.Now;
+    public VenueState? State { get; set; }
 }
 
 /// <summary>Persistence for the venue document, with the same never-crash-a-show policy as the
@@ -221,6 +252,21 @@ public sealed class VenueStore
         foreach (var node in State.Nodes) node.Normalize();
         State.SyncGroups = State.SyncGroups.Where(group => group is not null).Take(32).ToList();
         foreach (var group in State.SyncGroups) group.Normalize();
+        State.Devices = Distinct(State.Devices, device => device.Normalize(), 64);
+        State.Fixtures = Distinct(State.Fixtures, fixture => fixture.Normalize(), 128);
+        State.LightingCues = Distinct(State.LightingCues, cue => cue.Normalize(), 256);
+        State.AudioCues = Distinct(State.AudioCues, cue => cue.Normalize(), 128);
+        State.Moments = Distinct(State.Moments, moment => moment.Normalize(), 256);
+        State.Zones = Distinct(State.Zones, zone => zone.Normalize(), 64);
+        State.Wayfinding = Distinct(State.Wayfinding, board => board.Normalize(), 64);
+        State.Priority ??= new VenuePriorityState();
+        State.Priority.Normalize();
+        State.Emergency ??= new EmergencyPreset();
+        State.Emergency.Normalize();
+        State.Timecode ??= new TimecodeSettings();
+        State.Timecode.Normalize();
+        State.Integrations ??= new IntegrationSettings();
+        State.Integrations.Normalize();
         foreach (var playlist in State.Playlists)
         {
             playlist.Id = string.IsNullOrWhiteSpace(playlist.Id) ? Guid.NewGuid().ToString("N") : playlist.Id.Trim();
@@ -250,8 +296,68 @@ public sealed class VenueStore
         State.Proof = State.Proof.OrderByDescending(proof => proof.At).Take(10000).ToList();
     }
 
+    /// <summary>Drops nulls, repairs each entry and refuses duplicate ids, so two copies of a device
+    /// can never fight over one address.</summary>
+    static List<T> Distinct<T>(List<T>? items, Action<T> normalize, int cap) where T : class
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new List<T>();
+        foreach (var item in items ?? [])
+        {
+            if (item is null) continue;
+            normalize(item);
+            var id = item switch
+            {
+                VenueDevice device => device.Id,
+                LightingFixture fixture => fixture.Id,
+                LightingCue cue => cue.Id,
+                AudioSceneCue cue => cue.Id,
+                VenueMoment moment => moment.Id,
+                VenueZone zone => zone.Id,
+                WayfindingBoard board => board.Id,
+                _ => Guid.NewGuid().ToString("N")
+            };
+            if (!seen.Add(id)) continue;
+            clean.Add(item);
+            if (clean.Count >= cap) break;
+        }
+        return clean;
+    }
+
     static bool IsHexColor(string color) =>
         color.Length is 7 or 9 && color[0] == '#' && color[1..].All(char.IsAsciiHexDigit);
+
+    /// <summary>Writes the whole venue document as one .spv file, so a venue moves to another
+    /// control machine (or a backup) with a single file. The wrapper keeps the file readable as
+    /// JSON and lets a future format be recognised before it is loaded.</summary>
+    public void ExportTo(string path)
+    {
+        Normalize();
+        var bundle = new VenueBundle { ExportedAt = DateTimeOffset.Now, State = State };
+        var json = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json);
+    }
+
+    /// <summary>Reads a .spv (or a plain venue.json) and makes it the live document. Returns false
+    /// for a file that is not a venue at all, leaving the current settings untouched.</summary>
+    public bool ImportFrom(string path)
+    {
+        if (!File.Exists(path)) return false;
+        VenueState? loaded = null;
+        try
+        {
+            var text = File.ReadAllText(path);
+            try { loaded = JsonSerializer.Deserialize<VenueBundle>(text)?.State; }
+            catch { loaded = null; }
+            loaded ??= JsonSerializer.Deserialize<VenueState>(text);
+        }
+        catch { loaded = null; }
+        if (loaded is null) return false;
+        State = loaded;
+        Normalize();
+        Save();
+        return true;
+    }
 
     public void Save()
     {
@@ -267,6 +373,17 @@ public sealed class VenueStore
         {
             // The window can still show the live state; only persistence is lost.
         }
+    }
+
+    /// <summary>
+    /// Takes the venue a saved game carried: the document is repaired and written to the venue
+    /// file, so the desk that opens on this machine is the one the game was saved with.
+    /// </summary>
+    public void Replace(VenueState? state)
+    {
+        if (state is null) return;
+        State = state;
+        Save();
     }
 
     public VenuePlaylist AddPlaylist(string? name = null)
@@ -356,6 +473,13 @@ public sealed class VenueEngine
     /// <summary>Called for media items. Returning false leaves the proof line marked as a miss
     /// instead of pretending a clip played.</summary>
     public Func<VenuePlaylistItem, bool>? MediaPlayer { get; set; }
+
+    /// <summary>
+    /// Asked before any playlist or schedule layout is published. The venue control runtime answers
+    /// false while an operator takeover or an emergency holds the screens, so an unattended timer
+    /// can never paint over a message the audience is relying on.
+    /// </summary>
+    public Func<string, bool>? PublishGuard { get; set; }
 
     public VenuePlaylist? FindPlaylist(string? id) => State.Playlists.FirstOrDefault(playlist =>
         string.Equals(playlist.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -522,6 +646,11 @@ public sealed class VenueEngine
         {
             var layoutIndex = FindLayoutIndex(display, item.LayoutId);
             if (item.Kind == VenueItemKind.Layout && layoutIndex < 0) continue;
+            if (PublishGuard is { } guard && !guard(display.Id))
+            {
+                Record(playlist, item, display, now, 0, $"{trigger} · held by priority");
+                continue;
+            }
             if (item.Kind == VenueItemKind.Media)
             {
                 var played = MediaPlayer?.Invoke(item) == true;

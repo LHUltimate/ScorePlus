@@ -460,7 +460,7 @@ public sealed class MediaSession
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
-                image.DecodePixelWidth = 320;
+                image.DecodePixelWidth = 640;
                 image.UriSource = new Uri(entry.Path);
                 image.EndInit();
                 image.Freeze();
@@ -3008,7 +3008,9 @@ public sealed class MediaSession
             {
                 if (captured)
                 {
-                    const int width = 240, height = 135;
+                    // 16:9 at the size the show page and the clip wall actually draw. A 240-wide
+                    // frame was soft once the fill monitors grew.
+                    const int width = 640, height = 360;
                     var visual = new DrawingVisual();
                     using (var context = visual.RenderOpen())
                     {

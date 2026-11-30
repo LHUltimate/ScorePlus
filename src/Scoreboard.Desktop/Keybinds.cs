@@ -44,6 +44,11 @@ public static class ControlActions
 
     static IEnumerable<ControlActionDefinition> CoreActions() =>
     [
+        new("venue.window","Venue","Open venue control"),
+        new("venue.emergency","Venue","EMERGENCY — every screen"),
+        new("venue.emergency.clear","Venue","Release emergency"),
+        new("venue.takeover","Venue","Take over every screen"),
+        new("venue.takeover.clear","Venue","Release takeover"),
         new("home.score.plus1","Score","Home score +1"),
         new("home.score.plus2","Score","Home score +2"),
         new("home.score.plus3","Score","Home score +3"),

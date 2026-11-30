@@ -345,6 +345,42 @@ public sealed class MotionPhase
         return track;
     }
 
+    /// <summary>
+    /// The numeric keys that actually drive one piece. A whole-graphic key is a default for items
+    /// that do not key that property themselves: an item with its own opacity keys is not also
+    /// driven by the graphic-wide fade. Applying both made every item appear and disappear together
+    /// again, however far its row had been dragged on the timeline.
+    /// </summary>
+    public List<MotionTrack> TracksFor(string? pieceId)
+    {
+        if (string.IsNullOrWhiteSpace(pieceId))
+            return Tracks.Where(track => string.IsNullOrWhiteSpace(track.PieceId)).ToList();
+        var id = pieceId.Trim();
+        var scoped = Tracks
+            .Where(track => string.Equals((track.PieceId ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var own = scoped.Select(track => track.Target).ToHashSet();
+        scoped.AddRange(Tracks.Where(track => string.IsNullOrWhiteSpace(track.PieceId) && !own.Contains(track.Target)));
+        return scoped;
+    }
+
+    /// <summary>
+    /// The colour keys that drive one piece: an item's own colour for a role beats the
+    /// whole-graphic colour of that role, so a scoped recolour is not painted over.
+    /// </summary>
+    public List<ColorTrack> ColorsFor(string? pieceId)
+    {
+        if (string.IsNullOrWhiteSpace(pieceId))
+            return Colors.Where(track => string.IsNullOrWhiteSpace(track.PieceId)).ToList();
+        var id = pieceId.Trim();
+        var scoped = Colors
+            .Where(track => string.Equals((track.PieceId ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var own = scoped.Select(track => track.Role).ToHashSet();
+        scoped.AddRange(Colors.Where(track => string.IsNullOrWhiteSpace(track.PieceId) && !own.Contains(track.Role)));
+        return scoped;
+    }
+
     public void Normalize()
     {
         Tracks ??= [];
@@ -353,6 +389,17 @@ public sealed class MotionPhase
         TriggerAmount = Math.Clamp(TriggerAmount, 0, 999);
         if (!Enum.IsDefined(TriggerSide)) TriggerSide = MotionScoreSide.Any;
         if (string.IsNullOrWhiteSpace(Name)) Name = "Phase";
+        // A keyframe authored later than the phase used to be clamped to the phase's old length, so
+        // a step such as "hide the home record at 1.50s" in a 0.4s phase silently became a key at
+        // 0.4s (and often a no-op). A later key is a deliberate moment: stretch the phase to it.
+        var authored = Tracks.Where(track => track?.Keys is not null)
+            .SelectMany(track => track!.Keys)
+            .Select(key => double.IsFinite(key?.Time ?? 0) ? key!.Time : 0)
+            .Concat(Colors.Where(track => track?.Keys is not null)
+                .SelectMany(track => track!.Keys)
+                .Select(key => double.IsFinite(key?.Time ?? 0) ? key!.Time : 0))
+            .DefaultIfEmpty(0).Max();
+        if (authored > Seconds) Seconds = Math.Clamp(authored, 0, 30);
         Tracks = Tracks.Take(24).Where(track => track is not null).ToList();
         foreach (var track in Tracks)
         {
@@ -441,6 +488,40 @@ public sealed class MotionClip
             && starts.TryGetValue(id, out var start) && double.IsFinite(start))
             return Math.Clamp(start, 0, 30);
         return order <= 0 ? 0 : order * Math.Clamp(ItemStagger, 0, 1.5);
+    }
+
+    /// <summary>
+    /// The latest start among the given items: a row's own start first, otherwise its ordered slot
+    /// times the gap. The renderer and the timeline both need this to know when the last item really
+    /// finishes, so a delayed row is never cut off and the timeline really reaches its end.
+    /// </summary>
+    public double LongestStart(IEnumerable<string?>? ids)
+    {
+        var ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in PieceOrder ?? [])
+            if (!string.IsNullOrWhiteSpace(id) && !ranks.ContainsKey(id)) ranks[id] = ranks.Count;
+        var longest = 0.0;
+        foreach (var id in ids ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            var start = StartFor(id, ranks.TryGetValue(id, out var rank) ? rank : -1);
+            if (start > longest) longest = start;
+        }
+        return longest;
+    }
+
+    /// <summary>
+    /// The whole clip including every item's own start: the true end of the timeline. Includes the
+    /// starts of rows that are not in the order, which is exactly the case a dragged row creates.
+    /// </summary>
+    public double TimelineSeconds
+    {
+        get
+        {
+            var ids = new List<string>(PieceOrder ?? []);
+            if (ItemStarts is not null) ids.AddRange(ItemStarts.Keys);
+            return TotalSeconds + LongestStart(ids);
+        }
     }
 
     /// <summary>A short line for lists: how many phases, tracks and colour keys the clip holds.</summary>

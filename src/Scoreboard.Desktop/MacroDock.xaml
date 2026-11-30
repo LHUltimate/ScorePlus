@@ -392,6 +392,14 @@
           <TextBlock Text="ADD A STEP" Style="{StaticResource MacroLabel}"/>
           <ComboBox x:Name="KindBox" Style="{StaticResource MacroCombo}" SelectionChanged="Kind_Changed"/>
 
+          <StackPanel x:Name="VenuePanel">
+            <TextBlock Text="VENUE TARGET" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="VenueTargetBox" Style="{StaticResource MacroCombo}"
+                      ToolTip="A saved moment, or one device for a Send step"/>
+            <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
+                       Text="A moment fires the graphic, lighting, audio and devices together. A Send step writes the value below to one device."/>
+          </StackPanel>
+
           <StackPanel x:Name="CommandPanel">
             <TextBlock Text="CONSOLE BUTTON" Style="{StaticResource MacroLabel}"/>
             <ComboBox x:Name="CommandBox" Style="{StaticResource MacroCombo}"/>

@@ -196,11 +196,19 @@ internal static class Paint
         group.Children.Add(new GeometryDrawing(baseBrush, null, new RectangleGeometry(new Rect(0, 0, 1, 1))));
 
         // The broad bands: a lit edge, a shadowed body, a highlight and a reflected ambience.
+        // How strongly they show belongs to the material. Every finish used to get the full glossy
+        // band set, which is why paper, fabric and stone all read as brushed metal: a rough surface
+        // has almost no specular sweep, and only metal, chrome and glass have a real sheen.
+        var kind = (texture.Kind ?? "Matte").Trim();
+        var matte = kind is "Paper" or "Fabric" or "Velvet" or "Stone" or "Concrete" or "Frost";
+        var polished = kind is "Metal" or "Chrome";
+        var polish = polished ? 1.0 : kind is "Glass" or "Hologram" ? 0.75 : matte ? 0.2 : 0.45;
         var bands = new GradientStopCollection();
         void Band(double offset, double light)
         {
             var colour = MotionColors.Shift(ToHex(textureColour), light);
-            var alpha = (byte)Math.Round(255 * Math.Clamp(texture.Opacity * (0.35 + Math.Abs(light) * 0.65), 0, 1));
+            var alpha = (byte)Math.Round(255 * Math.Clamp(
+                texture.Opacity * polish * (Math.Abs(light) + (matte ? 0.1 : 0.25)), 0, 1));
             bands.Add(new GradientStop(Color.FromArgb(alpha, ColorOf(colour).R, ColorOf(colour).G, ColorOf(colour).B), Math.Clamp(offset, 0, 1)));
         }
         var satin = Math.Clamp(texture.Satin, 0, 1);
@@ -208,9 +216,9 @@ internal static class Paint
         bands.Add(new GradientStop(Colors.Transparent, 0));
         Band(0.14, 0.35 + shine * 0.45);
         Band(0.34 + satin * 0.08, -(0.2 + texture.Roughness * 0.45));
-        Band(0.52, 0.15 + texture.Ambience * 0.35 + satin * 0.25);
-        Band(0.72, -(0.1 + texture.Roughness * 0.25));
-        Band(0.92, 0.25 + shine * 0.55 + texture.Metallic * 0.2);
+        if (!matte) Band(0.52, 0.15 + texture.Ambience * 0.35 + satin * 0.25);
+        if (!matte) Band(0.72, -(0.1 + texture.Roughness * 0.25));
+        Band(0.92, (polished ? 0.25 : 0.08) + shine * (polished ? 0.55 : 0.2));
         bands.Add(new GradientStop(Colors.Transparent, 1));
         var radians = (((texture.Angle % 360) + 360) % 360) * Math.PI / 180.0;
         var dx = Math.Cos(radians) / 2;
@@ -532,7 +540,9 @@ internal static class Paint
         // profile: polished faces get a narrow hard highlight, soft ones a broad tinted wash.
         var soft = texture.Kind is "Paper" or "Fabric" or "Velvet" or "Stone" or "Concrete" or "Frost";
         var polished = texture.Kind is "Metal" or "Chrome" or "Glass" or "Hologram";
-        var highlight = polished ? 1.15 : soft ? 0.3 : 0.8;
+        // A matte finish keeps its colour and only shifts slightly; only polished faces get the
+        // bright mirrored highlight that made every material look metallic.
+        var highlight = polished ? 1.15 : soft ? 0.12 : 0.45;
         Add(0, baseHex, (soft ? 0.04 : 0.1) * texture.Ambience);
         Add(polished ? 0.24 : 0.18, baseHex, (texture.Shine + texture.Glossiness * 0.5) * highlight);
         Add(0.44, baseHex, -(texture.Roughness * (soft ? 0.34 : 0.55)));

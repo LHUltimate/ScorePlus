@@ -39,6 +39,36 @@
       </Style.Triggers>
     </Style>
 
+    <!-- The venue desk's tab chips. The stock tab template is a light plate with the theme's
+         label on it, which reads as a white button with white text. This one follows the window
+         brushes the theme pass sets, with the operator accent on the selected tab. -->
+    <Style x:Key="VenueTabItem" TargetType="TabItem">
+      <Setter Property="Foreground" Value="{DynamicResource OperatorTextBrush}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,0,4,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <!-- SkipTheme: the window's theme pass writes a local Background onto every Border, which
+                 beat the IsSelected trigger below and left the chip flipping between the panel shade
+                 and the tab surface. A chip keeps its own two shades. -->
+            <Border x:Name="Chrome" local:ThemeManager.SkipTheme="True" Background="{DynamicResource OperatorSurfaceBrush}"
+                    BorderBrush="{DynamicResource OperatorBorderBrush}" BorderThickness="1"
+                    CornerRadius="6" Padding="12,7">
+              <ContentPresenter ContentSource="Header" TextElement.Foreground="{TemplateBinding Foreground}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource OperatorInputBrush}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style TargetType="TextBox">
       <Setter Property="Foreground" Value="{DynamicResource OperatorTextBrush}"/>
       <Setter Property="Background" Value="{DynamicResource OperatorInputBrush}"/>

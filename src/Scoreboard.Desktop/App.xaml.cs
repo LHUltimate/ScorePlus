@@ -3,6 +3,7 @@ using System.Windows.Input;
 using System.IO;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Threading;
 using Scoreboard.Core;
 
@@ -13,6 +14,27 @@ public partial class App : Application
     // Held for the life of the process; the OS releases it when ScorePlus exits.
     static Mutex? _singleInstance;
     static NodeAgent? _nodeAgent;
+    static ImageSource? _windowIcon;
+
+    static App()
+    {
+        // Only the XAML windows name their icon. Every window built in code (Venue Control, the
+        // clip and replay desks, the dialogs) was left with the stock Windows application icon on
+        // the taskbar; this gives them the ScorePlus mark before it is ever painted.
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+            new RoutedEventHandler(ApplyWindowIcon));
+    }
+
+    static void ApplyWindowIcon(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Window window || window.Icon is not null) return;
+        try
+        {
+            _windowIcon ??= BitmapFrame.Create(new Uri("pack://application:,,,/ScorePlus;component/app.ico", UriKind.Absolute));
+            window.Icon = _windowIcon;
+        }
+        catch { }
+    }
 
     /// <summary>
     /// The smoke harness sets this environment variable before creating the App. It is read in

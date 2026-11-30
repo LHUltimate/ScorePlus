@@ -272,8 +272,61 @@ public sealed class ScorebugElement
     /// <summary>
     /// Elements that share this id are one group. Selecting any of them selects the group, so a
     /// plate and its labels move and lock together; null means the element stands alone.
+    /// Kept alongside <see cref="GroupIds"/> so a layout written before multiple groups still opens
+    /// with its one group intact.
     /// </summary>
     public string? GroupId { get; set; }
+
+    /// <summary>
+    /// Every group this element belongs to. An element may sit in more than one: the whole
+    /// scorebug can be a group while the scores and team names are a smaller group inside it.
+    /// </summary>
+    public List<string> GroupIds { get; set; } = [];
+
+    /// <summary>This element's group ids, including a legacy single <see cref="GroupId"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> AllGroups
+    {
+        get
+        {
+            var ids = new List<string>();
+            void Add(string? id)
+            {
+                id = (id ?? "").Trim();
+                if (id.Length > 0 && !ids.Contains(id, StringComparer.OrdinalIgnoreCase)) ids.Add(id);
+            }
+            Add(GroupId);
+            foreach (var id in GroupIds ?? []) Add(id);
+            return ids;
+        }
+    }
+
+    /// <summary>True when this element belongs to the given group.</summary>
+    public bool InGroup(string? groupId)
+    {
+        groupId = (groupId ?? "").Trim();
+        return groupId.Length > 0
+            && AllGroups.Any(id => string.Equals(id, groupId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Adds a group to this element without losing the ones it already has.</summary>
+    public void AddGroup(string groupId)
+    {
+        groupId = (groupId ?? "").Trim();
+        if (groupId.Length == 0 || InGroup(groupId)) return;
+        GroupIds ??= [];
+        GroupIds.Add(groupId);
+    }
+
+    /// <summary>Removes one group; a legacy single id is cleared with it.</summary>
+    public void RemoveGroup(string? groupId)
+    {
+        groupId = (groupId ?? "").Trim();
+        if (groupId.Length == 0) return;
+        GroupIds ??= [];
+        GroupIds.RemoveAll(id => string.Equals((id ?? "").Trim(), groupId, StringComparison.OrdinalIgnoreCase));
+        if (string.Equals((GroupId ?? "").Trim(), groupId, StringComparison.OrdinalIgnoreCase)) GroupId = null;
+    }
 
     /// <summary>For video elements: only media assigned to this tag plays inside the element.</summary>
     public string MediaTag { get; set; } = "";
@@ -814,15 +867,14 @@ public sealed class ScorebugLayout
         if (string.IsNullOrWhiteSpace(groupId)) return "";
         if (GroupNames is { } names && names.TryGetValue(groupId, out var saved) && !string.IsNullOrWhiteSpace(saved))
             return saved.Trim();
-        var members = Elements.Where(element => string.Equals(element.GroupId, groupId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var members = Elements.Where(element => element.InGroup(groupId)).ToList();
         var first = members.FirstOrDefault()?.Name ?? "Group";
         return members.Count > 1 ? $"{first} +{members.Count - 1}" : first;
     }
 
     /// <summary>Every group in this layout, in element order, with its display name.</summary>
     public IReadOnlyList<(string Id, string Name)> Groups() => Elements
-        .Where(element => !string.IsNullOrWhiteSpace(element.GroupId))
-        .Select(element => element.GroupId!.Trim())
+        .SelectMany(element => element.AllGroups)
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .Select(id => (id, GroupNameOf(id)))
         .ToArray();
@@ -898,6 +950,18 @@ public sealed class ScorebugLayout
                 foreach (var track in phase.Colors ?? []) track.PieceId = Map(track.PieceId);
             }
             clip.PieceOrder = (clip.PieceOrder ?? []).Select(Map).ToList();
+            // A row dragged later on the timeline is stored against its element id too, so the
+            // starts travel with the copy or the item snaps back to its order slot.
+            if (clip.ItemStarts is { Count: > 0 })
+            {
+                var starts = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in clip.ItemStarts)
+                {
+                    var id = Map(pair.Key);
+                    if (id.Length > 0 && !starts.ContainsKey(id)) starts[id] = pair.Value;
+                }
+                clip.ItemStarts = starts;
+            }
             if (!string.IsNullOrWhiteSpace(fromLayoutId)
                 && string.Equals(clip.TimelineLayoutId, fromLayoutId, StringComparison.OrdinalIgnoreCase))
                 clip.TimelineLayoutId = toLayoutId;
@@ -1380,7 +1444,9 @@ public sealed class ScorebugCatalog
         if (Displays.Count == 0) Displays = [DefaultDisplay()];
     }
 
-    void Save()
+    /// <summary>Writes the catalog now, for callers that changed a layout they do not publish
+    /// (an offline channel card, for example).</summary>
+    public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
         var document = new ScorebugDocument
@@ -1535,6 +1601,14 @@ public sealed class ScorebugCatalog
                         ? pair.Value.Trim()[..60] : pair.Value.Trim());
                 foreach (var item in layout.Elements)
                 {
+                    item.GroupId = string.IsNullOrWhiteSpace(item.GroupId) ? null : item.GroupId.Trim();
+                    item.GroupIds ??= [];
+                    item.GroupIds = item.GroupIds
+                        .Select(id => (id ?? "").Trim())
+                        .Where(id => id.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Take(16)
+                        .ToList();
                     item.NestedLayoutId = string.IsNullOrWhiteSpace(item.NestedLayoutId) ? null : item.NestedLayoutId.Trim();
                     if (item.Kind == ScorebugElementKind.Layout && string.Equals(item.NestedLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase))
                         item.NestedLayoutId = null;
@@ -2354,8 +2428,7 @@ public sealed class ScorebugCatalog
         if (string.IsNullOrWhiteSpace(groupId)) return false;
         var layout = FindLayout(layoutId);
         if (layout is null) return false;
-        var members = layout.Elements.Where(element =>
-            string.Equals(element.GroupId, groupId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var members = layout.Elements.Where(element => element.InGroup(groupId)).ToList();
         if (members.Count == 0) return false;
         foreach (var element in members) element.Visible = visible;
         Save();

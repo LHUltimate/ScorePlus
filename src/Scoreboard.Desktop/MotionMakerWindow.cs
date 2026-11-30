@@ -127,7 +127,9 @@ public sealed class MotionMakerWindow : Window
     readonly Viewbox _stageView;
     readonly Dictionary<string, FrameworkElement> _surfaces = [];
     readonly Line _playhead = new() { Stroke = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), StrokeThickness = 2, Y1 = 0, Y2 = 104, IsHitTestVisible = false };
-    readonly DispatcherTimer _ticker = new() { Interval = TimeSpan.FromMilliseconds(30) };
+    // 60 fps, the rate the picture runs at: a 30 ms tick visibly stepped the playhead and the
+    // transport readout beside it.
+    readonly DispatcherTimer _ticker = new() { Interval = TimeSpan.FromMilliseconds(16) };
     readonly Stopwatch _clock = new();
 
     int _phaseIndex;
@@ -144,6 +146,9 @@ public sealed class MotionMakerWindow : Window
     Action? _previewNext;
     bool _scrubbing;
     double _scrubTime;
+    // Where the pointer is on the whole timeline while scrubbing. Null means the playhead follows
+    // the selected row's own key time instead.
+    double? _scrubGlobal;
     MotionTrack? _dragTrack;
     MotionKey? _dragKey;
     Ellipse? _dragDot;
@@ -319,6 +324,13 @@ public sealed class MotionMakerWindow : Window
             foreach (var track in phase.Colors) track.PieceId = Map(track.PieceId);
         }
         _clip.PieceOrder = _clip.PieceOrder.Select(Map).ToList();
+        // The per-item starts are keyed by the same element ids, so a repaired clip keeps every
+        // row exactly where the operator dragged it.
+        if (_clip.ItemStarts.Count > 0)
+            _clip.ItemStarts = _clip.ItemStarts
+                .GroupBy(pair => Map(pair.Key), StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Key.Length > 0)
+                .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
     }
 
     // ---------- layout ----------
@@ -1995,6 +2007,7 @@ public sealed class MotionMakerWindow : Window
     void LoadPhase()
     {
         var phase = CurrentPhase;
+        _scrubGlobal = null;
         _phaseName.Text = phase?.Name ?? "";
         _phaseSeconds.Text = (phase?.Seconds ?? 0.3).ToString("0.##", CultureInfo.CurrentCulture);
         _phaseOn.IsChecked = phase?.Enabled ?? true;
@@ -3147,6 +3160,9 @@ public sealed class MotionMakerWindow : Window
             return;
         }
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(delay) };
+        // A late item waits on the phase's first frame here too, so the maker shows the same
+        // staggered arrival the audience output plays instead of one simultaneous beat.
+        MotionPlayback.HoldAt(host, phase, Math.Clamp(opacity, 0, 1), pieceId);
         timer.Tick += (_, _) =>
         {
             timer.Stop();
@@ -3195,6 +3211,7 @@ public sealed class MotionMakerWindow : Window
     {
         StopPlayback();
         _clip.Normalize();
+        _scrubGlobal = null;
         _status.Text = $"Playing {_clip.Name} · {_clip.TotalSeconds:0.##}s";
         if (_kind == MotionKind.Transition)
         {
@@ -3227,7 +3244,11 @@ public sealed class MotionMakerWindow : Window
     {
         var elapsed = _clock.Elapsed.TotalSeconds;
         Canvas.SetLeft(_playhead, XForGlobal(elapsed));
-        if (_clock.Elapsed.TotalSeconds > _clip.TotalSeconds + 0.15)
+        // The readout belongs to the transport: paint it from the same clock as the playhead, so it
+        // no longer sits on the last scrubbed frame for the whole of a play.
+        ShowElapsed(elapsed);
+        MoveRulerMarker(elapsed);
+        if (elapsed > _clip.TotalSeconds + 0.15)
         {
             // The transport's loop checkbox is for auditioning a loop or a hand-over; it restarts
             // the same clip rather than silently stopping at the end.
@@ -3264,10 +3285,23 @@ public sealed class MotionMakerWindow : Window
     /// </summary>
     double MaxOrderDelay => _timelineItems.Select(item => DelayFor(item.Id)).DefaultIfEmpty(0).Max();
 
-    double TimelineTotalSeconds => _endDragTotal ?? Math.Max(0.1, _clip.TotalSeconds + MaxOrderDelay);
+    double TimelineTotalSeconds => _endDragTotal ?? Math.Max(0.1, Math.Max(_clip.TimelineSeconds, MaxOrderDelay));
 
     double XForGlobal(double time) =>
         TimelineGutter + Math.Clamp(time / TimelineTotalSeconds, 0, 1) * TimelineTrackWidth;
+
+    double GlobalAt(double x) =>
+        Math.Clamp((x - TimelineGutter) / TimelineTrackWidth, 0, 1) * TimelineTotalSeconds;
+
+    /// <summary>
+    /// Where the playhead belongs: the pointer's own place on the whole timeline while the operator
+    /// scrubs, otherwise the selected row's key time. Using the item's shifted window for both
+    /// trapped the scrub inside that row, so a row at +1.00s could not reach the end of the take
+    /// and an item starting at zero could not reach the tail a later row added.
+    /// </summary>
+    double PlayheadTime(double local) => _scrubGlobal ?? (PhaseStart + DelayFor(_pieceId) + local);
+
+    void PlacePlayhead(double local) => Canvas.SetLeft(_playhead, XForGlobal(PlayheadTime(local)));
 
     /// <summary>
     /// The item's zero-based slot in the authored order, or -1 when it runs with the layout. Only
@@ -3290,13 +3324,14 @@ public sealed class MotionMakerWindow : Window
 
     int PhaseIndexAt(double x)
     {
-        var total = TimelineTotalSeconds;
-        var global = Math.Clamp((x - TimelineGutter) / TimelineTrackWidth, 0, 1) * total;
+        // A row dragged later shifts its own takes to the right, so a click on its bar has to have
+        // that start removed before the phase boundaries are compared.
+        var time = GlobalAt(x) - DelayFor(_pieceId);
         var cursor = 0.0;
         for (var i = 0; i < _clip.Phases.Count; i++)
         {
             cursor += _clip.Phases[i].Seconds;
-            if (global <= cursor + 0.0001) return i;
+            if (time <= cursor + 0.0001) return i;
         }
         return Math.Max(0, _clip.Phases.Count - 1);
     }
@@ -3553,7 +3588,7 @@ public sealed class MotionMakerWindow : Window
             _timeline.Children.Add(empty);
         }
         Canvas.SetTop(_playhead, TimelineHeader - 3);
-        Canvas.SetLeft(_playhead, XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime));
+        PlacePlayhead(_scrubTime);
         _playhead.Y2 = _timeline.Height;
         _timeline.Children.Add(_playhead);
 
@@ -3639,17 +3674,18 @@ public sealed class MotionMakerWindow : Window
 
         var playhead = new Line
         {
-            X1 = XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime),
-            X2 = XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime),
+            X1 = XForGlobal(PlayheadTime(_scrubTime)),
+            X2 = XForGlobal(PlayheadTime(_scrubTime)),
             Y1 = _ruler.Height - 12, Y2 = _ruler.Height,
             Stroke = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), StrokeThickness = 2,
             IsHitTestVisible = false
         };
         _ruler.Children.Add(playhead);
-        _rulerPlayheadX = playhead.X1;
+        _rulerMarker = playhead;
     }
 
-    double _rulerPlayheadX;
+    // The ruler's own playhead marker, cached so a 60 fps tick never searches the ruler's children.
+    Line? _rulerMarker;
 
     // ---------- graph editor ----------
 
@@ -3795,11 +3831,13 @@ public sealed class MotionMakerWindow : Window
     {
         var phase = CurrentPhase;
         if (phase is null) return;
-        var global = Math.Clamp((x - TimelineGutter) / TimelineTrackWidth, 0, 1) * TimelineTotalSeconds;
+        var global = GlobalAt(x);
+        _scrubGlobal = global;
         _scrubTime = Math.Clamp(global - PhaseStart - DelayFor(_pieceId), 0, phase.Seconds);
         _keyTime.Text = _scrubTime.ToString("0.##", CultureInfo.CurrentCulture);
-        DrawTimeline();
-        PreviewAt(_scrubTime);
+        // No full redraw per pointer move: keys and blocks do not change while scrubbing, and
+        // rebuilding every dot and tick there is what made the readout trail the pointer.
+        PreviewAt(_scrubTime, keepPlayhead: true);
     }
 
     // ---------- direct manipulation on the stage ----------
@@ -3888,7 +3926,31 @@ public sealed class MotionMakerWindow : Window
         var phase = CurrentPhase;
         var time = phase is null ? 0 : Math.Clamp(_scrubTime, 0, phase.Seconds);
         var frames = Math.Max(1, (int)Math.Round((phase?.Seconds ?? 0) * FrameRate));
-        _timecode.Text = $"{time:0.00}s · f{Math.Round(time * FrameRate):00}/{frames:00}";
+        SetTimecode($"{time:0.00}s · f{Math.Round(time * FrameRate):00}/{frames:00}");
+    }
+
+    /// <summary>The transport's readout while the clip plays: the whole clip's time, not a phase's.</summary>
+    void ShowElapsed(double global)
+    {
+        var total = Math.Max(0.0001, _clip.TotalSeconds);
+        var seconds = Math.Clamp(global, 0, total);
+        var frames = Math.Max(1, (int)Math.Round(total * FrameRate));
+        SetTimecode($"{seconds:0.00}s · f{Math.Round(seconds * FrameRate):00}/{frames:00}");
+    }
+
+    /// <summary>Writes the readout only when it changes, so a 60 fps tick costs nothing visible.</summary>
+    void SetTimecode(string text)
+    {
+        if (!string.Equals(_timecode.Text, text, StringComparison.Ordinal)) _timecode.Text = text;
+    }
+
+    /// <summary>Keeps the ruler's small marker with the tracks without redrawing the ruler.</summary>
+    void MoveRulerMarker(double? global = null)
+    {
+        var marker = _rulerMarker;
+        if (marker is null || !ReferenceEquals(marker.Parent, _ruler)) return;
+        marker.X1 = marker.X2 = XForGlobal(global ?? PlayheadTime(_scrubTime));
+
     }
 
     /// <summary>Where the selected phase begins on the whole clip's ruler.</summary>
@@ -3909,8 +3971,9 @@ public sealed class MotionMakerWindow : Window
                 _phaseList.SelectedIndex = phaseIndex;
                 LoadPhase();
             }
+            _scrubGlobal = GlobalAt(point.X);
             _scrubTime = TimeAt(point);
-            Canvas.SetLeft(_playhead, XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime));
+            PlacePlayhead(_scrubTime);
             DrawTimeline();
             // The ruler is the fast path: a double-click keys the picked property for the current
             // item, creating its track on first use.
@@ -3962,9 +4025,10 @@ public sealed class MotionMakerWindow : Window
             LoadPhase();
         }
         _scrubTime = TimeAt(point);
+        _scrubGlobal = GlobalAt(point.X);
         var time = _scrubTime;
         _keyTime.Text = time.ToString("0.##", CultureInfo.CurrentCulture);
-        Canvas.SetLeft(_playhead, XForGlobal(PhaseStart + DelayFor(_pieceId) + time));
+        PlacePlayhead(time);
         Canvas.SetTop(_playhead, TimelineHeader - 3);
         _playhead.Y2 = _timeline.Height;
         if (e.ClickCount == 2)
@@ -4320,6 +4384,7 @@ public sealed class MotionMakerWindow : Window
     void SelectKeyForEditing(MotionTrack track, MotionKey key)
     {
         var tracks = PieceTracks();
+        _scrubGlobal = null;
         var trackIndex = tracks.IndexOf(track);
         if (trackIndex < 0) return;
         _trackIndex = trackIndex;
@@ -4360,6 +4425,7 @@ public sealed class MotionMakerWindow : Window
     void SelectColorForEditing(ColorTrack track, ColorKey key)
     {
         RefreshColors();
+        _scrubGlobal = null;
         var rows = _colorList.Items.OfType<ColorRow>().ToList();
         var index = rows.FindIndex(row => ReferenceEquals(row.Key, key));
         _colorIndex = index;
@@ -4378,48 +4444,33 @@ public sealed class MotionMakerWindow : Window
         }
         var phase = CurrentPhase;
         if (phase is null) return;
-        var time = Math.Clamp(TimeAt(point), 0, phase.Seconds);
-        _scrubTime = time;
-        Canvas.SetLeft(_playhead, XForGlobal(PhaseStart + DelayFor(_pieceId) + time));
-        Canvas.SetTop(_playhead, TimelineHeader - 3);
-        _playhead.Y2 = _timeline.Height;
+        _scrubGlobal = GlobalAt(point.X);
+        var time = Math.Clamp(_scrubGlobal.Value - PhaseStart - DelayFor(_pieceId), 0, phase.Seconds);
         _keyTime.Text = time.ToString("0.##", CultureInfo.CurrentCulture);
-        RefreshComposerReadout();
         ShowPhaseSurface();
-        if (_transitionPreview is { } preview)
-        {
-            ShowTemporaryPieces(preview);
-            ApplyTransitionAt(preview, phase, time);
-        }
-        _status.Text = $"{phase.Name}: {time:0.##}s of {phase.Seconds:0.##}s.";
+        // One path for both scrubs: the playhead, the ruler marker, the preview and the readout.
+        PreviewAt(time, keepPlayhead: true);
+        _status.Text = $"{phase.Name}: {_scrubTime:0.##}s of {phase.Seconds:0.##}s.";
     }
 
     /// <summary>Puts the preview at a moment in the selected phase, so an edit is visible at once.</summary>
-    void PreviewAt(double time)
+    void PreviewAt(double time, bool keepPlayhead = false)
     {
         var phase = CurrentPhase;
         if (phase is null) return;
         _scrubTime = Math.Clamp(time, 0, phase.Seconds);
+        // An inspector edit puts the playhead back on its key; a scrub keeps the pointer's place.
+        if (!keepPlayhead && !_scrubbing) _scrubGlobal = null;
         if (_transitionPreview is null) BuildStage();
         if (_transitionPreview is { } preview)
         {
             ShowTemporaryPieces(preview);
             ApplyTransitionAt(preview, phase, _scrubTime);
         }
-        Canvas.SetLeft(_playhead, XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime));
+        PlacePlayhead(_scrubTime);
         Canvas.SetTop(_playhead, TimelineHeader - 3);
         _playhead.Y2 = _timeline.Height;
-        if (_rulerPlayheadX is var _ && _ruler.Children.Count > 0)
-        {
-            // Keep the ruler marker with the tracks without redrawing the whole ruler per frame.
-            var marker = _ruler.Children.OfType<Line>().LastOrDefault(line =>
-                line.Stroke is SolidColorBrush brush && brush.Color == Color.FromRgb(0xFF, 0x6B, 0x6B));
-            if (marker is not null)
-            {
-                marker.X1 = marker.X2 = XForGlobal(PhaseStart + DelayFor(_pieceId) + _scrubTime);
-                _rulerPlayheadX = marker.X1;
-            }
-        }
+        MoveRulerMarker();
         RefreshComposerReadout();
         UpdateTimecode();
     }
@@ -4442,7 +4493,7 @@ public sealed class MotionMakerWindow : Window
     /// </summary>
     double TimeAt(Point point, string? pieceId = null)
     {
-        var global = Math.Clamp((point.X - TimelineGutter) / TimelineTrackWidth, 0, 1) * TimelineTotalSeconds;
+        var global = GlobalAt(point.X);
         return Math.Clamp(global - PhaseStart - DelayFor(pieceId ?? _pieceId), 0, CurrentPhase?.Seconds ?? 5);
     }
 

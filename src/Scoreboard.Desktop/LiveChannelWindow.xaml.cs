@@ -407,6 +407,14 @@ public partial class LiveChannelWindow : Window
         // A channel shows a display, nothing different. It follows the display's published layout
         // and never keeps a private overlay, so a stale LayoutId cannot leave it looking unassigned.
         var display = _catalog.FindDisplay(channel.DisplayId) ?? _catalog.ActiveDisplay;
+        if (channel.Offline)
+        {
+            var offline = display.Layouts.FirstOrDefault(layout =>
+                string.Equals(layout.Id, channel.OfflineLayoutId, StringComparison.OrdinalIgnoreCase))
+                ?? display.Layouts.FirstOrDefault(layout =>
+                    string.Equals(layout.Name, "OFFLINE", StringComparison.OrdinalIgnoreCase));
+            if (offline is not null) return offline;
+        }
         return display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0,
             Math.Max(0, display.Layouts.Count - 1)));
     }
@@ -427,7 +435,7 @@ public partial class LiveChannelWindow : Window
             var layout = ChannelLayout(channel);
             rows.Add(new ChannelHealth(channel.Id, channel.Name,
                 $"{layout?.Name ?? display?.Name ?? "unassigned"} · CAM {Math.Clamp(channel.CameraIndex, 1, 64)}",
-                channel.Enabled ? (_stream.IsRunning ? "LIVE" : "READY") : "OFF",
+                channel.Offline ? "OFFLINE" : channel.Enabled ? (_stream.IsRunning ? "LIVE" : "READY") : "OFF",
                 $"{_stream.BaseUrl}/channel/{channel.Id}.mjpeg", _stream.AudioUrl(channel.Id),
                 _stream.PlayerUrl(channel.Id)));
         }

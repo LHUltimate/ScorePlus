@@ -285,7 +285,8 @@ public partial class ControlPanelView : UserControl
 
         if (!ClockValue.IsKeyboardFocused) ClockValue.Text = GameEngine.FormatClock(s.ClockSeconds);
         _clockMessageSync = true;
-        ClockMessageBox.SelectedIndex = (int)s.ClockMessage;
+        ClockShowsGameButton.IsChecked = s.ClockMessage == GameClockMessage.Clock;
+        ClockShowsFinalButton.IsChecked = s.ClockMessage == GameClockMessage.Final;
         _clockMessageSync = false;
         UpdateFootballMode(s);
         // Soccer's added time lives under the game clock, and only for soccer.
@@ -383,10 +384,24 @@ public partial class ControlPanelView : UserControl
         finally { _penaltySync = false; }
     }
 
-    void ClockMessage_Changed(object sender, SelectionChangedEventArgs e)
+    /// <summary>
+    /// The two clock-shows buttons. Two labelled choices are one click each, and an operator never
+    /// has to open a list to put FINAL on the graphic. End of Reg. is left to the engine's own tie
+    /// rule; pressing Game Clock always takes the graphic back to the running time.
+    /// </summary>
+    void ClockShows_Changed(object sender, RoutedEventArgs e)
     {
-        if (_clockMessageSync || _engine is null) return;
-        _engine.SetClockMessage((GameClockMessage)Math.Clamp(ClockMessageBox.SelectedIndex, 0, 2));
+        if (_clockMessageSync || _engine is null || sender is not FrameworkElement choice) return;
+        var message = string.Equals(choice.Tag as string, "Final", StringComparison.OrdinalIgnoreCase)
+            ? GameClockMessage.Final
+            : GameClockMessage.Clock;
+        _engine.SetClockMessage(message);
+        // The pair is a radio group, so the click already unchecked the other button; set both from
+        // the message that was actually applied so a stray click cannot leave neither showing.
+        _clockMessageSync = true;
+        ClockShowsGameButton.IsChecked = message == GameClockMessage.Clock;
+        ClockShowsFinalButton.IsChecked = message == GameClockMessage.Final;
+        _clockMessageSync = false;
     }
 
     static readonly FootballDownMode[] FootballModes =
@@ -1043,8 +1058,12 @@ public partial class ControlPanelView : UserControl
     }
 
 
+    /// <summary>The console does not own the venue runtime; the main window plugs its actions in here.</summary>
+    public Action<string>? VenueAction { get; set; }
+
     public void Execute(string actionId)
     {
+        if (VenueAction is not null && actionId.StartsWith("venue.", StringComparison.Ordinal)) { VenueAction(actionId); return; }
         switch (actionId)
         {
             case "output.publish": _host.PublishOutput(); break;

@@ -76,8 +76,8 @@ internal static class MotionPlayback
         }
         // A whole-graphic play (pieceId null) only runs the tracks that belong to no piece, so a
         // scoped key never lands on the canvas instead of on the item it was authored for.
-        var tracks = phase.Tracks.Where(track => Matches(track.PieceId, pieceId)).ToList();
-        var colorTracks = phase.Colors.Where(track => Matches(track.PieceId, pieceId)).ToList();
+        var tracks = phase.TracksFor(pieceId);
+        var colorTracks = phase.ColorsFor(pieceId);
         if (tracks.Count == 0 && colorTracks.Count == 0) { done?.Invoke(); return; }
         StopCore(host, includeDescendants);
         var seconds = Math.Max(0.05, phase.Seconds / Math.Clamp(speed <= 0 ? 1 : speed, 0.1, 8));
@@ -184,24 +184,14 @@ internal static class MotionPlayback
     }
 
     /// <summary>
-    /// True when a track belongs to the piece being played. An empty piece id is the whole graphic,
-    /// so an element's play still receives the clip's global keys as well as its own.
-    /// </summary>
-    static bool Matches(string? trackPiece, string? pieceId)
-    {
-        if (string.IsNullOrWhiteSpace(trackPiece)) return true;
-        return pieceId is not null && string.Equals(trackPiece, pieceId, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// Puts a phase at an instant, without animating: the scrub preview. Values are read straight
     /// from the tracks at <paramref name="time"/>, so dragging the ruler shows the frame it lands on.
     /// </summary>
     public static void ApplyAt(FrameworkElement host, MotionPhase? phase, double time, string? pieceId = null)
     {
         if (phase is null) return;
-        var tracks = phase.Tracks.Where(track => Matches(track.PieceId, pieceId)).ToList();
-        var colorTracks = phase.Colors.Where(track => Matches(track.PieceId, pieceId)).ToList();
+        var tracks = phase.TracksFor(pieceId);
+        var colorTracks = phase.ColorsFor(pieceId);
         Stop(host);
         host.Opacity = 1;
         host.Effect = null;
@@ -258,6 +248,55 @@ internal static class MotionPlayback
             var color = Paint.ColorOf(hex, Colors.White);
             foreach (var target in ColourTargets(host, track.Role)) target.Set(color);
         }
+    }
+
+    /// <summary>
+    /// Holds a delayed item on its phase's first frame while it waits for its own start time. An
+    /// item that waited at rest instead sat there at its finished pose, so every item on the
+    /// timeline still appeared and disappeared on the same beat however far its row was dragged.
+    /// </summary>
+    public static void HoldAt(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null)
+    {
+        if (phase is null) return;
+        var tracks = phase.TracksFor(pieceId);
+        // Only what decides whether the item is on screen at all is held: its transform, its blur
+        // and its opacity. The design box, text size and brushes are left alone so the hold cannot
+        // outlive the phase and leave a resized or repainted element behind.
+        host.BeginAnimation(UIElement.OpacityProperty, null);
+        var group = new TransformGroup();
+        var scale = new ScaleTransform(1, 1);
+        var rotate = new RotateTransform();
+        var skew = new SkewTransform();
+        var translate = new TranslateTransform();
+        group.Children.Add(scale);
+        group.Children.Add(rotate);
+        group.Children.Add(skew);
+        group.Children.Add(translate);
+        group.Children.Add(new RotateTransform(GetBaseRotation(host)));
+        host.RenderTransformOrigin = new Point(0.5, 0.5);
+        host.RenderTransform = group;
+        host.Effect = null;
+        foreach (var track in tracks)
+        {
+            if (track.ValueAt(0) is not { } value) continue;
+            switch (track.Target)
+            {
+                case MotionTarget.X: translate.X = value; break;
+                case MotionTarget.Y: translate.Y = value; break;
+                case MotionTarget.Scale: scale.ScaleX = value; scale.ScaleY = value; break;
+                case MotionTarget.ScaleX: scale.ScaleX = value; break;
+                case MotionTarget.ScaleY: scale.ScaleY = value; break;
+                case MotionTarget.Rotate: rotate.Angle = value; break;
+                case MotionTarget.SkewX: skew.AngleX = value; break;
+                case MotionTarget.SkewY: skew.AngleY = value; break;
+                case MotionTarget.Blur: host.Effect = new BlurEffect { Radius = Math.Max(0, value), KernelType = KernelType.Gaussian }; break;
+            }
+        }
+        // The host's own opacity is the ceiling, exactly like a played phase: a half-transparent
+        // item waits half-transparent, and an item with no opacity key waits at its design level.
+        var ceiling = Math.Clamp(baseOpacity, 0, 1);
+        var start = tracks.FirstOrDefault(track => track.Target == MotionTarget.Opacity)?.ValueAt(0);
+        host.Opacity = start is { } amount ? Math.Clamp(amount, 0, ceiling) : ceiling;
     }
 
     /// <summary>Plays an animation clip's motion, either once or for as long as the graphic is up.</summary>

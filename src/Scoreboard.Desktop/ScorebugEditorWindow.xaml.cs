@@ -1728,11 +1728,14 @@ public partial class ScorebugEditorWindow : Window
         }
     }
 
-    /// <summary>The element itself, or every element it is grouped with.</summary>
-    static IEnumerable<ScorebugElement> GroupOf(ScorebugLayout layout,ScorebugElement element) =>
-        string.IsNullOrWhiteSpace(element.GroupId)
+    /// <summary>The element itself, or every element it is grouped with (any of its groups).</summary>
+    static IEnumerable<ScorebugElement> GroupOf(ScorebugLayout layout,ScorebugElement element)
+    {
+        var groups=element.AllGroups;
+        return groups.Count==0
             ? [element]
-            : layout.Elements.Where(x=>string.Equals(x.GroupId,element.GroupId,StringComparison.OrdinalIgnoreCase));
+            : layout.Elements.Where(x=>groups.Any(group=>x.InGroup(group)));
+    }
 
     void LayerLock_Click(object sender,RoutedEventArgs e)
     {
@@ -1760,8 +1763,10 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>
-    /// Marks the selection as one group. Picking any member afterwards selects the whole group, so
-    /// a plate, its labels and its logo move, resize and lock as one object.
+    /// Adds the selection to a new group. An element can belong to several, so pressing Group on
+    /// everything makes the whole scorebug a group while an earlier scores-and-names group stays
+    /// inside it. Picking any member afterwards selects all of its groups, so a plate, its labels
+    /// and its logo move, resize and lock as one object.
     /// </summary>
     void Group_Click(object sender,RoutedEventArgs e)
     {
@@ -1774,30 +1779,29 @@ public partial class ScorebugEditorWindow : Window
         var groupId=Guid.NewGuid().ToString("N");
         _catalog.Update(l=>
         {
-            foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))target.GroupId=groupId;
+            foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))target.AddGroup(groupId);
         });
-        CanvasInfo.Text=$"{ids.Count} layers grouped";
+        var depth=_catalog.Layout.Elements.Where(x=>ids.Contains(x.Id)).Max(x=>x.AllGroups.Count);
+        CanvasInfo.Text=$"{ids.Count} layers added to a group"+(depth>1?$" (each layer is now in {depth} groups)":"");
     }
 
-    /// <summary>Takes the selected layers (and their groups) apart again.</summary>
+    /// <summary>Takes the selected layers out of every group they belong to.</summary>
     void Ungroup_Click(object sender,RoutedEventArgs e)
     {
         var layout=_catalog.Layout;
         var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groups=layout.Elements.Where(x=>ids.Contains(x.Id))
-            .Select(x=>x.GroupId).Where(id=>!string.IsNullOrWhiteSpace(id))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if(groups.Count==0)
+        if(!layout.Elements.Any(x=>ids.Contains(x.Id)&&x.AllGroups.Count>0))
         {
             CanvasInfo.Text="The selection is not grouped";
             return;
         }
         _catalog.Update(l=>
         {
-            foreach(var target in l.Elements)
-                if(ids.Contains(target.Id)
-                    ||(target.GroupId is {Length:>0} id&&groups.Contains(id)))
-                    target.GroupId=null;
+            foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))
+            {
+                target.GroupId=null;
+                target.GroupIds.Clear();
+            }
         });
         CanvasInfo.Text="Layers ungrouped";
     }
@@ -3673,15 +3677,19 @@ public partial class ScorebugEditorWindow : Window
                 // Any item can be copied, including one locked into finished artwork. The copy is
                 // editable so it can actually be placed.
                 copy.Locked=false;
-                if(!string.IsNullOrWhiteSpace(copy.GroupId))
+                string Remap(string? id)
                 {
-                    if(!groups.TryGetValue(copy.GroupId,out var pastedGroup))
+                    id=(id??"").Trim();
+                    if(id.Length==0)return "";
+                    if(!groups.TryGetValue(id,out var pastedGroup))
                     {
                         pastedGroup=Guid.NewGuid().ToString("N");
-                        groups[copy.GroupId]=pastedGroup;
+                        groups[id]=pastedGroup;
                     }
-                    copy.GroupId=pastedGroup;
+                    return pastedGroup;
                 }
+                copy.GroupId=string.IsNullOrWhiteSpace(copy.GroupId)?null:Remap(copy.GroupId);
+                copy.GroupIds=(copy.GroupIds??[]).Select(Remap).Where(id=>id.Length>0).ToList();
                 copy.X=Math.Clamp(copy.X+offset,0,Math.Max(0,layout.Width-copy.Width));
                 copy.Y=Math.Clamp(copy.Y+offset,0,Math.Max(0,layout.Height-copy.Height));
                 layout.Elements.Add(copy);
@@ -4899,8 +4907,10 @@ public partial class ScorebugEditorWindow : Window
         public string LockTip => Element.Locked
             ? "Locked — click to unlock (a locked layer cannot be selected or moved)"
             : "Click to lock this layer (and its group)";
-        public string KindLabel => string.IsNullOrWhiteSpace(Element.GroupId)
+        public string KindLabel => Element.AllGroups.Count==0
             ? Element.Kind.ToString().ToUpperInvariant()
-            : $"{Element.Kind.ToString().ToUpperInvariant()} · GROUP";
+            : Element.AllGroups.Count==1
+                ? $"{Element.Kind.ToString().ToUpperInvariant()} · GROUP"
+                : $"{Element.Kind.ToString().ToUpperInvariant()} · {Element.AllGroups.Count} GROUPS";
     }
 }

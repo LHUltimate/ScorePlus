@@ -666,8 +666,8 @@ public sealed class ScorebugCanvasView : Grid
         // keyed piece by piece. The crops are exactly what was on screen, so a piece moves on its own.
         FrameworkElement outgoingHost;
         // One step per item: the timeline below decides the order they run in.
-        var exitSteps=new List<(string Id,Action Play)>();
-        var enterSteps=new List<(string Id,Action Play)>();
+        var exitSteps=new List<(string Id,Action Play,Action? Hold)>();
+        var enterSteps=new List<(string Id,Action Play,Action? Hold)>();
         if(useCrops)
         {
             var crops=new Canvas{Width=width,Height=height,IsHitTestVisible=false};
@@ -698,7 +698,8 @@ public sealed class ScorebugCanvasView : Grid
                 Canvas.SetLeft(image,item.X);Canvas.SetTop(image,item.Y);
                 crops.Children.Add(image);
                 var step=image;var id=PieceIdFor(item);
-                exitSteps.Add((id,()=>MotionPlayback.PlayPhase(step,exit,Math.Clamp(item.Opacity,0,1),pieceId:id)));
+                var hold=Math.Clamp(item.Opacity,0,1);
+                exitSteps.Add((id,()=>MotionPlayback.PlayPhase(step,exit,hold,pieceId:id),()=>MotionPlayback.HoldAt(step,exit,hold,id)));
             }
             outgoingHost=crops;
         }
@@ -729,7 +730,7 @@ public sealed class ScorebugCanvasView : Grid
         // exit and the arrival instead of all appearing on the first beat.
         if(exit is {Enabled:true,IsEmpty:false})
             foreach(var (host,piece) in temporary)
-                exitSteps.Add((piece.Id,()=>MotionPlayback.PlayPhase(host,exit,Math.Clamp(piece.Opacity,0,1),pieceId:piece.Id)));
+                exitSteps.Add((piece.Id,()=>MotionPlayback.PlayPhase(host,exit,Math.Clamp(piece.Opacity,0,1),pieceId:piece.Id),()=>MotionPlayback.HoldAt(host,exit,Math.Clamp(piece.Opacity,0,1),piece.Id)));
         PlayStaggered(exitSteps,exit?.Seconds??0,clip);
 
         bool Active()=>ReferenceEquals(_swapOverlay,outgoingHost)||(pieces is not null&&ReferenceEquals(_swapPieces,pieces));
@@ -759,10 +760,10 @@ public sealed class ScorebugCanvasView : Grid
                 if(stationary.Contains(item.Id))continue;
                 if(!_visuals.TryGetValue(item.Id,out var visual))continue;
                 var host=visual.Host;var id=item.Id;var opacity=Math.Clamp(item.Opacity,0,1);
-                enterSteps.Add((id,()=>MotionPlayback.PlayPhase(host,enter,opacity,pieceId:id)));
+                enterSteps.Add((id,()=>MotionPlayback.PlayPhase(host,enter,opacity,pieceId:id),()=>MotionPlayback.HoldAt(host,enter,opacity,id)));
             }
             foreach(var (host,piece) in temporary)
-                enterSteps.Add((piece.Id,()=>MotionPlayback.PlayPhase(host,enter,Math.Clamp(piece.Opacity,0,1),pieceId:piece.Id)));
+                enterSteps.Add((piece.Id,()=>MotionPlayback.PlayPhase(host,enter,Math.Clamp(piece.Opacity,0,1),pieceId:piece.Id),()=>MotionPlayback.HoldAt(host,enter,Math.Clamp(piece.Opacity,0,1),piece.Id)));
             PlayStaggered(enterSteps,enter.Seconds,clip);
             // Scoped pieces finish individually; one timer ends the hand-over once the leg is over,
             // including the time the timeline spends spreading its items out.
@@ -836,24 +837,22 @@ public sealed class ScorebugCanvasView : Grid
     }
 
     /// <summary>
-    /// Runs each item's own part of a leg in timeline order: the top item starts at once and every
-    /// later item follows, sharing half the leg between them, so the order is visible but the leg
-    /// still finishes on time. A clip with no order keeps its single, simultaneous beat.
+    /// Runs each item's own part of a leg at exactly its timeline start: the row's own start time
+    /// when it was dragged, otherwise its slot in the order times the gap. A clip with no order
+    /// keeps its single, simultaneous beat. Items that have not started yet are parked on the
+    /// phase's first frame, so a moved row really arrives (or leaves) on its own.
     /// </summary>
-    void PlayStaggered(List<(string Id,Action Play)> steps,double leg,MotionClip clip,double speed=1)
+    void PlayStaggered(List<(string Id,Action Play,Action? Hold)> steps,double leg,MotionClip clip,double speed=1)
     {
         if(steps.Count==0)return;
         // A score-speed rule shortens (or lengthens) the whole take, so every item's start moves
         // with it instead of the last item spilling past the end of the celebration.
         speed=Math.Clamp(speed<=0?1:speed,0.1,8);
-        var ranks=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
-        if(clip.PieceOrder is not null)
-            foreach(var id in clip.PieceOrder)
-                if(!ranks.ContainsKey(id))ranks[id]=ranks.Count;
+        var ranks=Ranks(clip);
         // An item with its own start time keeps it; every other item follows the order and gap, so
         // a clip authored before per-item starts plays exactly as it used to.
         var ordered=steps
-            .Select((step,index)=>(step.Id,step.Play,index,Delay:clip.StartFor(step.Id,
+            .Select((step,index)=>(step.Id,step.Play,step.Hold,index,Delay:clip.StartFor(step.Id,
                 ranks.TryGetValue(step.Id,out var rank)?rank:-1)))
             .OrderBy(step=>step.Delay).ThenBy(step=>step.index)
             .ToList();
@@ -862,18 +861,37 @@ public sealed class ScorebugCanvasView : Grid
             var play=step.Play;
             var delay=step.Delay/speed;
             if(delay<=0.001){play();continue;}
+            // The item waits on its phase's own first frame. Waiting at rest made every item
+            // appear (or leave) on the same beat, so dragging one row later looked like a no-op.
+            step.Hold?.Invoke();
             var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(delay)};
             timer.Tick+=(_,_)=>{timer.Stop();play();};
             timer.Start();
         }
     }
 
-    /// <summary>How long the timeline spreads a leg out, or zero when the clip has no order.</summary>
-    static double StaggerFor(List<(string Id,Action Play)> steps,MotionClip clip)
+    /// <summary>The clip's authored order as ranks, so <see cref="MotionClip.StartFor"/> can read it.</summary>
+    static Dictionary<string,int> Ranks(MotionClip clip)
     {
-        if(steps.Count<2||clip.PieceOrder is null||clip.PieceOrder.Count<2)return 0;
-        var ordered=steps.Count(step=>clip.PieceOrder.Contains(step.Id,StringComparer.OrdinalIgnoreCase));
-        return ordered<2?0:Math.Clamp(Math.Clamp(clip.ItemStagger,0,1.5)*(ordered-1),0.01,2.5);
+        var ranks=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        if(clip.PieceOrder is not null)
+            foreach(var id in clip.PieceOrder)
+                if(!ranks.ContainsKey(id))ranks[id]=ranks.Count;
+        return ranks;
+    }
+
+    /// <summary>
+    /// How far past the phase's own length a leg keeps running: the longest real start among its
+    /// items, whether that start came from the order or from a row dragged later on the timeline.
+    /// Leaving per-item starts out of this ended the hand-over before a moved item's keys played,
+    /// which is why a moved row still looked pinned to the rest of the layout.
+    /// </summary>
+    static double StaggerFor(List<(string Id,Action Play,Action? Hold)> steps,MotionClip clip)
+    {
+        if(steps.Count==0)return 0;
+        var ranks=Ranks(clip);
+        var longest=steps.Max(step=>clip.StartFor(step.Id,ranks.TryGetValue(step.Id,out var rank)?rank:-1));
+        return longest<0.001?0:longest;
     }
 
     /// <summary>
@@ -896,14 +914,14 @@ public sealed class ScorebugCanvasView : Grid
         ClearValuePieces();
         var canvas=new Canvas{Width=Math.Max(1,_canvas.Width),Height=Math.Max(1,_canvas.Height),IsHitTestVisible=false};
         Panel.SetZIndex(canvas,10000);
-        var steps=new List<(string Id,Action Play)>();
+        var steps=new List<(string Id,Action Play,Action? Hold)>();
         foreach(var piece in pieces)
         {
             var host=BuildTemporaryPiece(piece);
             canvas.Children.Add(host);
             var pieceId=piece.Id;
             var opacity=Math.Clamp(piece.Opacity,0,1);
-            steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,phase,opacity,speed:speed,pieceId:pieceId)));
+            steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,phase,opacity,speed:speed,pieceId:pieceId),()=>MotionPlayback.HoldAt(host,phase,opacity,pieceId)));
         }
         PlayStaggered(steps,phase.Seconds,clip,speed);
         _stage.Children.Add(canvas);
@@ -1696,7 +1714,7 @@ public sealed class ScorebugCanvasView : Grid
         // as fast as a +3 at the same authored length, and a minus can have its own timing.
         var speed=clip.SpeedForScore(amount,phase.Seconds);
         ClearScoreAnimation();
-        var steps=new List<(string Id,Action Play)>();
+        var steps=new List<(string Id,Action Play,Action? Hold)>();
         var canvasPhase=ScoreCanvasPhase(phase);
         if(canvasPhase is not null)
         {
@@ -1714,7 +1732,7 @@ public sealed class ScorebugCanvasView : Grid
             if(visual.Content is ScorebugTextBlock settling)settling.Settle();
             var host=visual.Host;var id=item.Id;var opacity=Math.Clamp(item.Opacity,0,1);
             _scoreAnimated.Add((item,host));
-            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,speed:speed,pieceId:id)));
+            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,speed:speed,pieceId:id),()=>MotionPlayback.HoldAt(host,itemPhase,opacity,id)));
         }
         Canvas? overlay=null;
         var pieces=clip.PiecesForTrigger(state.LastScoreAmount,state.LastScoreHome);
@@ -1729,7 +1747,7 @@ public sealed class ScorebugCanvasView : Grid
                 var piecePhase=ScoreItemPhase(phase,piece.Id);
                 if(piecePhase is null)continue;
                 var pieceId=piece.Id;var opacity=Math.Clamp(piece.Opacity,0,1);
-                steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,piecePhase,opacity,speed:speed,pieceId:pieceId)));
+                steps.Add((pieceId,()=>MotionPlayback.PlayPhase(host,piecePhase,opacity,speed:speed,pieceId:pieceId),()=>MotionPlayback.HoldAt(host,piecePhase,opacity,pieceId)));
             }
             // The overlay lives inside the animated canvas so a whole-graphic scale, spin or slide
             // carries the temporary card with it instead of leaving it behind.

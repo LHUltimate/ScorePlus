@@ -1846,9 +1846,9 @@ public sealed class GameEngine
     /// show reopens on the same screens. A plain call writes just the game state, which is what the
     /// suites and the older tooling expect.
     /// </summary>
-    public void Save(string path, ScorebugDocument? design = null)
+    public void Save(string path, ScorebugDocument? design = null, VenueState? venue = null)
     {
-        Tick(); State.SavedAt = DateTimeOffset.Now; var json = GameFiles.Serialize(State, design);
+        Tick(); State.SavedAt = DateTimeOffset.Now; var json = GameFiles.Serialize(State, design, venue);
         var full = Path.GetFullPath(path); Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         var temporary = full + ".tmp"; File.WriteAllText(temporary, json); File.Move(temporary, full, true);
     }
@@ -1857,9 +1857,18 @@ public sealed class GameEngine
     /// Reads a game and returns the design it carried, or null for a file written before designs
     /// were saved with the game (the current scorebug then stays put).
     /// </summary>
-    public ScorebugDocument? Load(string path)
+    public ScorebugDocument? Load(string path) => Load(path, out _);
+
+    /// <summary>
+    /// Reads a game and hands back the venue a current file carries, or null for a file written
+    /// before the venue travelled with the game.
+    /// </summary>
+    public ScorebugDocument? Load(string path, out VenueState? venue)
     {
-        var (game, design) = GameFiles.Read(path);
+        var document = GameFiles.ReadDocument(path);
+        venue = document.Venue;
+        var game = document.Game ?? new GameState();
+        var design = document.Design;
         State = game;
         // A file written before cloud feeds existed gets an id the first time it is opened.
         if (string.IsNullOrWhiteSpace(State.GameId)) State.GameId = Guid.NewGuid().ToString("N");

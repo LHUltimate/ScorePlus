@@ -15,13 +15,15 @@ public sealed class MacroRunner
     readonly ScorebugCatalog? _catalog;
     readonly Action<string>? _executeControl;
     readonly Action? _publishOutput;
+    readonly VenueControlRuntime? _venueControl;
 
     public MacroRunner(GameEngine engine, MediaSession session, Action<string>? executeControl = null,
-        ScorebugCatalog? catalog = null, Action? publishOutput = null)
+        ScorebugCatalog? catalog = null, Action? publishOutput = null, VenueControlRuntime? venueControl = null)
     {
         _engine = engine;
         _session = session;
         _catalog = catalog;
+        _venueControl = venueControl;
         // A console button runs through the same path as a keybind, so a macro and a key press
         // can never disagree about what an action does.
         _executeControl = executeControl;
@@ -66,7 +68,8 @@ public sealed class MacroRunner
         or MacroActionKind.Wait or MacroActionKind.Note or MacroActionKind.RunMacro
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
-        or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState;
+        or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
+        or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
 
     async Task RunStepsAsync(IEnumerable<MacroAction> steps, RunScope scope, int depth)
     {
@@ -170,6 +173,10 @@ public sealed class MacroRunner
                 return ApplyLayoutGroup(action);
             case MacroActionKind.LayoutState:
                 return ApplyLayoutState(action);
+            case MacroActionKind.VenueMoment:
+                return _venueControl?.FireMoment(action.Path) == true;
+            case MacroActionKind.VenueSend:
+                return _venueControl?.SendDevice(action.Path, action.Value) == true;
             case MacroActionKind.PenaltyFlag:
                 _engine.SetPenalty(action.Value != 0, action.Path, action.Home);
                 return true;

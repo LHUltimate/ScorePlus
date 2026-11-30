@@ -64,6 +64,12 @@ public sealed class LiveClipsWindow : Window
     int? _cameraIndexB;
     MediaEntry? _entryA;
     MediaEntry? _entryB;
+    // What a filled channel will take next. Loading a clip never disturbs a fill that is already
+    // on air: the new clip waits here until TAKE.
+    MediaEntry? _stagedA;
+    MediaEntry? _stagedB;
+    Button? _pauseA;
+    Button? _pauseB;
     readonly UserPreferences _preferences;
     readonly ComboBox _tagA = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
     readonly ComboBox _tagB = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
@@ -409,6 +415,14 @@ public sealed class LiveClipsWindow : Window
         var chosen = channel is not null
             ? _catalog.FindDisplay(channel.DisplayId) ?? _catalog.ActiveDisplay
             : _catalog.FindDisplay(_outputDisplayId) ?? _catalog.ActiveDisplay;
+        if (channel?.Offline == true)
+        {
+            var offline = chosen.Layouts.FirstOrDefault(layout =>
+                string.Equals(layout.Id, channel.OfflineLayoutId, StringComparison.OrdinalIgnoreCase))
+                ?? chosen.Layouts.FirstOrDefault(layout =>
+                    string.Equals(layout.Name, "OFFLINE", StringComparison.OrdinalIgnoreCase));
+            if (offline is not null) return offline;
+        }
         return chosen.Layouts.ElementAtOrDefault(Math.Clamp(chosen.PublishedIndex, 0, Math.Max(0, chosen.Layouts.Count - 1)));
     }
 
@@ -448,11 +462,10 @@ public sealed class LiveClipsWindow : Window
         picture.Children.Add(camera);
         stack.Children.Add(new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = picture });
         var transport = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
-        transport.Children.Add(SmallButton("PLAY", () => Player(player, channel, camera).TogglePlay()));
-        transport.Children.Add(SmallButton("RESUME", () =>
+        // One transport button: it reads PAUSE while the clip is running and RESUME while it is
+        // held, so an operator never has to work out which of two buttons applies.
+        var pause = SmallButton("PAUSE", () =>
         {
-            // Stop used to wipe the fill's position. Resume picks the loaded clip up where it
-            // paused, so a quick cut away and back does not restart the package.
             var cameraLoaded = channel == 0 ? _cameraIndexA is not null : _cameraIndexB is not null;
             if (cameraLoaded)
             {
@@ -464,9 +477,22 @@ public sealed class LiveClipsWindow : Window
                 _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · nothing loaded";
                 return;
             }
-            player.Play();
-            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label}";
-        }));
+            // Stop used to wipe the fill's position. Pause holds the frame; resume picks the clip
+            // up where it stopped, so a quick cut away and back does not restart the package.
+            if (player.IsPlaying)
+            {
+                player.Pause();
+                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · paused {player.Entry.Label}";
+            }
+            else
+            {
+                player.Play();
+                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label}";
+            }
+            SyncTransport(channel);
+        });
+        if (channel == 0) _pauseA = pause; else _pauseB = pause;
+        transport.Children.Add(pause);
         transport.Children.Add(SmallButton("STOP", () =>
         {
             Player(player, channel, camera).Stop();
@@ -540,7 +566,7 @@ public sealed class LiveClipsWindow : Window
     /// </summary>
     void RefreshTagBox(int channel)
     {
-        var entry = channel == 0 ? _entryA : _entryB;
+        var entry = TakeEntry(channel);
         var box = channel == 0 ? _tagA : _tagB;
         var fallback = entry is { IsCamera: true } ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
         _tagLoading = true;
@@ -559,7 +585,7 @@ public sealed class LiveClipsWindow : Window
     void TagChanged(int channel)
     {
         if (_tagLoading) return;
-        var entry = channel == 0 ? _entryA : _entryB;
+        var entry = TakeEntry(channel);
         var box = channel == 0 ? _tagA : _tagB;
         if (entry is null || box.SelectedItem is not MediaTagChoice choice) return;
         MediaTagPicker.Remember(_preferences, entry, choice.Tag);
@@ -779,22 +805,73 @@ public sealed class LiveClipsWindow : Window
         badge.Background = Solid(background);
     }
 
+    /// <summary>The entry a take would use: the clip staged while the fill is on air, else the loaded one.</summary>
+    MediaEntry? TakeEntry(int channel) => (channel == 0 ? _stagedA : _stagedB)
+        ?? (channel == 0 ? _entryA : _entryB);
+
+    /// <summary>True while this fill's picture is on the programme, whether it was taken here or
+    /// by a macro, the media dock or a remote press.</summary>
+    bool FillIsLive(int channel)
+    {
+        if (_onAirFill == channel) return true;
+        var entry = channel == 0 ? _entryA : _entryB;
+        return entry is not null && _session?.IsOnAir(entry) == true;
+    }
+
+    void SyncTransport(int channel)
+    {
+        var button = channel == 0 ? _pauseA : _pauseB;
+        var player = channel == 0 ? _channelA : _channelB;
+        if (button is null) return;
+        var playing = player is { IsPlaying: true, Entry: not null };
+        button.Content = playing ? "PAUSE" : "RESUME";
+        button.ToolTip = playing
+            ? "Hold the clip on its current frame"
+            : "Carry the loaded clip on from where it stopped";
+    }
+
     void LoadClip(MediaEntry entry, int channel)
     {
         var player = channel == 0 ? _channelA : _channelB;
         var camera = channel == 0 ? _cameraA : _cameraB;
+        if (FillIsLive(channel))
+        {
+            // A fill that is already live keeps playing. The new clip is only staged, and TAKE
+            // is what changes the picture, so loading the next package never cuts the programme.
+            if (channel == 0) _stagedA = entry; else _stagedB = entry;
+            SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
+            RefreshTagBox(channel);
+            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · {entry.Label} staged · press TAKE to cut to it";
+            return;
+        }
         camera.Visibility = Visibility.Collapsed;
         player.Visual.Visibility = Visibility.Visible;
         player.Open(entry, play: false);
+        player.SetMuted(false);
         if (channel == 0) { _entryA = entry; _cameraIndexA = null; _channelAStatus.Text = $"{entry.Label} · loaded"; }
         else { _entryB = entry; _cameraIndexB = null; _channelBStatus.Text = $"{entry.Label} · loaded"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, _session?.Thumbnail(entry));
         RefreshTagBox(channel);
+        SyncTransport(channel);
         _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
     void LoadCamera(MediaEntry entry, int channel)
+    {
+        if (FillIsLive(channel))
+        {
+            // Same rule as a clip: the live picture stays until TAKE.
+            if (channel == 0) _stagedA = entry; else _stagedB = entry;
+            SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
+            RefreshTagBox(channel);
+            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} staged · press TAKE to cut to it";
+            return;
+        }
+        ApplyCamera(entry, channel);
+    }
+
+    void ApplyCamera(MediaEntry entry, int channel)
     {
         var player = channel == 0 ? _channelA : _channelB;
         var camera = channel == 0 ? _cameraA : _cameraB;
@@ -815,8 +892,8 @@ public sealed class LiveClipsWindow : Window
         };
         feed.FrameReady += handler;
         if (channel == 0) _channelCameraA = (feed, handler); else _channelCameraB = (feed, handler);
-        if (channel == 0) { _entryA = entry; _cameraIndexA = entry.CameraIndex; _channelAStatus.Text = $"{entry.Label} · camera"; }
-        else { _entryB = entry; _cameraIndexB = entry.CameraIndex; _channelBStatus.Text = $"{entry.Label} · camera"; }
+        if (channel == 0) { _entryA = entry; _stagedA = null; _cameraIndexA = entry.CameraIndex; _channelAStatus.Text = $"{entry.Label} · camera"; }
+        else { _entryB = entry; _stagedB = null; _cameraIndexB = entry.CameraIndex; _channelBStatus.Text = $"{entry.Label} · camera"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
@@ -830,8 +907,9 @@ public sealed class LiveClipsWindow : Window
         player.Open(null);
         player.Visual.Visibility = Visibility.Visible;
         camera.Visibility = Visibility.Collapsed;
-        if (channel == 0) { _entryA = null; _cameraIndexA = null; _channelAStatus.Text = "No clip loaded"; }
-        else { _entryB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
+        player.SetMuted(false);
+        if (channel == 0) { _entryA = null; _stagedA = null; _cameraIndexA = null; _channelAStatus.Text = "No clip loaded"; }
+        else { _entryB = null; _stagedB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
         RefreshTagBox(channel);
@@ -847,14 +925,29 @@ public sealed class LiveClipsWindow : Window
     void Take(int channel)
     {
         var player = channel == 0 ? _channelA : _channelB;
-        var entry = channel == 0 ? _entryA : _entryB;
+        var entry = TakeEntry(channel);
         if (entry is null)
         {
             _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · nothing loaded";
             return;
         }
         var routed = Tagged(entry);
-        player.Play();
+        // The programme plays the clip through the media session; the fill's own monitor follows
+        // it silently. Playing both unmuted was the same clip heard twice, from two decoders.
+        if (!entry.IsCamera)
+        {
+            if (!ReferenceEquals(player.Entry, entry)) player.Open(entry, play: true);
+            player.SetMuted(true);
+            player.Play();
+            if (channel == 0) { _entryA = entry; _stagedA = null; }
+            else { _entryB = entry; _stagedB = null; }
+            SyncTransport(channel);
+        }
+        else
+        {
+            if (!ReferenceEquals(player.Entry, entry)) ApplyCamera(entry, channel);
+            player.Play();
+        }
         // The chosen box goes with the take, not into the library: Default keeps the clip's own
         // tag, and another tag (GLOBAL included) only changes where this take lands.
         _session?.Play(entry, routed.Tag);
@@ -874,6 +967,8 @@ public sealed class LiveClipsWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ChannelChanged); return; }
         if (_entryA is null) _channelAStatus.Text = _channelA.Error ?? "No clip loaded";
         if (_entryB is null) _channelBStatus.Text = _channelB.Error ?? "No clip loaded";
+        SyncTransport(0);
+        SyncTransport(1);
     }
 
     void RefreshProduction()

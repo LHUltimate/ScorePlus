@@ -37,6 +37,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly ReplayBoothController _booth;
     readonly HardwareService _hardware;
     readonly VenueEngine _venue;
+    readonly VenueControlRuntime _venueControl;
     readonly NodeService _nodes;
     readonly DataDock _dataDock;
     LeagueCloudService? _leagueCloud;
@@ -53,6 +54,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     MultiviewWindow? _multiview;
     ShowWindow? _showWindow;
     VenueWindow? _venueWindow;
+    VenueControlWindow? _venueControlWindow;
     RemoteControlServer? _remote;
     // What /watch is showing, one frame per display, and a counter the page watches so a wall
     // screen only fetches a picture when the graphic changed.
@@ -204,6 +206,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _session.Play(media);
             return true;
         };
+        _venueControl = new VenueControlRuntime(_scorebug, _engine, _session, _venue);
+        _venueControl.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _venue.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _venue.Changed += () => Dispatcher.BeginInvoke(new Action(() => RefreshLayoutIndicators()));
         // Stage 5 is optional infrastructure: with no nodes this service is inert and the console
@@ -223,6 +227,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         {
             _engine.Tick();
             _venue.Tick(DateTimeOffset.Now);
+            _venueControl.Tick(DateTimeOffset.Now);
         };
         _timer.Start();
         SyncHistory();
@@ -273,6 +278,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         };
 
         _panel = new ControlPanelView(_engine, this);
+        _panel.VenueAction = HandleVenueAction;
         ControlHost.Content = _panel;
         _panel.SetHintVisibility(_preferences.ShowHeadingHints);
 
@@ -283,7 +289,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // remote and detached panels keep reading one cue list. compact turns it into the live-book
         // macro grid.
         _macroDock = new MacroDock(_engine, _session, _preferences.Theme, _panel.Execute, _scorebug, PublishGameState,
-            () => _liveScoreClock, SetLiveScoreClock, () => OpenConditionals(AutomationScope.Macro), compact: true);
+            () => _liveScoreClock, SetLiveScoreClock, () => OpenConditionals(AutomationScope.Macro), compact: true,
+            venueControl: _venueControl);
         _macroDock.SetHintVisibility(_preferences.ShowHeadingHints);
         _macroDock.Status += message => StatusText.Text = message;
         MediaControl.Attach(_session);
@@ -1024,7 +1031,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             return;
         }
         _controlRoom = new ControlRoomWindow(_scorebug, _engine, _playback, _automation, _preferences.Theme,
-            _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow) { Owner = this };
+            _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow,
+            OpenVenueControlWindow) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
         _controlRoom.Show();
     }
@@ -1033,6 +1041,37 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// Opens the live-book page in its own window. A Cues-role profile may ask for it before the
     /// console has finished building its board, so wait for the window and board to exist.
     /// </summary>
+    /// <summary>Opens the Stage 7 venue desk: devices, lighting, audio, moments, takeover and timecode.</summary>
+    void OpenVenueControlWindow()
+    {
+        if (_venueControlWindow is { IsVisible: true })
+        {
+            if (_venueControlWindow.WindowState == WindowState.Minimized) _venueControlWindow.WindowState = WindowState.Normal;
+            _venueControlWindow.Activate();
+            return;
+        }
+        _venueControlWindow = new VenueControlWindow(_venueControl, _scorebug, _preferences.Theme) { Owner = this };
+        _venueControlWindow.Closed += (_, _) => _venueControlWindow = null;
+        _venueControlWindow.Show();
+    }
+
+    /// <summary>Console, keybind, remote and macro venue actions all end here, so they cannot drift.</summary>
+    void HandleVenueAction(string actionId)
+    {
+        switch (actionId)
+        {
+            case "venue.emergency": _venueControl.FireEmergency(); break;
+            case "venue.emergency.clear": _venueControl.ReleaseEmergency(); break;
+            case "venue.takeover": _venueControl.Takeover(null, null); break;
+            case "venue.takeover.clear": _venueControl.ReleaseTakeover(); break;
+            case "venue.window": OpenVenueControlWindow(); break;
+            case var moment when moment.StartsWith("venue.moment.", StringComparison.Ordinal):
+                _venueControl.FireMoment(moment["venue.moment.".Length..]); break;
+            case var send when send.StartsWith("venue.send.", StringComparison.Ordinal):
+                _venueControl.SendDevice(send["venue.send.".Length..], 1); break;
+        }
+    }
+
     void OpenShowWindow(Window? owner = null)
     {
         if (!IsLoaded || _macroDock is null)
@@ -1632,10 +1671,17 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _session.Stop();
         try
         {
-            var design = _engine.Load(path);
+            var design = _engine.Load(path, out var venue);
             // A file written by an older build has no design; the current scorebug then stays as it
             // is rather than being replaced by a factory layout.
             if (design is not null) _scorebug.ApplyDocument(design);
+            // A current file carries the venue too. An older one has none, and then this desk's
+            // venue is left exactly as the operator has it rather than being blanked.
+            if (venue is not null)
+            {
+                _venue.Store.Replace(venue);
+                try { _venueControl.Hub.EnsureListeners(_venue.Store.State.Devices); } catch { }
+            }
             ApplySavedQuickButtons();
             _projectPath = path;
             _startNewAutosavePoint = true;
@@ -1963,7 +2009,13 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             // The game travels with its screens: every display, every layout and what each one has
             // on air, so opening the file puts the show back exactly where it was left.
             CaptureQuickButtons();
-            _engine.Save(path, _scorebug.ExportDocument());
+            // The venue is its own document, but a save should never leave half a show behind:
+            // every device, fixture, light cue, moment and zone edited since the last save is
+            // written at the same time as the game.
+            try { _venueControl.Save(); } catch { }
+            // The venue rides in the file as well, so opening this game on another machine brings
+            // its devices, light and sound cues, moments, zones, boards, timecode and integrations.
+            _engine.Save(path, _scorebug.ExportDocument(), _venue.Store.State);
             _projectPath = path;
             _savedStateJson = _engine.ExportJson();
             _savedDesignJson = DesignJson();

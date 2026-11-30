@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using Scoreboard.Core;
 
@@ -24,6 +25,7 @@ public partial class ControlRoomWindow : Window
     readonly MediaSession? _session;
     readonly ReplayBoothController? _booth;
     readonly Action<Window>? _openMultiview;
+    readonly Action? _openVenueControl;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     ScorebugEditorWindow? _displayStudio;
     ContentStudioWindow? _contentStudio;
@@ -41,7 +43,8 @@ public partial class ControlRoomWindow : Window
     public ControlRoomWindow(ScorebugCatalog catalog, GameEngine engine, MediaPlayback? playback = null,
         AutomationRuntime? automation = null, string theme = "Dark", VenueEngine? venue = null,
         Action<Window>? openShow = null, Action<Window>? openVenue = null, NodeService? nodes = null,
-        MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null)
+        MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null,
+        Action? openVenueControl = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -56,6 +59,7 @@ public partial class ControlRoomWindow : Window
         _session = session;
         _booth = booth;
         _openMultiview = openMultiview;
+        _openVenueControl = openVenueControl;
 
         Loaded += (_, _) =>
         {
@@ -121,6 +125,8 @@ public partial class ControlRoomWindow : Window
         ReplayStatus.Text = _booth is null ? "no replay controller" : $"{_booth.Cameras.Count} replay cameras · mark in/out";
         ChannelStatus.Text = $"{enabledChannels} channels · {_engine.State.Events.Count} events";
         VenueStatus.Text = $"{_catalog.Displays.Count} displays · {_venue.State.Playlists.Count} playlists · {_venue.State.Schedules.Count} schedules";
+        if (FindName("VenueControlStatus") is TextBlock venueControlStatus)
+            venueControlStatus.Text = $"{_venue.State.Devices.Count} devices · {_venue.State.Moments.Count} moments · {_venue.State.Priority.Banner(DateTimeOffset.Now)}";
         var stream = _venue.State.Broadcast.Destinations.FirstOrDefault(destination => destination.Kind == BroadcastDestinationKind.Stream);
         GraphicsStatus.Text = fill is null ? "no fill + key destination" : $"{fill.Raster.Label} · {(fill.IsLive ? "live" : fill.StateLabel.ToLowerInvariant())}";
         StudioStatus.Text = stream is null ? "no stream destination"
@@ -250,6 +256,13 @@ public partial class ControlRoomWindow : Window
         _liveChannel.Closed += (_, _) => { _liveChannel = null; Refresh(); };
         _liveChannel.Show();
         StatusText.Text = "LIVE CHANNEL opened in its own window.";
+    }
+
+    void VenueControl_Click(object sender, RoutedEventArgs e)
+    {
+        if (_openVenueControl is null) { StatusText.Text = "Open VENUE CONTROL from the main console."; return; }
+        _openVenueControl();
+        StatusText.Text = "VENUE CONTROL opened · devices, lighting, audio, moments and emergency";
     }
 
     void Venue_Click(object sender, RoutedEventArgs e)

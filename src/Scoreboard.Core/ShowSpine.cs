@@ -195,9 +195,10 @@ public static class ShowSchema
 {
     /// <summary>
     /// The current shape of a .spg file. Version 1 files predate the show spine; version 2 added
-    /// the spine's repair pass; version 3 adds the run of show, built from the macro board.
+    /// the spine's repair pass; version 3 adds the run of show, built from the macro board;
+    /// version 4 carries the venue document, so a game opens on the desk it was saved on.
     /// </summary>
-    public const int CurrentGameFileVersion = 3;
+    public const int CurrentGameFileVersion = 4;
 
     /// <summary>
     /// Brings a game file up to the current shape: rule and macro identities are filled in, null

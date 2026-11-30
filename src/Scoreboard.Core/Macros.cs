@@ -64,7 +64,11 @@ public enum MacroActionKind
     /// <summary>Show or hide every layer of a Display Studio group. Home is true for visible.</summary>
     LayoutGroup,
     /// <summary>Take a saved layout state, with that state's own hand-over.</summary>
-    LayoutState
+    LayoutState,
+    /// <summary>Fire a venue moment: graphic, lighting, audio and devices on one GO.</summary>
+    VenueMoment,
+    /// <summary>Send one value to a venue device (OSC, MIDI, DMX, HTTP, serial or IR).</summary>
+    VenueSend
 }
 
 /// <summary>A single console, media or roster change saved inside a macro.</summary>
@@ -206,6 +210,8 @@ public sealed class MacroAction
         MacroActionKind.LayoutLayer => $"Layer · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}",
         MacroActionKind.LayoutGroup => $"Group · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}",
         MacroActionKind.LayoutState => $"State · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
+        MacroActionKind.VenueMoment => $"Moment · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
+        MacroActionKind.VenueSend => $"Device · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} · {Value}",
         _ => Kind.ToString()
     };
 

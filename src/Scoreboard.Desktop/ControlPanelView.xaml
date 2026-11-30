@@ -280,14 +280,21 @@
           <DockPanel>
             <ContentControl x:Name="QuarterHost" DockPanel.Dock="Right" VerticalAlignment="Center"/>
             <!-- The audience-clock message lives in the header, not over the clock value. -->
-            <ComboBox x:Name="ClockMessageBox" DockPanel.Dock="Right" Width="132" Height="28"
-                      Margin="8,0,24,0" FontSize="11"
-                      SelectionChanged="ClockMessage_Changed"
-                      ToolTip="What the game clock prints on the graphic">
-              <ComboBoxItem Content="Game Clock" Tag="Clock"/>
-              <ComboBoxItem Content="Final" Tag="Final"/>
-              <ComboBoxItem Content="End of Reg." Tag="EndOfRegulation"/>
-            </ComboBox>
+            <!-- Two buttons instead of a drop-down: the clock either shows the time or FINAL, and
+                 two labelled choices are one click each. End of Reg. is not offered here; the
+                 engine still holds a tied regulation game there on its own. -->
+            <StackPanel x:Name="ClockShowsPanel" Orientation="Horizontal" DockPanel.Dock="Right"
+                        Margin="8,0,24,0" VerticalAlignment="Center">
+              <RadioButton x:Name="ClockShowsGameButton" Content="Game Clock" Tag="Clock"
+                           GroupName="ClockShows" FontSize="11" VerticalAlignment="Center"
+                           Checked="ClockShows_Changed"
+                           ToolTip="The graphic prints the running game clock"/>
+              <RadioButton x:Name="ClockShowsFinalButton" Content="Final" Tag="Final"
+                           GroupName="ClockShows" FontSize="11" Margin="10,0,0,0"
+                           VerticalAlignment="Center"
+                           Checked="ClockShows_Changed"
+                           ToolTip="The graphic prints FINAL instead of the time"/>
+            </StackPanel>
             <TextBlock Text="CLOCK SHOWS" DockPanel.Dock="Right" Style="{StaticResource Caption}"
                        Margin="10,0,6,0"/>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
