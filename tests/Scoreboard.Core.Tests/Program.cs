@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Scoreboard.Core;
+using CoreTests;
+
 // Keep the suite's default paths (sports.json, scorebug.json, autosaves) in a throwaway folder.
 var appDataPath=Path.Combine(Path.GetTempPath(),$"core-appdata-{Guid.NewGuid():N}");
 AppPaths.UseRoot(appDataPath);
@@ -2070,6 +2072,59 @@ finally
         "the timeline end includes a row dragged later, so the whole clip can be scrubbed");
 }
 
+// Video boxes and per-addition hand-over takes: a transition can carry a clip in its own box on
+// the canvas, and it can arrive differently for +3 and +6 while the untriggered take stays default.
+{
+    var videoClip=MotionClip.NewTransition("Video hand-over");
+    var video=new MotionPiece
+    {
+        Name="End zone cam",Kind=MotionPieceKind.Video,MediaPath=@"C:\show\sting.mp4",
+        X=120,Y=80,Width=480,Height=270,ChromaKeyColor="#FF00B140",ChromaKeyTolerance=0.22,
+        LoopVideo=false,PreserveAspect=true,MuteAudio=false
+    };
+    videoClip.Pieces.Add(video);
+    videoClip.Normalize();
+    Check(videoClip.HasVideo&&videoClip.VideoPieces.Count==1,
+        "a transition knows it carries a video box, so a live switch can name it as a video hand-over");
+    var videoCopy=videoClip.Snapshot();
+    var keptCopy=videoCopy.Pieces.Single();
+    Check(keptCopy.Kind==MotionPieceKind.Video&&keptCopy.MediaPath.EndsWith("sting.mp4")
+        &&Math.Abs(keptCopy.X-120)<0.001&&Math.Abs(keptCopy.Width-480)<0.001
+        &&Math.Abs(keptCopy.ChromaKeyTolerance-0.22)<0.001&&!keptCopy.LoopVideo&&keptCopy.PreserveAspect
+        &&!keptCopy.MuteAudio,"a video box keeps its file, its place on the canvas and its key when the clip is saved");
+    var videoFile=MotionFiles.Parse(MotionFiles.Serialize(videoClip),MotionKind.Transition);
+    Check(videoFile is not null&&videoFile.VideoPieces.Count==1
+        &&videoFile.VideoPieces[0].MediaPath==video.MediaPath&&Math.Abs(videoFile.VideoPieces[0].Y-80)<0.001,
+        "a .spt export carries the video box, not only the motion keys");
+    var emptyVideo=new MotionPiece{Kind=MotionPieceKind.Video,Name="Nothing yet"};
+    emptyVideo.Normalize();
+    var emptyClip=MotionClip.NewTransition("Draft box");
+    emptyClip.Pieces.Add(emptyVideo);
+    emptyClip.Normalize();
+    Check(emptyVideo.Kind==MotionPieceKind.Video&&!emptyClip.HasVideo,
+        "an empty video box keeps its place on the canvas but is not counted as a video hand-over");
+
+    var takeTransition=MotionClip.NewTransition("Score hand-overs");
+    var defaultEnter=takeTransition.EnterPhase!;
+    var sixEnter=defaultEnter.Copy();sixEnter.Name="Enter +6";sixEnter.TriggerAmount=6;
+    takeTransition.Phases.Add(sixEnter);
+    var defaultExit=takeTransition.ExitPhase!;
+    var threeExit=defaultExit.Copy();threeExit.Name="Exit +3";threeExit.TriggerAmount=3;
+    takeTransition.Phases.Add(threeExit);
+    takeTransition.Normalize();
+    Check(ReferenceEquals(takeTransition.EnterPhaseFor(6,true),sixEnter),
+        "a +6 switch plays the transition's own +6 arrival take");
+    Check(ReferenceEquals(takeTransition.EnterPhaseFor(3,true),defaultEnter),
+        "a +3 switch with no arrival take keeps the layout's default transition");
+    Check(ReferenceEquals(takeTransition.ExitPhaseFor(3,true),threeExit),
+        "a +3 switch plays its own departure take");
+    Check(ReferenceEquals(takeTransition.ExitPhaseFor(6,true),defaultExit),
+        "the untriggered departure stays the default for every other score");
+    Check(sixEnter.Leg=="Enter"&&threeExit.Leg=="Exit",
+        "a take names its own leg, so a +6 arrival is never mistaken for a departure");
+}
+
+
 // Layout states and groups: one layout can hold several looks, a group behaves as one layer, and a
 // state carries the hand-over it was captured with, so a clock can dissolve out and the next move in.
 {
@@ -2320,3 +2375,5 @@ finally { try { if (File.Exists(stage7VenueFile)) File.Delete(stage7VenueFile); 
 Check(VenueCommands.All.Any(command => command.Id == "emergency" && command.Destructive)
     && VenueCommands.All.Count(command => command.Destructive) == 4,
     "the local command list marks exactly the takeover and emergency commands destructive");
+
+Stage8Tests.Run();

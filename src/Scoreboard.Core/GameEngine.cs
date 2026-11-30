@@ -778,6 +778,12 @@ public sealed class GameEngine
         return digits.Length is 3 or 4 or 6 or 8 && digits.All(Uri.IsHexDigit) ? text : fallback;
     }
 
+    /// <summary>
+    /// Who changed what, for the audit trail. Null leaves the show unattributed, which is what a
+    /// single-operator console without Stage 8 settings does.
+    /// </summary>
+    public AuditTrail? Audit { get; set; }
+
     public void Score(bool home, int amount)
     {
         SaveUndo("Score");
@@ -788,6 +794,9 @@ public sealed class GameEngine
         State.LastScoreHome = home;
         State.LastScoreSequence++;
         Log("Score", $"{(home ? State.HomeTeam : State.AwayTeam)} {(amount >= 0 ? "+" : "−")}{Math.Abs(amount)}"); Changed?.Invoke();
+        // The audit trail records the actual change, not the button: a correction reads −3.
+        Audit?.Record("Score", $"{(home ? State.HomeTeam : State.AwayTeam)} {(State.LastScoreAmount >= 0 ? "+" : "−")}{Math.Abs(State.LastScoreAmount)}"
+            + $" · now {before}→{after}", "score");
     }
 
     public void SetScore(bool home, int value)
@@ -802,6 +811,7 @@ public sealed class GameEngine
         State.LastScoreHome = home;
         if (after != before) State.LastScoreSequence++;
         Log("Score", $"{(home ? State.HomeTeam : State.AwayTeam)} score set to {after}"); Changed?.Invoke();
+        Audit?.Record("Score set", $"{(home ? State.HomeTeam : State.AwayTeam)} {before}→{after}", "score");
     }
 
     public void ToggleClock()
@@ -816,6 +826,7 @@ public sealed class GameEngine
         if (State.ClockRunning && State.ClockMessage == GameClockMessage.EndOfRegulation && State.ClockSeconds > 0)
             State.ClockMessage = GameClockMessage.Clock;
         Log("Clock", State.ClockRunning ? "Clock started" : $"Clock stopped at {FormatClock(State.ClockSeconds)}"); Changed?.Invoke();
+        Audit?.Record(State.ClockRunning ? "Clock started" : "Clock stopped", FormatClock(State.ClockSeconds), "clock");
     }
 
     public void SetClock(int seconds)

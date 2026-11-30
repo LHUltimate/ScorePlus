@@ -155,6 +155,26 @@ internal static class Program
             var clipField = typeof(MotionMakerWindow).GetField("_clip", BindingFlags.Instance | BindingFlags.NonPublic);
             if (clipField?.GetValue(transitionMaker) is not MotionClip transitionClip || transitionClip.Pieces.Count != 1)
                 throw new Exception("FAIL: adding a temporary item did not add it to the transition clip");
+            // A hand-over can carry a video box in its own place on the canvas, and it can carry a
+            // +6 take beside the layout's default transition.
+            var addVideoBox = FindAll<Button>(transitionMaker).FirstOrDefault(button => (button.Content as string) == "+ Video box")
+                ?? throw new Exception("FAIL: the transition builder has no video box action");
+            addVideoBox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            transitionMaker.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(80));
+            if (clipField.GetValue(transitionMaker) is not MotionClip boxClip
+                || boxClip.Pieces.Count != 2
+                || boxClip.Pieces[1].Kind != MotionPieceKind.Video
+                || Math.Abs(boxClip.Pieces[1].Width - 640) > 0.5)
+                throw new Exception("FAIL: a video box was not added to the transition clip in its own place on the canvas");
+            var addSixTake = FindAll<Button>(transitionMaker).FirstOrDefault(button => (button.Content as string) == "+6 take")
+                ?? throw new Exception("FAIL: the transition builder has no +6 take action");
+            addSixTake.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            transitionMaker.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(80));
+            if ((clipField.GetValue(transitionMaker) as MotionClip)?.Phases.Count(phase => phase.TriggerAmount == 6) != 1)
+                throw new Exception("FAIL: a +6 take was not added to the transition");
+            Console.WriteLine("PASS: a transition takes a video box and its own +6 take");
             // The reorder commit is the same one a row drop uses: a temporary piece can move to
             // the front or the end, while the whole-graphic row stays pinned first.
             var drop = typeof(MotionMakerWindow).GetMethod("CommitTimelineDrop", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -4361,7 +4381,10 @@ internal static class Program
             try
             {
                 seekSession.Play(new MediaEntry(seekPath, "Music"));
-                var deadline = DateTime.UtcNow.AddSeconds(10);
+                // Twenty seconds, not ten: the media stack opens a fresh WAV through the segment
+                // loader and a busy machine (antivirus, OneDrive sync of the build output) can take
+                // longer than ten. The check still fails if the clip never opens at all.
+                var deadline = DateTime.UtcNow.AddSeconds(20);
                 while (seekSession.Duration <= 0 && DateTime.UtcNow < deadline) Pump(TimeSpan.FromMilliseconds(100));
                 if (seekSession.Duration <= 0) throw new Exception("FAIL: the test clip never opened, so seeking could not be checked");
                 seekSession.Seek(1);
@@ -7746,6 +7769,9 @@ internal static class Program
             if (cameraSwitch.OutputTagBox is not ComboBox cameraTagBox
                 || !cameraTagBox.Items.Cast<object>().Any(item => (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Camera Switch does not offer a Default output tag");
+            // A camera take can play a hand-over, so the same transition library is offered live.
+            if (!cameraSwitch.TransitionBox.Items.Cast<object>().Any(item => (item.ToString() ?? "") == "Cut"))
+                throw new Exception("FAIL: Camera Switch does not offer a transition for its takes");
             // Any slot can be assigned any camera; moving a camera swaps it with the slot it lands on.
             var slotBoxes = FindAll<ComboBox>(cameraSwitch)
                 .Where(box => box.Items.Cast<object>().Any(item => (item.ToString() ?? "") == "— empty —")).ToList();
@@ -8108,12 +8134,13 @@ internal static class Program
                 || controlRoom.FindName("ReplayBoothCard") is not Button
                 || controlRoom.FindName("MultiviewCard") is not Button roomMultiviewCard
                 || controlRoom.FindName("VenueCard") is not Button venueCard
-                || controlRoom.FindName("VenueControlCard") is not Button venueControlCard)
+                || controlRoom.FindName("VenueControlCard") is not Button venueControlCard
+                || controlRoom.FindName("OperationsCard") is not Button)
                 throw new Exception("FAIL: the Show Control Map is missing one of its surface cards");
             // Every card is one size, so none of them clip into the next.
             var hubCards = FindAll<Button>(controlRoom)
                 .Where(button => button.Name.EndsWith("Card", StringComparison.Ordinal)).ToList();
-            if (hubCards.Count != 15)
+            if (hubCards.Count != 16)
                 throw new Exception($"FAIL: the Control Room lost cards ({hubCards.Count} found)");
             var cardWidth = hubCards[0].ActualWidth;
             var cardHeight = hubCards[0].ActualHeight;
@@ -9003,6 +9030,8 @@ internal static class Program
                 if (File.Exists(s7CatalogPath)) File.Delete(s7CatalogPath);
                 if (File.Exists(s7VenuePath)) File.Delete(s7VenuePath);
             }
+
+            Stage8Smoke.Run();
 
             Console.WriteLine("ALL UI SMOKE CHECKS PASSED");
 

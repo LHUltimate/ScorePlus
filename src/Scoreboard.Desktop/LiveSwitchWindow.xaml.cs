@@ -991,14 +991,27 @@ public partial class LiveSwitchWindow : Window
     /// <summary>
     /// The transition list is the built-in presets plus every hand-over saved in the Transition
     /// Builder, so a custom wipe is one pick away on the switcher rather than only on a layout.
+    /// A hand-over that carries a video box is listed too, including the per-layout clips, so a
+    /// video transition can be taken live without opening the studio.
     /// </summary>
     void RefreshTransitions()
     {
         var selected = TransitionBox.SelectedItem as TransitionChoice;
         var choices = new List<TransitionChoice>(Transitions);
-        choices.AddRange(_catalog.Transitions
-            .Where(clip => clip is not null && !clip.IsEmpty)
-            .Select(clip => new TransitionChoice(LayoutTransition.Fade, $"Custom · {clip.Name}", clip)));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string Label(MotionClip clip) => $"Custom · {clip.Name}{(clip.HasVideo ? " · video" : "")}";
+        foreach (var clip in _catalog.Transitions.Where(clip => clip is not null && !clip.IsEmpty))
+        {
+            if (!seen.Add(clip.Id)) continue;
+            choices.Add(new TransitionChoice(LayoutTransition.Fade, Label(clip), clip));
+        }
+        foreach (var layout in _catalog.Displays.SelectMany(display => display.Layouts))
+        {
+            if (layout.TransitionClip is not { Kind: MotionKind.Transition } clip || clip.IsEmpty) continue;
+            if (!seen.Add(clip.Id)) continue;
+            choices.Add(new TransitionChoice(LayoutTransition.Fade,
+                $"Layout · {layout.Name}{(clip.HasVideo ? " · video" : "")}", clip));
+        }
         var signature = string.Join("|", choices.Select(choice => choice.Label));
         if (signature == _transitionSignature && TransitionBox.Items.Count == choices.Count) return;
         _transitionSignature = signature;

@@ -645,8 +645,11 @@ public sealed class ScorebugCanvasView : Grid
         FinishSwap();
         var width=Math.Max(1,_canvas.Width);
         var height=Math.Max(1,_canvas.Height);
-        var exit=clip.ExitPhase;
-        var enter=clip.EnterPhase;
+        // A clip can carry a +6 take and a +3 take beside the untriggered one, so a touchdown and a
+        // field goal hand over differently. The untriggered leg stays the fallback.
+        var score=_stateProvider();
+        var exit=clip.ExitPhaseFor(score.LastScoreAmount,score.LastScoreHome);
+        var enter=clip.EnterPhaseFor(score.LastScoreAmount,score.LastScoreHome);
         // Smart mode applies to custom clips too: the exit and arrival only run on the items that
         // differ between the two layouts, not on the whole canvas.
         var smart=incoming.OnlyAnimateChanges&&outgoingLayout is not null;
@@ -818,23 +821,8 @@ public sealed class ScorebugCanvasView : Grid
         return node.ToJsonString();
     }
 
-    FrameworkElement BuildTemporaryPiece(MotionPiece piece)
-    {
-        var host=new Border
-        {
-            Width=piece.Width,
-            Height=piece.Height,
-            Background=piece.Kind==MotionPieceKind.Shape?Brushes.Transparent:new SolidColorBrush(Paint.ColorOf(piece.Fill,Color.FromRgb(0x0B,0x6B,0x50))),
-            BorderBrush=new SolidColorBrush(Paint.ColorOf(piece.Border,Color.FromRgb(0x38,0xD7,0xA3))),
-            BorderThickness=new Thickness(piece.BorderThickness),
-            Opacity=Math.Clamp(piece.Opacity,0,1),
-            ClipToBounds=true,
-            Child=ScorebugRender.CreateMotionPiece(piece,_stateProvider,_catalog,_engine)
-        };
-        host.RenderTransformOrigin=new Point(0.5,0.5);
-        Canvas.SetLeft(host,piece.X);Canvas.SetTop(host,piece.Y);
-        return host;
-    }
+    FrameworkElement BuildTemporaryPiece(MotionPiece piece) =>
+        ScorebugRender.CreateMotionPieceHost(piece,_stateProvider,_catalog,_engine);
 
     /// <summary>
     /// Runs each item's own part of a leg at exactly its timeline start: the row's own start time
@@ -937,7 +925,13 @@ public sealed class ScorebugCanvasView : Grid
         _valueTimer?.Stop();
         _valueTimer=null;
         if(_valuePieces is null)return;
-        foreach(var host in _valuePieces.Children.OfType<FrameworkElement>()) MotionPlayback.Stop(host);
+        foreach(var host in _valuePieces.Children.OfType<FrameworkElement>())
+        {
+            MotionPlayback.Stop(host);
+            // A video box holds a decoder; releasing it here keeps a celebration from leaving a
+            // file open behind it.
+            if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
+        }
         _stage.Children.Remove(_valuePieces);
         _valuePieces=null;
     }
@@ -1104,7 +1098,12 @@ public sealed class ScorebugCanvasView : Grid
         }
         if(_swapPieces is not null)
         {
-            foreach(var host in _swapPieces.Children.OfType<FrameworkElement>()) MotionPlayback.Stop(host);
+            foreach(var host in _swapPieces.Children.OfType<FrameworkElement>())
+            {
+                MotionPlayback.Stop(host);
+                // A video box in a hand-over closes its decoder when the hand-over ends.
+                if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
+            }
             _stage.Children.Remove(_swapPieces);
             _swapPieces=null;
         }
@@ -1827,7 +1826,11 @@ public sealed class ScorebugCanvasView : Grid
         _scoreTimer=null;
         if(_scorePieces is not null)
         {
-            foreach(var host in _scorePieces.Children.OfType<FrameworkElement>()) MotionPlayback.Stop(host);
+            foreach(var host in _scorePieces.Children.OfType<FrameworkElement>())
+            {
+                MotionPlayback.Stop(host);
+                if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
+            }
             _canvas.Children.Remove(_scorePieces);
             _scorePieces=null;
         }

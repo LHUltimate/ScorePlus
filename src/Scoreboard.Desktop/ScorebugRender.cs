@@ -341,6 +341,13 @@ internal static class ScorebugRender
     public static FrameworkElement CreateMotionPiece(MotionPiece piece, Func<GameState>? state, ScorebugCatalog? catalog = null, GameEngine? engine = null)
     {
         var game = state?.Invoke();
+        // A video box plays its own clip inside its own box, keyed and looped as the operator set
+        // it up in the transition builder. Until a file is chosen it draws a placeholder, so the
+        // box can be placed and sized on the canvas before its content exists.
+        if (piece.Kind == MotionPieceKind.Video)
+            return string.IsNullOrWhiteSpace(piece.MediaPath)
+                ? LayoutPlaceholder("VIDEO BOX · choose a clip")
+                : new MotionVideoView(piece);
         if (piece.Kind == MotionPieceKind.Logo)
         {
             var element = new ScorebugElement
@@ -384,6 +391,34 @@ internal static class ScorebugRender
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         };
+    }
+
+    /// <summary>
+    /// A timeline piece as it sits on the canvas: its box, its plate and its own artwork inside.
+    /// The builder stage, the layout hand-over, a score celebration and the live switch all place
+    /// pieces through this one host, so a video box lands at exactly the coordinates the builder
+    /// shows instead of each surface having its own idea of the geometry.
+    /// </summary>
+    public static Border CreateMotionPieceHost(MotionPiece piece, Func<GameState>? state, ScorebugCatalog? catalog = null, GameEngine? engine = null)
+    {
+        var host = new Border
+        {
+            Width = piece.Width,
+            Height = piece.Height,
+            // A shape and a video paint themselves; a plate behind them would be a stray block.
+            Background = piece.Kind is MotionPieceKind.Shape or MotionPieceKind.Video
+                ? Brushes.Transparent
+                : new SolidColorBrush(Paint.ColorOf(piece.Fill, Color.FromRgb(0x0B, 0x6B, 0x50))),
+            BorderBrush = new SolidColorBrush(Paint.ColorOf(piece.Border, Color.FromRgb(0x38, 0xD7, 0xA3))),
+            BorderThickness = new Thickness(piece.Kind == MotionPieceKind.Video ? 0 : piece.BorderThickness),
+            Opacity = Math.Clamp(piece.Opacity, 0, 1),
+            ClipToBounds = true,
+            Child = CreateMotionPiece(piece, state, catalog, engine)
+        };
+        host.RenderTransformOrigin = new Point(0.5, 0.5);
+        Canvas.SetLeft(host, piece.X);
+        Canvas.SetTop(host, piece.Y);
+        return host;
     }
 }
 

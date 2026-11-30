@@ -26,6 +26,8 @@ public partial class ControlRoomWindow : Window
     readonly ReplayBoothController? _booth;
     readonly Action<Window>? _openMultiview;
     readonly Action? _openVenueControl;
+    readonly OperationsStore? _operations;
+    readonly Func<IReadOnlyList<string>>? _showFiles;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     ScorebugEditorWindow? _displayStudio;
     ContentStudioWindow? _contentStudio;
@@ -37,6 +39,7 @@ public partial class ControlRoomWindow : Window
     CameraSwitchWindow? _cameraSwitch;
     MotionMakerWindow? _animationMaker;
     MotionMakerWindow? _transitionMaker;
+    OperationsWindow? _operationsWindow;
     Window? _ownerWindow;
     WindowState? _ownerState;
 
@@ -44,7 +47,8 @@ public partial class ControlRoomWindow : Window
         AutomationRuntime? automation = null, string theme = "Dark", VenueEngine? venue = null,
         Action<Window>? openShow = null, Action<Window>? openVenue = null, NodeService? nodes = null,
         MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null,
-        Action? openVenueControl = null)
+        Action? openVenueControl = null, OperationsStore? operations = null,
+        Func<IReadOnlyList<string>>? showFiles = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -60,6 +64,8 @@ public partial class ControlRoomWindow : Window
         _booth = booth;
         _openMultiview = openMultiview;
         _openVenueControl = openVenueControl;
+        _operations = operations;
+        _showFiles = showFiles;
 
         Loaded += (_, _) =>
         {
@@ -87,6 +93,7 @@ public partial class ControlRoomWindow : Window
             _cameraSwitch?.Close();
             _animationMaker?.Close();
             _transitionMaker?.Close();
+            _operationsWindow?.Close();
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -135,7 +142,24 @@ public partial class ControlRoomWindow : Window
         MultiviewStatus.Text = $"{cameras} cameras · preview, audience, replay";
         AnimationStatus.Text = $"{_catalog.Animations.Count} saved animation{(_catalog.Animations.Count == 1 ? "" : "s")}";
         TransitionStatus.Text = $"{_catalog.Transitions.Count} saved transition{(_catalog.Transitions.Count == 1 ? "" : "s")}";
+        if (FindName("OperationsStatus") is TextBlock operationsStatus)
+            operationsStatus.Text = _operations is null ? "not attached"
+                : _operations.State.Rehearsal.Enabled ? _operations.State.Rehearsal.Banner
+                : FailoverRules.StateLabel(_operations.State.Cluster, _operations.State.Failover.MachineName,
+                    DateTimeOffset.Now, _operations.State.Failover.Enabled)
+                  + $" · {_operations.State.Operators.Count} operators";
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
+    }
+
+    /// <summary>The Stage 8 desk: operators, audit, failover, backups, monitoring, rollouts, rehearsal.</summary>
+    void Operations_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operations is null) { StatusText.Text = "OPERATIONS · no operations document attached"; return; }
+        if (_operationsWindow is { IsVisible: true }) { _operationsWindow.Activate(); return; }
+        _operationsWindow = new OperationsWindow(_catalog, _engine, _venue, _operations, _theme, _showFiles) { Owner = this };
+        _operationsWindow.Closed += (_, _) => { _operationsWindow = null; Refresh(); };
+        _operationsWindow.Show();
+        StatusText.Text = "OPERATIONS opened · operators, audit, failover, backups, monitoring, rollouts, rehearsal";
     }
 
     void DisplayStudio_Click(object sender, RoutedEventArgs e)

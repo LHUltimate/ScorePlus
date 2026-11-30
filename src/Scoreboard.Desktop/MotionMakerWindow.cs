@@ -99,6 +99,13 @@ public sealed class MotionMakerWindow : Window
     readonly TextBox _pieceY = Field("0");
     readonly TextBox _pieceFill = Field("#FF0B6B50");
     readonly TextBox _pieceTextColor = Field("#FFFFFFFF");
+    // A video box: the clip it plays, the colour it keys out, and how it behaves in its box.
+    readonly TextBox _pieceMediaPath = Field("");
+    readonly TextBox _pieceChroma = Field("");
+    readonly TextBox _pieceChromaTolerance = Field("0.16");
+    readonly CheckBox _pieceLoopVideo = new() { Content = "Loop", IsChecked = true, Margin = new Thickness(6, 0, 0, 0) };
+    readonly CheckBox _pieceMuteVideo = new() { Content = "Mute", IsChecked = true, Margin = new Thickness(6, 0, 0, 0) };
+    readonly CheckBox _pieceAspect = new() { Content = "Keep aspect", Margin = new Thickness(6, 0, 0, 0) };
     readonly TextBlock _timelinePiece = new() { FontSize = 10, FontWeight = FontWeights.Bold, Opacity = 0.85, Margin = new Thickness(0, 0, 0, 2) };
     string _pieceId = "";
     bool _pieceLoading;
@@ -478,6 +485,7 @@ public sealed class MotionMakerWindow : Window
         add.Children.Add(ActionButton("+ Text", () => AddTemporaryPiece(MotionPieceKind.Text)));
         add.Children.Add(ActionButton("+ Logo", () => AddTemporaryPiece(MotionPieceKind.Logo)));
         add.Children.Add(ActionButton("+ Shape", () => AddTemporaryPiece(MotionPieceKind.Shape)));
+        add.Children.Add(ActionButton("+ Video box", () => AddTemporaryPiece(MotionPieceKind.Video)));
         panel.Children.Add(add);
         var order = new WrapPanel();
         order.Children.Add(ActionButton("Move earlier", () => MoveTimeline(-1)));
@@ -500,23 +508,24 @@ public sealed class MotionMakerWindow : Window
         phases.Children.Add(ActionButton("+ Phase", AddPhase));
         phases.Children.Add(ActionButton("− Phase", RemovePhase));
         panel.Children.Add(phases);
-        if (_kind == MotionKind.Animation)
+        // Takes belong to both editors: a hand-over can carry a +6 and a +3 take just as a value
+        // flourish can, and the untriggered leg stays the default for every other switch.
+        var takes = new WrapPanel();
+        takes.Children.Add(ActionButton("+1 take", () => AddValueVariant(1)));
+        takes.Children.Add(ActionButton("+2 take", () => AddValueVariant(2)));
+        takes.Children.Add(ActionButton("+3 take", () => AddValueVariant(3)));
+        takes.Children.Add(ActionButton("+6 take", () => AddValueVariant(6)));
+        panel.Children.Add(takes);
+        panel.Children.Add(new TextBlock
         {
-            var takes = new WrapPanel();
-            takes.Children.Add(ActionButton("+1 take", () => AddValueVariant(1)));
-            takes.Children.Add(ActionButton("+2 take", () => AddValueVariant(2)));
-            takes.Children.Add(ActionButton("+3 take", () => AddValueVariant(3)));
-            takes.Children.Add(ActionButton("+6 take", () => AddValueVariant(6)));
-            panel.Children.Add(takes);
-            panel.Children.Add(new TextBlock
-            {
-                Text = "A take with a trigger only plays when that score button is pressed. The untriggered phase is the fallback.",
-                FontSize = 10,
-                Opacity = 0.6,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-        }
+            Text = _kind == MotionKind.Transition
+                ? "A +6 or +3 take keys its own exit and arrival, so those score buttons hand over differently. The untriggered Exit and Enter stay the layout's default transition."
+                : "A take with a trigger only plays when that score button is pressed. The untriggered phase is the fallback.",
+            FontSize = 10,
+            Opacity = 0.6,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
 
         panel.Children.Add(Section(_kind == MotionKind.Transition ? "TRANSITION STYLES" : "ANIMATION STYLES"));
         _presetPicker.MinHeight = 28;
@@ -852,7 +861,7 @@ public sealed class MotionMakerWindow : Window
         _pieceFill.Width = 92; _pieceTextColor.Width = 92;
         _pieceEditor.Children.Add(FieldLabel("Name", 2));
         _pieceEditor.Children.Add(_pieceName);
-        _pieceKindPicker.ItemsSource = new[] { "Text", "Logo", "Shape" };
+        _pieceKindPicker.ItemsSource = new[] { "Text", "Logo", "Shape", "Video" };
         _pieceKindPicker.SelectedIndex = 0;
         _pieceEditor.Children.Add(FieldLabel("Kind", 4));
         _pieceEditor.Children.Add(_pieceKindPicker);
@@ -876,6 +885,27 @@ public sealed class MotionMakerWindow : Window
         _pieceShapePicker.SelectedIndex = 0;
         _pieceEditor.Children.Add(FieldLabel("Shape", 4));
         _pieceEditor.Children.Add(_pieceShapePicker);
+
+        // A video box: the file, where the box sits, and how the picture behaves.
+        _pieceEditor.Children.Add(FieldLabel("Video file", 4));
+        var videoFields = new WrapPanel();
+        _pieceMediaPath.Width = 190;
+        _pieceMediaPath.ToolTip = "The clip this box plays while the hand-over or celebration runs";
+        videoFields.Children.Add(_pieceMediaPath);
+        videoFields.Children.Add(ActionButton("Browse…", PickPieceVideo));
+        _pieceEditor.Children.Add(videoFields);
+        var keyFields = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+        _pieceChroma.Width = 84;
+        _pieceChroma.ToolTip = "A colour to make transparent, for a shot on a green screen. Blank keys nothing";
+        _pieceChromaTolerance.Width = 46;
+        keyFields.Children.Add(FieldLabel("Key")); keyFields.Children.Add(_pieceChroma);
+        keyFields.Children.Add(FieldLabel("  Tolerance")); keyFields.Children.Add(_pieceChromaTolerance);
+        _pieceEditor.Children.Add(keyFields);
+        var videoToggles = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+        videoToggles.Children.Add(_pieceLoopVideo);
+        videoToggles.Children.Add(_pieceMuteVideo);
+        videoToggles.Children.Add(_pieceAspect);
+        _pieceEditor.Children.Add(videoToggles);
         _pieceTriggerAmount.Width = 54;
         _pieceTriggerSide.ItemsSource = SideOptions();
         _pieceTriggerSide.SelectedIndex = 0;
@@ -2324,22 +2354,36 @@ public sealed class MotionMakerWindow : Window
         _pieceY.Text = piece.Y.ToString("0.##", CultureInfo.CurrentCulture);
         _pieceFill.Text = piece.Fill;
         _pieceTextColor.Text = piece.TextColor;
+        _pieceMediaPath.Text = piece.MediaPath;
+        _pieceChroma.Text = piece.ChromaKeyColor;
+        _pieceChromaTolerance.Text = piece.ChromaKeyTolerance.ToString("0.##", CultureInfo.CurrentCulture);
+        _pieceLoopVideo.IsChecked = piece.LoopVideo;
+        _pieceMuteVideo.IsChecked = piece.MuteAudio;
+        _pieceAspect.IsChecked = piece.PreserveAspect;
     }
 
     void AddTemporaryPiece(MotionPieceKind kind = MotionPieceKind.Text)
     {
         var layout = TimelineLayout;
-        var label = kind switch { MotionPieceKind.Logo => "Logo", MotionPieceKind.Shape => "Shape", _ => "Text" };
+        var label = kind switch
+        {
+            MotionPieceKind.Logo => "Logo",
+            MotionPieceKind.Shape => "Shape",
+            MotionPieceKind.Video => "Video",
+            _ => "Text"
+        };
         var triggerAmount = CurrentPhase?.TriggerAmount ?? 0;
         var triggerSide = CurrentPhase?.TriggerSide ?? MotionScoreSide.Any;
+        // A video box starts as a wide plate in the middle of the canvas; the geometry fields
+        // below move and resize it, which is how the operator places the picture.
         var piece = new MotionPiece
         {
             Name = $"{label} {_clip.Pieces.Count + 1}",
             Kind = kind,
-            X = Math.Max(0, layout.Width / 2 - 160),
-            Y = Math.Max(0, layout.Height / 2 - 55),
-            Width = 320,
-            Height = 110,
+            X = Math.Max(0, layout.Width / 2 - 320),
+            Y = Math.Max(0, layout.Height / 2 - 180),
+            Width = kind == MotionPieceKind.Video ? 640 : 320,
+            Height = kind == MotionPieceKind.Video ? 360 : 110,
             Text = kind == MotionPieceKind.Text ? "{{LAST_SCORE_CHANGE}}" : "",
             Logo = kind == MotionPieceKind.Logo ? ScorebugLogoSide.Home : ScorebugLogoSide.None,
             TriggerAmount = triggerAmount,
@@ -2357,12 +2401,42 @@ public sealed class MotionMakerWindow : Window
         _status.Text = $"Added temporary {label.ToLowerInvariant()} “{piece.Name}”. It exists only while this clip runs; key it on the timeline.";
     }
 
+    /// <summary>Picks the clip a video box plays. The box itself is already on the stage, so the
+    /// picture appears where the operator placed it rather than at a fixed corner.</summary>
+    void PickPieceVideo()
+    {
+        if (SelectedPiece is not { } piece) { _status.Text = "Select the video box first, then choose its clip."; return; }
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose the clip for this video box",
+            Filter = "Video (*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm)|*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        _pieceMediaPath.Text = dialog.FileName;
+        _pieceKindPicker.SelectedIndex = (int)MotionPieceKind.Video;
+        UpdateTemporaryPiece();
+        _status.Text = $"Video box “{piece.Name}” plays {System.IO.Path.GetFileName(dialog.FileName)}.";
+    }
+
     void UpdateTemporaryPiece()
     {
         if (SelectedPiece is not { } piece) { _status.Text = "Select a temporary piece first."; return; }
         piece.Name = string.IsNullOrWhiteSpace(_pieceName.Text) ? piece.Name : _pieceName.Text.Trim();
-        piece.Text = _pieceText.Text;
-        piece.Kind = (MotionPieceKind)Math.Clamp(_pieceKindPicker.SelectedIndex, 0, 2);
+        // A video box has no template text of its own; keeping the last typed one would make it
+        // switch back to a text piece the moment its file was cleared.
+        var kind = (MotionPieceKind)Math.Clamp(_pieceKindPicker.SelectedIndex, 0, 3);
+        piece.Text = kind == MotionPieceKind.Video ? "" : _pieceText.Text;
+        if (kind == MotionPieceKind.Video)
+        {
+            piece.MediaPath = _pieceMediaPath.Text.Trim();
+            piece.ChromaKeyColor = _pieceChroma.Text.Trim();
+            piece.ChromaKeyTolerance = Number(_pieceChromaTolerance.Text, piece.ChromaKeyTolerance, 0, 1);
+            piece.LoopVideo = _pieceLoopVideo.IsChecked == true;
+            piece.MuteAudio = _pieceMuteVideo.IsChecked == true;
+            piece.PreserveAspect = _pieceAspect.IsChecked == true;
+        }
+        piece.Kind = kind;
         piece.Logo = _pieceLogoSide.SelectedIndex switch { 1 => ScorebugLogoSide.Home, 2 => ScorebugLogoSide.Away, _ => ScorebugLogoSide.None };
         piece.Shape = _pieceShapePicker.SelectedItem is ScorebugShape shape ? shape : piece.Shape;
         piece.TriggerAmount = (int)Number(_pieceTriggerAmount.Text, piece.TriggerAmount, 0, 999);
@@ -2720,8 +2794,12 @@ public sealed class MotionMakerWindow : Window
         copy.TriggerSide = (_phaseTriggerSide.SelectedItem as SideOption)?.Value ?? MotionScoreSide.Any;
         copy.Enabled = true;
         _clip.Phases.Add(copy);
-        _clip.UseOnValueChange = true;
-        _clip.Loop = false;
+        // A hand-over is not a loop and never plays on a value change; only an animation is.
+        if (_kind == MotionKind.Animation)
+        {
+            _clip.UseOnValueChange = true;
+            _clip.Loop = false;
+        }
         _phaseIndex = _clip.Phases.Count - 1;
         RefreshAll();
         BuildStage();
@@ -3047,24 +3125,8 @@ public sealed class MotionMakerWindow : Window
                 || piece.TriggerSide == phase.TriggerSide));
     }
 
-    FrameworkElement BuildTemporaryPieceHost(MotionPiece piece)
-    {
-        var host = new Border
-        {
-            Width = piece.Width,
-            Height = piece.Height,
-            Background = piece.Kind == MotionPieceKind.Shape ? Brushes.Transparent : new SolidColorBrush(Paint.ColorOf(piece.Fill, Color.FromRgb(0x0B, 0x6B, 0x50))),
-            BorderBrush = new SolidColorBrush(Paint.ColorOf(piece.Border, Color.FromRgb(0x38, 0xD7, 0xA3))),
-            BorderThickness = new Thickness(piece.BorderThickness),
-            Opacity = Math.Clamp(piece.Opacity, 0, 1),
-            ClipToBounds = true,
-            Child = ScorebugRender.CreateMotionPiece(piece, () => _engine.State, _catalog, _engine)
-        };
-        host.RenderTransformOrigin = new Point(0.5, 0.5);
-        Canvas.SetLeft(host, piece.X);
-        Canvas.SetTop(host, piece.Y);
-        return host;
-    }
+    FrameworkElement BuildTemporaryPieceHost(MotionPiece piece) =>
+        ScorebugRender.CreateMotionPieceHost(piece, () => _engine.State, _catalog, _engine);
 
     void ResetTransitionPreview(TransitionPreview preview)
     {
@@ -3108,8 +3170,12 @@ public sealed class MotionMakerWindow : Window
             _transitionPreview = preview;
             _stage.Child = preview.Root;
         }
-        var exit = _clip.ExitPhase;
-        var enter = _clip.EnterPhase;
+        // Play the take the selected row belongs to: a +6 take can be watched on its own, and the
+        // untriggered Exit/Enter stay the default hand-over.
+        var amount = CurrentPhase?.TriggerAmount ?? 0;
+        var home = CurrentPhase?.TriggerSide != MotionScoreSide.Away;
+        var exit = _clip.ExitPhaseFor(amount, home);
+        var enter = _clip.EnterPhaseFor(amount, home);
         void Enter()
         {
             ResetTransitionPreview(preview);
@@ -3186,11 +3252,23 @@ public sealed class MotionMakerWindow : Window
     void BuildStage()
     {
         StopPlayback();
+        DisposePreviewPieces(_transitionPreview);
         _transitionPreview = BuildTransitionPreview();
         _stage.Child = _transitionPreview.Root;
         _shown = null;
         RefreshStagePaint();
         DrawTimeline();
+    }
+
+    /// <summary>
+    /// Releases the decoders a rebuild leaves behind: every stage redraw builds fresh piece hosts,
+    /// and a video box holds an open file until it is disposed.
+    /// </summary>
+    static void DisposePreviewPieces(TransitionPreview? preview)
+    {
+        if (preview is null) return;
+        foreach (var (host, _) in preview.Temporary)
+            if (host is ContentControl control && control.Content is MotionVideoView video) video.Dispose();
     }
 
     void RefreshStagePaint()

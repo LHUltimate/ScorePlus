@@ -89,6 +89,9 @@ cp "$ROOT/README.md" "$OUT/README.md" 2>/dev/null || true
 cp "$ROOT/docs/updates.md" "$OUT/UPDATES.md" 2>/dev/null || true
 mkdir -p "$OUT/docs"
 cp "$ROOT/docs/third-party-notices.md" "$OUT/docs/third-party-notices.md" 2>/dev/null || true
+# The operations desk's one-page guide ships with the build: a control room cannot adopt a
+# surface it cannot read.
+cp "$ROOT/docs/operations.md" "$OUT/docs/operations.md" 2>/dev/null || true
 
 echo
 echo "==> Done"

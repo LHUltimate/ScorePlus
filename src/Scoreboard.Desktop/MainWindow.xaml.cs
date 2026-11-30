@@ -18,6 +18,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly GameEngine _engine = new();
     readonly GameEngine _publishedEngine = new();
     readonly ScorebugCatalog _scorebug = new();
+    // Stage 8: operators, audit, failover, backups, rollouts and rehearsal live in one document.
+    readonly OperationsStore _operations = new();
     // Node rules run against the published state unless a rule explicitly bypasses Update Output.
     readonly AutomationRuntime _automation;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
@@ -206,6 +208,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _session.Play(media);
             return true;
         };
+        // The show writes its own audit trail, and rehearsal withholds every publish. Both are the
+        // same objects the Operations window edits, so a switch there takes effect immediately.
+        _engine.Audit = _operations.Audit;
+        _scorebug.Rehearsal = _operations.State.Rehearsal;
         _venueControl = new VenueControlRuntime(_scorebug, _engine, _session, _venue);
         _venueControl.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _venue.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
@@ -492,6 +498,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
     /// <summary>The scorebug layouts and design, exposed so the checks can drive the layout arrows.</summary>
     public ScorebugCatalog Scorebug => _scorebug;
+
+    /// <summary>The Stage 8 document, exposed so the checks can sign an operator in and read the trail.</summary>
+    public OperationsStore Operations => _operations;
 
     // ---------- IControlPanelHost ----------
     public bool LiveScoreClock
@@ -1000,6 +1009,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var live = _automation.ActiveRuleCount;
         var fabric = _nodes.IsLocalMode ? "LOCAL" : $"{_nodes.OnlineCount}/{_nodes.Nodes.Count} NODES";
         ShowHealth.Text = $"SPINE · {events} event{(events == 1 ? "" : "s")} · {live} live · {fabric}";
+        var rehearsal = _operations.State.Rehearsal;
+        OpsText.Text = rehearsal.Enabled
+            ? $"REHEARSAL · {rehearsal.Held.Count} held · no audience output"
+            : FailoverRules.StateLabel(_operations.State.Cluster, _operations.State.Failover.MachineName,
+                DateTimeOffset.Now, _operations.State.Failover.Enabled)
+              + $" · {_operations.State.Operators.Count} operator{(_operations.State.Operators.Count == 1 ? "" : "s")}";
         ShowHealth.ToolTip =
             $"Show spine: {events} events this session, {live} automation rule{(live == 1 ? "" : "s")} matching now.\n" +
             (_nodes.IsLocalMode
@@ -1032,7 +1047,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         }
         _controlRoom = new ControlRoomWindow(_scorebug, _engine, _playback, _automation, _preferences.Theme,
             _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow,
-            OpenVenueControlWindow) { Owner = this };
+            OpenVenueControlWindow, _operations,
+            () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath)) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
         _controlRoom.Show();
     }

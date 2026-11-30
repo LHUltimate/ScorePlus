@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
@@ -55,6 +56,16 @@ public sealed class CameraSwitchWindow : Window
     readonly ComboBox _tagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
     bool _tagLoading;
     string _cameraSignature = "\u0000";
+    // The hand-over a take plays over the camera cut. It offers the same clips as the layout live
+    // switch, video hand-overs included, so one transition library drives both live surfaces.
+    readonly ComboBox _transitionBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
+    Grid? _fxLayer;
+    DispatcherTimer? _fxTimer;
+
+    sealed record CameraTransition(string Label, LayoutTransition Kind, MotionClip? Clip = null)
+    {
+        public override string ToString() => Label;
+    }
 
     sealed record TileState(MediaEntry Entry, Border ABadge, Border BBadge, Button RouteButton);
     sealed record SlotChoice(string Path, string Label) { public override string ToString() => Label; }
@@ -148,10 +159,12 @@ public sealed class CameraSwitchWindow : Window
         };
         Closed += (_, _) => Shutdown();
         RefreshCameras();
+        RefreshCameraTransitions();
         SelectTarget(0);
     }
 
     public ComboBox OutputTagBox => _tagBox;
+    public ComboBox TransitionBox => _transitionBox;
     public int CameraTileCount => _cameraPanel.Children.Count;
     public int MultiviewTileCount => _multiview.Children.Count;
     public string? TargetChannel => _target == 0 ? "A" : "B";
@@ -258,6 +271,14 @@ public sealed class CameraSwitchWindow : Window
         _tagBox.Tag = "output-tag";
         _tagBox.SelectionChanged += (_, _) => OutputTagChanged();
         stack.Children.Add(_tagBox);
+        stack.Children.Add(new TextBlock
+        {
+            Text = "TRANSITION", FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
+        });
+        _transitionBox.Tag = "camera-transition";
+        _transitionBox.ToolTip = "The hand-over played over the cut. A video transition draws its own box on air.";
+        stack.Children.Add(_transitionBox);
 
         var take = new Button
         {
@@ -774,10 +795,107 @@ public sealed class CameraSwitchWindow : Window
         _onAir.Text = $"ON AIR · FILL {(fill == 0 ? "A" : "B")} · {entry.Label} · tag {routed.Tag}";
         var frame = (fill == 0 ? _aFeed.Feed : _bFeed.Feed)?.LastFrame;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", frame);
-        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag} · {RouteSummaryText(entry)}.";
+        var handover = cut ? null : (_transitionBox.SelectedItem as CameraTransition)?.Clip;
+        if (handover is { IsEmpty: false }) PlayCameraTransition(handover);
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag}"
+            + (handover is { } clip ? $" · {clip.Name}{(clip.HasVideo ? " · video" : "")}" : "")
+            + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTag();
+    }
+
+    /// <summary>
+    /// The hand-over list: a plain cut and dissolve, then every clip the Transition Builder saved
+    /// and every clip a layout owns. A video hand-over is named as one, so an operator knows the
+    /// take carries a picture rather than only motion.
+    /// </summary>
+    void RefreshCameraTransitions()
+    {
+        var options = new List<CameraTransition>
+        {
+            new("Cut", LayoutTransition.Cut),
+            new("Dissolve", LayoutTransition.Fade)
+        };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_catalog is not null)
+        {
+            foreach (var clip in _catalog.Transitions.Where(clip => clip is not null && !clip.IsEmpty))
+            {
+                if (!seen.Add(clip.Id)) continue;
+                options.Add(new CameraTransition($"Custom · {clip.Name}{(clip.HasVideo ? " · video" : "")}",
+                    LayoutTransition.Fade, clip));
+            }
+            foreach (var layout in _catalog.Displays.SelectMany(display => display.Layouts))
+            {
+                if (layout.TransitionClip is not { Kind: MotionKind.Transition } clip || clip.IsEmpty) continue;
+                if (!seen.Add(clip.Id)) continue;
+                options.Add(new CameraTransition($"Layout · {layout.Name}{(clip.HasVideo ? " · video" : "")}",
+                    LayoutTransition.Fade, clip));
+            }
+        }
+        var selected = _transitionBox.SelectedItem as CameraTransition;
+        _transitionBox.ItemsSource = options;
+        _transitionBox.SelectedItem = options.FirstOrDefault(option => option.Label == selected?.Label) ?? options[0];
+    }
+
+    /// <summary>
+    /// Plays a transition over the cut: its text, logo, shape and video boxes are drawn in their
+    /// authored places and its whole-graphic keys move the overlay, then everything is cleared.
+    /// The camera underneath is already live, so the hand-over never hides the picture.
+    /// </summary>
+    void PlayCameraTransition(MotionClip clip)
+    {
+        if (Content is not Grid root) return;
+        ClearCameraTransition();
+        const double width = 1280;
+        const double height = 720;
+        var canvas = new Canvas { Width = width, Height = height, IsHitTestVisible = false };
+        foreach (var piece in clip.Pieces)
+            if (piece.Kind == MotionPieceKind.Video || piece.TriggerAmount == 0)
+                canvas.Children.Add(ScorebugRender.CreateMotionPieceHost(piece, null, _catalog));
+        var layer = new Grid { IsHitTestVisible = false };
+        layer.Children.Add(new Viewbox
+        {
+            Child = canvas, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        });
+        Panel.SetZIndex(layer, 9999);
+        root.Children.Add(layer);
+        _fxLayer = layer;
+        MotionPlayback.PlayClip(canvas, clip, 1, ambient: false);
+        // A cut has no length of its own; the clip's own length is how long its picture is up.
+        var seconds = Math.Clamp(clip.TotalSeconds > 0 ? clip.TotalSeconds : 0.5, 0.15, 10);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _fxTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (ReferenceEquals(_fxTimer, timer)) ClearCameraTransition();
+        };
+        timer.Start();
+    }
+
+    void ClearCameraTransition()
+    {
+        _fxTimer?.Stop();
+        _fxTimer = null;
+        if (_fxLayer is null) return;
+        foreach (var video in Descendants(_fxLayer).OfType<MotionVideoView>()) video.Dispose();
+        MotionPlayback.Stop(_fxLayer);
+        (Content as Grid)?.Children.Remove(_fxLayer);
+        _fxLayer = null;
+    }
+
+    static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
     }
 
     void Clear(int fill)
@@ -941,6 +1059,7 @@ public sealed class CameraSwitchWindow : Window
 
     void Shutdown()
     {
+        ClearCameraTransition();
         CameraRouting.Clear();
         _session?.StateChanged -= SessionChanged;
         foreach (var (feed, handler) in _wallHandlers) feed.FrameReady -= handler;

@@ -1794,6 +1794,25 @@ public sealed class ScorebugCatalog
 
     // ---------- layouts ----------
 
+    /// <summary>
+    /// Stage 8 rehearsal. While it is on, every publish runs its normal checks and then stops: the
+    /// display keeps whatever is already on air and the attempt is listed on the rehearsal page.
+    /// It belongs to the console, not to the show file, so it is never saved with a game.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RehearsalSession? Rehearsal { get; set; }
+
+    /// <summary>The file this design is saved to, so a backup copies the real show graphic.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string FilePath => _path;
+
+    /// <summary>
+    /// Set when rehearsal held the last publish, so a caller that publishes as part of something
+    /// else — a storyboard scene, a cue — can tell it did not reach the output.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool LastPublishHeld { get; private set; }
+
     /// <summary>Selects the layout being designed. Never touches what is on air until PublishLayout.</summary>
     public void SelectLayout(int index, bool publish = false)
     {
@@ -1816,10 +1835,27 @@ public sealed class ScorebugCatalog
     /// Puts one display's chosen layout on air. Each display publishes on its own, so a lower-third
     /// display never has to show the same layout as the main scorebug.
     /// </summary>
+    /// <summary>
+    /// Rehearsal runs every publish and withholds it. Every path that would put a layout on air
+    /// asks this one question, so a storyboard scene or a macro cannot slip past the switch.
+    /// </summary>
+    bool HoldsInRehearsal(ScorebugDisplay display, int index)
+    {
+        if (Rehearsal is not { Enabled: true } rehearsal) { LastPublishHeld = false; return false; }
+        var held = display.Layouts.ElementAtOrDefault(index);
+        rehearsal.Hold($"{display.Name} · {held?.Name ?? "layout"}");
+        LastPublishHeld = true;
+        Changed?.Invoke();
+        return true;
+    }
+
     public void PublishLayout(string? displayId, int layoutIndex)
     {
         var display = FindDisplay(displayId) ?? ActiveDisplay;
         var next = Math.Clamp(layoutIndex, 0, display.Layouts.Count - 1);
+        // Rehearsal runs the publish and withholds it: nothing reaches an audience output, and the
+        // operator can read back exactly which layouts the run would have taken.
+        if (HoldsInRehearsal(display, next)) return;
         if (display.PublishedIndex == next) return;
         display.PublishedIndex = next;
         display.PublishedAtUtc = DateTime.UtcNow;
@@ -2145,6 +2181,7 @@ public sealed class ScorebugCatalog
         var index = display.Layouts.FindIndex(layout => string.Equals(layout.Id, scene.LayoutId, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return false;
         var layout = display.Layouts[index];
+        if (HoldsInRehearsal(display, index)) return false;
         // A scene may carry a hand-over built in the Transition Builder; it replaces the preset for
         // this take, so a custom wipe survives the storyboard, the Live Switch and a macro alike.
         var clip = scene.TransitionClip is { Kind: MotionKind.Transition } custom && !custom.IsEmpty
@@ -2610,6 +2647,7 @@ public sealed class ScorebugCatalog
         var index = display.Layouts.FindIndex(candidate =>
             string.Equals(candidate.Id, layout.Id, StringComparison.OrdinalIgnoreCase));
         if (index < 0) index = display.ActiveIndex;
+        if (HoldsInRehearsal(display, index)) return true;
         // Taking the look that is already on air still has to animate, so this publishes explicitly
         // instead of going through PublishLayout's same-index shortcut.
         display.ActiveIndex = index;
@@ -2679,6 +2717,7 @@ public sealed class ScorebugCatalog
         display.ActiveIndex = layoutIndex;
         if (publish)
         {
+            if (HoldsInRehearsal(display, layoutIndex)) return true;
             display.PublishedIndex = layoutIndex;
             display.PublishedAtUtc = DateTime.UtcNow;
         }
