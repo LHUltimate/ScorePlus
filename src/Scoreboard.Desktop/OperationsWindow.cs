@@ -85,6 +85,16 @@ public sealed class OperationsWindow : Window
         MinWidth = 900;
         MinHeight = 640;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        // Every list used to keep the system's white plate: a TabItem carries SkipTheme so the
+        // theme pass never descends into a tab's content, and the app styles buttons, fields and
+        // pickers but not lists. A window-level list style gives them the same themed brushes as
+        // the rest of the operator chrome instead of a white block in a dark window.
+        var listStyle = new Style(typeof(ListBox));
+        listStyle.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("OperatorInputBrush")));
+        listStyle.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("OperatorTextBrush")));
+        listStyle.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension("OperatorBorderBrush")));
+        listStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(4)));
+        Resources[typeof(ListBox)] = listStyle;
         _tabStyle = Application.Current?.TryFindResource("VenueTabItem") as Style;
         Content = Build();
         ThemeManager.Apply(this, theme);

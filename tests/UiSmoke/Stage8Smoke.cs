@@ -2,6 +2,8 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Scoreboard.Core;
 using Scoreboard.Desktop;
@@ -64,6 +66,11 @@ internal static class Stage8Smoke
             Pump(TimeSpan.FromMilliseconds(120));
             if (window.Pages.Items.Count != 7)
                 Fail($"the operations desk has {window.Pages.Items.Count} pages, not seven");
+            // A tab's content is skipped by the theme pass, and an unstyled ListBox keeps the
+            // system's white plate: every list in this window used to be a white block.
+            var listBackground = window.OperatorList.Background as SolidColorBrush;
+            if (listBackground is null || listBackground.Color.R > 0x30)
+                Fail($"the operator list is painted {listBackground?.Color} instead of the dark input shade");
 
             engine.Score(true, 6);
             var answer = store.Audit.Answer(DateTimeOffset.Now, "score");

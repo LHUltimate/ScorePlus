@@ -466,6 +466,13 @@ public sealed class TimecodeSettings
     public double Fps { get; set; } = 25;
     public double OffsetSeconds { get; set; }
     public bool Chase { get; set; } = true;
+    /// <summary>Read the show clock from the real world instead of an incoming frame, so the
+    /// timecode is the actual time of day in <see cref="TimeZoneId"/>.</summary>
+    public bool WallClock { get; set; }
+    /// <summary>The time zone the real-world clock is read in. Empty means this computer's own
+    /// zone. A zone this machine does not know is cleared on load rather than silently reading
+    /// local time under a foreign label.</summary>
+    public string TimeZoneId { get; set; } = "";
     public DateTimeOffset? LastFrameAt { get; set; }
     public string LastSource { get; set; } = "";
 
@@ -475,6 +482,51 @@ public sealed class TimecodeSettings
         Fps = Math.Clamp(double.IsFinite(Fps) ? Fps : 25, 1, 120);
         OffsetSeconds = Math.Clamp(double.IsFinite(OffsetSeconds) ? OffsetSeconds : 0, -3600, 3600);
         LastSource = (LastSource ?? "").Trim();
+        TimeZoneId = (TimeZoneId ?? "").Trim();
+        if (TimeZoneId.Length > 128) TimeZoneId = TimeZoneId[..128];
+        if (TimeZoneId.Length > 0 && WallClockTimecode.Find(TimeZoneId) is null) TimeZoneId = "";
+    }
+}
+
+/// <summary>
+/// The real-world half of the timecode desk. A timecode source is usually an incoming frame from
+/// MTC or LTC; this turns the show clock into the actual time of day in a chosen zone instead, so
+/// a show cut for a network in another country reads that country's clock on the plate.
+/// </summary>
+public static class WallClockTimecode
+{
+    /// <summary>The zone with this id, or null for this computer's zone (and for an unknown id).</summary>
+    public static TimeZoneInfo? Find(string? id)
+    {
+        var clean = (id ?? "").Trim();
+        if (clean.Length == 0) return null;
+        try { return TimeZoneInfo.FindSystemTimeZoneById(clean); }
+        catch { return null; }
+    }
+
+    /// <summary>The zone to read, falling back to this computer's own zone.</summary>
+    public static TimeZoneInfo Zone(string? id) => Find(id) ?? TimeZoneInfo.Local;
+
+    /// <summary>A picker label: the zone id and its offset right now, for example UTC+10:00.</summary>
+    public static string Label(string? id)
+    {
+        var zone = Zone(id);
+        var offset = zone.GetUtcOffset(DateTimeOffset.Now);
+        var sign = offset < TimeSpan.Zero ? '-' : '+';
+        offset = offset.Duration();
+        return $"{zone.Id} · UTC{sign}{(int)offset.TotalHours:00}:{offset.Minutes:00}";
+    }
+
+    /// <summary>
+    /// The position a plate shows: the time of day in <paramref name="zone"/> with the show offset
+    /// applied, wrapped at midnight so an offset never makes the plate read a negative hour.
+    /// </summary>
+    public static TimeSpan Position(TimeZoneInfo? zone, DateTimeOffset now, double offsetSeconds)
+    {
+        var at = TimeZoneInfo.ConvertTime(now, zone ?? TimeZoneInfo.Local);
+        var seconds = (at.TimeOfDay.TotalSeconds + (double.IsFinite(offsetSeconds) ? offsetSeconds : 0)) % 86400.0;
+        if (seconds < 0) seconds += 86400.0;
+        return TimeSpan.FromSeconds(seconds);
     }
 }
 

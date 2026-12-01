@@ -98,6 +98,8 @@ public sealed class VenueControlWindow : Window
     ComboBox _timecodeSource = new();
     TextBox _timecodeFps = new(), _timecodeOffset = new();
     CheckBox _timecodeChase = new() { Content = "Chase incoming frames" };
+    readonly CheckBox _timecodeWall = new() { Content = "Follow the real-world clock in a time zone" };
+    readonly ComboBox _timecodeZone = new() { MinWidth = 320, Margin = new Thickness(0, 4, 0, 0) };
 
     bool _loading;
     string _deviceStateSignature = "";
@@ -144,7 +146,7 @@ public sealed class VenueControlWindow : Window
         };
         Loaded += (_, _) => { RefreshAll(); _timer.Start(); _clock.Start(); };
         _timer.Tick += (_, _) => RefreshLive();
-        _clock.Tick += (_, _) => RefreshTimecode();
+        _clock.Tick += (_, _) => { _runtime.RefreshWallClock(); RefreshTimecode(); };
     }
 
     /// <summary>A host can drive the same buttons a person would, so a smoke test checks the real path.</summary>
@@ -908,6 +910,7 @@ public sealed class VenueControlWindow : Window
         public override string ToString() => $"{Moment.Name}\n{Moment.Summary}";
     }
 
+    sealed record TimeZonePick(string Id, string Label) { public override string ToString() => Label; }
     sealed record LayoutPick(string Id, string Label) { public override string ToString() => Label; }
     sealed record CuePick(string Id, string Label) { public override string ToString() => Label; }
     sealed record DevicePick(string Id, string Label) { public override string ToString() => Label; }
@@ -1201,6 +1204,16 @@ public sealed class VenueControlWindow : Window
         _timecodeOffset.KeyDown += (_, e) => { if (e.Key != Key.Enter) return; e.Handled = true; SaveTimecode(); };
         _timecodeSource.DropDownClosed += (_, _) => SaveTimecode();
         _timecodeChase.Click += (_, _) => SaveTimecode();
+        _timecodeWall.Click += (_, _) => SaveTimecode();
+        _timecodeZone.DropDownClosed += (_, _) => SaveTimecode();
+        _timecodeZone.DisplayMemberPath = "Label";
+        // The whole list of system zones, plus "this computer" so the desk still works on a laptop
+        // that travels between venues without pinning a zone that is wrong at the next show.
+        _timecodeZone.ItemsSource = new[] { new TimeZonePick("", $"This computer · {WallClockTimecode.Label("")}") }
+            .Concat(TimeZoneInfo.GetSystemTimeZones().Select(zone => new TimeZonePick(zone.Id, WallClockTimecode.Label(zone.Id))))
+            .ToArray();
+        _timecodeZone.SelectedIndex = 0;
+        _timecodeZone.ToolTip = "The time zone whose real time of day the timecode plate shows";
         var panel = new StackPanel { Margin = new Thickness(8), Width = 520, HorizontalAlignment = HorizontalAlignment.Left };
         panel.Children.Add(new Border
         {
@@ -1213,6 +1226,13 @@ public sealed class VenueControlWindow : Window
             ("Frames per second", _timecodeFps),
             ("Offset seconds", _timecodeOffset)));
         panel.Children.Add(_timecodeChase);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "REAL-WORLD CLOCK", FontSize = 10, FontWeight = FontWeights.Bold,
+            Opacity = 0.7, Margin = new Thickness(0, 10, 0, 3)
+        });
+        panel.Children.Add(_timecodeWall);
+        panel.Children.Add(_timecodeZone);
         panel.Children.Add(Buttons(
             Button("Save timecode", SaveTimecode),
             Button("Re-chase now", () => _runtime.ReChaseTimecode()),
@@ -1221,7 +1241,9 @@ public sealed class VenueControlWindow : Window
         {
             Text = "MTC arrives on MIDI input 0. LTC is read from a serial LTC reader that sends HH:MM:SS:FF lines. " +
                    "Drift is the incoming position minus where this clock expected to be; a growing drift is shown in red " +
-                   "so a stopped source is never mistaken for a locked one.",
+                   "so a stopped source is never mistaken for a locked one. With the real-world clock on, the plate is " +
+                   "the actual time of day in the chosen zone (plus the offset) and incoming frames are ignored until it " +
+                   "is switched off.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0),
             Foreground = Muted
         });
@@ -1232,19 +1254,39 @@ public sealed class VenueControlWindow : Window
     {
         var settings = _runtime.State.Timecode;
         var source = Enum.TryParse<TimecodeSource>(_timecodeSource.SelectedItem?.ToString(), out var parsed) ? parsed : TimecodeSource.None;
+        var wall = _timecodeWall.IsChecked == true;
         settings.Fps = ParseDouble(_timecodeFps.Text, settings.Fps);
         settings.OffsetSeconds = ParseDouble(_timecodeOffset.Text, settings.OffsetSeconds);
         settings.Chase = _timecodeChase.IsChecked == true;
+        settings.WallClock = wall;
+        if (wall) settings.TimeZoneId = (_timecodeZone.SelectedItem as TimeZonePick)?.Id ?? "";
         settings.Normalize();
         _runtime.Timecode.SetFps(settings.Fps);
-        _runtime.SetTimecodeSource(source);
+        if (wall) _runtime.SetWallClock(true, settings.TimeZoneId, out _);
+        else _runtime.SetTimecodeSource(source);
         Save();
         // Write back what the clock now holds, so a clamped entry is visible instead of ignored, and
         // paint the readout at the new frame rate straight away.
+        ShowTimecodeControls(settings);
         _timecodeFps.Text = settings.Fps.ToString("0.##");
         _timecodeOffset.Text = settings.OffsetSeconds.ToString("0.##");
         RefreshTimecode();
-        _status.Text = $"TIMECODE saved · {settings.Fps:0.##} fps · {(settings.Enabled ? settings.Source.ToString() : "off")}";
+        _status.Text = settings.WallClock
+            ? $"TIMECODE saved · real-world clock · {WallClockTimecode.Label(settings.TimeZoneId)}"
+            : $"TIMECODE saved · {settings.Fps:0.##} fps · {(settings.Enabled ? settings.Source.ToString() : "off")}";
+    }
+
+    /// <summary>
+    /// A frame source and a real-world clock are alternate masters: only the one in charge stays
+    /// editable, so an operator cannot chase MTC while the plate is reading a zone's own time.
+    /// </summary>
+    void ShowTimecodeControls(TimecodeSettings settings)
+    {
+        _timecodeSource.IsEnabled = !settings.WallClock;
+        _timecodeChase.IsEnabled = !settings.WallClock;
+        _timecodeZone.IsEnabled = settings.WallClock;
+        _timecodeZone.SelectedItem = _timecodeZone.Items.OfType<TimeZonePick>()
+            .FirstOrDefault(pick => pick.Id == settings.TimeZoneId);
     }
 
     // ── Shared refresh and save ─────────────────────────────────────────────────────────────
@@ -1287,6 +1329,8 @@ public sealed class VenueControlWindow : Window
         _timecodeFps.Text = timecode.Fps.ToString("0.##");
         _timecodeOffset.Text = timecode.OffsetSeconds.ToString("0.##");
         _timecodeChase.IsChecked = timecode.Chase;
+        _timecodeWall.IsChecked = timecode.WallClock;
+        ShowTimecodeControls(timecode);
         RefreshLive();
     }
 
@@ -1338,15 +1382,19 @@ public sealed class VenueControlWindow : Window
             _timecodeLine.Text = line;
         }
         var drift = clock.Drift.TotalSeconds;
+        var wall = _runtime.State.Timecode.WallClock;
         var driftText = clock.Running
-            ? $"drift {ShownDrift(drift)}s · {_runtime.State.Timecode.Source}"
+            ? wall
+                ? $"real-world clock · {WallClockTimecode.Label(_runtime.State.Timecode.TimeZoneId)}"
+                : $"drift {ShownDrift(drift)}s · {_runtime.State.Timecode.Source}"
             : $"{(_runtime.State.Timecode.Enabled ? "waiting for frames" : "timecode off")}";
         if (driftText != _driftShown)
         {
             _driftShown = driftText;
             _driftLine.Text = driftText;
         }
-        var late = clock.Running && Math.Abs(drift) > 0.25;
+        // A drifting source is the warning; a real-world clock has no source to be late against.
+        var late = !wall && clock.Running && Math.Abs(drift) > 0.25;
         if (late == _driftLateShown) return;
         _driftLateShown = late;
         _driftLine.Foreground = late ? _driftLate : _driftOk;

@@ -1042,6 +1042,9 @@ public sealed class VenueControlRuntime : IDisposable
     public void ApplyTimecode(TimeSpan position, string source)
     {
         if (!State.Timecode.Enabled) return;
+        // A clock linked to the real world has no incoming frame to chase; an MTC or LTC frame
+        // arriving in the background must not drag the plate back to the show's own timecode.
+        if (State.Timecode.WallClock) return;
         _lastFrameAt = DateTimeOffset.Now;
         _lastIncoming = position;
         var adjusted = position + TimeSpan.FromSeconds(State.Timecode.OffsetSeconds);
@@ -1057,14 +1060,62 @@ public sealed class VenueControlRuntime : IDisposable
 
     void TickTimecode(DateTimeOffset now)
     {
-        if (!State.Timecode.Enabled || !Timecode.Running) return;
+        if (!State.Timecode.Enabled) return;
+        if (State.Timecode.WallClock)
+        {
+            // The zone's own clock is the source. Reading it every tick means a dropped frame or a
+            // sleeping machine cannot leave the plate lagging, and the drift stays at zero instead
+            // of growing into a false warning about a source that is doing exactly what was asked.
+            var zone = WallClockTimecode.Find(State.Timecode.TimeZoneId);
+            Timecode.ReChase(WallClockTimecode.Position(zone, now, State.Timecode.OffsetSeconds), now);
+            return;
+        }
+        if (!Timecode.Running) return;
         // With no frame arriving, the clock keeps running and its drift grows: that is the visible
         // warning that the source or the network has stopped.
         Timecode.Tick(now);
     }
 
+    /// <summary>Paints a real-world timecode straight away instead of waiting for the show tick.</summary>
+    public void RefreshWallClock()
+    {
+        if (State.Timecode.WallClock) TickTimecode(DateTimeOffset.Now);
+    }
+
+    /// <summary>Links the show clock to the real time of day in a zone, or back to a frame source.</summary>
+    public void SetWallClock(bool on, string timeZoneId, out string message)
+    {
+        var settings = State.Timecode;
+        settings.WallClock = on;
+        if (on) settings.TimeZoneId = (timeZoneId ?? "").Trim();
+        settings.Normalize();
+        // Frames no longer drive the plate, so an old position must not be left running underneath.
+        Timecode.Stop();
+        if (on)
+        {
+            settings.Enabled = true;
+            TickTimecode(DateTimeOffset.Now);
+            message = $"TIMECODE · following the real-world clock · {WallClockTimecode.Label(settings.TimeZoneId)}";
+        }
+        else
+        {
+            settings.Enabled = settings.Source != TimecodeSource.None;
+            message = settings.Enabled ? $"TIMECODE · listening for {settings.Source}" : "TIMECODE off";
+        }
+        _venue.Store.Save();
+        Say(message);
+        Changed?.Invoke();
+    }
+
     public void ReChaseTimecode()
     {
+        if (State.Timecode.WallClock)
+        {
+            RefreshWallClock();
+            Say($"TIMECODE · real-world clock at {Timecode.PositionLabel}");
+            Changed?.Invoke();
+            return;
+        }
         Timecode.ReChase(_lastIncoming + TimeSpan.FromSeconds(State.Timecode.OffsetSeconds), DateTimeOffset.Now);
         Say($"TIMECODE · re-chased at {Timecode.PositionLabel}");
         Changed?.Invoke();
@@ -1073,10 +1124,11 @@ public sealed class VenueControlRuntime : IDisposable
     public void SetTimecodeSource(TimecodeSource source)
     {
         State.Timecode.Source = source;
-        State.Timecode.Enabled = source != TimecodeSource.None;
+        State.Timecode.Enabled = source != TimecodeSource.None || State.Timecode.WallClock;
         if (source == TimecodeSource.Mtc && !Hub.TryOpenMidiInput(out var error) && error.Length > 0) Say(error);
         _venue.Store.Save();
-        Say(source == TimecodeSource.None ? "TIMECODE off" : $"TIMECODE · listening for {source}");
+        Say(State.Timecode.WallClock ? $"TIMECODE · following the real-world clock · {WallClockTimecode.Label(State.Timecode.TimeZoneId)}"
+            : source == TimecodeSource.None ? "TIMECODE off" : $"TIMECODE · listening for {source}");
         Changed?.Invoke();
     }
 

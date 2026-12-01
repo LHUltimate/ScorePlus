@@ -2329,6 +2329,26 @@ Check(LtcText.Parse("01:02:03:12") is { } ltc && ltc.Hours == 1 && ltc.Minutes =
     "an external LTC reader's HH:MM:SS:FF line is parsed");
 Check(LtcText.Parse("not timecode") is null, "a foreign serial line is ignored instead of moving the clock");
 
+// A timecode can also be the real time of day in a chosen zone instead of an incoming frame.
+var wallZone = TimeZoneInfo.CreateCustomTimeZone("Test/Zone", TimeSpan.FromHours(10), "Test zone", "Test zone");
+var wallNoon = new DateTimeOffset(2026, 1, 1, 20, 0, 0, TimeSpan.Zero);
+Check(WallClockTimecode.Position(wallZone, wallNoon, 0) == TimeSpan.FromHours(6),
+    "a real-world timecode reads the chosen zone's own time of day");
+Check(WallClockTimecode.Position(wallZone, wallNoon, -8 * 3600) == TimeSpan.FromHours(22),
+    "a negative offset wraps at midnight instead of reading a negative hour");
+var wallClock = new TimecodeClock();
+wallClock.SetFps(25);
+wallClock.ReChase(WallClockTimecode.Position(wallZone, wallNoon, 1), wallNoon);
+Check(wallClock.PositionLabel == "06:00:01:00", "the plate reads HH:MM:SS:FF from the zone's clock");
+var wallSettings = new TimecodeSettings { WallClock = true, TimeZoneId = TimeZoneInfo.Local.Id };
+wallSettings.Normalize();
+Check(wallSettings.WallClock && wallSettings.TimeZoneId == TimeZoneInfo.Local.Id,
+    "a real-world timecode keeps the time zone it was set to");
+wallSettings.TimeZoneId = "Nowhere/Mars";
+wallSettings.Normalize();
+Check(wallSettings.TimeZoneId.Length == 0,
+    "a time zone this machine does not know is cleared instead of silently reading local time");
+
 var emergencyState = new VenuePriorityState { Level = VenuePriority.Emergency, Label = "Evacuate", ExpiresAt = DateTimeOffset.Now.AddMinutes(1) };
 var nowPriority = DateTimeOffset.Now;
 Check(!VenueArbiter.Allows(emergencyState, VenuePriority.Cue, nowPriority, out _)

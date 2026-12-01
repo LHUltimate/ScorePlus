@@ -8926,7 +8926,8 @@ internal static class Program
                 s7Window.UpdateLayout();
                 Pump(TimeSpan.FromMilliseconds(60));
                 string[] TimecodePlate() => FindAll<TextBlock>(s7Window)
-                    .Where(text => text.FontFamily?.Source == "Consolas" || text.Text.StartsWith("drift", StringComparison.Ordinal))
+                    .Where(text => text.FontFamily?.Source == "Consolas" || text.Text.StartsWith("drift", StringComparison.Ordinal)
+                        || text.Text.StartsWith("real-world clock", StringComparison.Ordinal))
                     .Select(text => text.Text).ToArray();
                 s7Runtime.State.Timecode.Enabled = true;
                 s7Runtime.ApplyTimecode(TimeSpan.FromSeconds(11.5), "smoke");
@@ -8938,6 +8939,38 @@ internal static class Program
                 if (!TimecodePlate().Contains("00:00:11:15"))
                     throw new Exception("FAIL: a new frame rate did not reach the timecode readout");
                 Console.WriteLine("PASS: the venue timecode plate follows the clock and its frame rate");
+                // The plate can be linked to the real-world time of day in a zone. The switch and
+                // the zone picker are driven the way an operator would, not by writing the model.
+                var wallBox = FindAll<CheckBox>(s7Window)
+                    .FirstOrDefault(box => box.Content as string == "Follow the real-world clock in a time zone")
+                    ?? throw new Exception("FAIL: the timecode tab has no real-world clock switch");
+                if (!FindAll<ComboBox>(s7Window).Any(picker => picker.DisplayMemberPath == "Label"
+                        && picker.Items.OfType<object>().Any(item => item.ToString()?.Contains("This computer", StringComparison.Ordinal) == true)))
+                    throw new Exception("FAIL: the timecode tab has no time zone picker");
+                wallBox.IsChecked = true;
+                wallBox.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                s7Window.RefreshTimecode();
+                if (!s7Runtime.State.Timecode.WallClock)
+                    throw new Exception("FAIL: the real-world clock switch did not reach the timecode settings");
+                var wallPlate = s7Runtime.Timecode.PositionLabel;
+                double PlateSeconds(string label)
+                {
+                    var parts = label.Split(':');
+                    return int.Parse(parts[0]) * 3600 + int.Parse(parts[1]) * 60 + int.Parse(parts[2]);
+                }
+                var wallExpected = WallClockTimecode.Position(TimeZoneInfo.Local, DateTimeOffset.Now, 0).TotalSeconds;
+                var wallGap = Math.Abs(PlateSeconds(wallPlate) - wallExpected);
+                if (wallGap > 2 && wallGap < 86398)
+                    throw new Exception($"FAIL: the real-world plate read {wallPlate}, not this computer's clock ({wallExpected:0}s)");
+                if (!TimecodePlate().Contains(wallPlate))
+                    throw new Exception($"FAIL: the plate does not show the zone's clock ({string.Join(" / ", TimecodePlate())})");
+                if (!TimecodePlate().Any(text => text.Contains("real-world clock", StringComparison.Ordinal)))
+                    throw new Exception($"FAIL: the plate does not say it follows the real-world clock ({string.Join(" / ", TimecodePlate())})");
+                wallBox.IsChecked = false;
+                wallBox.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (s7Runtime.State.Timecode.WallClock)
+                    throw new Exception("FAIL: switching the real-world clock off left it linked");
+                Console.WriteLine("PASS: the timecode can follow the real-world clock in a chosen time zone");
                 s7Window.Close();
                 Console.WriteLine("PASS: the venue control window exposes devices, lighting, audio, moments, takeover, emergency, wayfinding, integrations and timecode");
 
