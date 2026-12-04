@@ -999,7 +999,7 @@ public partial class LiveSwitchWindow : Window
         var selected = TransitionBox.SelectedItem as TransitionChoice;
         var choices = new List<TransitionChoice>(Transitions);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string Label(MotionClip clip) => $"Custom · {clip.Name}{(clip.HasVideo ? " · video" : "")}";
+        string Label(MotionClip clip) => $"Custom · {clip.Name}";
         foreach (var clip in _catalog.Transitions.Where(clip => clip is not null && !clip.IsEmpty))
         {
             if (!seen.Add(clip.Id)) continue;
@@ -1010,7 +1010,7 @@ public partial class LiveSwitchWindow : Window
             if (layout.TransitionClip is not { Kind: MotionKind.Transition } clip || clip.IsEmpty) continue;
             if (!seen.Add(clip.Id)) continue;
             choices.Add(new TransitionChoice(LayoutTransition.Fade,
-                $"Layout · {layout.Name}{(clip.HasVideo ? " · video" : "")}", clip));
+                $"Layout · {layout.Name}", clip));
         }
         var signature = string.Join("|", choices.Select(choice => choice.Label));
         if (signature == _transitionSignature && TransitionBox.Items.Count == choices.Count) return;

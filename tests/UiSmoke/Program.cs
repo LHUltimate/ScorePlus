@@ -155,18 +155,26 @@ internal static class Program
             var clipField = typeof(MotionMakerWindow).GetField("_clip", BindingFlags.Instance | BindingFlags.NonPublic);
             if (clipField?.GetValue(transitionMaker) is not MotionClip transitionClip || transitionClip.Pieces.Count != 1)
                 throw new Exception("FAIL: adding a temporary item did not add it to the transition clip");
-            // A hand-over can carry a video box in its own place on the canvas, and it can carry a
-            // +6 take beside the layout's default transition.
-            var addVideoBox = FindAll<Button>(transitionMaker).FirstOrDefault(button => (button.Content as string) == "+ Video box")
-                ?? throw new Exception("FAIL: the transition builder has no video box action");
-            addVideoBox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            transitionMaker.UpdateLayout();
-            Pump(TimeSpan.FromMilliseconds(80));
-            if (clipField.GetValue(transitionMaker) is not MotionClip boxClip
-                || boxClip.Pieces.Count != 2
-                || boxClip.Pieces[1].Kind != MotionPieceKind.Video
-                || Math.Abs(boxClip.Pieces[1].Width - 640) > 0.5)
-                throw new Exception("FAIL: a video box was not added to the transition clip in its own place on the canvas");
+            // A video box belongs to the Display Studio, so the maker offers none: the add row is
+            // text, logo and shape only and the kind picker has no Video entry.
+            if (FindAll<Button>(transitionMaker).Any(button => (button.Content as string) == "+ Video box"))
+                throw new Exception("FAIL: the transition builder still offers a video box");
+            var kindPicker = FindAll<ComboBox>(transitionMaker)
+                .FirstOrDefault(box => box.Items.Count == 3 && box.Items[2] as string == "Shape");
+            if (kindPicker is null || kindPicker.Items.OfType<string>().Any(item => item == "Video"))
+                throw new Exception("FAIL: a temporary piece can still be turned into a video box");
+            // The stage still drags the selected item in the picture's design pixels, so the piece
+            // follows the pointer instead of racing past it at whatever the stage scale is.
+            var stagePiece = transitionClip.Pieces[0];
+            transitionMaker.DragStageForTest(
+                stagePiece.X + stagePiece.Width / 2, stagePiece.Y + stagePiece.Height / 2,
+                stagePiece.X + stagePiece.Width / 2 + 120, stagePiece.Y + stagePiece.Height / 2 + 60);
+            double? dragX = transitionClip.Phases[0].Track(MotionTarget.X, stagePiece.Id).ValueAt(0);
+            double? dragY = transitionClip.Phases[0].Track(MotionTarget.Y, stagePiece.Id).ValueAt(0);
+            if (dragX is not { } movedX || dragY is not { } movedY
+                || Math.Abs(movedX - 120) > 0.5 || Math.Abs(movedY - 60) > 0.5)
+                throw new Exception($"FAIL: dragging a stage item 120 design px moved it to X {dragX}, Y {dragY}");
+            Console.WriteLine("PASS: the maker offers no video box, and its stage still drags an item in design pixels");
             var addSixTake = FindAll<Button>(transitionMaker).FirstOrDefault(button => (button.Content as string) == "+6 take")
                 ?? throw new Exception("FAIL: the transition builder has no +6 take action");
             addSixTake.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -174,7 +182,7 @@ internal static class Program
             Pump(TimeSpan.FromMilliseconds(80));
             if ((clipField.GetValue(transitionMaker) as MotionClip)?.Phases.Count(phase => phase.TriggerAmount == 6) != 1)
                 throw new Exception("FAIL: a +6 take was not added to the transition");
-            Console.WriteLine("PASS: a transition takes a video box and its own +6 take");
+            Console.WriteLine("PASS: a transition takes its own +6 take beside the layout's default");
             // The reorder commit is the same one a row drop uses: a temporary piece can move to
             // the front or the end, while the whole-graphic row stays pinned first.
             var drop = typeof(MotionMakerWindow).GetMethod("CommitTimelineDrop", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -1457,6 +1465,39 @@ internal static class Program
                         || cuedLayer.Effect != LayerEffectKind.Blur || Math.Abs(cuedLayer.EffectAmount - 0.65) > 0.001)
                         throw new Exception($"FAIL: a cue did not take a storyboard scene and set its layer effect ({sceneResult}, {cuedLayer.Effect}, {cuedLayer.EffectAmount})");
                     extendedEngine.ClearMacroOutputHold();
+
+                    // A video box is a layout element, so a scene's transition publishes only its
+                    // text, logo and shape pieces: a clip that still carries one is cleaned on the
+                    // way through, and the macro still takes the scene.
+                    var boxHandover = MotionClip.NewTransition("Legacy box hand-over");
+                    boxHandover.TimelineLayoutId = secondLayout.Id;
+                    boxHandover.Pieces.Add(new MotionPiece
+                    {
+                        Kind = (MotionPieceKind)3, Name = "Transition box",
+                        X = 40, Y = 40, Width = 320, Height = 180
+                    });
+                    boxHandover.Normalize();
+                    macroCatalog.Storyboard.Scenes.Add(new StoryboardScene
+                    {
+                        Name = "Box scene", LayoutId = secondLayout.Id,
+                        Transition = LayoutTransition.Fade, TransitionSeconds = 0.2,
+                        TransitionClip = boxHandover.Snapshot()
+                    });
+                    macroCatalog.SaveStoryboard(macroCatalog.Storyboard);
+                    var boxScene = macroCatalog.Storyboard.Scenes.Last();
+                    var boxMacro = new SavedMacro
+                    {
+                        Label = "Box scene take",
+                        Actions =
+                        [
+                            new MacroAction { Kind = MacroActionKind.StoryboardScene, Path = boxScene.Id, Label = "Box scene" }
+                        ]
+                    };
+                    RunMacro(new MacroRunner(extendedEngine, extendedSession, catalog: macroCatalog, publishOutput: () => { }), boxMacro);
+                    var publishedBox = macroCatalog.PublishedLayout.TransitionClip;
+                    if (publishedBox is null || publishedBox.Pieces.Count != 0)
+                        throw new Exception($"FAIL: a scene published a retired video box ({publishedBox?.Pieces.Count} pieces)");
+                    Console.WriteLine("PASS: a scene publishes no video box, and its hand-over still runs");
 
                     var bypassPublished = 0;
                     var bypass = new SavedMacro

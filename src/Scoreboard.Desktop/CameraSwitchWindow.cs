@@ -798,7 +798,7 @@ public sealed class CameraSwitchWindow : Window
         var handover = cut ? null : (_transitionBox.SelectedItem as CameraTransition)?.Clip;
         if (handover is { IsEmpty: false }) PlayCameraTransition(handover);
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag}"
-            + (handover is { } clip ? $" · {clip.Name}{(clip.HasVideo ? " · video" : "")}" : "")
+            + (handover is { } clip ? $" · {clip.Name}" : "")
             + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
         RefreshRouteSummary();
@@ -823,14 +823,14 @@ public sealed class CameraSwitchWindow : Window
             foreach (var clip in _catalog.Transitions.Where(clip => clip is not null && !clip.IsEmpty))
             {
                 if (!seen.Add(clip.Id)) continue;
-                options.Add(new CameraTransition($"Custom · {clip.Name}{(clip.HasVideo ? " · video" : "")}",
+                options.Add(new CameraTransition($"Custom · {clip.Name}",
                     LayoutTransition.Fade, clip));
             }
             foreach (var layout in _catalog.Displays.SelectMany(display => display.Layouts))
             {
                 if (layout.TransitionClip is not { Kind: MotionKind.Transition } clip || clip.IsEmpty) continue;
                 if (!seen.Add(clip.Id)) continue;
-                options.Add(new CameraTransition($"Layout · {layout.Name}{(clip.HasVideo ? " · video" : "")}",
+                options.Add(new CameraTransition($"Layout · {layout.Name}",
                     LayoutTransition.Fade, clip));
             }
         }
@@ -840,9 +840,9 @@ public sealed class CameraSwitchWindow : Window
     }
 
     /// <summary>
-    /// Plays a transition over the cut: its text, logo, shape and video boxes are drawn in their
-    /// authored places and its whole-graphic keys move the overlay, then everything is cleared.
-    /// The camera underneath is already live, so the hand-over never hides the picture.
+    /// Plays a transition over the cut: its text, logo and shape pieces are drawn in their authored
+    /// places and its whole-graphic keys move the overlay, then everything is cleared. The camera
+    /// underneath is already live, so the hand-over never hides the picture.
     /// </summary>
     void PlayCameraTransition(MotionClip clip)
     {
@@ -852,7 +852,7 @@ public sealed class CameraSwitchWindow : Window
         const double height = 720;
         var canvas = new Canvas { Width = width, Height = height, IsHitTestVisible = false };
         foreach (var piece in clip.Pieces)
-            if (piece.Kind == MotionPieceKind.Video || piece.TriggerAmount == 0)
+            if (piece.TriggerAmount == 0)
                 canvas.Children.Add(ScorebugRender.CreateMotionPieceHost(piece, null, _catalog));
         var layer = new Grid { IsHitTestVisible = false };
         layer.Children.Add(new Viewbox
@@ -881,7 +881,6 @@ public sealed class CameraSwitchWindow : Window
         _fxTimer?.Stop();
         _fxTimer = null;
         if (_fxLayer is null) return;
-        foreach (var video in Descendants(_fxLayer).OfType<MotionVideoView>()) video.Dispose();
         MotionPlayback.Stop(_fxLayer);
         (Content as Grid)?.Children.Remove(_fxLayer);
         _fxLayer = null;

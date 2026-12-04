@@ -928,9 +928,6 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var host in _valuePieces.Children.OfType<FrameworkElement>())
         {
             MotionPlayback.Stop(host);
-            // A video box holds a decoder; releasing it here keeps a celebration from leaving a
-            // file open behind it.
-            if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
         }
         _stage.Children.Remove(_valuePieces);
         _valuePieces=null;
@@ -1101,8 +1098,6 @@ public sealed class ScorebugCanvasView : Grid
             foreach(var host in _swapPieces.Children.OfType<FrameworkElement>())
             {
                 MotionPlayback.Stop(host);
-                // A video box in a hand-over closes its decoder when the hand-over ends.
-                if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
             }
             _stage.Children.Remove(_swapPieces);
             _swapPieces=null;
@@ -1829,7 +1824,6 @@ public sealed class ScorebugCanvasView : Grid
             foreach(var host in _scorePieces.Children.OfType<FrameworkElement>())
             {
                 MotionPlayback.Stop(host);
-                if(host is ContentControl control&&control.Content is MotionVideoView video)video.Dispose();
             }
             _canvas.Children.Remove(_scorePieces);
             _scorePieces=null;

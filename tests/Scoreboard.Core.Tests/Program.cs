@@ -2072,37 +2072,21 @@ finally
         "the timeline end includes a row dragged later, so the whole clip can be scrubbed");
 }
 
-// Video boxes and per-addition hand-over takes: a transition can carry a clip in its own box on
-// the canvas, and it can arrive differently for +3 and +6 while the untriggered take stays default.
+// A hand-over carries text, logos and shapes. A video box is a layout element made in the Display
+// Studio, so a clip that still carries one from an older build drops it instead of leaving an
+// unplaced empty plate in the middle of the transition. It still arrives differently for +3 and +6
+// while the untriggered take stays default.
 {
-    var videoClip=MotionClip.NewTransition("Video hand-over");
-    var video=new MotionPiece
-    {
-        Name="End zone cam",Kind=MotionPieceKind.Video,MediaPath=@"C:\show\sting.mp4",
-        X=120,Y=80,Width=480,Height=270,ChromaKeyColor="#FF00B140",ChromaKeyTolerance=0.22,
-        LoopVideo=false,PreserveAspect=true,MuteAudio=false
-    };
-    videoClip.Pieces.Add(video);
-    videoClip.Normalize();
-    Check(videoClip.HasVideo&&videoClip.VideoPieces.Count==1,
-        "a transition knows it carries a video box, so a live switch can name it as a video hand-over");
-    var videoCopy=videoClip.Snapshot();
-    var keptCopy=videoCopy.Pieces.Single();
-    Check(keptCopy.Kind==MotionPieceKind.Video&&keptCopy.MediaPath.EndsWith("sting.mp4")
-        &&Math.Abs(keptCopy.X-120)<0.001&&Math.Abs(keptCopy.Width-480)<0.001
-        &&Math.Abs(keptCopy.ChromaKeyTolerance-0.22)<0.001&&!keptCopy.LoopVideo&&keptCopy.PreserveAspect
-        &&!keptCopy.MuteAudio,"a video box keeps its file, its place on the canvas and its key when the clip is saved");
-    var videoFile=MotionFiles.Parse(MotionFiles.Serialize(videoClip),MotionKind.Transition);
-    Check(videoFile is not null&&videoFile.VideoPieces.Count==1
-        &&videoFile.VideoPieces[0].MediaPath==video.MediaPath&&Math.Abs(videoFile.VideoPieces[0].Y-80)<0.001,
-        "a .spt export carries the video box, not only the motion keys");
-    var emptyVideo=new MotionPiece{Kind=MotionPieceKind.Video,Name="Nothing yet"};
-    emptyVideo.Normalize();
-    var emptyClip=MotionClip.NewTransition("Draft box");
-    emptyClip.Pieces.Add(emptyVideo);
-    emptyClip.Normalize();
-    Check(emptyVideo.Kind==MotionPieceKind.Video&&!emptyClip.HasVideo,
-        "an empty video box keeps its place on the canvas but is not counted as a video hand-over");
+    var retiredClip=MotionClip.NewTransition("Legacy hand-over");
+    retiredClip.Pieces.Add(new MotionPiece{Name="Old video box",Kind=(MotionPieceKind)3,X=120,Y=80,Width=480,Height=270});
+    retiredClip.Pieces.Add(new MotionPiece{Name="Strap"});
+    retiredClip.Normalize();
+    Check(retiredClip.Pieces.Count==1&&retiredClip.Pieces[0].Name=="Strap"
+        &&!retiredClip.Summary.Contains("video",StringComparison.OrdinalIgnoreCase),
+        "a clip drops a legacy video box, so a hand-over carries only text, logos and shapes");
+    var retiredFile=MotionFiles.Parse(MotionFiles.Serialize(retiredClip),MotionKind.Transition);
+    Check(retiredFile is not null&&retiredFile.Pieces.Count==1&&retiredFile.Pieces[0].Name=="Strap",
+        "a .spt export of a clip that carried a video box keeps the pieces it can still draw");
 
     var takeTransition=MotionClip.NewTransition("Score hand-overs");
     var defaultEnter=takeTransition.EnterPhase!;

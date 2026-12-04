@@ -29,8 +29,11 @@ public enum MotionColorRole { Text, Background, Border }
 /// <summary>Which side a score-triggered take belongs to.</summary>
 public enum MotionScoreSide { Any, Home, Away }
 
-/// <summary>What kind of temporary art a timeline piece draws.</summary>
-public enum MotionPieceKind { Text, Logo, Shape, Video }
+/// <summary>
+/// What kind of temporary art a timeline piece draws. Video is not one of them: a video box is a
+/// layout element made in the Display Studio, so a hand-over only carries text, logos and shapes.
+/// </summary>
+public enum MotionPieceKind { Text, Logo, Shape }
 
 /// <summary>One keyframe on a numeric track: at <see cref="Time"/> seconds, the value is <see cref="Value"/>.</summary>
 public sealed class MotionKey
@@ -226,22 +229,6 @@ public sealed class MotionPiece
     public int TriggerAmount { get; set; }
     public MotionScoreSide TriggerSide { get; set; }
 
-    /// <summary>
-    /// A video piece's clip. The box above is where it lands on the canvas, so a hand-over can
-    /// carry a sting in a corner or a full-frame wipe without leaving the transition builder.
-    /// </summary>
-    public string MediaPath { get; set; } = "";
-    /// <summary>A colour made transparent in the video, for a shot on a green screen. Empty keys nothing.</summary>
-    public string ChromaKeyColor { get; set; } = "";
-    /// <summary>How far a pixel may be from the key colour, 0–1.</summary>
-    public double ChromaKeyTolerance { get; set; } = 0.16;
-    /// <summary>Keep the clip rolling for as long as the transition or celebration runs.</summary>
-    public bool LoopVideo { get; set; } = true;
-    /// <summary>Keep the box on its own aspect instead of filling the box edge to edge.</summary>
-    public bool PreserveAspect { get; set; }
-    /// <summary>Silence the clip: a hand-over sting should not talk over the show's music.</summary>
-    public bool MuteAudio { get; set; } = true;
-
     public MotionPiece Copy() => new()
     {
         Id = Id,
@@ -261,13 +248,7 @@ public sealed class MotionPiece
         Logo = Logo,
         Shape = Shape,
         TriggerAmount = TriggerAmount,
-        TriggerSide = TriggerSide,
-        MediaPath = MediaPath,
-        ChromaKeyColor = ChromaKeyColor,
-        ChromaKeyTolerance = ChromaKeyTolerance,
-        LoopVideo = LoopVideo,
-        PreserveAspect = PreserveAspect,
-        MuteAudio = MuteAudio
+        TriggerSide = TriggerSide
     };
 
     public void Normalize()
@@ -289,11 +270,6 @@ public sealed class MotionPiece
         TextColor = string.IsNullOrWhiteSpace(TextColor) ? "#FFFFFFFF" : TextColor;
         TriggerAmount = Math.Clamp(TriggerAmount, 0, 999);
         if (!Enum.IsDefined(TriggerSide)) TriggerSide = MotionScoreSide.Any;
-        MediaPath = (MediaPath ?? "").Trim();
-        ChromaKeyColor = (ChromaKeyColor ?? "").Trim();
-        ChromaKeyTolerance = Math.Clamp(double.IsFinite(ChromaKeyTolerance) ? ChromaKeyTolerance : 0.16, 0, 1);
-        // An empty video box is still a video box: the operator places it first and picks its clip
-        // afterwards, and the builder draws a placeholder so the box can be moved and sized.
         Name = Name.Trim();
     }
 
@@ -574,8 +550,7 @@ public sealed class MotionClip
             var tracks = Phases.Sum(phase => phase.Tracks.Count);
             var colours = Phases.Sum(phase => phase.Colors.Sum(track => track.Keys.Count));
             var pieces = Pieces.Count > 0 ? " · " + Pieces.Count + (Pieces.Count == 1 ? " piece" : " pieces") : "";
-            var video = VideoPieces.Count > 0 ? " · " + VideoPieces.Count + " video" : "";
-            return $"{Phases.Count} phase{(Phases.Count == 1 ? "" : "s")} · {tracks} track{(tracks == 1 ? "" : "s")} · {colours} color key{(colours == 1 ? "" : "s")} · {TotalSeconds:0.##}s{pieces}{video}";
+            return $"{Phases.Count} phase{(Phases.Count == 1 ? "" : "s")} · {tracks} track{(tracks == 1 ? "" : "s")} · {colours} color key{(colours == 1 ? "" : "s")} · {TotalSeconds:0.##}s{pieces}";
         }
     }
 
@@ -639,14 +614,6 @@ public sealed class MotionClip
     /// <summary>The departure take for a score change; the untriggered departure when there is no take.</summary>
     public MotionPhase? ExitPhaseFor(int amount, bool home) =>
         TransitionPhaseFor("Exit", amount, home) ?? ExitPhase;
-
-    /// <summary>Every video box in this clip, so a live switch can tell it carries one.</summary>
-    public List<MotionPiece> VideoPieces =>
-        (Pieces ?? []).Where(piece => piece is not null && piece.Kind == MotionPieceKind.Video
-            && !string.IsNullOrWhiteSpace(piece.MediaPath)).ToList();
-
-    /// <summary>True when this hand-over or celebration plays a video inside its own box.</summary>
-    public bool HasVideo => VideoPieces.Count > 0;
 
     /// <summary>
     /// The take a value change should play. A triggered take wins for the exact score and side;
@@ -726,7 +693,10 @@ public sealed class MotionClip
             .Take(60)
             .ToDictionary(pair => pair.Key.Trim(), pair => Math.Clamp(pair.Value, 0, 30));
         Pieces ??= [];
-        Pieces = Pieces.Take(24).Where(piece => piece is not null).ToList();
+        // A clip saved while the makers still offered a video box keeps that piece's retired kind.
+        // It is dropped, because a video box is a layout element in the Display Studio now: leaving
+        // it behind would draw an unplaced empty plate in the middle of every hand-over.
+        Pieces = Pieces.Take(24).Where(piece => piece is not null && Enum.IsDefined(piece.Kind)).ToList();
         var seenPieces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var piece in Pieces)
         {

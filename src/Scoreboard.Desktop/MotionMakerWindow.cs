@@ -99,13 +99,6 @@ public sealed class MotionMakerWindow : Window
     readonly TextBox _pieceY = Field("0");
     readonly TextBox _pieceFill = Field("#FF0B6B50");
     readonly TextBox _pieceTextColor = Field("#FFFFFFFF");
-    // A video box: the clip it plays, the colour it keys out, and how it behaves in its box.
-    readonly TextBox _pieceMediaPath = Field("");
-    readonly TextBox _pieceChroma = Field("");
-    readonly TextBox _pieceChromaTolerance = Field("0.16");
-    readonly CheckBox _pieceLoopVideo = new() { Content = "Loop", IsChecked = true, Margin = new Thickness(6, 0, 0, 0) };
-    readonly CheckBox _pieceMuteVideo = new() { Content = "Mute", IsChecked = true, Margin = new Thickness(6, 0, 0, 0) };
-    readonly CheckBox _pieceAspect = new() { Content = "Keep aspect", Margin = new Thickness(6, 0, 0, 0) };
     readonly TextBlock _timelinePiece = new() { FontSize = 10, FontWeight = FontWeights.Bold, Opacity = 0.85, Margin = new Thickness(0, 0, 0, 2) };
     string _pieceId = "";
     bool _pieceLoading;
@@ -485,7 +478,6 @@ public sealed class MotionMakerWindow : Window
         add.Children.Add(ActionButton("+ Text", () => AddTemporaryPiece(MotionPieceKind.Text)));
         add.Children.Add(ActionButton("+ Logo", () => AddTemporaryPiece(MotionPieceKind.Logo)));
         add.Children.Add(ActionButton("+ Shape", () => AddTemporaryPiece(MotionPieceKind.Shape)));
-        add.Children.Add(ActionButton("+ Video box", () => AddTemporaryPiece(MotionPieceKind.Video)));
         panel.Children.Add(add);
         var order = new WrapPanel();
         order.Children.Add(ActionButton("Move earlier", () => MoveTimeline(-1)));
@@ -861,7 +853,9 @@ public sealed class MotionMakerWindow : Window
         _pieceFill.Width = 92; _pieceTextColor.Width = 92;
         _pieceEditor.Children.Add(FieldLabel("Name", 2));
         _pieceEditor.Children.Add(_pieceName);
-        _pieceKindPicker.ItemsSource = new[] { "Text", "Logo", "Shape", "Video" };
+        // A hand-over carries text, logos and shapes only: a video box is a layout element made in
+        // the Display Studio, so the maker offers no way to put one in a clip.
+        _pieceKindPicker.ItemsSource = new[] { "Text", "Logo", "Shape" };
         _pieceKindPicker.SelectedIndex = 0;
         _pieceEditor.Children.Add(FieldLabel("Kind", 4));
         _pieceEditor.Children.Add(_pieceKindPicker);
@@ -886,26 +880,6 @@ public sealed class MotionMakerWindow : Window
         _pieceEditor.Children.Add(FieldLabel("Shape", 4));
         _pieceEditor.Children.Add(_pieceShapePicker);
 
-        // A video box: the file, where the box sits, and how the picture behaves.
-        _pieceEditor.Children.Add(FieldLabel("Video file", 4));
-        var videoFields = new WrapPanel();
-        _pieceMediaPath.Width = 190;
-        _pieceMediaPath.ToolTip = "The clip this box plays while the hand-over or celebration runs";
-        videoFields.Children.Add(_pieceMediaPath);
-        videoFields.Children.Add(ActionButton("Browse…", PickPieceVideo));
-        _pieceEditor.Children.Add(videoFields);
-        var keyFields = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
-        _pieceChroma.Width = 84;
-        _pieceChroma.ToolTip = "A colour to make transparent, for a shot on a green screen. Blank keys nothing";
-        _pieceChromaTolerance.Width = 46;
-        keyFields.Children.Add(FieldLabel("Key")); keyFields.Children.Add(_pieceChroma);
-        keyFields.Children.Add(FieldLabel("  Tolerance")); keyFields.Children.Add(_pieceChromaTolerance);
-        _pieceEditor.Children.Add(keyFields);
-        var videoToggles = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
-        videoToggles.Children.Add(_pieceLoopVideo);
-        videoToggles.Children.Add(_pieceMuteVideo);
-        videoToggles.Children.Add(_pieceAspect);
-        _pieceEditor.Children.Add(videoToggles);
         _pieceTriggerAmount.Width = 54;
         _pieceTriggerSide.ItemsSource = SideOptions();
         _pieceTriggerSide.SelectedIndex = 0;
@@ -2354,12 +2328,6 @@ public sealed class MotionMakerWindow : Window
         _pieceY.Text = piece.Y.ToString("0.##", CultureInfo.CurrentCulture);
         _pieceFill.Text = piece.Fill;
         _pieceTextColor.Text = piece.TextColor;
-        _pieceMediaPath.Text = piece.MediaPath;
-        _pieceChroma.Text = piece.ChromaKeyColor;
-        _pieceChromaTolerance.Text = piece.ChromaKeyTolerance.ToString("0.##", CultureInfo.CurrentCulture);
-        _pieceLoopVideo.IsChecked = piece.LoopVideo;
-        _pieceMuteVideo.IsChecked = piece.MuteAudio;
-        _pieceAspect.IsChecked = piece.PreserveAspect;
     }
 
     void AddTemporaryPiece(MotionPieceKind kind = MotionPieceKind.Text)
@@ -2369,21 +2337,20 @@ public sealed class MotionMakerWindow : Window
         {
             MotionPieceKind.Logo => "Logo",
             MotionPieceKind.Shape => "Shape",
-            MotionPieceKind.Video => "Video",
             _ => "Text"
         };
         var triggerAmount = CurrentPhase?.TriggerAmount ?? 0;
         var triggerSide = CurrentPhase?.TriggerSide ?? MotionScoreSide.Any;
-        // A video box starts as a wide plate in the middle of the canvas; the geometry fields
-        // below move and resize it, which is how the operator places the picture.
+        // A new piece starts as a plate in the middle of the canvas; the geometry fields below
+        // move and resize it.
         var piece = new MotionPiece
         {
             Name = $"{label} {_clip.Pieces.Count + 1}",
             Kind = kind,
-            X = Math.Max(0, layout.Width / 2 - 320),
-            Y = Math.Max(0, layout.Height / 2 - 180),
-            Width = kind == MotionPieceKind.Video ? 640 : 320,
-            Height = kind == MotionPieceKind.Video ? 360 : 110,
+            X = Math.Max(0, layout.Width / 2 - 160),
+            Y = Math.Max(0, layout.Height / 2 - 55),
+            Width = 320,
+            Height = 110,
             Text = kind == MotionPieceKind.Text ? "{{LAST_SCORE_CHANGE}}" : "",
             Logo = kind == MotionPieceKind.Logo ? ScorebugLogoSide.Home : ScorebugLogoSide.None,
             TriggerAmount = triggerAmount,
@@ -2401,41 +2368,12 @@ public sealed class MotionMakerWindow : Window
         _status.Text = $"Added temporary {label.ToLowerInvariant()} “{piece.Name}”. It exists only while this clip runs; key it on the timeline.";
     }
 
-    /// <summary>Picks the clip a video box plays. The box itself is already on the stage, so the
-    /// picture appears where the operator placed it rather than at a fixed corner.</summary>
-    void PickPieceVideo()
-    {
-        if (SelectedPiece is not { } piece) { _status.Text = "Select the video box first, then choose its clip."; return; }
-        var dialog = new OpenFileDialog
-        {
-            Title = "Choose the clip for this video box",
-            Filter = "Video (*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm)|*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm|All files (*.*)|*.*",
-            CheckFileExists = true
-        };
-        if (dialog.ShowDialog(this) != true) return;
-        _pieceMediaPath.Text = dialog.FileName;
-        _pieceKindPicker.SelectedIndex = (int)MotionPieceKind.Video;
-        UpdateTemporaryPiece();
-        _status.Text = $"Video box “{piece.Name}” plays {System.IO.Path.GetFileName(dialog.FileName)}.";
-    }
-
     void UpdateTemporaryPiece()
     {
         if (SelectedPiece is not { } piece) { _status.Text = "Select a temporary piece first."; return; }
         piece.Name = string.IsNullOrWhiteSpace(_pieceName.Text) ? piece.Name : _pieceName.Text.Trim();
-        // A video box has no template text of its own; keeping the last typed one would make it
-        // switch back to a text piece the moment its file was cleared.
-        var kind = (MotionPieceKind)Math.Clamp(_pieceKindPicker.SelectedIndex, 0, 3);
-        piece.Text = kind == MotionPieceKind.Video ? "" : _pieceText.Text;
-        if (kind == MotionPieceKind.Video)
-        {
-            piece.MediaPath = _pieceMediaPath.Text.Trim();
-            piece.ChromaKeyColor = _pieceChroma.Text.Trim();
-            piece.ChromaKeyTolerance = Number(_pieceChromaTolerance.Text, piece.ChromaKeyTolerance, 0, 1);
-            piece.LoopVideo = _pieceLoopVideo.IsChecked == true;
-            piece.MuteAudio = _pieceMuteVideo.IsChecked == true;
-            piece.PreserveAspect = _pieceAspect.IsChecked == true;
-        }
+        var kind = (MotionPieceKind)Math.Clamp(_pieceKindPicker.SelectedIndex, 0, 2);
+        piece.Text = _pieceText.Text;
         piece.Kind = kind;
         piece.Logo = _pieceLogoSide.SelectedIndex switch { 1 => ScorebugLogoSide.Home, 2 => ScorebugLogoSide.Away, _ => ScorebugLogoSide.None };
         piece.Shape = _pieceShapePicker.SelectedItem is ScorebugShape shape ? shape : piece.Shape;
@@ -3125,6 +3063,7 @@ public sealed class MotionMakerWindow : Window
                 || piece.TriggerSide == phase.TriggerSide));
     }
 
+    // The builder is an editor, so a tag-routed box says which tag it serves until a picture arrives.
     FrameworkElement BuildTemporaryPieceHost(MotionPiece piece) =>
         ScorebugRender.CreateMotionPieceHost(piece, () => _engine.State, _catalog, _engine);
 
@@ -3252,23 +3191,11 @@ public sealed class MotionMakerWindow : Window
     void BuildStage()
     {
         StopPlayback();
-        DisposePreviewPieces(_transitionPreview);
         _transitionPreview = BuildTransitionPreview();
         _stage.Child = _transitionPreview.Root;
         _shown = null;
         RefreshStagePaint();
         DrawTimeline();
-    }
-
-    /// <summary>
-    /// Releases the decoders a rebuild leaves behind: every stage redraw builds fresh piece hosts,
-    /// and a video box holds an open file until it is disposed.
-    /// </summary>
-    static void DisposePreviewPieces(TransitionPreview? preview)
-    {
-        if (preview is null) return;
-        foreach (var (host, _) in preview.Temporary)
-            if (host is ContentControl control && control.Content is MotionVideoView video) video.Dispose();
     }
 
     void RefreshStagePaint()
@@ -3920,34 +3847,51 @@ public sealed class MotionMakerWindow : Window
 
     // ---------- direct manipulation on the stage ----------
 
-    void StageDown(object sender, MouseButtonEventArgs e)
+    /// <summary>The picture on the stage: its own pixels are the design pixels a key stores.</summary>
+    Canvas? StageCanvas => (_transitionPreview?.Root as Viewbox)?.Child as Canvas;
+
+    /// <summary>How many design pixels one stage pixel covers, so the corner grip keeps its size on screen.</summary>
+    double StageScale => StageCanvas is { Width: > 0 } canvas && canvas.ActualWidth > 0
+        ? Math.Max(0.02, canvas.ActualWidth / canvas.Width) : 1;
+
+    /// <summary>
+    /// The pointer's place inside the picture, in design pixels. A stage is a Viewbox that scales to
+    /// fit the window, so dividing a stage position by an assumed scale moved a dragged box several
+    /// times as far as the mouse; the picture's own coordinate space is the honest answer.
+    /// </summary>
+    Point StagePoint(MouseEventArgs e) => StageCanvas is { } canvas ? e.GetPosition(canvas) : e.GetPosition(_stage);
+
+    void StageDown(object sender, MouseButtonEventArgs e) => StageBegin(StagePoint(e));
+
+    void StageMove(object sender, MouseEventArgs e) => StageContinue(StagePoint(e));
+
+    void StageUp(object sender, MouseButtonEventArgs e) => StageFinish();
+
+    void StageBegin(Point point)
     {
         // The whole-graphic row keys every item together, so an empty piece id is a real selection.
         if (CurrentPhase is null) return;
-        _stageDragOrigin = e.GetPosition(_stage);
+        // Grab the piece under the pointer first: the one the operator clicked is the one that moves.
+        if (StageCanvas is { } canvas) SelectStageItemAt(canvas, point);
+        _stageDragOrigin = point;
         _stageDragBaseX = ComposerValue(MotionTarget.X, _scrubTime);
         _stageDragBaseY = ComposerValue(MotionTarget.Y, _scrubTime);
         _stage.CaptureMouse();
         _status.Text = "Dragging " + PieceLabel + " — the position key follows the pointer at the playhead.";
     }
 
-    double StageScale => _previewGrid.Width > 0 && _stageView.ActualWidth > 0
-        ? Math.Max(0.01, _stageView.ActualWidth / _previewGrid.Width) : 1;
-
-    void StageMove(object sender, MouseEventArgs e)
+    void StageContinue(Point point)
     {
         if (_stageDragOrigin is not { } origin || CurrentPhase is null) return;
-        var point = e.GetPosition(_stage);
-        var scale = StageScale;
-        var x = _stageDragBaseX + (point.X - origin.X) / scale;
-        var y = _stageDragBaseY + (point.Y - origin.Y) / scale;
+        var x = _stageDragBaseX + (point.X - origin.X);
+        var y = _stageDragBaseY + (point.Y - origin.Y);
         WritePositionKey(x, y);
         _composeX.Text = x.ToString("0.##", CultureInfo.CurrentCulture);
         _composeY.Text = y.ToString("0.##", CultureInfo.CurrentCulture);
         PreviewAt(_scrubTime);
     }
 
-    void StageUp(object sender, MouseButtonEventArgs e)
+    void StageFinish()
     {
         if (_stageDragOrigin is null) return;
         _stageDragOrigin = null;
@@ -3955,6 +3899,46 @@ public sealed class MotionMakerWindow : Window
         RefreshTracks();
         DrawTimeline();
         _status.Text = $"Keyed {PieceLabel} position at {_scrubTime:0.##}s · X {_composeX.Text}, Y {_composeY.Text}.";
+    }
+
+    /// <summary>
+    /// Selects whatever the pointer landed on: a temporary piece first, then a layout item. Picking
+    /// a piece on the stage therefore scopes the drag to that piece instead of to the last choice
+    /// made in the item list.
+    /// </summary>
+    void SelectStageItemAt(Canvas canvas, Point point)
+    {
+        if (_transitionPreview is not { } preview) return;
+        if (canvas.InputHitTest(point) is not DependencyObject start) return;
+        DependencyObject? hit = start;
+        while (hit is not null)
+        {
+            foreach (var (host, piece) in preview.Temporary)
+                if (ReferenceEquals(hit, host)) { SelectStagePiece(piece.Id); return; }
+            foreach (var (id, host) in preview.Hosts)
+                if (ReferenceEquals(hit, host)) { SelectStagePiece(id); return; }
+            hit = hit is Visual ? VisualTreeHelper.GetParent(hit) : null;
+        }
+    }
+
+    void SelectStagePiece(string id)
+    {
+        if (string.Equals(id, _pieceId, StringComparison.OrdinalIgnoreCase)) return;
+        var choice = _pieceList.Items.OfType<PieceChoice>()
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (choice is null) return;
+        // The selection handler loads that item's own tracks, which is what scopes the drag's keys.
+        _pieceList.SelectedItem = choice;
+    }
+
+    // ---------- test surface ----------
+
+    /// <summary>Drags the selected stage item between two design points, as a mouse drag does.</summary>
+    public void DragStageForTest(double fromX, double fromY, double toX, double toY)
+    {
+        StageBegin(new Point(fromX, fromY));
+        StageContinue(new Point(toX, toY));
+        StageFinish();
     }
 
     /// <summary>
