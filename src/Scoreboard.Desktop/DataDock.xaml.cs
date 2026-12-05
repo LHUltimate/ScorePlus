@@ -641,7 +641,7 @@ public partial class DataDock : UserControl
 
     void Compare_Click(object sender, RoutedEventArgs e)
     {
-        new TeamComparisonWindow(_engine, PreferencesStore.Load().Theme) { Owner = Window.GetWindow(this) }.Show();
+        App.ShowQuiet(new TeamComparisonWindow(_engine, PreferencesStore.Load().Theme) { Owner = Window.GetWindow(this) });
     }
 
     void LeagueFilter_Changed(object sender, TextChangedEventArgs e)

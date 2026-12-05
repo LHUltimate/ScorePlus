@@ -174,7 +174,7 @@ public sealed class ColorPickerWindow : Window
         finally
         {
             Opacity = 1;
-            Activate();
+            App.ActivateQuiet(this);
         }
     }
 
@@ -268,7 +268,7 @@ internal sealed class ScreenColorPickerWindow : Window
             if (e.Key != Key.Escape) return;
             CloseWith(false);
         };
-        Loaded += (_, _) => Activate();
+        Loaded += (_, _) => App.ActivateQuiet(this);
     }
 
     /// <summary>Closes a modal dialog; a modeless caller must not have DialogResult assigned.</summary>

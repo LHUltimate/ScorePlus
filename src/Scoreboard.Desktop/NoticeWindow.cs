@@ -90,6 +90,6 @@ public sealed class NoticeWindow : Window
         try { theme = PreferencesStore.Load().Theme; } catch { theme = "Dark"; }
         var dialog = new NoticeWindow(theme, heading, detail, warning);
         if (owner is not null && owner.IsLoaded) dialog.Owner = owner;
-        dialog.ShowDialog();
+        App.ShowDialogQuiet(dialog);
     }
 }

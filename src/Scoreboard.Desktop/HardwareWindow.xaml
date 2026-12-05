@@ -31,7 +31,7 @@
   </Window.Resources>
   <DockPanel Margin="22">
     <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
-      <TextBlock Text="Hardware input is read-only: ScorePlus follows the controller while it is connected."
+      <TextBlock Text="Input follows the controller; the boards above are driven from the live game."
                  Foreground="#93A0B2" FontSize="11" VerticalAlignment="Center"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button Content="Disconnect" MinHeight="32" Padding="12,4" Margin="4,0" Click="Disconnect_Click"/>
@@ -133,6 +133,13 @@
                        Style="{StaticResource Caption}"/>
           </StackPanel>
         </Border>
+
+        <TextBlock Text="SCOREBOARD OUTPUTS" Style="{StaticResource Section}"/>
+        <TextBlock Text="ScorePlus can drive plain serial boards, one field each. A two-digit board on its own port shows the play clock, and another board can carry the score, the game clock or the period — the digits are sent only when that value changes."
+                   Style="{StaticResource Caption}" Margin="4,0,4,4"/>
+        <StackPanel x:Name="OutputPanel"/>
+        <Button Content="Add a board" MinHeight="30" Padding="12,4" Margin="4,4,4,2" HorizontalAlignment="Left"
+                Click="AddOutput_Click" ToolTip="Add another generic scoreboard, for example a two-digit play clock board"/>
 
         <TextBlock Text="CONNECTION" Style="{StaticResource Section}"/>
         <Border Background="#111721" CornerRadius="8" Padding="10" Margin="0,2,0,0">

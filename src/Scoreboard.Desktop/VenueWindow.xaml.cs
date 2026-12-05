@@ -58,6 +58,6 @@ public sealed class VenueWindow : Window
         if (_ownerWindow is not { WindowState: WindowState.Minimized }) return;
         if (_ownerState is null or WindowState.Minimized) return;
         _ownerWindow.WindowState = _ownerState.Value;
-        _ownerWindow.Activate();
+        App.ActivateQuiet(_ownerWindow);
     }
 }

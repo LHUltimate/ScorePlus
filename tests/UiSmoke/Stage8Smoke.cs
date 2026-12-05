@@ -28,8 +28,9 @@ internal static class Stage8Smoke
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Left = -32000;
         window.Top = -32000;
+        window.Topmost = false;
         window.Opacity = 0;
-        window.Show();
+        App.ShowQuiet(window);
     }
 
     static void Pump(TimeSpan duration)

@@ -2,6 +2,8 @@ using System.Globalization;
 using System.IO.Ports;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
@@ -10,7 +12,22 @@ public partial class HardwareWindow : Window
     readonly UserPreferences _preferences;
     readonly HardwareService _service;
     readonly HardwareSettings _draft;
+    readonly List<OutputRow> _outputRows = [];
     bool _loading = true;
+
+    /// <summary>The controls of one generic board row, kept so Commit can read them back.</summary>
+    sealed class OutputRow
+    {
+        public CheckBox Enabled = null!;
+        public TextBox Name = null!;
+        public TextBox Port = null!;
+        public TextBox Baud = null!;
+        public TextBox Digits = null!;
+        public TextBox Prefix = null!;
+        public TextBox Suffix = null!;
+        public ComboBox Field = null!;
+        public ComboBox End = null!;
+    }
 
     public HardwareWindow(UserPreferences preferences, HardwareService service)
     {
@@ -22,6 +39,7 @@ public partial class HardwareWindow : Window
         TransportSelector.ItemsSource = HardwareTransports.All;
         RefreshPorts();
         LoadFields();
+        BuildOutputRows();
         _service.Status += ServiceStatus;
         _service.Raw += ServiceRaw;
         Closed += (_, _) =>
@@ -126,6 +144,25 @@ public partial class HardwareWindow : Window
         _draft.MqttPassword = MqttPasswordInput.Password;
         _draft.WebSocketUrl = WebSocketUrlInput.Text.Trim();
         _draft.WebSocketToken = WebSocketTokenInput.Password;
+        _draft.Outputs = _outputRows.Select(row =>
+        {
+            var output = new ScoreboardOutput
+            {
+                Enabled = row.Enabled.IsChecked == true,
+                Name = row.Name.Text,
+                Port = row.Port.Text,
+                BaudRate = int.TryParse(row.Baud.Text.Trim(), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var baud) ? baud : 9600,
+                Field = row.Field.SelectedValue as string ?? ScoreboardFields.PlayClock,
+                Digits = int.TryParse(row.Digits.Text.Trim(), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var digits) ? digits : 2,
+                Prefix = row.Prefix.Text,
+                Suffix = row.Suffix.Text,
+                LineEnding = row.End.SelectedItem as string ?? "CR"
+            };
+            output.Normalize();
+            return output;
+        }).ToList();
         _preferences.Hardware = _draft.Clone();
         PreferencesStore.Save(_preferences);
     }
@@ -150,6 +187,114 @@ public partial class HardwareWindow : Window
     }
 
     void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    // ---------- generic scoreboard outputs ----------
+
+    void BuildOutputRows()
+    {
+        _outputRows.Clear();
+        OutputPanel.Children.Clear();
+        foreach (var output in _draft.Outputs) AddOutputRow(output.Copy());
+    }
+
+    void AddOutput_Click(object sender, RoutedEventArgs e)
+    {
+        AddOutputRow(new ScoreboardOutput
+        {
+            Name = _outputRows.Count == 0 ? "Play clock board" : $"Board {_outputRows.Count + 1}",
+            Field = _outputRows.Count == 0 ? ScoreboardFields.PlayClock : ScoreboardFields.HomeScore,
+            Digits = 2,
+            Port = SerialPortSelector.Text.Trim()
+        });
+    }
+
+    /// <summary>
+    /// One board: the switch and the field it shows on the top line, then what the wire needs
+    /// underneath. Prefix, suffix and line ending are here because plain boards disagree about them.
+    /// </summary>
+    void AddOutputRow(ScoreboardOutput output)
+    {
+        var row = new OutputRow();
+        var card = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0x11, 0x17, 0x21)),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(7),
+            Margin = new Thickness(4, 2, 4, 2)
+        };
+        var body = new StackPanel();
+
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Enabled = new CheckBox
+        {
+            Content = "On", IsChecked = output.Enabled, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0), ToolTip = "Drive this board while the game is live"
+        };
+        top.Children.Add(row.Enabled);
+        row.Field = new ComboBox
+        {
+            ItemsSource = ScoreboardFields.All, DisplayMemberPath = "Name", SelectedValuePath = "Value",
+            SelectedValue = output.Field, MinHeight = 28, Margin = new Thickness(0, 0, 8, 0)
+        };
+        Grid.SetColumn(row.Field, 1);
+        top.Children.Add(row.Field);
+        var remove = new Button { Content = "✕", MinWidth = 32, MinHeight = 28, ToolTip = "Remove this board" };
+        remove.Click += (_, _) => { _outputRows.Remove(row); OutputPanel.Children.Remove(card); };
+        Grid.SetColumn(remove, 2);
+        top.Children.Add(remove);
+        body.Children.Add(top);
+
+        var fields = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
+        row.Name = SmallBox(output.Name, 128);
+        fields.Children.Add(Labelled("Name", row.Name));
+        row.Port = SmallBox(output.Port, 78);
+        fields.Children.Add(Labelled("Port", row.Port));
+        row.Baud = SmallBox(output.BaudRate.ToString(CultureInfo.InvariantCulture), 66);
+        fields.Children.Add(Labelled("Baud", row.Baud));
+        row.Digits = SmallBox(output.Digits.ToString(CultureInfo.InvariantCulture), 46);
+        fields.Children.Add(Labelled("Digits", row.Digits));
+        row.Prefix = SmallBox(output.Prefix, 52);
+        fields.Children.Add(Labelled("Prefix", row.Prefix));
+        row.Suffix = SmallBox(output.Suffix, 52);
+        fields.Children.Add(Labelled("Suffix", row.Suffix));
+        row.End = new ComboBox
+        {
+            ItemsSource = ScoreboardOutput.LineEndings, SelectedItem = output.LineEnding,
+            MinHeight = 26, Width = 78, FontSize = 11
+        };
+        fields.Children.Add(Labelled("Line end", row.End));
+        body.Children.Add(fields);
+
+        body.Children.Add(new TextBlock
+        {
+            Text = "Example: digits 2 sends 40, 39, 38 … as text on the change — no polling, no extra traffic.",
+            FontSize = 10, Margin = new Thickness(1, 5, 0, 0),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)), TextWrapping = TextWrapping.Wrap
+        });
+
+        card.Child = body;
+        OutputPanel.Children.Add(card);
+        _outputRows.Add(row);
+    }
+
+    static TextBox SmallBox(string text, double width) => new()
+    {
+        Text = text, Width = width, MinHeight = 26, Padding = new Thickness(6, 3, 6, 3), FontSize = 11
+    };
+
+    static StackPanel Labelled(string label, FrameworkElement control)
+    {
+        var stack = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C))
+        });
+        stack.Children.Add(control);
+        return stack;
+    }
 
     void ServiceStatus(string message)
     {

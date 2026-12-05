@@ -101,7 +101,8 @@ internal static class Paint
         }
         else
             brush = Solid(flat, opacity);
-        if (item.BackgroundTexture is { Enabled: true } texture) return TexturedBackground(brush, texture, flat);
+        if (item.BackgroundTexture is { Enabled: true } texture)
+            return TexturedBackground(brush, texture, flat, item.Width, item.Height);
         return brush;
     }
 
@@ -114,6 +115,7 @@ internal static class Paint
         var colour = ColorOf(texture.Tint, fallback);
         return TexturedBackground(Brushes.Transparent, texture, colour);
     }
+
 
     /// <summary>The outline, faded by its own opacity rather than the element's.</summary>
     public static Brush Border(ScorebugElement item, GameState? state)
@@ -185,7 +187,8 @@ internal static class Paint
     /// edge, an iridescent shift and a tiled grain. WPF has no shading pipeline here, so these layer
     /// into a drawing that reads as a surface rather than a flat rectangle.
     /// </summary>
-    static Brush TexturedBackground(Brush baseBrush, ScorebugTexture texture, Color flat)
+    static Brush TexturedBackground(Brush baseBrush, ScorebugTexture texture, Color flat,
+        double width = 0, double height = 0)
     {
         // A tint is only a cast. Treating its default white as the surface colour washed every
         // material with the same white bands, which made eleven different kinds look identical.
@@ -194,6 +197,8 @@ internal static class Paint
             : flat;
         var group = new DrawingGroup();
         group.Children.Add(new GeometryDrawing(baseBrush, null, new RectangleGeometry(new Rect(0, 0, 1, 1))));
+        // An imported picture is the surface; the material above is laid over it.
+        if (ImageSurface(texture, width, height) is { } picture) group.Children.Add(picture);
 
         // The broad bands: a lit edge, a shadowed body, a highlight and a reflected ambience.
         // How strongly they show belongs to the material. Every finish used to get the full glossy
@@ -304,6 +309,49 @@ internal static class Paint
         };
         brush.Freeze();
         return brush;
+    }
+
+    /// <summary>
+    /// The imported picture laid into the element's box. Fill stretches it to the plate, Fit keeps
+    /// its own shape and centres it, and Tile repeats it at the material's Scale. The texture's
+    /// opacity decides how strongly the picture reads over the paint beneath it.
+    /// </summary>
+    static GeometryDrawing? ImageSurface(ScorebugTexture texture, double width, double height)
+    {
+        var image = TryImage(texture.ImagePath);
+        if (image is null) return null;
+        var opacity = Math.Clamp(texture.Opacity, 0.02, 1);
+        var mode = (texture.ImageStretch ?? "Fill").Trim();
+        if (mode.Equals("Tile", StringComparison.OrdinalIgnoreCase))
+        {
+            // A bigger Scale means a finer repeat, matching how grain and weave respond to it.
+            var tile = 1 / Math.Clamp(texture.Scale, 0.25, 8);
+            var tileBrush = new ImageBrush(image)
+            {
+                TileMode = TileMode.Tile,
+                ViewportUnits = BrushMappingMode.RelativeToBoundingBox,
+                Viewport = new Rect(0, 0, tile, tile),
+                Stretch = Stretch.Fill,
+                Opacity = opacity
+            };
+            tileBrush.Freeze();
+            return new GeometryDrawing(tileBrush, null, new RectangleGeometry(new Rect(0, 0, 1, 1)));
+        }
+        var rect = new Rect(0, 0, 1, 1);
+        if (mode.Equals("Fit", StringComparison.OrdinalIgnoreCase)
+            && width > 0 && height > 0 && image.PixelWidth > 0 && image.PixelHeight > 0)
+        {
+            var elementAspect = width / height;
+            var imageAspect = (double)image.PixelWidth / image.PixelHeight;
+            var fillWidth = 1.0;
+            var fillHeight = 1.0;
+            if (imageAspect > elementAspect) fillHeight = elementAspect / imageAspect;
+            else fillWidth = imageAspect / elementAspect;
+            rect = new Rect((1 - fillWidth) / 2, (1 - fillHeight) / 2, fillWidth, fillHeight);
+        }
+        var brush = new ImageBrush(image) { Stretch = Stretch.Fill, Opacity = opacity };
+        brush.Freeze();
+        return new GeometryDrawing(brush, null, new RectangleGeometry(rect));
     }
 
     static byte Alpha(double value) => (byte)Math.Round(255 * Math.Clamp(value, 0, 1));
@@ -525,6 +573,19 @@ internal static class Paint
     /// <summary>Text keeps its shape, so its finish is folded into the gradient's stops.</summary>
     static Brush ApplyTextureToBrush(Brush brush, ScorebugTexture texture, Color flat)
     {
+        // Text can carry the imported picture across its letters. It is a fill, so it replaces the
+        // gradient the same way the material would have.
+        if (texture.HasImage && TryImage(texture.ImagePath) is { } textPicture)
+        {
+            var pictureFill = new ImageBrush(textPicture)
+            {
+                Stretch = (texture.ImageStretch ?? "Fill").Equals("Tile", StringComparison.OrdinalIgnoreCase)
+                    ? Stretch.UniformToFill
+                    : Stretch.Fill
+            };
+            pictureFill.Freeze();
+            return pictureFill;
+        }
         if (brush is not GradientBrush gradient) return brush;
         var copy = gradient.Clone();
         copy.GradientStops.Clear();
@@ -569,10 +630,23 @@ internal static class Paint
 
     public static string ToHex(Color color) => $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    /// <summary>The image for a still or logo, loaded without holding the file open.</summary>
-    public static BitmapImage? TryImage(string? path)
+    /// <summary>
+    /// The image for a still, a logo or an imported texture, loaded without holding the file open.
+    /// PNG, JPEG, BMP, GIF and TIFF come from WPF; TGA and EXR are decoded by the core so a surface
+    /// authored in another program can be imported as it was saved.
+    /// </summary>
+    public static BitmapSource? TryImage(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
+        if (TexturePictures.NeedsOwnReader(path))
+        {
+            var picture = TexturePictures.Load(path);
+            if (picture is null) return null;
+            var bitmap = BitmapSource.Create(picture.Width, picture.Height, 96, 96,
+                PixelFormats.Bgra32, null, picture.Pixels, picture.Width * 4);
+            bitmap.Freeze();
+            return bitmap;
+        }
         try
         {
             var image = new BitmapImage();

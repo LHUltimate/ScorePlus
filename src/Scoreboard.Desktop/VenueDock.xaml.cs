@@ -226,7 +226,7 @@ public partial class VenueDock : UserControl
         var channel = ActionButton("Open channel", (_, _) =>
         {
             _catalog.SelectDisplay(index);
-            new LiveChannelWindow(_catalog, _engine, _playback, _automation, _theme, _venue.Store) { Owner = HostWindow }.Show();
+            App.ShowQuiet(new LiveChannelWindow(_catalog, _engine, _playback, _automation, _theme, _venue.Store) { Owner = HostWindow });
         });
         buttons.Children.Add(channel);
         var design = ActionButton("Design", (_, _) =>
@@ -749,7 +749,7 @@ public partial class VenueDock : UserControl
             var window = new LiveChannelWindow(_catalog, _engine, _playback, _automation, _theme, _venue.Store)
                 { Owner = HostWindow };
             window.ShowChannel(channel.Id);
-            window.Show();
+            App.ShowQuiet(window);
         }));
         stack.Children.Add(Text("A channel mirrors its display's on-air layout and keeps its own camera input. Open it and press Start stream to publish an MJPEG feed for players, OBS or a concourse encoder; camera capture stays local to this machine.", 10, true));
         card.Child = stack;

@@ -26,8 +26,16 @@ internal static class Program
         // The environment switch works in Release too: otherwise the real console and launch box
         // open on top of whatever full-screen app the operator is working in.
         Environment.SetEnvironmentVariable("SCOREPLUS_SMOKE", "1");
+        // Every window the suite causes the app to open goes through App.ShowQuiet / ShowDialogQuiet,
+        // which show it off-screen with the no-activate style. That is what keeps an exclusive
+        // full-screen game in the foreground: a single activating window minimises it.
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
+        // An exclusive full-screen game minimises when it loses the foreground. Record every
+        // foreground change for the whole run, naming the process and window that took it: if the
+        // suite itself ever grabs focus the log says so, and if it does not, the interference is
+        // not an activation at all.
+        WatchForeground();
         var layoutPath = Path.Combine(Path.GetTempPath(), $"smoke-scorebug-{Guid.NewGuid():N}.json");
         // Keep the operator's real preferences.json out of reach: earlier runs overwrote it, which
         // is how a light theme and an empty media library ended up on the reviewer's machine.
@@ -691,6 +699,23 @@ internal static class Program
                 painted = paintCatalog.Layout.Elements.First(element => element.Id == paintElement.Id);
                 if (painted.TextTexture?.Kind != chosenKind && painted.BackgroundTexture?.Kind != chosenKind)
                     throw new Exception($"FAIL: material picker did not apply {chosenKind} (text {painted.TextTexture?.Kind}, plate {painted.BackgroundTexture?.Kind})");
+                // A picture can be imported onto either column. The rows are built on both, and the
+                // fill picker stays inert until there is a picture to fill with.
+                if (FindAll<Button>(paintWindow).Count(button => (button.Content as string) == "Import image…") != 2)
+                    throw new Exception("FAIL: paint window does not offer to import a picture for the text and the plate");
+                var fillPicker = FindAll<ComboBox>(paintWindow).FirstOrDefault(box =>
+                    box.Items.Count == ScorebugTexture.ImageStretches.Count
+                    && box.Items.Cast<object>().Select(item => item.ToString()).SequenceEqual(ScorebugTexture.ImageStretches));
+                if (fillPicker is null)
+                    throw new Exception("FAIL: paint window has no picture fill picker");
+                if (fillPicker.IsEnabled)
+                    throw new Exception("FAIL: the picture fill picker is live before a picture is imported");
+                painted.BackgroundTexture!.ImagePath = "C:\\pictures\\brushed-metal.png";
+                painted.BackgroundTexture.ImageStretch = "Tile";
+                painted.BackgroundTexture.Normalize();
+                if (painted.BackgroundTexture.ImagePath != "C:\\pictures\\brushed-metal.png"
+                    || painted.BackgroundTexture.ImageStretch != "Tile")
+                    throw new Exception("FAIL: an imported picture and its fill do not stay on the texture");
                 paintWindow.Close();
                 Console.WriteLine("PASS: paint & texture lays a material on the text and the plate without a parent conflict");
             }
@@ -4723,10 +4748,10 @@ internal static class Program
                 if (liveAudienceInk.Strokes.Count != 1 || liveAudienceInk.Strokes[0].StylusPoints.Count != 2)
                     throw new Exception("FAIL: the audience did not receive the in-progress stroke points");
                 liveBoard.EndStroke();
-                // The board holds for 0.5s and then fades for another 0.5s; 850ms sat exactly on
-                // the boundary and made this check flaky on a loaded machine.
-                Pump(TimeSpan.FromMilliseconds(1250));
-                if (liveBoard.Strokes.Count != 0)
+                // The board holds for 0.5s and then fades for another 0.5s, but both are dispatcher
+                // ticks: on a machine busy with a game the fade can land well past the nominal
+                // second, so the check waits for the fade instead of timing it.
+                if (!PumpUntil(() => liveBoard.Strokes.Count == 0, 4000))
                     throw new Exception("FAIL: the fade hold did not start after the stroke finished");
                 liveOperator.Close();
                 liveAudience.Close();
@@ -4950,7 +4975,9 @@ internal static class Program
             playBox.Text = "2";
             var clockSource = PresentationSource.FromVisual(playHost);
             playBox.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, clockSource!, 0, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
-            Pump(TimeSpan.FromMilliseconds(100));
+            // The box hands focus back through the input manager, which settles on the dispatcher
+            // rather than in the key handler; a busy machine needs a moment for that to land.
+            Pump(TimeSpan.FromMilliseconds(400));
             if (ReferenceEquals(Keyboard.FocusedElement, playBox))
                 throw new Exception("FAIL: the play clock box kept keyboard focus after Enter, freezing the display");
             playEngine.TogglePlayClock();
@@ -6200,8 +6227,9 @@ internal static class Program
                 bool CanvasRotationStarted() => eventCanvas.RenderTransform is TransformGroup group
                     && group.Children.OfType<RotateTransform>().Any(rotate => Math.Abs(rotate.Angle) > 0.1);
                 scoreEventEngine.Score(true, 6);
-                Pump(TimeSpan.FromMilliseconds(220));
-                if (!CanvasScaleStarted())
+                // The first animation frame is a dispatcher tick: on a machine busy with a game it can
+                // land well after 200ms, so the check waits for the frame instead of guessing it.
+                if (!PumpUntil(CanvasScaleStarted, 1500))
                     throw new Exception("FAIL: a touchdown did not animate the whole graphic");
                 Pump(TimeSpan.FromMilliseconds(1300));
                 if (eventCanvas.RenderTransform is TransformGroup settled
@@ -6209,15 +6237,13 @@ internal static class Program
                     throw new Exception("FAIL: the touchdown animation did not settle back to the layout");
                 // A seven- or eight-point press is still a touchdown; it must use the same clip.
                 scoreEventEngine.Score(true, 7);
-                Pump(TimeSpan.FromMilliseconds(220));
-                if (!CanvasScaleStarted())
+                if (!PumpUntil(CanvasScaleStarted, 1500))
                     throw new Exception("FAIL: a seven-point touchdown did not play the touchdown celebration");
                 Pump(TimeSpan.FromMilliseconds(1300));
                 if (!FindAll<TextBlock>(eventView).Any(text => text.Text == "13"))
                     throw new Exception("FAIL: the score stopped updating after a score celebration finished");
                 scoreEventEngine.Score(true, 3);
-                Pump(TimeSpan.FromMilliseconds(180));
-                if (!CanvasRotationStarted())
+                if (!PumpUntil(CanvasRotationStarted, 1500))
                     throw new Exception("FAIL: a field goal did not animate the whole graphic");
                 eventWindow.Close();
                 Console.WriteLine("PASS: touchdown (including seven-point) and field-goal clips animate the whole graphic and settle");
@@ -6990,6 +7016,31 @@ internal static class Program
                 Console.WriteLine("PASS: a sport profile can be created from scratch, including its shot clock");
             }
 
+            // ---------- generic scoreboard boards ----------
+            {
+                var boardPreferences = new UserPreferences();
+                using var boardService = new HardwareService(new GameEngine());
+                var hardware = new HardwareWindow(boardPreferences, boardService);
+                ShowForSmoke(hardware);
+                hardware.UpdateLayout();
+                var addBoard = FindAll<Button>(hardware).FirstOrDefault(b => (b.Content as string) == "Add a board")
+                    ?? throw new Exception("FAIL: the hardware desk has no way to add a generic scoreboard board");
+                addBoard.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                hardware.UpdateLayout();
+                var boardPanel = (Panel)hardware.FindName("OutputPanel")!;
+                if (boardPanel.Children.Count != 1)
+                    throw new Exception($"FAIL: adding a board put {boardPanel.Children.Count} rows in the hardware desk");
+                FindAll<Button>(hardware).FirstOrDefault(b => (b.Content as string) == "Save")
+                    ?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (boardPreferences.Hardware.Outputs.Count != 1)
+                    throw new Exception("FAIL: a board added in the hardware desk was not saved");
+                var savedBoard = boardPreferences.Hardware.Outputs[0];
+                if (savedBoard.Field != ScoreboardFields.PlayClock || savedBoard.Digits != 2)
+                    throw new Exception($"FAIL: a new board is {savedBoard.Field} with {savedBoard.Digits} digits, not the two-digit play clock");
+                hardware.Close();
+                Console.WriteLine("PASS: the hardware desk adds and saves a two-digit play clock board for a generic scoreboard");
+            }
+
             // ---------- launch: the main window opens locked behind the launcher ----------
             {
                 var cold = new MainWindow(waitForLaunch: true) { Width = 1280, Height = 800 };
@@ -7017,23 +7068,27 @@ internal static class Program
                 cold.Close();
                 Console.WriteLine("PASS: the main window opens locked behind the launch box, keeps its tab outline, and starts blank");
 
-                // ---------- the console fills the screen when maximized ----------
+                // ---------- the console fills the screen when it is given the whole monitor ----------
                 {
                     var fillMain = new MainWindow(LaunchMode.New) { Width = 1280, Height = 800 };
                     ShowForSmoke(fillMain);
                     Pump(TimeSpan.FromMilliseconds(250));
-                    fillMain.WindowState = WindowState.Maximized;
-                    Pump(TimeSpan.FromMilliseconds(450));
+                    // This used to maximize a real window. A real maximize asks the desktop to
+                    // rearrange a monitor, which can pull a full-screen game down mid-test, so the
+                    // window is sized to the work area instead and the limits it is given are read.
                     var desk = SystemParameters.WorkArea;
+                    fillMain.Width = Math.Max(fillMain.MinWidth, desk.Width);
+                    fillMain.Height = Math.Max(fillMain.MinHeight, desk.Height);
+                    Pump(TimeSpan.FromMilliseconds(450));
                     // A maximized window has to be allowed the whole monitor: capping it to the work
                     // area minus a frame margin is what left a strip of desktop down the side of the
                     // screen, on a wide monitor and a portrait one alike.
                     if (fillMain.MaxWidth < desk.Width - 1 || fillMain.MaxHeight < desk.Height - 1)
-                        throw new Exception($"FAIL: a maximized console is capped at {fillMain.MaxWidth:0}x{fillMain.MaxHeight:0} on a {desk.Width:0}x{desk.Height:0} screen");
+                        throw new Exception($"FAIL: a full-screen console is capped at {fillMain.MaxWidth:0}x{fillMain.MaxHeight:0} on a {desk.Width:0}x{desk.Height:0} screen");
                     if (fillMain.ActualWidth < desk.Width - 40 || fillMain.ActualHeight < desk.Height - 40)
-                        throw new Exception($"FAIL: a maximized console fills only {fillMain.ActualWidth:0}x{fillMain.ActualHeight:0} of {desk.Width:0}x{desk.Height:0}");
+                        throw new Exception($"FAIL: a full-screen console fills only {fillMain.ActualWidth:0}x{fillMain.ActualHeight:0} of {desk.Width:0}x{desk.Height:0}");
                     fillMain.Close();
-                    Console.WriteLine("PASS: a maximized console fills the screen instead of leaving a strip of desktop");
+                    Console.WriteLine("PASS: a full-screen console fills the screen instead of leaving a strip of desktop");
                 }
             }
 
@@ -8265,6 +8320,39 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(150));
                 if (!stateLayout.Elements[0].Visible || !stateLayout.Elements[1].Visible)
                     throw new Exception("FAIL: the group layer did not turn every member on");
+                // A part does not snap: the switcher lists the template hand-overs and every saved
+                // clip, stores the choice on the layout, and publishes the chip through it.
+                var partOffBox = (ComboBox)stateSwitch.FindName("PartOffBox")!;
+                var partOnBox = (ComboBox)stateSwitch.FindName("PartOnBox")!;
+                // The sources card has a fixed height, so a long set of layers, groups, part motion and
+                // states has to clip and scroll inside it instead of spilling over the strip below.
+                ScrollViewer? sourcesScroller = null;
+                for (DependencyObject? walk = VisualTreeHelper.GetParent(partOffBox); walk is not null; walk = VisualTreeHelper.GetParent(walk))
+                {
+                    if (walk is not ScrollViewer scroller) continue;
+                    sourcesScroller = scroller;
+                    break;
+                }
+                if (sourcesScroller is null || sourcesScroller.VerticalScrollBarVisibility != ScrollBarVisibility.Auto
+                    || !sourcesScroller.ClipToBounds)
+                    throw new Exception("FAIL: the sources card does not clip and scroll its layers, groups and states");
+                if (partOffBox.Items.Count == 0 || partOnBox.Items.Count == 0
+                    || !partOffBox.Items.OfType<object>().Any(item => (item.ToString() ?? "").Contains("Slide left", StringComparison.Ordinal)))
+                    throw new Exception("FAIL: the part motion pickers do not list the template hand-overs");
+                partOffBox.SelectedItem = partOffBox.Items.OfType<object>()
+                    .First(item => (item.ToString() ?? "").Contains("Slide left", StringComparison.Ordinal));
+                Pump(TimeSpan.FromMilliseconds(120));
+                if (stateLayout.PartOff.Transition != LayoutTransition.SlideLeft)
+                    throw new Exception("FAIL: choosing a part motion did not reach the layout");
+                var partSerial = stateLayout.PublishSerial;
+                groupPanel.Children.OfType<Button>().First(button => (button.Content as string) == "Stat panel")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(180));
+                if (stateLayout.PublishSerial != partSerial + 1
+                    || stateLayout.PublishedMotion is not { Transition: LayoutTransition.SlideLeft })
+                    throw new Exception("FAIL: a layer chip did not publish through its part motion");
+                if (stateLayout.Elements[0].Visible)
+                    throw new Exception("FAIL: taking a part off did not hide the group's member");
                 if (!statePanel.Children.OfType<Button>().Any(button => (button.Content as string) == "Main"))
                     throw new Exception("FAIL: Live Switch did not list the layout's Main state");
                 if (stateSwitch.FindName("StateNameBox") is not null)
@@ -9272,8 +9360,57 @@ internal static class Program
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Left = -32000;
         window.Top = -32000;
+        // A probe never sits above anything: a topmost window is the other shape that makes Windows
+        // pull a full-screen game down to the desktop, even when the probe is off-screen.
+        window.Topmost = false;
         window.Opacity = 0;
-        window.Show();
+        // ShowQuiet adds the no-activate style, so the probe cannot take the foreground from the
+        // operator's full-screen game even if some code path calls Activate on it later.
+        App.ShowQuiet(window);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr handle, System.Text.StringBuilder text, int count);
+
+    /// <summary>Logs every foreground change, so a minimised game can be traced to a window.</summary>
+    static void WatchForeground()
+    {
+        var last = IntPtr.Zero;
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        timer.Tick += (_, _) =>
+        {
+            try
+            {
+                var handle = GetForegroundWindow();
+                if (handle == last) return;
+                last = handle;
+                GetWindowThreadProcessId(handle, out var processId);
+                var title = new System.Text.StringBuilder(256);
+                GetWindowText(handle, title, title.Capacity);
+                var owner = processId == (uint)Environment.ProcessId ? "SMOKE-TOOK-FOCUS" : "other";
+                Console.WriteLine($"FOCUS: {owner} pid={processId} '{title}'");
+            }
+            catch { }
+        };
+        timer.Start();
+    }
+
+    /// <summary>Pumps the dispatcher until a painted state shows up, so a loaded machine is not a failure.</summary>
+    static bool PumpUntil(Func<bool> condition, int milliseconds)
+    {
+        var deadline = Environment.TickCount64 + milliseconds;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return true;
+            Pump(TimeSpan.FromMilliseconds(40));
+        }
+        return condition();
     }
 
     static void Pump(TimeSpan duration)

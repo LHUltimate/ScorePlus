@@ -2213,6 +2213,220 @@ finally
     finally { try{if(File.Exists(stateFile))File.Delete(stateFile);}catch{} }
 }
 
+// Imported textures and part motion: a picture can be the surface of a plate or the fill of the
+// text, and a layer or group leaves and arrives on its own motion instead of snapping.
+{
+    var textureFile=Path.Combine(Path.GetTempPath(),$"sp-texture-{Guid.NewGuid():N}.spd");
+    var pictureFile=Path.Combine(Path.GetTempPath(),$"sp-texture-{Guid.NewGuid():N}.png");
+    try
+    {
+        // Only the file has to exist for the texture to be usable; the painter reads the picture.
+        File.WriteAllBytes(pictureFile,[0x89,0x50,0x4E,0x47]);
+        var texture=new ScorebugTexture{Enabled=true,Kind="Image",ImagePath=pictureFile,ImageStretch="Tile"};
+        texture.Normalize();
+        Check(texture.HasImage&&texture.ImageStretch=="Tile",
+            "an imported texture keeps its picture and how it fills the box");
+        var beforeFill=texture.Signature();
+        texture.ImageStretch="Fit";
+        Check(beforeFill!=texture.Signature(),
+            "changing how the picture fills the box rebuilds the brush instead of reusing the old one");
+        texture.ImageStretch="Tile";
+        Check(texture.Copy().ImagePath==pictureFile&&texture.Copy().ImageStretch=="Tile",
+            "a copied texture keeps its imported picture");
+        var unknownFill=new ScorebugTexture{Enabled=true,ImageStretch="Stretch to the moon"};
+        unknownFill.Normalize();
+        Check(unknownFill.ImageStretch=="Fill","an unknown picture fill falls back to Fill");
+
+        // A texture is usually painted elsewhere. Targa is read here, including a bottom-up origin
+        // and a run-length block, and OpenEXR is read here too, in the compressions a texture is
+        // normally saved with.
+        var tga24=new byte[18+2*2*3];
+        tga24[2]=2; tga24[12]=2; tga24[14]=2; tga24[16]=24;
+        // File order is bottom-left first: (B,G,R) triples.
+        byte[] tgaSamples=[10,20,30, 40,50,60, 70,80,90, 100,110,120];
+        tgaSamples.CopyTo(tga24,18);
+        var tgaPicture=TexturePictures.DecodeTga(tga24)!;
+        Check(tgaPicture is {Width:2,Height:2}
+            &&tgaPicture.Pixels[0]==70&&tgaPicture.Pixels[1]==80&&tgaPicture.Pixels[2]==90
+            &&tgaPicture.Pixels[8]==10&&tgaPicture.Pixels[10]==30,
+            "a bottom-up Targa arrives top row first with its red and blue the right way round");
+        var tgaRle=new byte[18+5];
+        tgaRle[2]=10; tgaRle[12]=2; tgaRle[14]=1; tgaRle[16]=32; tgaRle[17]=0x20;
+        // One run of two identical 32-bit pixels.
+        tgaRle[18]=0x81; tgaRle[19]=5; tgaRle[20]=6; tgaRle[21]=7; tgaRle[22]=8;
+        var tgaRun=TexturePictures.DecodeTga(tgaRle)!;
+        Check(tgaRun.Pixels[0]==5&&tgaRun.Pixels[1]==6&&tgaRun.Pixels[2]==7&&tgaRun.Pixels[3]==8
+            &&tgaRun.Pixels[4]==5&&tgaRun.Pixels[7]==8,
+            "a run-length Targa repeats its run across the scan line");
+        Check(TexturePictures.Load(pictureFile) is null&&TexturePictures.NeedsOwnReader("board.tga"),
+            "a texture format another reader owns is not mistaken for a Targa");
+
+        static byte[] BuildExr(byte compression,byte[] pixels)
+        {
+            var stream=new MemoryStream();
+            var writer=new BinaryWriter(stream);
+            void Text(string value){writer.Write(System.Text.Encoding.ASCII.GetBytes(value));writer.Write((byte)0);}
+            void Attribute(string name,string type,byte[] value)
+            {
+                Text(name); Text(type); writer.Write(value.Length); writer.Write(value);
+            }
+            writer.Write(20000630); writer.Write(2);
+            var listStream=new MemoryStream();
+            var list=new BinaryWriter(listStream);
+            foreach(var name in new[]{"B","G","R"})
+            {
+                list.Write(System.Text.Encoding.ASCII.GetBytes(name)); list.Write((byte)0);
+                list.Write(1); // HALF
+                list.Write((byte)0); list.Write((byte)0); list.Write((byte)0); list.Write((byte)0);
+                list.Write(1); list.Write(1);
+            }
+            list.Write((byte)0);
+            Attribute("channels","chlist",listStream.ToArray());
+            Attribute("compression","compression",[compression]);
+            var box=new byte[16];
+            BitConverter.GetBytes(0).CopyTo(box,0); BitConverter.GetBytes(0).CopyTo(box,4);
+            BitConverter.GetBytes(1).CopyTo(box,8); BitConverter.GetBytes(0).CopyTo(box,12);
+            Attribute("dataWindow","box2i",box);
+            Attribute("lineOrder","lineOrder",[0]);
+            writer.Write((byte)0);
+            writer.Write((long)stream.Position+8);
+            writer.Write(0);
+            writer.Write(pixels.Length);
+            writer.Write(pixels);
+            writer.Flush();
+            return stream.ToArray();
+        }
+        static byte[] ExrPixels()
+        {
+            // Two pixels: 1.0/0.5/0.0 then 0.0/0.0/1.0, channels alphabetical (B, G, R).
+            var raw=new MemoryStream();
+            var half=new BinaryWriter(raw);
+            foreach(var value in new ushort[]{0x0000,0x3C00, 0x3800,0x0000, 0x3C00,0x0000}) half.Write(value);
+            half.Flush();
+            return raw.ToArray();
+        }
+        static byte[] ZipExr(byte[] raw)
+        {
+            // The encoder's own step: interleave the two halves, then store neighbour differences.
+            var scratch=new byte[raw.Length];
+            int first=0,second=(raw.Length+1)/2,source=0;
+            while(source<raw.Length)
+            {
+                scratch[first++]=raw[source++];
+                if(source<raw.Length) scratch[second++]=raw[source++];
+            }
+            var previous=(int)scratch[0];
+            for(var index=1;index<scratch.Length;index++)
+            {
+                var difference=(int)scratch[index]-previous+128+256;
+                previous=scratch[index];
+                scratch[index]=(byte)difference;
+            }
+            using var packed=new MemoryStream();
+            using(var zlib=new System.IO.Compression.ZLibStream(packed,System.IO.Compression.CompressionLevel.Optimal,true)) zlib.Write(scratch);
+            return packed.ToArray();
+        }
+        var exrPlain=TexturePictures.DecodeExr(BuildExr(0,ExrPixels()))!;
+        Check(exrPlain is {Width:2,Height:1}
+            &&exrPlain.Pixels[0]==0&&Math.Abs(exrPlain.Pixels[1]-188)<2&&exrPlain.Pixels[2]==255
+            &&exrPlain.Pixels[4]==255&&exrPlain.Pixels[5]==0&&exrPlain.Pixels[6]==0,
+            "an OpenEXR texture is read as sRGB with its channels in alphabetical order");
+        var exrZip=TexturePictures.DecodeExr(BuildExr(2,ZipExr(ExrPixels())))!;
+        Check(exrZip.Pixels[2]==255&&exrZip.Pixels[0]==0&&exrZip.Pixels[4]==255,
+            "a zip-compressed OpenEXR texture decodes to the same pixels");
+        Check(TexturePictures.DecodeExr(BuildExr(4,ExrPixels())) is null,
+            "an OpenEXR compression this build cannot read is refused instead of painted as noise");
+        Check(TexturePictures.FileFilter.Contains("*.tga",StringComparison.Ordinal)
+            &&TexturePictures.FileFilter.Contains("*.exr",StringComparison.Ordinal)
+            &&TexturePictures.IsSupported("surface.tga")&&TexturePictures.IsSupported("surface.exr")
+            &&TexturePictures.IsSupported("surface.jpg"),
+            "the texture import offers Targa and OpenEXR beside PNG, JPEG and TIFF");
+
+        // Generic boards: one field each, sent as digits on the wire when the value changes.
+        var boardState=new GameState { PlayClockSeconds=40, HomeScore=100, AwayScore=7, ClockSeconds=11*60+59, YardsToGo=7 };
+        var playBoard=new ScoreboardOutput { Field=ScoreboardFields.PlayClock, Port="COM3", Digits=2 };
+        playBoard.Normalize();
+        Check(playBoard.Render(boardState)=="40\r",
+            "a two-digit board is sent the play clock as two digits and a carriage return");
+        boardState.PlayClockSeconds=5;
+        Check(playBoard.Render(boardState)=="05\r","a single-digit play clock is zero-padded for the board");
+        var scoreBoard=new ScoreboardOutput { Field=ScoreboardFields.HomeScore, Port="COM4", Digits=3, Prefix="S", Suffix="E", LineEnding="LF" };
+        scoreBoard.Normalize();
+        Check(scoreBoard.Render(boardState)=="S100E\n","a score board carries the score with its own prefix, suffix and line ending");
+        var clockBoard=new ScoreboardOutput { Field=ScoreboardFields.GameClock, Digits=4 };
+        Check(clockBoard.Render(boardState)=="1159\r","a four-digit board is sent the game clock as minutes then seconds");
+        var shortsBoard=new ScoreboardOutput { Field=ScoreboardFields.HomeScore, Digits=2 };
+        Check(shortsBoard.Render(boardState)=="00\r","a board narrower than its value keeps the last digits instead of refusing the number");
+        var unrouted=new ScoreboardOutput { Field="NotAField", Port="  " };
+        unrouted.Normalize();
+        Check(unrouted.Field==ScoreboardFields.PlayClock&&!unrouted.IsWired,
+            "an unknown field falls back to the play clock and a board with no port stays unwired");
+        Check(ScoreboardFields.All.Count>=12&&ScoreboardFields.All.Any(field=>field.Value==ScoreboardFields.ToGo),
+            "the board field list covers clocks, scores, period, timeouts, down and distance");
+
+        var catalog=new ScorebugCatalog(textureFile);
+        var layout=catalog.Layout;
+        layout.Elements[0].GroupId="part-group";
+        layout.Elements[1].GroupId="part-group";
+        layout.Elements[0].BackgroundTexture=texture.Copy();
+        layout.Elements[0].TextTexture=new ScorebugTexture{Enabled=true,Kind="Image",ImagePath=pictureFile};
+        layout.Transition=LayoutTransition.Cut;
+        var wipe=MotionClip.TransitionPreset("Wipe left");
+        wipe.Name="Part wipe";
+        catalog.SaveTransition(wipe);
+
+        Check(catalog.SetPartMotion(layout.Id,true,LayoutTransition.SlideDown,0.55,null)
+            &&layout.PartOff is {Transition:LayoutTransition.SlideDown}
+            &&Math.Abs(layout.PartOff.Seconds-0.55)<0.001,
+            "a layout keeps the motion a part leaves on");
+        Check(catalog.SetPartMotion(layout.Id,false,LayoutTransition.Fade,0.4,wipe)
+            &&layout.PartOn?.Clip?.Name=="Part wipe",
+            "a part can arrive on a clip saved in the Transition Builder");
+
+        var serialBefore=layout.PublishSerial;
+        var designTransition=layout.Transition;
+        var designSeconds=layout.TransitionSeconds;
+        Check(catalog.PublishPartChange(layout.Id,true,edit=>
+            {
+                foreach(var member in edit.Elements.Where(element=>element.InGroup("part-group"))) member.Visible=false;
+            })&&!layout.Elements[0].Visible&&!layout.Elements[1].Visible,
+            "taking a group off hides every member and publishes the layout");
+        Check(layout.PublishSerial==serialBefore+1
+            &&layout.PublishedMotion is {Transition:LayoutTransition.SlideDown}
+            &&layout.Transition==designTransition&&Math.Abs(layout.TransitionSeconds-designSeconds)<0.001,
+            "the take carries the part motion without rewriting the layout's own hand-over");
+        Check(catalog.PublishPartChange(layout.Id,false,edit=>
+            {
+                foreach(var member in edit.Elements.Where(element=>element.InGroup("part-group"))) member.Visible=true;
+            })&&layout.Elements[0].Visible&&layout.PublishedMotion?.Clip?.Name=="Part wipe",
+            "a part put back arrives on the custom clip it was given");
+
+        // A saved state stamps its own hand-over onto the take, so it animates even though the
+        // layout it belongs to never changes identity.
+        Check(catalog.SaveLayoutState(layout.Id,"Part look"),"a state can be saved beside a part motion");
+        var state=layout.States[0];
+        catalog.SetLayoutStateTransition(layout.Id,state.Id,LayoutTransition.Zoom,0.9);
+        var stateSerial=layout.PublishSerial;
+        Check(catalog.ApplyLayoutState(layout.Id,state.Id)
+            &&layout.PublishSerial==stateSerial+1
+            &&layout.PublishedMotion is {Transition:LayoutTransition.Zoom},
+            "taking a state publishes again with that state's own hand-over");
+
+        var reopened=new ScorebugCatalog(textureFile);
+        var reopenedLayout=reopened.Layout;
+        Check(reopenedLayout.Elements[0].BackgroundTexture?.ImagePath==pictureFile
+            &&reopenedLayout.Elements[0].BackgroundTexture?.ImageStretch=="Tile"
+            &&reopenedLayout.PartOff.Transition==LayoutTransition.SlideDown
+            &&reopenedLayout.PartOn.Clip?.Name=="Part wipe",
+            "imported textures and part motions survive a save and reopen");
+    }
+    finally
+    {
+        try{if(File.Exists(textureFile))File.Delete(textureFile);}catch{}
+        try{if(File.Exists(pictureFile))File.Delete(pictureFile);}catch{}
+    }
+}
+
 // ── Stage 7: venue control ────────────────────────────────────────────────────────────────────
 // The protocol bytes are checked exactly, because a lighting node or a relay will not forgive a
 // header that only looks right in the window.

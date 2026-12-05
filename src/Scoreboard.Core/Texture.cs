@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Scoreboard.Core;
 
 /// <summary>One stop in a gradient: where it sits (0–1) and the colour it holds.</summary>
@@ -106,6 +108,16 @@ public sealed class ScorebugTexture
     /// <summary>A starting point that sets the knobs below; every knob stays editable.</summary>
     public string Kind { get; set; } = "Matte";
 
+    /// <summary>
+    /// A picture imported from a file and laid on the surface itself. It is the texture rather
+    /// than a simulation of one, and the knobs above still lay a material over it, so a photographed
+    /// concrete can be made wet or a club crest can be brushed metal.
+    /// </summary>
+    public string ImagePath { get; set; } = "";
+
+    /// <summary>How the imported picture fills the element: Fill stretches it, Fit keeps its shape, Tile repeats it.</summary>
+    public string ImageStretch { get; set; } = "Fill";
+
     /// <summary>How matte the surface is: softens highlights and lifts the mid-tones.</summary>
     public double Roughness { get; set; } = 0.45;
     /// <summary>How broad and bright the reflected highlight is.</summary>
@@ -140,9 +152,15 @@ public sealed class ScorebugTexture
 
     public static IReadOnlyList<string> Kinds =>
     [
-        "Matte", "Metal", "Chrome", "Glass", "Frost", "Fabric", "Velvet",
+        "Image", "Matte", "Metal", "Chrome", "Glass", "Frost", "Fabric", "Velvet",
         "Stone", "Concrete", "Paper", "Hologram"
     ];
+
+    public static IReadOnlyList<string> ImageStretches => ["Fill", "Fit", "Tile"];
+
+    /// <summary>True when an image is chosen and still on disk, so every painter agrees there is a picture to lay.</summary>
+    [JsonIgnore]
+    public bool HasImage => !string.IsNullOrWhiteSpace(ImagePath) && ImagePath.Length > 0 && System.IO.File.Exists(ImagePath);
 
     public static ScorebugTexture ForKind(string kind)
     {
@@ -154,6 +172,13 @@ public sealed class ScorebugTexture
                 texture.Shine = 0.62; texture.Metallic = 0.85; texture.Grain = 0.16;
                 texture.Emboss = 0.18; texture.Bevel = 0.38; texture.Satin = 0.04;
                 texture.Contrast = 0.38; texture.Angle = 0; texture.Opacity = 0.64;
+                break;
+            case "Image":
+                // The picture is the surface; only a light cast and contrast sit over it.
+                texture.Roughness = 0.3; texture.Glossiness = 0.16; texture.Ambience = 0.18;
+                texture.Shine = 0.08; texture.Grain = 0; texture.Emboss = 0; texture.Bevel = 0;
+                texture.Satin = 0.04; texture.Contrast = 0.08; texture.Opacity = 0.95;
+                texture.TintAmount = 0;
                 break;
             case "Chrome":
                 texture.Roughness = 0.06; texture.Glossiness = 0.92; texture.Ambience = 0.06;
@@ -218,7 +243,7 @@ public sealed class ScorebugTexture
         Ambience = Ambience, Shine = Shine, Metallic = Metallic, Grain = Grain,
         Emboss = Emboss, Bevel = Bevel, Satin = Satin, Iridescence = Iridescence,
         Opacity = Opacity, Scale = Scale, Contrast = Contrast, Angle = Angle,
-        Tint = Tint, TintAmount = TintAmount
+        Tint = Tint, TintAmount = TintAmount, ImagePath = ImagePath, ImageStretch = ImageStretch
     };
 
     /// <summary>A comparable description, so a view only rebuilds a brush when the finish changed.</summary>
@@ -226,7 +251,8 @@ public sealed class ScorebugTexture
         ? "off"
         : $"{Kind}|{Roughness:0.###}|{Glossiness:0.###}|{Ambience:0.###}|{Shine:0.###}|{Metallic:0.###}|" +
           $"{Grain:0.###}|{Emboss:0.###}|{Bevel:0.###}|{Satin:0.###}|{Iridescence:0.###}|{Opacity:0.###}|" +
-          $"{Scale:0.###}|{Contrast:0.###}|{Angle:0.###}|{Tint}|{TintAmount:0.###}";
+          $"{Scale:0.###}|{Contrast:0.###}|{Angle:0.###}|{Tint}|{TintAmount:0.###}|" +
+          $"{ImagePath}|{ImageStretch}";
 
     public void Normalize()
     {
@@ -247,6 +273,8 @@ public sealed class ScorebugTexture
         TintAmount = Clamp(TintAmount, 0, 1, 0);
         if (!ScorebugGradient.IsColor(Tint)) Tint = "#FFFFFFFF";
         if (string.IsNullOrWhiteSpace(Kind) || !Kinds.Contains(Kind)) Kind = "Matte";
+        ImagePath = (ImagePath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(ImageStretch) || !ImageStretches.Contains(ImageStretch)) ImageStretch = "Fill";
     }
 
     static double Clamp(double value, double min, double max, double fallback) =>

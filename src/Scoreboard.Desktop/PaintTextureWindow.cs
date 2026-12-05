@@ -241,6 +241,68 @@ public sealed class PaintTextureWindow : Window
         kindRow.Children.Add(kind);
         panel.Children.Add(kindRow);
 
+        // An imported picture: the surface itself rather than a material standing in for one. The
+        // knobs below stay live over it, so a photographed concrete can still be lit and tinted.
+        panel.Children.Add(Section("PICTURE"));
+        var pictureRow = new WrapPanel();
+        pictureRow.Children.Add(new TextBlock
+        {
+            Text = "Texture image", FontSize = 10, Opacity = 0.7,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0)
+        });
+        var picturePath = Field(finish?.ImagePath ?? "");
+        picturePath.Width = 210;
+        picturePath.IsReadOnly = true;
+        picturePath.ToolTip = "The picture laid on the surface; the material is applied over it";
+        pictureRow.Children.Add(picturePath);
+        pictureRow.Children.Add(Action("Import image…", () =>
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Choose a texture image",
+                Filter = TexturePictures.FileFilter
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            var texture = TextureForEdit(text);
+            texture.ImagePath = dialog.FileName;
+            texture.Kind = "Image";
+            // A picture buried under a half-transparent material is the usual complaint, so
+            // importing one starts the finish strong enough to see.
+            texture.Opacity = Math.Max(texture.Opacity, 0.95);
+            Rebuild(text);
+        }));
+        pictureRow.Children.Add(Action("Clear image", () =>
+        {
+            var texture = ExistingTexture(text);
+            if (texture is null) return;
+            texture.ImagePath = "";
+            Rebuild(text);
+        }));
+        panel.Children.Add(pictureRow);
+        var stretchRow = new WrapPanel();
+        stretchRow.Children.Add(new TextBlock
+        {
+            Text = "Fills the box", FontSize = 10, Opacity = 0.7,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0)
+        });
+        var stretch = new ComboBox
+        {
+            ItemsSource = ScorebugTexture.ImageStretches,
+            MinHeight = 26, MinWidth = 96, Margin = new Thickness(0, 2, 4, 2),
+            IsEnabled = !string.IsNullOrWhiteSpace(finish?.ImagePath),
+            ToolTip = "Fill stretches the picture to the element, Fit keeps its shape, Tile repeats it at the material scale"
+        };
+        stretch.SelectedItem = finish?.ImageStretch ?? "Fill";
+        stretch.SelectionChanged += (_, _) =>
+        {
+            if (stretch.SelectedItem is not string chosen) return;
+            var texture = TextureForEdit(text);
+            texture.ImageStretch = chosen;
+            Touch();
+        };
+        stretchRow.Children.Add(stretch);
+        panel.Children.Add(stretchRow);
+
         (string Label, string Key, Func<ScorebugTexture, double> Get, Action<ScorebugTexture, double> Set)[] knobs =
         [
             ("Roughness", "roughness", t => t.Roughness, (t, v) => t.Roughness = v),

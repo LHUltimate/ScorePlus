@@ -722,6 +722,55 @@ public sealed class LayoutState
     }
 }
 
+/// <summary>
+/// How one take arrives: a built-in hand-over with a length, or a clip built in the Transition
+/// Builder that replaces the preset. A part leaving the board and a part arriving back are two of
+/// these, and a layout state names its own look with the same shape.
+/// </summary>
+public sealed class LayoutMotion
+{
+    public LayoutTransition Transition { get; set; } = LayoutTransition.Fade;
+    public double Seconds { get; set; } = 0.3;
+
+    /// <summary>A clip from the Transition Builder; while it is set it replaces the preset.</summary>
+    public MotionClip? Clip { get; set; }
+
+    public static LayoutMotion Cut() => new() { Transition = LayoutTransition.Cut, Seconds = 0 };
+
+    public LayoutMotion Copy() => new()
+    {
+        Transition = Transition,
+        Seconds = Seconds,
+        Clip = Clip?.Snapshot()
+    };
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Transition)) Transition = LayoutTransition.Fade;
+        Seconds = Math.Clamp(double.IsFinite(Seconds) ? Seconds : 0.3, 0, 5);
+        if (Clip is { } clip)
+        {
+            clip.Normalize();
+            // A clip that carries nothing would play as a cut under a name that promises motion.
+            if (clip.Kind != MotionKind.Transition || clip.IsEmpty) { Clip = null; } else { Clip = clip.Snapshot(); }
+        }
+    }
+
+    public string Label => Clip is { } clip ? $"Custom · {clip.Name}" : PresetLabel(Transition);
+
+    public static string PresetLabel(LayoutTransition transition) => transition switch
+    {
+        LayoutTransition.Cut => "Cut",
+        LayoutTransition.SlideLeft => "Slide left",
+        LayoutTransition.SlideRight => "Slide right",
+        LayoutTransition.SlideUp => "Slide up",
+        LayoutTransition.SlideDown => "Slide down",
+        LayoutTransition.Zoom => "Zoom",
+        LayoutTransition.Move => "Move items",
+        _ => "Dissolve"
+    };
+}
+
 public sealed class ScorebugLayout
 {
     public int Version { get; set; } = 4;
@@ -848,6 +897,28 @@ public sealed class ScorebugLayout
     /// state's hand-over, so one layout can cover "scorebug", "scorebug + stats" and "clock only".
     /// </summary>
     public List<LayoutState> States { get; set; } = [];
+
+    /// <summary>
+    /// How a layer or group leaves the board when it is taken off from Live Switch. A part is
+    /// never only hidden: it dissolves, slides or plays a clip built in the Transition Builder.
+    /// </summary>
+    public LayoutMotion PartOff { get; set; } = new() { Transition = LayoutTransition.Fade, Seconds = 0.3 };
+
+    /// <summary>How a layer or group arrives back on the board when it is put on from Live Switch.</summary>
+    public LayoutMotion PartOn { get; set; } = new() { Transition = LayoutTransition.Fade, Seconds = 0.3 };
+
+    /// <summary>
+    /// The hand-over the take on air arrived with, written by whichever publish put this look up.
+    /// A feed compares it with the one it drew, so a state or a part can animate even though the
+    /// layout id never changed.
+    /// </summary>
+    public LayoutMotion? PublishedMotion { get; set; }
+
+    /// <summary>
+    /// Raised by every publish of this layout. The look on air can change without the layout
+    /// changing identity, and this is how a feed knows a new take started rather than an edit.
+    /// </summary>
+    public int PublishSerial { get; set; }
 
     /// <summary>The id every picker uses for the designed look, the state that always comes first.</summary>
     public const string MainStateId = "main";
@@ -1250,6 +1321,10 @@ public sealed class ScorebugCatalog
             TransitionVideoChromaKeyTolerance = first.TransitionVideoChromaKeyTolerance,
             TransitionVideoCutSeconds = first.TransitionVideoCutSeconds,
             Handover = first.Handover,
+            PartOff = first.PartOff,
+            PartOn = first.PartOn,
+            PublishedMotion = first.PublishedMotion,
+            PublishSerial = first.PublishSerial,
             Elements = layouts.SelectMany(layout => layout.Elements).ToList()
         };
     }
@@ -1584,6 +1659,12 @@ public sealed class ScorebugCatalog
                 layout.Handover = layout.Handover.Where(entry => entry is not null).Take(200).ToList();
                 foreach (var entry in layout.Handover) entry.ElementId = (entry.ElementId ?? "").Trim();
                 layout.MainState?.Normalize(layout.Elements.Select(element => element.Id).ToList());
+                layout.PartOff ??= new LayoutMotion();
+                layout.PartOn ??= new LayoutMotion();
+                layout.PartOff.Normalize();
+                layout.PartOn.Normalize();
+                layout.PublishedMotion?.Normalize();
+                layout.PublishSerial = Math.Max(0, layout.PublishSerial);
                 layout.States ??= [];
                 layout.States = layout.States.Where(state => state is not null).Take(24).ToList();
                 var elementIds = layout.Elements.Select(element => element.Id).ToList();
@@ -2191,6 +2272,16 @@ public sealed class ScorebugCatalog
         layout.TransitionClip = clip;
         layout.Transition = scene.Transition;
         layout.TransitionSeconds = clip is null ? scene.TransitionSeconds : clip.TotalSeconds;
+        // The take's hand-over is recorded with the serial, so every feed animates the take even
+        // when the operator takes the same layout again.
+        layout.PublishedMotion = new LayoutMotion
+        {
+            Transition = layout.Transition,
+            Seconds = layout.TransitionSeconds,
+            Clip = clip
+        };
+        layout.PublishedMotion.Normalize();
+        layout.PublishSerial++;
         display.PublishedIndex = index;
         display.PublishedAtUtc = DateTime.UtcNow;
         Save();
@@ -2648,6 +2739,16 @@ public sealed class ScorebugCatalog
             string.Equals(candidate.Id, layout.Id, StringComparison.OrdinalIgnoreCase));
         if (index < 0) index = display.ActiveIndex;
         if (HoldsInRehearsal(display, index)) return true;
+        // A state carries its own hand-over and can be taken without the layout changing identity,
+        // so the take is stamped and the feeds are told a new look arrived.
+        layout.PublishedMotion = new LayoutMotion
+        {
+            Transition = state.Transition,
+            Seconds = state.Seconds,
+            Clip = state.TransitionClip?.Snapshot()
+        };
+        layout.PublishedMotion.Normalize();
+        layout.PublishSerial++;
         // Taking the look that is already on air still has to animate, so this publishes explicitly
         // instead of going through PublishLayout's same-index shortcut.
         display.ActiveIndex = index;
@@ -2656,6 +2757,49 @@ public sealed class ScorebugCatalog
         Save();
         Changed?.Invoke();
         ShowBus.Shared.Publish(ShowEventKind.Layout, "Layout state", $"{display.Name} · {layout.Name} · {state.Name}");
+        return true;
+    }
+
+    /// <summary>
+    /// Sets how a layer or group leaves the board, or arrives back on it. <paramref name="leave"/>
+    /// picks the take-off motion; otherwise the put-back motion is stored.
+    /// </summary>
+    public bool SetPartMotion(string? layoutId, bool leave, LayoutTransition transition, double seconds, MotionClip? clip)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        var motion = new LayoutMotion { Transition = transition, Seconds = seconds, Clip = clip?.Snapshot() };
+        motion.Normalize();
+        if (leave) layout.PartOff = motion; else layout.PartOn = motion;
+        return Dirty();
+    }
+
+    /// <summary>
+    /// Turns a layer or group off/on and publishes the layout through the part motion that belongs
+    /// to it, so it dissolves, slides or plays a custom clip instead of snapping. The same document
+    /// is edited, so a part taken off here is off on every display showing that layout.
+    /// </summary>
+    public bool PublishPartChange(string? layoutId, bool leave, Action<ScorebugLayout> edit)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        var display = FindDisplayOfLayout(layout.Id);
+        if (display is null) return false;
+        var index = display.Layouts.FindIndex(candidate =>
+            string.Equals(candidate.Id, layout.Id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return false;
+        edit(layout);
+        var motion = (leave ? layout.PartOff : layout.PartOn)?.Copy() ?? LayoutMotion.Cut();
+        motion.Normalize();
+        if (HoldsInRehearsal(display, index)) { Save(); Changed?.Invoke(); return true; }
+        layout.PublishedMotion = motion;
+        layout.PublishSerial++;
+        display.PublishedIndex = index;
+        display.PublishedAtUtc = DateTime.UtcNow;
+        Save();
+        Changed?.Invoke();
+        ShowBus.Shared.Publish(ShowEventKind.Layout, leave ? "Part off" : "Part on",
+            $"{display.Name} · {layout.Name} · {motion.Label}");
         return true;
     }
 

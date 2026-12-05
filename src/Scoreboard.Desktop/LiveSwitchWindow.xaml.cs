@@ -519,19 +519,19 @@ public partial class LiveSwitchWindow : Window
 
     void LiveBook_Click(object sender, RoutedEventArgs e)
     {
-        if (_liveBookWindow is { IsVisible: true }) { _liveBookWindow.Activate(); return; }
+        if (_liveBookWindow is { IsVisible: true }) { App.ActivateQuiet(_liveBookWindow); return; }
         _liveBookWindow = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue, "Dark", OpenGraphicsWindow) { Owner = this };
         _liveBookWindow.Closed += (_, _) => _liveBookWindow = null;
-        _liveBookWindow.Show();
+        App.ShowQuiet(_liveBookWindow);
         StatusText.Text = "STREAM STUDIO opened · camera, channels and provider output";
     }
 
     void CameraSwitch_Click(object sender, RoutedEventArgs e)
     {
-        if (_cameraSwitchWindow is { IsVisible: true }) { _cameraSwitchWindow.Activate(); return; }
+        if (_cameraSwitchWindow is { IsVisible: true }) { App.ActivateQuiet(_cameraSwitchWindow); return; }
         _cameraSwitchWindow = new CameraSwitchWindow(_session, _playback, _catalog, _venue) { Owner = this };
         _cameraSwitchWindow.Closed += (_, _) => _cameraSwitchWindow = null;
-        _cameraSwitchWindow.Show();
+        App.ShowQuiet(_cameraSwitchWindow);
         StatusText.Text = "CAMERA SWITCH opened · camera-only Fill A / Fill B with take";
     }
 
@@ -539,10 +539,10 @@ public partial class LiveSwitchWindow : Window
 
     void OpenGraphicsWindow()
     {
-        if (_graphicsWindow is { IsVisible: true }) { _graphicsWindow.Activate(); return; }
+        if (_graphicsWindow is { IsVisible: true }) { App.ActivateQuiet(_graphicsWindow); return; }
         _graphicsWindow = new GraphicsOutputWindow(_catalog, _engine, _playback, _venue, "Dark") { Owner = this };
         _graphicsWindow.Closed += (_, _) => _graphicsWindow = null;
-        _graphicsWindow.Show();
+        App.ShowQuiet(_graphicsWindow);
         StatusText.Text = "GRAPHICS OUTPUT opened · fill + key";
     }
 
@@ -755,6 +755,7 @@ public partial class LiveSwitchWindow : Window
         LayerPanel.Children.Clear();
         GroupPanel.Children.Clear();
         StatePanel.Children.Clear();
+        RefreshPartMotions(layout);
         foreach (var element in Enumerable.Reverse(layout.Elements).Take(14))
         {
             var item = element;
@@ -767,13 +768,27 @@ public partial class LiveSwitchWindow : Window
             button.Click += (_, _) =>
             {
                 var id = item.Id;
+                // Read the live layer, not the chip's remembered look: another surface may have
+                // changed it since the chips were built, and the click must act on what is on air.
+                var hide = _catalog.FindLayout(layout.Id)?.Elements
+                    .FirstOrDefault(candidate => candidate.Id == id)?.Visible ?? true;
                 _previewStateId = null;
                 _previewStateLayoutId = "";
-                _catalog.UpdateLayout(layout.Id, edit =>
+                // The layer leaves or arrives through the part motion, not with a snap, and the
+                // display publishes again so every output sees the same take.
+                if (!_catalog.PublishPartChange(layout.Id, hide, edit =>
+                    {
+                        var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
+                        if (target is not null) target.Visible = !hide;
+                    }))
                 {
-                    var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
-                    if (target is not null) target.Visible = !target.Visible;
-                });
+                    _catalog.UpdateLayout(layout.Id, edit =>
+                    {
+                        var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
+                        if (target is not null) target.Visible = !hide;
+                    });
+                }
+                StatusText.Text = $"LAYER · {item.Name} {(hide ? "off" : "on")} · {PartMotionLabel(hide)}";
                 Refresh();
             };
             LayerPanel.Children.Add(button);
@@ -797,8 +812,21 @@ public partial class LiveSwitchWindow : Window
             {
                 _previewStateId = null;
                 _previewStateLayoutId = "";
-                _catalog.SetGroupVisible(layout.Id, id, !visible);
-                StatusText.Text = $"GROUP · {name} {(visible ? "hidden" : "shown")}";
+                // Same rule as a layer: the group's current state, not the state it had when the
+                // chip was drawn.
+                var live = _catalog.FindLayout(layout.Id);
+                var liveMembers = live?.Elements.Where(element => element.InGroup(id)).ToList() ?? [];
+                var groupOn = liveMembers.Count > 0 && liveMembers.All(element => element.Visible);
+                // One chip, one take: the whole group leaves or arrives on the part motion.
+                if (!_catalog.PublishPartChange(layout.Id, groupOn, edit =>
+                    {
+                        foreach (var member in edit.Elements.Where(element => element.InGroup(id)))
+                            member.Visible = !groupOn;
+                    }))
+                {
+                    _catalog.SetGroupVisible(layout.Id, id, !groupOn);
+                }
+                StatusText.Text = $"GROUP · {name} {(groupOn ? "off" : "on")} · {PartMotionLabel(groupOn)}";
                 Refresh();
             };
             GroupPanel.Children.Add(button);
@@ -819,8 +847,10 @@ public partial class LiveSwitchWindow : Window
             layout.MainState?.Seconds ?? layout.TransitionSeconds);
         foreach (var state in layout.States.Take(11))
             AddStateChip(layout, state.Id, state.Name,
-                $"Take {state.Name} with a {state.Transition} hand-over over {state.Seconds:0.##}s",
-                state.Transition.ToString(), state.Seconds);
+                state.TransitionClip is { } custom
+                    ? $"Take {state.Name} with the custom animation “{custom.Name}” over {state.Seconds:0.##}s"
+                    : $"Take {state.Name} with a {state.Transition} hand-over over {state.Seconds:0.##}s",
+                state.TransitionClip?.Name ?? state.Transition.ToString(), state.Seconds);
         if (layout.States.Count == 0 && layout.MainState is null)
             StatePanel.Children.Add(new TextBlock
             {
@@ -838,6 +868,74 @@ public partial class LiveSwitchWindow : Window
         StatePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         StateChevron.Text = show ? "▾" : "▸";
         StateCollapseButton.ToolTip = show ? "Collapse the layout states" : "Show the layout states";
+    }
+
+    bool _partMotionLoading;
+
+    /// <summary>
+    /// How a layer or group leaves and arrives. Every built-in hand-over is listed as a template,
+    /// and every clip saved in the Transition Builder joins it, so a part can move exactly like a
+    /// whole layout or a saved state.
+    /// </summary>
+    List<TransitionChoice> PartChoices()
+    {
+        var choices = new List<TransitionChoice>(Transitions);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var clip in _catalog.Transitions.Where(clip => clip is not null && !clip.IsEmpty))
+        {
+            if (!seen.Add(clip.Id)) continue;
+            choices.Add(new TransitionChoice(LayoutTransition.Fade, $"Custom · {clip.Name}", clip));
+        }
+        return choices;
+    }
+
+    static TransitionChoice MatchPart(IReadOnlyList<TransitionChoice> choices, LayoutMotion? motion)
+    {
+        if (motion is null) return choices[0];
+        var match = motion.Clip is { } clip
+            ? choices.FirstOrDefault(choice => choice.Clip is not null
+                && string.Equals(choice.Clip.Id, clip.Id, StringComparison.OrdinalIgnoreCase))
+            : choices.FirstOrDefault(choice => choice.Clip is null && choice.Kind == motion.Transition);
+        return match ?? choices[0];
+    }
+
+    /// <summary>Fills both part pickers from the layout's saved motions, without writing them back.</summary>
+    void RefreshPartMotions(ScorebugLayout layout)
+    {
+        if (PartOffBox is null || PartOnBox is null) return;
+        var choices = PartChoices();
+        _partMotionLoading = true;
+        try
+        {
+            PartOffBox.ItemsSource = choices;
+            PartOnBox.ItemsSource = choices;
+            PartOffBox.SelectedItem = MatchPart(choices, layout.PartOff);
+            PartOnBox.SelectedItem = MatchPart(choices, layout.PartOn);
+        }
+        finally { _partMotionLoading = false; }
+        PartOffBox.ToolTip = $"How a part leaves the board · {(layout.PartOff?.Label ?? "Dissolve")}";
+        PartOnBox.ToolTip = $"How a part arrives back · {(layout.PartOn?.Label ?? "Dissolve")}";
+    }
+
+    /// <summary>The motion a chip is about to use, for the status line.</summary>
+    string PartMotionLabel(bool leave) =>
+        ((leave ? PartOffBox : PartOnBox)?.SelectedItem as TransitionChoice)?.Label ?? "Dissolve";
+
+    /// <summary>
+    /// Choosing a part motion writes it to the layout, so the next layer chip uses it, every output
+    /// follows it, and the show keeps it — a part motion is part of the design, not of one click.
+    /// </summary>
+    void PartMotion_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_partMotionLoading) return;
+        if ((sender as ComboBox)?.SelectedItem is not TransitionChoice choice) return;
+        if (_stateLayoutId.Length == 0 || _catalog.FindLayout(_stateLayoutId) is not { } layout) return;
+        var leave = ReferenceEquals(sender, PartOffBox);
+        // A custom clip carries its own length; a preset takes the default beat for a part move.
+        var seconds = choice.Clip is { } clip ? clip.TotalSeconds
+            : choice.Kind == LayoutTransition.Cut ? 0 : 0.35;
+        _catalog.SetPartMotion(layout.Id, leave, choice.Kind, seconds, choice.Clip);
+        StatusText.Text = $"PART {(leave ? "OFF" : "ON")} · {choice.Label} · {seconds:0.##}s · click a layer chip to try it";
     }
 
     /// <summary>One chip per look. The hand-over named in the tooltip is the one it arrives with.</summary>
@@ -991,8 +1089,8 @@ public partial class LiveSwitchWindow : Window
     /// <summary>
     /// The transition list is the built-in presets plus every hand-over saved in the Transition
     /// Builder, so a custom wipe is one pick away on the switcher rather than only on a layout.
-    /// A hand-over that carries a video box is listed too, including the per-layout clips, so a
-    /// video transition can be taken live without opening the studio.
+    /// A hand-over saved on a layout is listed too, so it can be taken live without opening the
+    /// studio.
     /// </summary>
     void RefreshTransitions()
     {

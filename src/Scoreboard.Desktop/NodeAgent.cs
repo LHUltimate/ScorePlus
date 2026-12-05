@@ -184,10 +184,10 @@ public sealed class NodeAgent : IDisposable
 
     public void ShowOutput(bool fullscreen)
     {
-        if (_window is { IsVisible: true }) { _window.Activate(); return; }
+        if (_window is { IsVisible: true }) { App.ActivateQuiet(_window); return; }
         _window = new NodeWindow(this);
         _window.Closed += (_, _) => _window = null;
-        _window.Show();
+        App.ShowQuiet(_window);
         if (fullscreen) _window.Loaded += (_, _) => WindowFullscreen.Enter(_window);
     }
 

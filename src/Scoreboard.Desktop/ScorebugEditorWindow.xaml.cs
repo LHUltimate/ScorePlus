@@ -206,7 +206,7 @@ public partial class ScorebugEditorWindow : Window
             &&string.Equals(_conditionalsDisplayId,displayId,StringComparison.OrdinalIgnoreCase)
             &&string.Equals(_conditionalsLayoutId,layoutId,StringComparison.OrdinalIgnoreCase))
         {
-            _conditionals.Activate();
+            App.ActivateQuiet(_conditionals);
             return;
         }
         _conditionals?.Close();
@@ -214,7 +214,7 @@ public partial class ScorebugEditorWindow : Window
         _conditionalsDisplayId=displayId;
         _conditionalsLayoutId=layoutId;
         _conditionals.Closed+=(_,_)=>_conditionals=null;
-        _conditionals.Show();
+        App.ShowQuiet(_conditionals);
     }
 
     /// <summary>
@@ -225,7 +225,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_motionWindow is { IsVisible:true })
         {
-            _motionWindow.Activate();
+            App.ActivateQuiet(_motionWindow);
             return;
         }
         if(_motionParent is null&&MotionRows.Parent is Panel owner)
@@ -266,7 +266,7 @@ public partial class ScorebugEditorWindow : Window
         };
         _motionWindow=window;
         ThemeManager.Apply(window,_theme);
-        window.Show();
+        App.ShowQuiet(window);
     }
 
     /// <summary>Chooses a video file to play as this layout's hand-over.</summary>

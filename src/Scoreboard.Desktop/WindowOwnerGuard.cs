@@ -24,7 +24,7 @@ public static class WindowOwnerGuard
             if (owner is not { WindowState: WindowState.Minimized }) return;
             if (state is null or WindowState.Minimized) return;
             owner.WindowState = state.Value;
-            try { owner.Activate(); } catch { }
+            try { App.ActivateQuiet(owner); } catch { }
         };
     }
 }

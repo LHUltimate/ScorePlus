@@ -134,10 +134,10 @@ public sealed class ConfirmWindow : Window
         };
         dialog.Loaded += (_, _) =>
         {
-            dialog.Activate();
+            App.ActivateQuiet(dialog);
             dialog.Focus();
         };
-        dialog.ShowDialog();
+        App.ShowDialogQuiet(dialog);
         return dialog;
     }
 }

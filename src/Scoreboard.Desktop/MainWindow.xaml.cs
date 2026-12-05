@@ -38,6 +38,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly MediaSession _session;
     readonly ReplayBoothController _booth;
     readonly HardwareService _hardware;
+    readonly ScoreboardOutputService _boards = new();
     readonly VenueEngine _venue;
     readonly VenueControlRuntime _venueControl;
     readonly NodeService _nodes;
@@ -177,6 +178,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _hardware = new HardwareService(_engine);
         _hardware.Snapshot += snapshot => Dispatcher.BeginInvoke(new Action(() => ApplyHardware(snapshot)));
         _hardware.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
+        _boards.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         ThemeManager.Apply(this, _preferences.Theme);
         BuildSoundMeter();
         _meterTimer.Tick += (_, _) => UpdateSoundMeter();
@@ -194,6 +196,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
         _engine.Changed += Refresh;
         _engine.Changed += EngineChanged;
+        // Generic boards are sent their field only when it changes, so this is cheap on every tick.
+        _engine.Changed += () => _boards.Publish(_engine.State);
         _leagueCloud = new LeagueCloudService(_engine, _preferences);
         _leagueCloud.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _engine.Changed += () => _leagueCloud?.MarkDirty();
@@ -406,7 +410,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _savedDesignJson = DesignJson();
         _gameStarted = true;
         SetWorkspaceEnabled(true);
-        Activate();
+        App.ActivateQuiet(this);
         StartRemote();
         StartHardware();
         _leagueCloud?.Start();
@@ -1025,10 +1029,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
     void EventLog_Click(object sender, RoutedEventArgs e)
     {
-        if (_log is { IsVisible: true }) { _log.Activate(); return; }
+        if (_log is { IsVisible: true }) { App.ActivateQuiet(_log); return; }
         _log = new EventLogWindow(_engine, _preferences.Theme, _preferences.ShowHeadingHints, _scorebug, _automation) { Owner = this };
         _log.Closed += (_, _) => _log = null;
-        _log.Show();
+        App.ShowQuiet(_log);
     }
 
     void ControlRoom_Click(object sender, RoutedEventArgs e) => OpenControlRoom();
@@ -1042,7 +1046,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_controlRoom is { IsVisible: true })
         {
             if (_controlRoom.WindowState == WindowState.Minimized) _controlRoom.WindowState = WindowState.Normal;
-            _controlRoom.Activate();
+            App.ActivateQuiet(_controlRoom);
             return;
         }
         _controlRoom = new ControlRoomWindow(_scorebug, _engine, _playback, _automation, _preferences.Theme,
@@ -1050,7 +1054,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             OpenVenueControlWindow, _operations,
             () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath)) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
-        _controlRoom.Show();
+        App.ShowQuiet(_controlRoom);
     }
 
     /// <summary>
@@ -1063,12 +1067,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_venueControlWindow is { IsVisible: true })
         {
             if (_venueControlWindow.WindowState == WindowState.Minimized) _venueControlWindow.WindowState = WindowState.Normal;
-            _venueControlWindow.Activate();
+            App.ActivateQuiet(_venueControlWindow);
             return;
         }
         _venueControlWindow = new VenueControlWindow(_venueControl, _scorebug, _preferences.Theme) { Owner = this };
         _venueControlWindow.Closed += (_, _) => _venueControlWindow = null;
-        _venueControlWindow.Show();
+        App.ShowQuiet(_venueControlWindow);
     }
 
     /// <summary>Console, keybind, remote and macro venue actions all end here, so they cannot drift.</summary>
@@ -1098,12 +1102,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_showWindow is { IsVisible: true })
         {
             if (_showWindow.WindowState == WindowState.Minimized) _showWindow.WindowState = WindowState.Normal;
-            _showWindow.Activate();
+            App.ActivateQuiet(_showWindow);
             return;
         }
         _showWindow = new ShowWindow(_scorebug, _engine, _macroDock, _preferences.Theme) { Owner = owner ?? this };
         _showWindow.Closed += (_, _) => _showWindow = null;
-        _showWindow.Show();
+        App.ShowQuiet(_showWindow);
     }
 
     /// <summary>Opens the venue fleet and scheduled-content desk in its own window.</summary>
@@ -1112,13 +1116,13 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_venueWindow is { IsVisible: true })
         {
             if (_venueWindow.WindowState == WindowState.Minimized) _venueWindow.WindowState = WindowState.Normal;
-            _venueWindow.Activate();
+            App.ActivateQuiet(_venueWindow);
             return;
         }
         _venueWindow = new VenueWindow(_venue, _scorebug, _engine, _playback, _automation, _preferences.Theme, _nodes)
             { Owner = owner ?? this };
         _venueWindow.Closed += (_, _) => _venueWindow = null;
-        _venueWindow.Show();
+        App.ShowQuiet(_venueWindow);
     }
 
     void AdLog_Click(object sender, RoutedEventArgs e)
@@ -1132,6 +1136,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var dialog = new HardwareWindow(_preferences, _hardware) { Owner = this };
         ThemeManager.Apply(dialog, _preferences.Theme);
         dialog.ShowDialog();
+        // Boards were edited in that window: reopen the ports with the saved settings.
+        StartBoards();
     }
 
     /// <summary>Applies a controller reading and, when live publishing is on, sends it to air.</summary>
@@ -1146,8 +1152,16 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// <summary>Starts the controller saved in Preferences when the operator asked for it.</summary>
     void StartHardware()
     {
+        StartBoards();
         if (!_preferences.Hardware.AutoConnect || _hardware.IsRunning) return;
         _hardware.Start(_preferences.Hardware);
+    }
+
+    /// <summary>Opens the generic scoreboard boards saved in Preferences. Independent of the input controller.</summary>
+    void StartBoards()
+    {
+        try { _boards.Start(_preferences.Hardware.Outputs); }
+        catch (Exception error) { StatusText.Text = $"Scoreboard output: {error.Message}"; }
     }
 
     void Info_Click(object sender, RoutedEventArgs e)
@@ -1469,7 +1483,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         panel.ApplyTheme(_preferences.Theme);
         panel.SetHintVisibility(_preferences.ShowHeadingHints);
         _controlPanels.Add(panel);
-        panel.Show();
+        App.ShowQuiet(panel);
     }
 
     /// <summary>True when the game data differs from what is on air, ignoring any layout choice.</summary>
@@ -1780,14 +1794,14 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                     && string.Equals(output.DisplayId, displayId, StringComparison.OrdinalIgnoreCase)))
                     other.ShowAudienceInk();
                 existing.OpenAnnotationTools();
-                existing.Activate();
+                App.ActivateQuiet(existing);
                 return existing;
             }
         }
         var output = new OutputWindow(_publishedEngine, _scorebug, _preferences.Theme, _playback, displayId, _automation, annotations, board);
         _outputs.Add(output);
         output.Closed += (_, _) => _outputs.Remove(output);
-        output.Show();
+        App.ShowQuiet(output);
         if (string.Equals(displayId, _program.DisplayId, StringComparison.OrdinalIgnoreCase))
             output.PrepareTransition(_program.Layout);
         if (annotations)
@@ -1809,7 +1823,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             output.Left += step;
             output.Top += step;
         }
-        output.Activate();
+        App.ActivateQuiet(output);
         if (_liveScoreClock) output.UpdateLiveScoreClock(_engine.State);
         else output.RefreshDisplay();
         return output;
@@ -2095,13 +2109,13 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_multiview is { IsVisible: true })
         {
             if (_multiview.WindowState == WindowState.Minimized) _multiview.WindowState = WindowState.Normal;
-            _multiview.Activate();
+            App.ActivateQuiet(_multiview);
             return;
         }
         _multiview = new MultiviewWindow(_session, _preferences, _scorebug, _engine, _publishedEngine, _program, _automation, _playback)
             { Owner = owner ?? this };
         _multiview.Closed += (_, _) => _multiview = null;
-        _multiview.Show();
+        App.ShowQuiet(_multiview);
     }
 
     void Open_Click(object sender, RoutedEventArgs e)
@@ -2190,6 +2204,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         try { _engine.Changed -= Refresh; _engine.Changed -= EngineChanged; } catch { }
         try { _leagueCloud?.Dispose(); } catch { }
         try { _hardware.Dispose(); } catch { }
+        try { _boards.Dispose(); } catch { }
         try { HornPlayer.Stop(); } catch { }
         try { _remote?.Dispose(); } catch { }
         try { _nodes.Dispose(); } catch { }

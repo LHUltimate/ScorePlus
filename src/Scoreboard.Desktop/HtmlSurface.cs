@@ -250,7 +250,7 @@ public sealed class HtmlEngine : IDisposable
                 ResizeMode = ResizeMode.NoResize,
                 Content = _view
             };
-            _host.Show();
+            App.ShowQuiet(_host);
             var userData = Path.Combine(AppPaths.Root, "webview");
             Directory.CreateDirectory(userData);
             // Awaited, never blocked: the environment finishes on this thread's dispatcher, so

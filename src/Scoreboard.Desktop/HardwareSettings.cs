@@ -113,6 +113,9 @@ public sealed class HardwareSettings
     public string WebSocketUrl { get; set; } = "";
     public string WebSocketToken { get; set; } = "";
 
+    /// <summary>Plain serial boards this console drives, one field each.</summary>
+    public List<Scoreboard.Core.ScoreboardOutput> Outputs { get; set; } = [];
+
     public HardwareTransport Source => Enum.TryParse<HardwareTransport>(Transport, true, out var value)
         ? value
         : HardwareTransport.DaktronicsRtd;
@@ -138,6 +141,7 @@ public sealed class HardwareSettings
         MqttPassword = MqttPassword,
         MqttTopic = MqttTopic,
         WebSocketUrl = WebSocketUrl,
-        WebSocketToken = WebSocketToken
+        WebSocketToken = WebSocketToken,
+        Outputs = Outputs.Select(output => output.Copy()).ToList()
     };
 }

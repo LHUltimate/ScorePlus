@@ -117,7 +117,7 @@ public sealed class UnsavedChangesWindow : Window
     public static UnsavedChoice Ask(Window owner, string theme, string detail)
     {
         var dialog = new UnsavedChangesWindow(theme, detail) { Owner = owner };
-        dialog.ShowDialog();
+        App.ShowDialogQuiet(dialog);
         return dialog.Choice;
     }
 }

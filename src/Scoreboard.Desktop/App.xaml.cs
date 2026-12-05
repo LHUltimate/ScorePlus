@@ -44,6 +44,76 @@ public partial class App : Application
     public static bool SuppressStartupForSmoke =>
         Environment.GetEnvironmentVariable("SCOREPLUS_SMOKE") == "1";
 
+    const int GwlExStyle = -20;
+    const int WsExNoActivate = 0x08000000;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr handle, int index);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int SetWindowLong(IntPtr handle, int index, int value);
+
+    /// <summary>
+    /// Shows a window. The smoke suite runs on an operator's machine while a game holds exclusive
+    /// full screen, and a game in that mode minimises the moment another window takes the
+    /// foreground. So every window the suite opens is shown off-screen, out of the taskbar, never
+    /// topmost, without activation and with the no-activate style, and it cannot take focus later.
+    /// </summary>
+    public static void ShowQuiet(Window window)
+    {
+        if (!SuppressStartupForSmoke) { window.Show(); return; }
+        PrepareQuiet(window);
+        window.Show();
+    }
+
+    /// <summary>Shows one of the app's own dialogs; in the smoke suite it opens off-screen and inactive.</summary>
+    public static bool? ShowDialogQuiet(Window window)
+    {
+        if (!SuppressStartupForSmoke) return window.ShowDialog();
+        PrepareQuiet(window);
+        return window.ShowDialog();
+    }
+
+    /// <summary>Brings a window forward for the operator, and does nothing at all in the smoke suite.</summary>
+    public static void ActivateQuiet(Window window)
+    {
+        if (SuppressStartupForSmoke) return;
+        window.Activate();
+    }
+
+    /// <summary>
+    /// The state every window the suite opens is put in before it is shown. The no-activate style is
+    /// applied through SourceInitialized, which WPF raises once the handle exists and before Windows
+    /// shows the window, so even the first activation — the one that minimises a full-screen game —
+    /// never happens.
+    /// </summary>
+    static void PrepareQuiet(Window window)
+    {
+        // A window that opens maximized snaps onto the monitor, off-screen coordinates or not.
+        window.WindowState = WindowState.Normal;
+        window.ShowActivated = false;
+        window.ShowInTaskbar = false;
+        window.Topmost = false;
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Left = -32000;
+        window.Top = -32000;
+        window.Opacity = 0;
+        window.SourceInitialized += (_, _) => KeepUnfocused(window);
+    }
+
+    /// <summary>The no-activate style stops the window ever becoming the foreground window.</summary>
+    static void KeepUnfocused(Window window)
+    {
+        try
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            if (handle == IntPtr.Zero) return;
+            var style = GetWindowLong(handle, GwlExStyle);
+            if ((style & WsExNoActivate) == 0) SetWindowLong(handle, GwlExStyle, style | WsExNoActivate);
+        }
+        catch { }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         if (SuppressStartupForSmoke) return;

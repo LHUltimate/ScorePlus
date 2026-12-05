@@ -34,6 +34,9 @@ public sealed class ScorebugCanvasView : Grid
     // What the last audience build drew, so a studio-only change cannot replay its entrance
     // animations (the possession arrow slide in particular) on air.
     string? _drawnSignature;
+    // The publish the drawn look arrived on. A layout can be taken again without changing identity
+    // (a saved state, a layer toggled off), so the take is what decides whether to animate.
+    int _drawnSerial;
     FrameworkElement? _swapOverlay;
     // Pieces that exist only while a hand-over runs, and the timer that ends an exit or a scoped
     // arrival. Both belong to the swap, not to the layout, so FinishSwap takes them down together.
@@ -241,12 +244,20 @@ public sealed class ScorebugCanvasView : Grid
                 return;
             _drawnSignature = signature;
         }
+        var sameLayout = string.Equals(_drawnLayoutId, incoming.Id, StringComparison.OrdinalIgnoreCase);
+        var serialChanged = _drawnSerial != incoming.PublishSerial;
         var swapping = !SuppressTransitions
             && _drawnLayoutId is not null
-            && !string.Equals(_drawnLayoutId, incoming.Id, StringComparison.OrdinalIgnoreCase);
+            && (!sameLayout || (serialChanged && incoming.PublishedMotion is not null));
         var outgoing = swapping ? CaptureCanvas() : null;
-        // The layout the still was taken from, so a per-piece exit can be cropped out of it.
-        var outgoingLayout = swapping ? _drawnLayout : null;
+        // The layout the still was taken from, so a per-piece exit can be cropped out of it. A take
+        // that keeps the layout edits the object this feed is already drawing, so the look as it
+        // stood is rebuilt from the signature saved on the last draw.
+        var outgoingLayout = swapping
+            ? sameLayout ? SnapshotLayout(_drawnSignature) ?? _drawnLayout : _drawnLayout
+            : null;
+        // This take's own hand-over; null lets the layout's design decide, as every other take does.
+        var handover = serialChanged ? incoming.PublishedMotion : null;
         var previousVideos=new Dictionary<string,VideoSurface>(_videoSurfaces);
         var previousHtml=new Dictionary<string,HtmlSurface>(_htmlSurfaces);
         var previousVisuals=new Dictionary<string,(FrameworkElement Host, FrameworkElement Content)>(_visuals);
@@ -328,8 +339,34 @@ public sealed class ScorebugCanvasView : Grid
         UpdateValues();
         _drawnLayoutId=layout.Id;
         _drawnLayout=layout;
+        _drawnSerial=layout.PublishSerial;
         ApplyTimelineToVisuals();
-        if(outgoing is not null) PlaySwap(outgoing,outgoingLayout,incoming);
+        if(outgoing is not null) PlaySwap(outgoing,outgoingLayout,handover is null?incoming:WithHandover(incoming,handover));
+    }
+
+    /// <summary>The look as it stood when the signature was captured, or null when it cannot be read.</summary>
+    static ScorebugLayout? SnapshotLayout(string? json)
+    {
+        if(string.IsNullOrWhiteSpace(json))return null;
+        try{return JsonSerializer.Deserialize<ScorebugLayout>(json);}catch{return null;}
+    }
+
+    /// <summary>
+    /// A copy of the incoming layout carrying this take's hand-over, so a saved state or a part
+    /// taken off plays its own motion while the design keeps its transition for the next full take.
+    /// </summary>
+    static ScorebugLayout WithHandover(ScorebugLayout layout,LayoutMotion motion)
+    {
+        try
+        {
+            var copy=JsonSerializer.Deserialize<ScorebugLayout>(JsonSerializer.Serialize(layout));
+            if(copy is null)return layout;
+            copy.Transition=motion.Clip is not null?LayoutTransition.Fade:motion.Transition;
+            copy.TransitionSeconds=motion.Clip is { } clip?clip.TotalSeconds:Math.Clamp(motion.Seconds,0,5);
+            copy.TransitionClip=motion.Clip?.Snapshot();
+            return copy;
+        }
+        catch{return layout;}
     }
 
     /// <summary>A still of exactly what this feed is showing right now, used as the outgoing frame.</summary>
