@@ -309,6 +309,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _macroDock.Status += message => StatusText.Text = message;
         MediaControl.Attach(_session);
         MediaControl.Nodes = _nodes;
+        MediaControl.Catalog = _scorebug;
         MediaControl.OpenConditionals = () => OpenConditionals(AutomationScope.Media);
         MediaControl.ApplyTheme(_preferences.Theme);
         // The dock now lives in a full-width tab instead of a narrow rail, so its controls are the
@@ -1241,8 +1242,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         };
         if (!allowed)
         {
-            if (cues) OpenShowWindow();
-            else ShowTab(control ? GameControlWindow.ConsoleTab.Control : GameControlWindow.ConsoleTab.Media);
+            // The live book is opened on purpose, never as a side effect of starting the console: a
+            // cues profile used to pop the SHOW window behind the launch box before a game existed.
+            if (cues && _gameStarted && IsLoaded) { OpenShowWindow(); return; }
+            if (control) { ShowTab(GameControlWindow.ConsoleTab.Control); return; }
+            if (media) { ShowTab(GameControlWindow.ConsoleTab.Media); return; }
+            ApplyTabVisuals();
         }
         else ApplyTabVisuals();
     }

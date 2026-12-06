@@ -75,6 +75,12 @@ public sealed class LiveClipsWindow : Window
     readonly ComboBox _tagB = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
     bool _tagLoading;
     int _onAirFill = -1;
+    // Where each fill's loaded clip starts when it goes on air. The scrubber sets it; loading a
+    // different clip resets it to the head of the file.
+    readonly double[] _markIn = new double[2];
+    readonly Slider?[] _markSlider = new Slider?[2];
+    readonly TextBlock?[] _markLabel = new TextBlock?[2];
+    bool _markSyncing;
 
     static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
 
@@ -395,8 +401,12 @@ public sealed class LiveClipsWindow : Window
             VerticalAlignment = VerticalAlignment.Stretch,
             IsHitTestVisible = false
         };
+        // The audience monitor is the on-air picture, not another preview. Built as a preview it
+        // followed the dock's highlighted tile, so a clip that was just taken never appeared in it
+        // and the take looked like it had not reached the programme.
         _audienceView = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
-            playback: _playback, layoutProvider: () => OutputLayout(channelId is null ? null : _venue.State.Channels.FirstOrDefault(channel => channel.Id == channelId)) ?? _catalog.Layout,
+            playback: _playback, muteVideo: true, onAirVideo: true,
+            layoutProvider: () => OutputLayout(channelId is null ? null : _venue.State.Channels.FirstOrDefault(channel => channel.Id == channelId)) ?? _catalog.Layout,
             liveValues: true)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -461,6 +471,39 @@ public sealed class LiveClipsWindow : Window
         picture.Children.Add(player.Visual);
         picture.Children.Add(camera);
         stack.Children.Add(new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = picture });
+        // The mark in scrubber sits on the fill itself, so a clip is trimmed before TAKE rather
+        // than after it has already started on the programme. Dragging holds the frame at that
+        // point; the take starts there for the fill, the boxes and every output.
+        var markRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), LastChildFill = true };
+        var markLabel = new TextBlock
+        {
+            Text = "MARK IN 0:00", Width = 96, FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(markLabel, Dock.Left);
+        markRow.Children.Add(markLabel);
+        var mark = new Slider
+        {
+            Minimum = 0, Maximum = 1, Value = 0, IsMoveToPointEnabled = true,
+            VerticalAlignment = VerticalAlignment.Center, MinHeight = 18,
+            ToolTip = "Mark in · the take starts here"
+        };
+        mark.ValueChanged += (_, _) =>
+        {
+            if (_markSyncing) return;
+            _markIn[channel] = mark.Value;
+            markLabel.Text = $"MARK IN {Stamp(mark.Value)}";
+            player.PreviewAt(mark.Value);
+        };
+        markRow.Children.Add(mark);
+        _markSlider[channel] = mark;
+        _markLabel[channel] = markLabel;
+        player.Changed += () =>
+        {
+            if (_markSyncing || player.Duration <= 0) return;
+            if (mark.Maximum < player.Duration - 0.01) mark.Maximum = player.Duration;
+        };
+        stack.Children.Add(markRow);
         var transport = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
         // One transport button: it reads PAUSE while the clip is running and RESUME while it is
         // held, so an operator never has to work out which of two buttons applies.
@@ -548,6 +591,20 @@ public sealed class LiveClipsWindow : Window
         camera.Visibility = Visibility.Collapsed;
         player.Visual.Visibility = Visibility.Visible;
         return player;
+    }
+
+    static string Stamp(double seconds) => $"{(int)seconds / 60:0}:{(int)Math.Abs(seconds) % 60:00}";
+
+    /// <summary>A newly loaded clip starts from its head; the mark belongs to the clip it was set on.</summary>
+    void ResetMark(int channel, ClipChannelPlayer player)
+    {
+        _markIn[channel] = 0;
+        if (_markSlider[channel] is not { } slider) return;
+        _markSyncing = true;
+        slider.Maximum = Math.Max(1, player.Duration);
+        slider.Value = 0;
+        _markSyncing = false;
+        if (_markLabel[channel] is { } label) label.Text = "MARK IN 0:00";
     }
 
     void SelectTarget(int channel)
@@ -850,8 +907,13 @@ public sealed class LiveClipsWindow : Window
         }
         camera.Visibility = Visibility.Collapsed;
         player.Visual.Visibility = Visibility.Visible;
-        player.Open(entry, play: false);
+        // A fill rolls the loaded clip in preview, the way a clip server does. Parked on a paused
+        // decoder the monitor painted nothing at all, so there was no picture to check before TAKE.
+        player.Open(entry, play: true);
+        ResetMark(channel, player);
         player.SetMuted(false);
+        // The preview monitors follow the loaded clip; the audience monitor keeps the live cue.
+        _playback?.SetPreview(entry);
         if (channel == 0) { _entryA = entry; _cameraIndexA = null; _channelAStatus.Text = $"{entry.Label} · loaded"; }
         else { _entryB = entry; _cameraIndexB = null; _channelBStatus.Text = $"{entry.Label} · loaded"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
@@ -880,6 +942,7 @@ public sealed class LiveClipsWindow : Window
         var player = channel == 0 ? _channelA : _channelB;
         var camera = channel == 0 ? _cameraA : _cameraB;
         player.Pause();
+        ResetMark(channel, player);
         player.Visual.Visibility = Visibility.Collapsed;
         camera.Visibility = Visibility.Visible;
         var feed = CameraFeed.Get(entry.CameraIndex);
@@ -916,6 +979,7 @@ public sealed class LiveClipsWindow : Window
         else { _entryB = null; _stagedB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
+        _playback?.SetPreview(null);
         RefreshTagBox(channel);
         if (_onAirFill == channel)
         {
@@ -938,9 +1002,13 @@ public sealed class LiveClipsWindow : Window
         var routed = Tagged(entry);
         // The programme plays the clip through the media session; the fill's own monitor follows
         // it silently. Playing both unmuted was the same clip heard twice, from two decoders.
+        var mark = _markIn[channel];
         if (!entry.IsCamera)
         {
-            if (!ReferenceEquals(player.Entry, entry)) player.Open(entry, play: true);
+            if (!ReferenceEquals(player.Entry, entry)) player.Open(entry, play: false, startSeconds: mark);
+            // The fill rolls in preview, so the take always returns to the mark: the picture on air
+            // starts where the scrubber says, not wherever the monitor happened to be.
+            player.SeekTo(mark);
             player.SetMuted(true);
             player.Play();
             if (channel == 0) { _entryA = entry; _stagedA = null; }
@@ -954,14 +1022,20 @@ public sealed class LiveClipsWindow : Window
         }
         // The chosen box goes with the take, not into the library: Default keeps the clip's own
         // tag, and another tag (GLOBAL included) only changes where this take lands.
-        _session?.Play(entry, routed.Tag);
+        _session?.Play(entry, routed.Tag, mark);
         if (entry.IsCamera) RouteCameraTake(entry);
+        // The take is the live picture now, so previews stop looking at the staged selection.
+        _playback?.SetPreview(null);
+        var onProgramme = entry.IsCamera || (_session?.Playback.ActiveFiles.Any(active =>
+            string.Equals(active.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) ?? false);
         _onAirFill = channel;
         SetBadge(channel, "ON AIR", "#FF9B9B", "#2A1214");
         SetBadge(channel == 0 ? 1 : 0, (channel == 0 ? _entryB : _entryA) is null ? "CLEAR" : "PREVIEW",
             (channel == 0 ? _entryB : _entryA) is null ? "#93A0B2" : "#8DEBCB",
             (channel == 0 ? _entryB : _entryA) is null ? "#0B0B0B" : "#10231D");
-        _onAir.Text = $"ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · {routed.Label} · tag {routed.Tag}";
+        _onAir.Text = onProgramme
+            ? $"ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · {routed.Label} · tag {routed.Tag}"
+            : $"NOT ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · the programme refused {routed.Label}";
         LiveClipsBus.Shared.SetLive($"{routed.Label} · {routed.KindLabel}", _session?.Thumbnail(entry));
         _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {(channel == 0 ? "A" : "B")} is on the programme bus";
     }

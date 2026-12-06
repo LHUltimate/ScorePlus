@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -40,10 +42,14 @@ public enum ScorebugTransition
     ShrinkWheel,
     /// <summary>Jump up, flip through a full turn while changing value, then drop back.</summary>
     JumpFlip,
-    /// <summary>The value leaves, the element stays empty for <see cref="ScorebugElement.TransitionHoldSeconds"/>,
-    /// then the new value appears. A scoreboard can read a correction a beat later without a number
+    /// <summary>The value fades away, the element stays empty for <see cref="ScorebugElement.TransitionHoldSeconds"/>,
+    /// then the new value fades in. A scoreboard can read a correction a beat later without a number
     /// ever sitting beside the one it replaces.</summary>
-    HoldSwap
+    HoldSwap,
+    /// <summary>The value cuts away, the element stays empty for <see cref="ScorebugElement.TransitionHoldSeconds"/>,
+    /// then the new value cuts in: the same empty beat as <see cref="HoldSwap"/> without a dissolve,
+    /// which reads as a hard correction rather than a cross-fade.</summary>
+    HoldCut
 }
 
 /// <summary>The axis and direction of a JumpFlip's full turn.</summary>
@@ -949,6 +955,12 @@ public sealed class ScorebugLayout
     /// </summary>
     public string TransitionVideoPath { get; set; } = "";
 
+    /// <summary>
+    /// Where the hand-over video starts. A clip shot for the whole show open is trimmed here, so
+    /// the take begins on the beat instead of on whatever frame the file happens to start with.
+    /// </summary>
+    public double TransitionVideoStartSeconds { get; set; }
+
     /// <summary>A colour made transparent in the hand-over video. Empty leaves the clip untouched.
     /// It mirrors the first of <see cref="TransitionVideoChromaKeys"/>.</summary>
     public string TransitionVideoChromaKeyColor { get; set; } = "";
@@ -1212,6 +1224,59 @@ public sealed class ScorebugDisplay
 }
 
 /// <summary>What is written to scorebug.json: every display, with its layouts and what is on air.</summary>
+/// <summary>
+/// A hand-over cut from a video file in the media library. It keeps the file, the mark in the
+/// operator chose, the beat the incoming picture cuts in on and the chroma keys painted out, so
+/// one entry can be picked by name from every live surface.
+/// </summary>
+public sealed class VideoTransition
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Video transition";
+    public string Path { get; set; } = "";
+
+    /// <summary>Where in the file the hand-over starts, in seconds.</summary>
+    public double MarkInSeconds { get; set; }
+
+    /// <summary>Seconds after the clip starts before the incoming layout cuts in underneath it.</summary>
+    public double CutSeconds { get; set; }
+
+    /// <summary>The clip's own length when it was made, so a surface can clear the overlay on time.</summary>
+    public double LengthSeconds { get; set; }
+
+    public string ChromaKeyColor { get; set; } = "";
+    public double ChromaKeyTolerance { get; set; } = 0.16;
+    public List<ChromaKeySpec> ChromaKeys { get; set; } = [];
+
+    /// <summary>The keys that actually paint out, in the order the shader applies them.</summary>
+    public List<ChromaKeySpec> EffectiveKeys() =>
+        ChromaKeySpec.NormalizeAll(ChromaKeys, ChromaKeyColor, ChromaKeyTolerance);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string FileLabel => string.IsNullOrWhiteSpace(Path) ? "no file" : System.IO.Path.GetFileName(Path);
+
+    public VideoTransition Copy() => new()
+    {
+        Id = Id, Name = Name, Path = Path, MarkInSeconds = MarkInSeconds,
+        CutSeconds = CutSeconds, LengthSeconds = LengthSeconds,
+        ChromaKeyColor = ChromaKeyColor, ChromaKeyTolerance = ChromaKeyTolerance,
+        ChromaKeys = (ChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
+    };
+
+    public void Normalize()
+    {
+        Name = string.IsNullOrWhiteSpace(Name) ? "Video transition" : Name.Trim();
+        if (Name.Length > 60) Name = Name[..60];
+        Path = (Path ?? "").Trim();
+        MarkInSeconds = Math.Clamp(double.IsFinite(MarkInSeconds) ? MarkInSeconds : 0, 0, 3600);
+        CutSeconds = Math.Clamp(double.IsFinite(CutSeconds) ? CutSeconds : 0, 0, 30);
+        LengthSeconds = Math.Clamp(double.IsFinite(LengthSeconds) ? LengthSeconds : 0, 0, 3600);
+        ChromaKeys = EffectiveKeys();
+        ChromaKeyColor = ChromaKeys.FirstOrDefault()?.Color ?? "";
+        ChromaKeyTolerance = ChromaKeys.FirstOrDefault()?.Tolerance ?? 0.16;
+    }
+}
+
 public sealed class ScorebugDocument
 {
     public int Version { get; set; } = 6;
@@ -1226,6 +1291,12 @@ public sealed class ScorebugDocument
 
     /// <summary>The show's saved animations, for reuse across elements and layouts.</summary>
     public List<MotionClip> Animations { get; set; } = [];
+
+    /// <summary>
+    /// Video hand-overs made from a media clip: the file, its mark in, the beat the layout cuts in
+    /// on and its chroma keys. Every live surface lists them by name.
+    /// </summary>
+    public List<VideoTransition> VideoTransitions { get; set; } = [];
 
     /// <summary>The show's brand kit, shared by every layout and template.</summary>
     public BrandKit Brand { get; set; } = new();
@@ -1274,6 +1345,9 @@ public sealed class ScorebugCatalog
 
     /// <summary>Saved animations the makers can apply again.</summary>
     public List<MotionClip> Animations { get; private set; } = [];
+
+    /// <summary>Video hand-overs made from media clips, listed by every live surface.</summary>
+    public List<VideoTransition> VideoTransitions { get; private set; } = [];
 
     /// <summary>The show's brand kit. Every template and every layout marked with a brand role follows it.</summary>
     public BrandKit Brand { get; private set; } = new();
@@ -1427,6 +1501,7 @@ public sealed class ScorebugCatalog
             FieldGoalVideo = first.FieldGoalVideo,
             ScoreVideos = first.ScoreVideos,
             TransitionVideoPath = first.TransitionVideoPath,
+            TransitionVideoStartSeconds = first.TransitionVideoStartSeconds,
             TransitionVideoChromaKeyColor = first.TransitionVideoChromaKeyColor,
             TransitionVideoChromaKeyTolerance = first.TransitionVideoChromaKeyTolerance,
             TransitionVideoChromaKeys = first.TransitionVideoChromaKeys,
@@ -1601,11 +1676,13 @@ public sealed class ScorebugCatalog
             ActiveDisplayIndex = document.ActiveDisplayIndex;
             Transitions = document.Transitions ?? [];
             Animations = document.Animations ?? [];
+            VideoTransitions = document.VideoTransitions ?? [];
             Brand = document.Brand ?? new BrandKit();
             Storyboard = document.Storyboard ?? new Storyboard();
             Sponsors = document.Sponsors ?? [];
             Brand.Normalize();
             Storyboard.Normalize();
+            foreach (var transition in VideoTransitions) transition.Normalize();
             foreach (var sponsor in Sponsors) sponsor.Normalize();
             // A v4 file kept one hand-over per display; every layout now carries its own. Each layout
             // inherits the display transition it was last saved with, so an existing game still
@@ -1671,6 +1748,7 @@ public sealed class ScorebugCatalog
             ActiveDisplayIndex = ActiveDisplayIndex,
             Transitions = Transitions,
             Animations = Animations,
+            VideoTransitions = VideoTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
             Sponsors = Sponsors
@@ -1799,6 +1877,8 @@ public sealed class ScorebugCatalog
                     ? layout.TransitionVideoChromaKeys[0].Tolerance : 0.16;
                 layout.TransitionVideoCutSeconds = Math.Clamp(
                     double.IsFinite(layout.TransitionVideoCutSeconds) ? layout.TransitionVideoCutSeconds : 0, 0, 30);
+                layout.TransitionVideoStartSeconds = Math.Clamp(
+                    double.IsFinite(layout.TransitionVideoStartSeconds) ? layout.TransitionVideoStartSeconds : 0, 0, 3600);
                 layout.Handover ??= [];
                 layout.Handover = layout.Handover.Where(entry => entry is not null).Take(200).ToList();
                 foreach (var entry in layout.Handover) entry.ElementId = (entry.ElementId ?? "").Trim();
@@ -2337,6 +2417,7 @@ public sealed class ScorebugCatalog
             ActiveDisplayIndex = ActiveDisplayIndex,
             Transitions = Transitions,
             Animations = Animations,
+            VideoTransitions = VideoTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
             Sponsors = Sponsors
@@ -2358,6 +2439,7 @@ public sealed class ScorebugCatalog
         ActiveDisplayIndex = copy.ActiveDisplayIndex;
         Transitions = copy.Transitions ?? [];
         Animations = copy.Animations ?? [];
+        VideoTransitions = copy.VideoTransitions ?? [];
         Brand = copy.Brand ?? new BrandKit();
         Storyboard = copy.Storyboard ?? new Storyboard();
         Sponsors = copy.Sponsors ?? [];
@@ -2432,6 +2514,26 @@ public sealed class ScorebugCatalog
             : null;
         if (clip is not null) clip.Normalize();
         layout.TransitionClip = clip;
+        // A video hand-over picked for this take replaces the layout's own, and choosing a plain
+        // transition clears it so the preset is what plays.
+        if (scene.TransitionVideo is { } video)
+        {
+            video.Normalize();
+            layout.TransitionVideoPath = video.Path;
+            layout.TransitionVideoStartSeconds = video.MarkInSeconds;
+            layout.TransitionVideoCutSeconds = video.CutSeconds;
+            layout.TransitionVideoChromaKeys = video.ChromaKeys.Select(key => key.Copy()).ToList();
+            layout.TransitionVideoChromaKeyColor = video.ChromaKeyColor;
+            layout.TransitionVideoChromaKeyTolerance = video.ChromaKeyTolerance;
+        }
+        else if (scene.ClearTransitionVideo)
+        {
+            layout.TransitionVideoPath = "";
+            layout.TransitionVideoStartSeconds = 0;
+            layout.TransitionVideoCutSeconds = 0;
+            layout.TransitionVideoChromaKeys = [];
+            layout.TransitionVideoChromaKeyColor = "";
+        }
         layout.Transition = scene.Transition;
         layout.TransitionSeconds = clip is null ? scene.TransitionSeconds : clip.TotalSeconds;
         // The take's hand-over is recorded with the serial, so every feed animates the take even
@@ -2547,6 +2649,107 @@ public sealed class ScorebugCatalog
     {
         if (Animations.RemoveAll(clip => string.Equals(clip.Id, id, StringComparison.OrdinalIgnoreCase)) == 0) return;
         Save(); Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Stores a video hand-over, replacing the entry with the same id. The file travels to every
+    /// connected node inside the content package.
+    /// </summary>
+    public VideoTransition SaveVideoTransition(VideoTransition transition)
+    {
+        transition.Normalize();
+        var stored = transition.Copy();
+        var index = VideoTransitions.FindIndex(candidate =>
+            string.Equals(candidate.Id, transition.Id, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) VideoTransitions[index] = stored; else VideoTransitions.Add(stored);
+        Save();
+        Changed?.Invoke();
+        return stored;
+    }
+
+    public void RemoveVideoTransition(string id)
+    {
+        if (VideoTransitions.RemoveAll(candidate =>
+                string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase)) == 0)
+            return;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public VideoTransition? FindVideoTransition(string? id) => string.IsNullOrWhiteSpace(id)
+        ? null
+        : VideoTransitions.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// A digest of the show's content for comparing two machines: displays, layouts, elements,
+    /// the transition and video-transition libraries, brand, storyboard and sponsors. File paths and
+    /// runtime state are left out, because a node unpacks assets into its own folder and its
+    /// published index is its own business.
+    /// </summary>
+    public string ContentSignature() =>
+        SignatureHash(string.Join("\n", ContentSignatureParts().Select(part => $"{part.Section}:{part.Hash}")));
+
+    static string SignatureHash(string text) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>
+    /// The content signature, split into named sections, so two machines can say which part of the
+    /// show differs instead of only that something does.
+    /// </summary>
+    public List<(string Section, string Hash)> ContentSignatureParts()
+    {
+        var parts = new List<(string Section, string Hash)>();
+        foreach (var display in Displays)
+        {
+            var text = new StringBuilder();
+            text.Append(display.Name).Append('|').Append(display.Kind).Append('\n');
+            foreach (var layout in display.Layouts)
+            {
+                text.Append(layout.Id).Append('|').Append(layout.Name).Append('|')
+                    .Append(layout.Width).Append('x').Append(layout.Height).Append('|')
+                    .Append(layout.Elements.Count).Append('|')
+                    .Append(layout.Transition).Append('|')
+                    .Append(ClipLabel(layout.TransitionVideoPath)).Append('\n');
+                foreach (var element in layout.Elements)
+                    text.Append(element.Id).Append('|').Append(element.Name).Append('|').Append(element.Kind)
+                        .Append('|').Append(element.Visible).Append('\n');
+            }
+            parts.Add(($"display {display.Name}", SignatureHash(text.ToString())));
+        }
+        var clips = new StringBuilder();
+        foreach (var clip in Transitions)
+            clips.Append("T|").Append(clip.Id).Append('|').Append(clip.Name).Append('|')
+                .Append(clip.TotalSeconds.ToString("0.###")).Append('\n');
+        parts.Add(("transitions", SignatureHash(clips.ToString())));
+        var videos = new StringBuilder();
+        foreach (var video in VideoTransitions)
+            videos.Append("V|").Append(video.Id).Append('|').Append(video.Name).Append('|')
+                .Append(ClipLabel(video.Path)).Append('|')
+                .Append(video.MarkInSeconds.ToString("0.###")).Append('|')
+                .Append(video.CutSeconds.ToString("0.###")).Append('\n');
+        parts.Add(("video transitions", SignatureHash(videos.ToString())));
+        parts.Add(("brand", SignatureHash($"{ClipLabel(Brand.LogoPath)}\n")));
+        var scenes = new StringBuilder();
+        foreach (var scene in Storyboard.Scenes)
+            scenes.Append("S|").Append(scene.Id).Append('|').Append(scene.LayoutId).Append('|').Append(scene.Name).Append('\n');
+        parts.Add(("storyboard", SignatureHash(scenes.ToString())));
+        var sponsors = new StringBuilder();
+        foreach (var sponsor in Sponsors)
+            sponsors.Append("P|").Append(sponsor.Id).Append('|').Append(sponsor.Tag).Append('\n');
+        parts.Add(("sponsors", SignatureHash(sponsors.ToString())));
+        return parts;
+
+        // A node unpacks assets into its own folder and prefixes each name with a sequence number;
+        // the original file name is what both machines can agree on.
+        static string ClipLabel(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "-";
+            var name = System.IO.Path.GetFileName(path);
+            if (name.Length > 4 && name[3] == '_' && name[..3].All(char.IsDigit)) name = name[4..];
+            return name;
+        }
+
     }
 
     /// <summary>Puts a transition on the layout being designed. An empty clip clears the override.</summary>

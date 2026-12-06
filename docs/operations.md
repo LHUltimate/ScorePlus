@@ -82,7 +82,9 @@ There are two different jobs, and they use two different things:
   enabled node automatically, about two seconds after the edit stops; **Send package** is still
   there for a manual push. A node that was offline when a change was made receives the current
   content when it rejoins and the next edit is saved, or as soon as **Send package** is pressed.
-  The nodes tab's status line reports the last automatic sync.
+  The nodes tab's status line reports the last
+  automatic sync, and **Verify sync** asks every node for the signature of what it actually holds
+  and names any difference: displays, layouts, items, the transition libraries and their files.
 
 So a new layout made on the control machine is on the other machine's screens without copying a
 file. The `.spg` is only needed to move the *game* to a second control desk.

@@ -1073,6 +1073,8 @@ public partial class VenueDock : UserControl
     {
         UpdateNodeHeader();
         NodePanel.Children.Clear();
+        if (NodeVerifyText is not null && !string.IsNullOrWhiteSpace(_nodes.LastVerify))
+            NodeVerifyText.Text = _nodes.LastVerify;
         NodePanel.Children.Add(BuildLocalNodeCard());
         foreach (var node in _nodes.Nodes.OrderBy(node => node.Name, StringComparer.OrdinalIgnoreCase))
             NodePanel.Children.Add(BuildNodeCard(node));
@@ -1488,6 +1490,26 @@ public partial class VenueDock : UserControl
         StatusText.Text = $"NODE · added {node.Name} at {node.Address}. Send its package when it is online.";
     }
 
+    /// <summary>
+    /// The one-press proof that this machine and its nodes hold the same show: every node reports
+    /// the signature of the catalogue it actually has, and a difference is named here, not found
+    /// during a take.
+    /// </summary>
+    async void VerifySync_Click(object sender, RoutedEventArgs e)
+    {
+        NodeVerifyText.Text = "Checking every node…";
+        NodeVerifyText.Foreground = (Brush)FindResource("VenueMuted");
+        StatusText.Text = "NODE · asking every node what it holds…";
+        var results = await _nodes.VerifySyncAsync();
+        NodeVerifyText.Text = _nodes.LastVerify;
+        NodeVerifyText.Foreground = new SolidColorBrush(results.Count > 0 && results.All(check => check.InSync)
+            ? Color.FromRgb(0x8E, 0xF0, 0xB5)
+            : results.Count == 0 ? Color.FromRgb(0x93, 0xA0, 0xB2) : Color.FromRgb(0xFF, 0x9B, 0x9B));
+        StatusText.Text = results.Count == 0
+            ? "NODE · no nodes to check. Add one first."
+            : "NODE · " + string.Join(" · ", results.Select(check => $"{check.Name}: {check.Detail}"));
+    }
+
     async void DiscoverNodes_Click(object sender, RoutedEventArgs e)
     {
         StatusText.Text = "NODE · looking for agents on the LAN…";
@@ -1627,7 +1649,9 @@ public partial class VenueDock : UserControl
 
     Button ActionButton(string text, RoutedEventHandler click)
     {
-        var button = new Button { Content = text, Style = (Style)FindResource("VenueButton") };
+        // A + control adds a row; it uses the compact chip so it never reads as the page's action.
+        var style = text.StartsWith('+') ? "VenueSmallButton" : "VenueButton";
+        var button = new Button { Content = text, Style = (Style)FindResource(style) };
         button.Click += click;
         return button;
     }

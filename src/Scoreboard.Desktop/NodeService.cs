@@ -98,6 +98,7 @@ public sealed class NodeService : IDisposable
                 ActiveDisplayIndex = _catalog.ActiveDisplayIndex,
                 Transitions = _catalog.Transitions,
                 Animations = _catalog.Animations,
+                VideoTransitions = _catalog.VideoTransitions,
                 Brand = _catalog.Brand,
                 Storyboard = _catalog.Storyboard,
                 Sponsors = _catalog.Sponsors
@@ -436,6 +437,7 @@ public sealed class NodeService : IDisposable
             ActiveDisplayIndex = _catalog.ActiveDisplayIndex,
             Transitions = _catalog.Transitions,
             Animations = _catalog.Animations,
+            VideoTransitions = _catalog.VideoTransitions,
             Brand = _catalog.Brand,
             Storyboard = _catalog.Storyboard,
             Sponsors = _catalog.Sponsors
@@ -505,6 +507,9 @@ public sealed class NodeService : IDisposable
         }
         foreach (var sponsor in _catalog.Sponsors ?? [])
             if (!string.IsNullOrWhiteSpace(sponsor.AssetPath)) yield return sponsor.AssetPath;
+        // A hand-over made from a media clip travels with the show, so the node can play it too.
+        foreach (var video in _catalog.VideoTransitions)
+            if (!string.IsNullOrWhiteSpace(video.Path)) yield return video.Path;
         foreach (var item in _venue.Store.State.Playlists.SelectMany(playlist => playlist.Items))
             if (!string.IsNullOrWhiteSpace(item.MediaPath)) yield return item.MediaPath;
         if (!string.IsNullOrWhiteSpace(_engine.State.HomeLogoPath)) yield return _engine.State.HomeLogoPath;
@@ -542,6 +547,71 @@ public sealed class NodeService : IDisposable
             return false;
         }
     }
+
+    /// <summary>One node's answer to the sync check: what it holds and whether it matches here.</summary>
+    public sealed record NodeSyncCheck(string Name, bool Online, bool InSync, string Detail);
+
+    /// <summary>
+    /// Asks every enabled node for its content signature and compares it with this machine's. It is
+    /// the one-press proof that the layouts, the transition library and its files all arrived, before
+    /// doors rather than during a take.
+    /// </summary>
+    public async Task<IReadOnlyList<NodeSyncCheck>> VerifySyncAsync()
+    {
+        var local = _catalog.ContentSignature();
+        var localParts = _catalog.ContentSignatureParts()
+            .ToDictionary(part => part.Section, part => part.Hash, StringComparer.OrdinalIgnoreCase);
+        var results = new List<NodeSyncCheck>();
+        foreach (var node in Nodes.Where(candidate => candidate.Enabled).ToArray())
+        {
+            try
+            {
+                using var response = await SendAsync(node, HttpMethod.Get, "/content", "{}").ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException($"Node returned {(int)response.StatusCode}.");
+                using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                using var json = await JsonDocument.ParseAsync(stream).ConfigureAwait(false);
+                var signature = json.RootElement.TryGetProperty("signature", out var value) ? value.GetString() ?? "" : "";
+                var summary = json.RootElement.TryGetProperty("summary", out var text) ? text.GetString() ?? "" : "";
+                var inSync = string.Equals(signature, local, StringComparison.OrdinalIgnoreCase);
+                // Name the sections that disagree, so an operator knows whether it is a layout, a
+                // clip library or a sponsor slot before pressing Send package again.
+                var differing = new List<string>();
+                if (json.RootElement.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
+                {
+                    var remoteParts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var part in parts.EnumerateArray())
+                    {
+                        var section = part.TryGetProperty("section", out var name) ? name.GetString() ?? "" : "";
+                        var hash = part.TryGetProperty("hash", out var digest) ? digest.GetString() ?? "" : "";
+                        if (section.Length > 0) remoteParts[section] = hash;
+                    }
+                    differing.AddRange(localParts
+                        .Where(pair => !remoteParts.TryGetValue(pair.Key, out var hash)
+                            || !string.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase))
+                        .Select(pair => pair.Key));
+                    differing.AddRange(remoteParts.Keys.Where(section => !localParts.ContainsKey(section)));
+                }
+                results.Add(new NodeSyncCheck(node.Name, true, inSync,
+                    inSync
+                        ? $"in sync · {summary}"
+                        : differing.Count > 0
+                            ? $"DIFFERS in {string.Join(", ", differing.Distinct())} · {summary}"
+                            : $"DIFFERS · the node holds {summary}"));
+            }
+            catch (Exception ex)
+            {
+                results.Add(new NodeSyncCheck(node.Name, false, false, ex.Message));
+            }
+        }
+        LastVerify = $"Checked {results.Count} node{(results.Count == 1 ? "" : "s")} · "
+            + (results.Count == 0 ? "none connected" : results.All(check => check.InSync) ? "everything matches" : $"{results.Count(check => !check.InSync)} differ");
+        RaiseChanged();
+        return results;
+    }
+
+    /// <summary>The line the Nodes tab shows after the last verification.</summary>
+    public string LastVerify { get; private set; } = "";
 
     public async Task<bool> SetTestPatternAsync(DisplayNode node, bool on)
     {

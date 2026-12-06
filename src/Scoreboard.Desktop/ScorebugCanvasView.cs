@@ -67,6 +67,8 @@ public sealed class ScorebugCanvasView : Grid
     // already available when the cut actually starts.
     MediaPlayer? _preparedTransitionPlayer;
     string _preparedTransitionPath = "";
+    // The mark in the prepared player is parked on, so a different take re-seeks it.
+    double _preparedTransitionStart;
     // Hosts whose position is travelling from an outgoing layout's spot to the incoming spot.
     readonly List<(ScorebugElement Item,FrameworkElement Host,Transform Original)> _swapMoves = [];
     readonly MediaPlayback? _playback;
@@ -172,25 +174,28 @@ public sealed class ScorebugCanvasView : Grid
     {
         if (SuppressTransitions) return;
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(()=>PrepareTransition(layout));return;}
-        PrepareTransition(layout.TransitionVideoPath);
+        PrepareTransition(layout.TransitionVideoPath,layout.TransitionVideoStartSeconds);
     }
 
-    void PrepareTransition(string? path)
+    void PrepareTransition(string? path,double start)
     {
         path=(path??"").Trim();
-        if(string.Equals(path,_preparedTransitionPath,StringComparison.OrdinalIgnoreCase)&&_preparedTransitionPlayer is not null)return;
+        start=Math.Clamp(double.IsFinite(start)?start:0,0,3600);
+        if(string.Equals(path,_preparedTransitionPath,StringComparison.OrdinalIgnoreCase)
+            &&Math.Abs(start-_preparedTransitionStart)<0.001&&_preparedTransitionPlayer is not null)return;
         ReleasePreparedTransition();
         if(path.Length==0||!System.IO.File.Exists(path))return;
         var extension=System.IO.Path.GetExtension(path).ToLowerInvariant();
         if(extension is not (".mp4" or ".m4v" or ".wmv" or ".avi" or ".mov" or ".mkv" or ".webm"))return;
-        var player=new MediaPlayer{IsMuted=true,ScrubbingEnabled=true};
+                var player=new MediaPlayer{IsMuted=true,ScrubbingEnabled=true};
         _preparedTransitionPlayer=player;
         _preparedTransitionPath=path;
-        player.MediaOpened+=(_,_)=>{
+        _preparedTransitionStart=start;
+        player.MediaOpened+=(_,_) =>{
             if(!ReferenceEquals(_preparedTransitionPlayer,player))return;
-            // Put the first frame at the head of the clip while the layout waits on stage. The
-            // swap must not seek again: that seek is what kept the video cold until after the cut.
-            try{player.Position=TimeSpan.Zero;player.Pause();}catch{}
+            // Park on the operator's mark in while the layout waits on stage. The swap must not
+            // seek again: that seek is what kept the video cold until after the cut.
+            try{player.Position=TimeSpan.FromSeconds(start);player.Pause();}catch{}
         };
         player.MediaFailed+=(_,_)=>{
             if(ReferenceEquals(_preparedTransitionPlayer,player))ReleasePreparedTransition();
@@ -1008,13 +1013,23 @@ public sealed class ScorebugCanvasView : Grid
         var still=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill};
         var prepared=TakePreparedTransition(path);
         var player=prepared??new MediaPlayer{IsMuted=true,ScrubbingEnabled=false};
+        var startSeconds=Math.Clamp(incoming.TransitionVideoStartSeconds,0,3600);
         // The drawing rect is the clip's own shape. A unit square squashed the picture before the
         // brush stretched it, so the hand-over video covered the layout distorted.
         var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,16,9)};
         var brush=new DrawingBrush(drawing){Stretch=Stretch.UniformToFill};
         void FitVideo(){var videoWidth=player.NaturalVideoWidth;var videoHeight=player.NaturalVideoHeight;if(videoWidth>0&&videoHeight>0)drawing.Rect=new Rect(0,0,videoWidth,videoHeight);}
         FitVideo();
-        player.MediaOpened+=(_,_)=>FitVideo();
+        // A fresh decoder starts on the operator's mark in too; a prepared one is already parked
+        // there, so only a different mark needs another seek.
+        if(prepared is not null)
+        {
+            try{player.Position=TimeSpan.FromSeconds(startSeconds);}catch{}
+        }
+        else player.MediaOpened+=(_,_)=>{
+            FitVideo();
+            try{player.Position=TimeSpan.FromSeconds(startSeconds);}catch{}
+        };
         var video=new Rectangle{Width=width,Height=height,Fill=brush,IsHitTestVisible=false};
         // The hand-over video can be shot against a green screen just like a camera or a replay.
         // The shader is the same one used by video elements, so the key colour reaches the pixels.

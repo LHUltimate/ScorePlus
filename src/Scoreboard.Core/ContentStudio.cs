@@ -372,11 +372,21 @@ public sealed class StoryboardScene
     /// </summary>
     public MotionClip? TransitionClip { get; set; }
 
+    /// <summary>A video hand-over picked from the show's library for this scene.</summary>
+    public VideoTransition? TransitionVideo { get; set; }
+
+    /// <summary>
+    /// True makes this scene drop the layout's stored hand-over video. Choosing a plain dissolve
+    /// for a take has to stop the layout's own clip, otherwise the video would always win.
+    /// </summary>
+    public bool ClearTransitionVideo { get; set; }
+
     public StoryboardScene Copy() => new()
     {
         Id = Id, Name = Name, LayoutId = LayoutId, Transition = Transition,
         TransitionSeconds = TransitionSeconds, HoldSeconds = HoldSeconds,
-        TransitionClip = TransitionClip?.Snapshot()
+        TransitionClip = TransitionClip?.Snapshot(),
+        TransitionVideo = TransitionVideo?.Copy(), ClearTransitionVideo = ClearTransitionVideo
     };
 }
 

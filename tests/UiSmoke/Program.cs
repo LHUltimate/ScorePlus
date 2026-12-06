@@ -6266,6 +6266,57 @@ internal static class Program
                         throw new Exception($"FAIL: a 2-second ShrinkWheel did not land on 32 ('{slowWheel.Text}')");
                     slowWheelHost.Close();
                 }
+                // The empty beat exists twice: one cuts the value away and back, the other fades it.
+                // Both must hold the element blank for the operator's time and land the new value.
+                {
+                    var cutHolder = new ScorebugElement
+                    {
+                        Transition = ScorebugTransition.HoldCut, TransitionSeconds = 0.2, TransitionHoldSeconds = 2, FontSize = 40
+                    };
+                    var cutBlock = new ScorebugTextBlock(cutHolder);
+                    var cutHost = new TestWindow { Width = 360, Height = 160, Content = cutBlock };
+                    ShowForSmoke(cutHost);
+                    cutHost.UpdateLayout();
+                    cutBlock.UpdateText("10", ScorebugTransition.Cut);
+                    cutBlock.UpdateText("17", ScorebugTransition.HoldCut, 0.2);
+                    Pump(TimeSpan.FromMilliseconds(30));
+                    if (cutBlock.Text != "17" || cutBlock.Opacity > 0.05 || cutBlock.TextEffects.Count > 0)
+                        throw new Exception($"FAIL: the cut hold did not cut away at once ('{cutBlock.Text}' at opacity {cutBlock.Opacity:0.00}, {cutBlock.TextEffects.Count} effects)");
+                    Pump(TimeSpan.FromMilliseconds(200));
+                    if (cutBlock.Opacity > 0.05)
+                        throw new Exception($"FAIL: the cut hold brought the value back inside its beat (opacity {cutBlock.Opacity:0.00})");
+                    var cutLanded = false;
+                    for (var step = 0; step < 80 && !cutLanded; step++)
+                    {
+                        Pump(TimeSpan.FromMilliseconds(50));
+                        cutLanded = cutBlock.Opacity > 0.95;
+                    }
+                    if (!cutLanded || cutBlock.Text != "17")
+                        throw new Exception($"FAIL: the cut hold landed at '{cutBlock.Text}' with opacity {cutBlock.Opacity:0.00}");
+                    cutHost.Close();
+                    var fadeHolder = new ScorebugElement
+                    {
+                        Transition = ScorebugTransition.HoldSwap, TransitionSeconds = 1, TransitionHoldSeconds = 2, FontSize = 40
+                    };
+                    var fadeBlock = new ScorebugTextBlock(fadeHolder);
+                    var fadeHost = new TestWindow { Width = 360, Height = 160, Content = fadeBlock };
+                    ShowForSmoke(fadeHost);
+                    fadeHost.UpdateLayout();
+                    fadeBlock.UpdateText("10", ScorebugTransition.Cut);
+                    fadeBlock.UpdateText("17", ScorebugTransition.HoldSwap, 1);
+                    Pump(TimeSpan.FromMilliseconds(120));
+                    if (fadeBlock.Opacity >= 0.95)
+                        throw new Exception($"FAIL: the fade hold did not fade the old value away (opacity {fadeBlock.Opacity:0.00})");
+                    var fadeLanded = false;
+                    for (var step = 0; step < 80 && !fadeLanded; step++)
+                    {
+                        Pump(TimeSpan.FromMilliseconds(50));
+                        fadeLanded = fadeBlock.Opacity > 0.95;
+                    }
+                    if (!fadeLanded || fadeBlock.Text != "17")
+                        throw new Exception($"FAIL: the fade hold landed at '{fadeBlock.Text}' with opacity {fadeBlock.Opacity:0.00}");
+                    fadeHost.Close();
+                }
                 Console.WriteLine("PASS: any colour can point at a team's primary or secondary colour, team logos reach the graphic, and the newest value lands without cutting the crossing");
             }
             finally { if (File.Exists(colorPath)) File.Delete(colorPath); }
@@ -8770,6 +8821,13 @@ internal static class Program
                 WaitFor(nodeService.RefreshHealthAsync(nodeB));
                 if (nodeA.Health.Sequence != nodeB.Health.Sequence || nodeA.Health.Sequence == 0)
                     throw new Exception($"FAIL: sync-group nodes did not receive one sequence ({nodeA.Health.Sequence}/{nodeB.Health.Sequence})");
+                // Verify sync asks each agent what it actually holds and compares the signature with
+                // this machine's catalogue, so a package that arrived short is named here.
+                var verifyTask = nodeService.VerifySyncAsync();
+                WaitFor(verifyTask);
+                if (verifyTask.Result.Count != 2 || !verifyTask.Result.All(check => check.InSync))
+                    throw new Exception("FAIL: the node sync check did not prove both nodes hold the same show ("
+                        + string.Join(" | ", verifyTask.Result.Select(check => $"{check.Name}: {check.Detail}")) + ")");
                 if (!WaitFor(nodeService.SetTestPatternAsync(nodeA, true)) || !nodeAgentA.HealthReport().TestPattern)
                     throw new Exception("FAIL: the node test pattern did not turn on");
                 if (!WaitFor(nodeService.SetTestPatternAsync(nodeA, false)) || nodeAgentA.HealthReport().TestPattern)

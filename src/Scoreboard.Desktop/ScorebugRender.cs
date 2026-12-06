@@ -1321,7 +1321,10 @@ public sealed class ScorebugTextBlock : TextBlock
         if (transition == ScorebugTransition.JumpFlip && TryPlayJumpFlip(text, beforeValue, total, valueMotion)) return;
         // Disappear, wait the operator's beat with nothing on the graphic, then reappear with the
         // new value. It needs its own branch because no out/in pair has an empty hold between them.
-        if (transition == ScorebugTransition.HoldSwap && TryPlayHoldSwap(text, beforeValue, total, valueMotion)) return;
+        // The cut variant is the hard one: the value leaves and returns on a cut, with the same
+        // empty beat between them, so the hold reads as a correction instead of a dissolve.
+        if (transition is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut
+            && TryPlayHoldSwap(text, beforeValue, total, valueMotion, fade: transition == ScorebugTransition.HoldSwap)) return;
         // A clock is a value with stable character positions. Wheeling the whole block makes every
         // digit move when only one second changed, so a clock rolls only its changed characters.
         if (transition is ScorebugTransition.WheelUp or ScorebugTransition.WheelDown
@@ -1548,23 +1551,44 @@ public sealed class ScorebugTextBlock : TextBlock
     }
 
     /// <summary>
-    /// The value fades away, the block stays empty for the chosen hold, then the new value fades
-    /// in. The text is swapped while nothing is drawn, so an operator never sees the old and new
+    /// The value leaves, the block stays empty for the chosen hold, then the new value arrives.
+    /// The text is swapped while nothing is drawn, so an operator never sees the old and new
     /// numbers side by side, and the beat is a real gap in the picture rather than a cross-fade.
+    /// <paramref name="fade"/> chooses the dissolve; otherwise both halves are cuts.
     /// </summary>
-    bool TryPlayHoldSwap(string text, string beforeValue, double total, MotionClip? valueMotion)
+    bool TryPlayHoldSwap(string text, string beforeValue, double total, MotionClip? valueMotion, bool fade)
     {
         if (!IsLoaded || total < 0.02) return false;
         var targetOpacity = Math.Clamp(_style?.TextOpacity ?? 1, 0, 1);
         var hold = TimeSpan.FromSeconds(Math.Clamp(_style?.TransitionHoldSeconds ?? 0.6, 0, 30));
-        var fadeOut = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
-        var fadeIn = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
         _generation++;
         _queuedText = null;
         var generation = _generation;
         ClearPhase();
         _animating = true;
         _shown = text;
+        if (!fade)
+        {
+            // The cut variant ignores the general crossing time: nothing about it is gradual.
+            BeginAnimation(OpacityProperty, null);
+            Opacity = 0;
+            Text = text;
+            var cutTimer = new DispatcherTimer { Interval = hold };
+            _holdTimer = cutTimer;
+            cutTimer.Tick += (_, _) =>
+            {
+                cutTimer.Stop();
+                if (ReferenceEquals(_holdTimer, cutTimer)) _holdTimer = null;
+                if (generation != _generation) return;
+                BeginAnimation(OpacityProperty, null);
+                Opacity = targetOpacity;
+                FinishCrossing(generation, valueMotion, beforeValue, text);
+            };
+            cutTimer.Start();
+            return true;
+        }
+        var fadeOut = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
+        var fadeIn = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
         var away = new DoubleAnimation(targetOpacity, 0, fadeOut)
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
@@ -2806,6 +2830,9 @@ public sealed class ScorebugIconView : Grid
         switch (_item.Transition)
         {
             case ScorebugTransition.Cut:
+            // The cut half of the disappear-and-hold pair arrives on a cut for the same reason:
+            // the operator asked for a hard correction, not a dissolve.
+            case ScorebugTransition.HoldCut:
                 return;
             case ScorebugTransition.Fade:
             // An element arriving with Hold Swap has no old value to hide, so it simply fades in.

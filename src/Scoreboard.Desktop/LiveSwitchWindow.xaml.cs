@@ -56,7 +56,7 @@ public partial class LiveSwitchWindow : Window
     GraphicsOutputWindow? _graphicsWindow;
 
     sealed record DisplayChoice(string Id, string Label) { public override string ToString() => Label; }
-    sealed record TransitionChoice(LayoutTransition Kind, string Label, MotionClip? Clip = null)
+    sealed record TransitionChoice(LayoutTransition Kind, string Label, MotionClip? Clip = null, VideoTransition? Video = null)
     {
         public override string ToString() => Label;
     }
@@ -1218,6 +1218,15 @@ public partial class LiveSwitchWindow : Window
             choices.Add(new TransitionChoice(LayoutTransition.Fade,
                 $"Layout · {layout.Name}", clip));
         }
+        // Video hand-overs made from a media clip. Choosing one takes the clip's own mark in, cut
+        // beat and chroma keys with it, so the switcher needs no per-take setup.
+        foreach (var video in _catalog.VideoTransitions)
+        {
+            if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
+            if (!seen.Add($"video:{video.Id}")) continue;
+            choices.Add(new TransitionChoice(LayoutTransition.Fade,
+                $"Video · {video.Name}", null, video));
+        }
         var signature = string.Join("|", choices.Select(choice => choice.Label));
         if (signature == _transitionSignature && TransitionBox.Items.Count == choices.Count) return;
         _transitionSignature = signature;
@@ -1236,9 +1245,12 @@ public partial class LiveSwitchWindow : Window
 
     void Transition_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_refreshing) SwitchStatus.Text = TransitionBox.SelectedItem is TransitionChoice { Clip: { } clip }
-            ? $"Custom transition “{clip.Name}” selected. TAKE publishes the preview."
-            : "Transition selected. TAKE publishes the preview.";
+        if (!_refreshing) SwitchStatus.Text = TransitionBox.SelectedItem switch
+        {
+            TransitionChoice { Video: { } video } => $"Video hand-over “{video.Name}” selected · starts at {video.MarkInSeconds:0.##}s. TAKE publishes the preview.",
+            TransitionChoice { Clip: { } clip } => $"Custom transition “{clip.Name}” selected. TAKE publishes the preview.",
+            _ => "Transition selected. TAKE publishes the preview."
+        };
     }
 
     void Duration_Changed(object sender, TextChangedEventArgs e)
@@ -1281,12 +1293,17 @@ public partial class LiveSwitchWindow : Window
             ? new TransitionChoice(LayoutTransition.Cut, "Cut")
             : TransitionBox.SelectedItem as TransitionChoice ?? Transitions[1];
         // A custom hand-over carries its own length; the duration box is for the built-in presets.
-        var seconds = cut ? 0 : transition.Clip is { } custom ? custom.TotalSeconds
-            : double.TryParse(DurationInput.Text, out var value) ? Math.Clamp(value, 0, 5) : 0.5;
+        double seconds;
+        if (cut) seconds = 0;
+        else if (transition.Clip is { } custom) seconds = custom.TotalSeconds;
+        else if (transition.Video is { } chosenVideo && chosenVideo.LengthSeconds > chosenVideo.MarkInSeconds)
+            seconds = chosenVideo.LengthSeconds - chosenVideo.MarkInSeconds;
+        else seconds = double.TryParse(DurationInput.Text, out var value) ? Math.Clamp(value, 0, 5) : 0.5;
         var scene = new StoryboardScene
         {
             Name = display.Layouts[index].Name, LayoutId = display.Layouts[index].Id,
-            Transition = transition.Kind, TransitionSeconds = seconds, TransitionClip = transition.Clip
+            Transition = transition.Kind, TransitionSeconds = seconds, TransitionClip = transition.Clip,
+            TransitionVideo = transition.Video, ClearTransitionVideo = transition.Video is null
         };
         if (!_catalog.PublishStoryboardScene(scene)) return;
         _previewIndex = index;

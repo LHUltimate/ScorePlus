@@ -43,7 +43,8 @@ public sealed class TransitionLabelConverter : IValueConverter
                 ScorebugTransition.Drop => "Drop",
                 ScorebugTransition.ShrinkWheel => "Shrink + count",
                 ScorebugTransition.JumpFlip => "Jump + flip",
-                ScorebugTransition.HoldSwap => "Disappear, hold, reappear",
+                ScorebugTransition.HoldSwap => "Fade out, hold, reappear",
+                ScorebugTransition.HoldCut => "Disappear, hold, reappear",
                 _ => transition.ToString()
             }
             : value?.ToString() ?? "";
@@ -322,7 +323,7 @@ public partial class ScorebugEditorWindow : Window
 
     void TransitionVideoClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();});
+        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoStartSeconds=0;layout.TransitionVideoCutSeconds=0;layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();});
         SyncTransitionVideo();
         LoadProperties();
     }
@@ -2310,7 +2311,8 @@ public partial class ScorebugEditorWindow : Window
         var jumpActive=any&&(selectedTransition==ScorebugTransition.JumpFlip||selectedDown==ScorebugTransition.JumpFlip);
         ShrinkAnimationPanel.Visibility=shrinkActive?Visibility.Visible:Visibility.Collapsed;
         JumpAnimationPanel.Visibility=jumpActive?Visibility.Visible:Visibility.Collapsed;
-        var holdActive=any&&(selectedTransition==ScorebugTransition.HoldSwap||selectedDown==ScorebugTransition.HoldSwap);
+        var holdActive=any&&(selectedTransition is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut
+            ||selectedDown is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut);
         HoldAnimationPanel.Visibility=holdActive?Visibility.Visible:Visibility.Collapsed;
     }
 

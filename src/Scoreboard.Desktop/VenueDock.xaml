@@ -66,6 +66,42 @@
       <Setter Property="Background" Value="#1E262F"/>
       <Setter Property="Foreground" Value="{DynamicResource VenueText}"/>
       <Setter Property="BorderBrush" Value="#3A4552"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <!-- Its own template: a keyed style does not inherit the app's implicit button template, and
+           the system one flashes light blue on hover, which reads as a different application. -->
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Plate" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}"
+                                TextElement.Foreground="{TemplateBinding Foreground}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Plate" Property="Background" Value="#2A3644"/>
+                <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Plate" Property="Background" Value="#16202A"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.4"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- The small + controls stay a quiet chip: they add one row, they are not the action on the
+         page, so they must not take a full action button's height. -->
+    <Style x:Key="VenueSmallButton" TargetType="Button" BasedOn="{StaticResource VenueButton}">
+      <Setter Property="MinHeight" Value="22"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Padding" Value="8,2"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Margin" Value="6,0,0,0"/>
     </Style>
     <!-- A small, quiet remove control for playlist rows and schedule conditions. It uses its
          own template so the hover state stays a dark chip instead of flashing the system blue
@@ -178,7 +214,7 @@
               <!-- A docked StackPanel keeps the chip its own width. As the last child of the
                    DockPanel the button stretched across the whole pane. -->
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Content="+ Add display" Style="{StaticResource VenueButton}" Click="AddDisplay_Click"/>
+                <Button Content="+ Add display" Style="{StaticResource VenueSmallButton}" Click="AddDisplay_Click"/>
               </StackPanel>
             </DockPanel>
             <WrapPanel x:Name="DisplayPanel"/>
@@ -206,7 +242,7 @@
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="PLAYLISTS" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource VenueText}"/>
                 <TextBlock Text="Select one to edit." FontSize="9" Foreground="{DynamicResource VenueMuted}" Margin="0,2,0,0"/>
-                <Button Content="+ New playlist" Style="{StaticResource VenueButton}" Click="AddPlaylist_Click" Margin="0,6,0,6"/>
+                <Button Content="+ New playlist" Style="{StaticResource VenueSmallButton}" Click="AddPlaylist_Click" Margin="0,6,0,6"/>
               </StackPanel>
               <ListBox x:Name="PlaylistList" SelectionChanged="Playlist_Selected"
                        Background="{DynamicResource VenueSurface}" Foreground="{DynamicResource VenueText}"
@@ -249,7 +285,7 @@
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="ENTRIES" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource VenueText}"/>
                 <TextBlock Text="Select one to edit." FontSize="9" Foreground="{DynamicResource VenueMuted}" Margin="0,2,0,0"/>
-                <Button Content="+ New entry" Style="{StaticResource VenueButton}" Click="AddSchedule_Click" Margin="0,6,0,6"/>
+                <Button Content="+ New entry" Style="{StaticResource VenueSmallButton}" Click="AddSchedule_Click" Margin="0,6,0,6"/>
               </StackPanel>
               <ListBox x:Name="ScheduleList" SelectionChanged="Schedule_Selected"
                        Background="{DynamicResource VenueSurface}" Foreground="{DynamicResource VenueText}"
@@ -283,7 +319,7 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="SOLD PACKAGES" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource VenueText}"/>
-                <Button Content="+ Sponsor" Style="{StaticResource VenueButton}" Click="AddSponsor_Click" Margin="0,6,0,6"/>
+                <Button Content="+ Sponsor" Style="{StaticResource VenueSmallButton}" Click="AddSponsor_Click" Margin="0,6,0,6"/>
               </StackPanel>
               <ListBox x:Name="SponsorList" DisplayMemberPath="Name" SelectionChanged="Sponsor_Selected"
                        Background="{DynamicResource VenueSurface}" Foreground="{DynamicResource VenueText}"
@@ -340,7 +376,7 @@
             <DockPanel>
               <StackPanel DockPanel.Dock="Top">
                 <TextBlock Text="CONCOURSE / IPTV" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource VenueText}"/>
-                <Button Content="+ Channel" Style="{StaticResource VenueButton}" Click="AddChannel_Click" Margin="0,6,0,6"/>
+                <Button Content="+ Channel" Style="{StaticResource VenueSmallButton}" Click="AddChannel_Click" Margin="0,6,0,6"/>
               </StackPanel>
               <ListBox x:Name="ChannelList" DisplayMemberPath="Name" SelectionChanged="Channel_Selected"
                        Background="{DynamicResource VenueSurface}" Foreground="{DynamicResource VenueText}"
@@ -362,12 +398,16 @@
                            Foreground="{DynamicResource VenueText}"/>
                 <TextBlock x:Name="NodeSummaryText" Text="This PC renders every display. Add a node only when another PC joins the show."
                            FontSize="10" Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                <TextBlock x:Name="NodeVerifyText" Text="" FontSize="10" FontWeight="Bold"
+                           Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <TextBlock Text="On the output PC: ScorePlus.exe --node --port 8098 --name &quot;Ribbon&quot;"
                            FontSize="9" FontFamily="Consolas" Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
               </StackPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="Verify sync" Style="{StaticResource VenueButton}" Click="VerifySync_Click"
+                        ToolTip="Ask every node what it holds and compare it with this machine"/>
                 <Button Content="Discover" Style="{StaticResource VenueButton}" Click="DiscoverNodes_Click"/>
-                <Button Content="+ Node" Style="{StaticResource VenueButton}" Click="AddNode_Click"/>
+                <Button Content="+ Node" Style="{StaticResource VenueSmallButton}" Click="AddNode_Click"/>
               </StackPanel>
             </DockPanel>
             <WrapPanel x:Name="NodePanel"/>
@@ -378,7 +418,7 @@
               <StackPanel>
                 <DockPanel>
                   <TextBlock Text="SYNC GROUPS" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource VenueText}"/>
-                  <Button DockPanel.Dock="Right" Content="+ Group" Style="{StaticResource VenueButton}" Click="AddSyncGroup_Click"/>
+                  <Button DockPanel.Dock="Right" Content="+ Group" Style="{StaticResource VenueSmallButton}" Click="AddSyncGroup_Click"/>
                 </DockPanel>
                 <TextBlock Text="Nodes in one group receive the same sequence and apply it at the same target time, so a takeover or reveal starts together."
                            FontSize="10" Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="0,4,0,8"/>

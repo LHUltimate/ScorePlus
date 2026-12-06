@@ -427,18 +427,25 @@ public partial class ContentStudioWindow : Window
         var transition = new ComboBox { MinHeight = 30, Margin = new Thickness(0, 0, 0, 5) };
         var transitions = TransitionOptions();
         transition.ItemsSource = transitions;
-        transition.SelectedItem = transitions.FirstOrDefault(choice => scene.TransitionClip is { } clip
+        transition.SelectedItem = transitions.FirstOrDefault(choice => scene.TransitionVideo is { } video
+                && choice.Video is { } picked && string.Equals(picked.Id, video.Id, StringComparison.OrdinalIgnoreCase))
+            ?? transitions.FirstOrDefault(choice => scene.TransitionClip is { } clip
                 && choice.Clip is { } candidate && string.Equals(candidate.Id, clip.Id, StringComparison.OrdinalIgnoreCase))
-            ?? transitions.FirstOrDefault(choice => choice.Clip is null && choice.Kind == scene.Transition)
+            ?? transitions.FirstOrDefault(choice => choice.Clip is null && choice.Video is null && choice.Kind == scene.Transition)
             ?? transitions[1];
         transition.SelectionChanged += (_, _) =>
         {
             if (transition.SelectedItem is TransitionChoice choice)
             {
-                // A saved hand-over from the Transition Builder replaces the preset for this scene.
-                scene.TransitionClip = choice.Clip?.Snapshot();
+                // A saved hand-over from the Transition Builder or the video library replaces the
+                // preset for this scene; a plain pick clears either one.
+                scene.TransitionClip = choice.Video is null ? choice.Clip?.Snapshot() : null;
+                scene.TransitionVideo = choice.Video?.Copy();
+                scene.ClearTransitionVideo = choice.Video is null;
                 scene.Transition = choice.Kind;
                 scene.TransitionSeconds = choice.Clip is { } custom ? custom.TotalSeconds
+                    : choice.Video is { } clipVideo && clipVideo.LengthSeconds > clipVideo.MarkInSeconds
+                        ? clipVideo.LengthSeconds - clipVideo.MarkInSeconds
                     : scene.Transition == LayoutTransition.Cut ? 0 : Math.Max(0.1, scene.TransitionSeconds);
                 SaveStoryboard();
                 RefreshStoryboard();
@@ -1149,15 +1156,18 @@ public partial class ContentStudioWindow : Window
         new(LayoutTransition.Move, "Move items")
     ];
 
-    sealed record TransitionChoice(LayoutTransition Kind, string Label, MotionClip? Clip = null) { public override string ToString() => Label; }
+    sealed record TransitionChoice(LayoutTransition Kind, string Label, MotionClip? Clip = null, VideoTransition? Video = null) { public override string ToString() => Label; }
 
-    /// <summary>Built-in hand-overs plus every transition saved in the builder.</summary>
+    /// <summary>Built-in hand-overs, every transition saved in the builder and every video hand-over.</summary>
     IReadOnlyList<TransitionChoice> TransitionOptions()
     {
         var options = new List<TransitionChoice>(TransitionChoices);
         options.AddRange(_catalog.Transitions
             .Where(clip => clip is not null && !clip.IsEmpty)
             .Select(clip => new TransitionChoice(LayoutTransition.Fade, $"Custom · {clip.Name}", clip)));
+        options.AddRange(_catalog.VideoTransitions
+            .Where(video => video is not null && !string.IsNullOrWhiteSpace(video.Path))
+            .Select(video => new TransitionChoice(LayoutTransition.Fade, $"Video · {video.Name}", null, video)));
         return options;
     }
     sealed record LayoutChoice(string Display, string Id, string Name) { public override string ToString() => $"{Display} · {Name}"; }

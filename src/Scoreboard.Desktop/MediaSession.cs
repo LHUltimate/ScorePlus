@@ -2541,13 +2541,21 @@ public sealed class MediaSession
     public void Play(MediaEntry entry) => PlayClip(entry, null, -1);
 
     /// <summary>
+    /// Cues a clip from an operator-chosen mark in: the fill's scrubber sets it, and the take starts
+    /// there instead of at the head of the file.
+    /// </summary>
+    public void Play(MediaEntry entry, string? outputTag, double startSeconds) =>
+        PlayClip(entry, null, -1, outputTag, startSeconds);
+
+    /// <summary>
     /// Cues a clip or camera under an output tag chosen at the desk (Live Clips, Camera Switch).
     /// The tag applies to this take only; the library item keeps its own tag.
     /// </summary>
     public void Play(MediaEntry entry, string? outputTag) => PlayClip(entry, null, -1, outputTag);
 
-    void PlayClip(MediaEntry entry, MediaPlaylist? playlist, int index, string? outputTag = null)
+    void PlayClip(MediaEntry entry, MediaPlaylist? playlist, int index, string? outputTag = null, double startSeconds = 0)
     {
+        startSeconds = Math.Clamp(double.IsFinite(startSeconds) ? startSeconds : 0, 0, 3600);
         // Any explicit cue replaces the item that was waiting for Update Output.
         _pendingQuickMedia = null;
         // A take may choose a different scorebug video box than the clip's own tag. The choice
@@ -2622,7 +2630,9 @@ public sealed class MediaSession
         // quick-media button, it is the same play as far as the advertisement log is concerned.
         Scoreboard.Core.AdLogStore.Count(entry.Path, entry.Label);
         _duration = 0;
-        _pendingSeek = null;
+        // A mark in from the fill's scrubber is applied the moment the decoder reports its length,
+        // so the first frame on air is the chosen one and not a flash of the file's head.
+        _pendingSeek = startSeconds > 0 ? startSeconds : null;
         // Video sound lives on the audience output; muting here avoids hearing it twice. A clip
         // carried by a speaker bus plays on that bus's device through the audio router instead.
         var (output, gain) = OutputFor(entry);
@@ -2640,6 +2650,7 @@ public sealed class MediaSession
             // picture, so the video never reached the audience. The tag now has one source.
             RetireCamerasWithTag(entry.Tag);
             Playback.Start(entry);
+            if (startSeconds > 0) Playback.Seek(startSeconds);
         }
         // Routing comes after Start() so this cue is already on air when its speaker is picked.
         // Only this cue's stream is opened (or reused); every other tag keeps the one it had, so

@@ -719,6 +719,9 @@ Check(ChromaKeySpec.NormalizeAll([new ChromaKeySpec{Color="#00B140",Tolerance=0}
     "a key row at zero tolerance is the off switch, not a colour that still disappears");
 Check(Enum.GetValues<ScorebugTransition>().Contains(ScorebugTransition.HoldSwap)&&Math.Abs(new ScorebugElement().TransitionHoldSeconds-0.6)<0.001,
     "a value can disappear, wait and reappear, with a hold of its own");
+Check(Enum.GetValues<ScorebugTransition>().Contains(ScorebugTransition.HoldCut)
+    &&Enum.GetValues<ScorebugTransition>().Count(transition=>transition is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut)==2,
+    "the empty beat is offered twice: a cut version and a fade version");
 
 // ---------- rotation, borders and a configurable transition speed ----------
 var decorPath=Path.Combine(Path.GetTempPath(),$"decor-{Guid.NewGuid():N}.json");
@@ -2618,5 +2621,55 @@ finally { try { if (File.Exists(stage7VenueFile)) File.Delete(stage7VenueFile); 
 Check(VenueCommands.All.Any(command => command.Id == "emergency" && command.Destructive)
     && VenueCommands.All.Count(command => command.Destructive) == 4,
     "the local command list marks exactly the takeover and emergency commands destructive");
+
+// A video hand-over made from a media clip is a show object: it carries the file, the mark in the
+// take starts on, the beat the layout cuts in underneath and the chroma keys, and every live
+// surface picks it by name from the same library.
+var videoTransitionPath = Path.Combine(Path.GetTempPath(), $"video-transition-{Guid.NewGuid():N}.json");
+try
+{
+    var videoCatalog = new ScorebugCatalog(videoTransitionPath);
+    var madeVideo = videoCatalog.SaveVideoTransition(new VideoTransition
+    {
+        Name = "Wipe to clock", Path = @"C:\clips\wipe.mp4", MarkInSeconds = 1.5,
+        CutSeconds = 0.75, LengthSeconds = 4.25,
+        ChromaKeys = [new ChromaKeySpec { Color = "#00B140", Tolerance = 0.2 }]
+    });
+    var videoReopened = new ScorebugCatalog(videoTransitionPath);
+    var storedVideo = videoReopened.FindVideoTransition(madeVideo.Id);
+    Check(storedVideo is not null && videoReopened.VideoTransitions.Count == 1
+        && Math.Abs(storedVideo.MarkInSeconds - 1.5) < 0.001 && Math.Abs(storedVideo.CutSeconds - 0.75) < 0.001
+        && storedVideo.EffectiveKeys().Count == 1,
+        "a video transition keeps its mark in, cut beat and chroma key across a save");
+
+    var beforeVideoSignature = videoReopened.ContentSignature();
+    videoReopened.SaveVideoTransition(new VideoTransition { Name = "Second wipe", Path = "second.mp4", MarkInSeconds = 2 });
+    Check(videoReopened.ContentSignature() != beforeVideoSignature,
+        "adding a video transition changes the content signature nodes are verified against");
+
+    var videoScene = new StoryboardScene
+    {
+        Name = "Take", LayoutId = videoReopened.Layout.Id, Transition = LayoutTransition.Fade, TransitionVideo = storedVideo!
+    };
+    var chosenVideo = storedVideo!;
+    Check(videoReopened.PublishStoryboardScene(videoScene)
+        && videoReopened.Layout.TransitionVideoPath == chosenVideo.Path
+        && Math.Abs(videoReopened.Layout.TransitionVideoStartSeconds - 1.5) < 0.001
+        && Math.Abs(videoReopened.Layout.TransitionVideoCutSeconds - 0.75) < 0.001
+        && videoReopened.Layout.TransitionVideoChromaKeys.Count == 1,
+        "taking a scene with a video hand-over applies its file, mark in, cut beat and keys to the layout");
+
+    videoReopened.PublishStoryboardScene(new StoryboardScene
+    {
+        Name = "Plain cut", LayoutId = videoReopened.Layout.Id, ClearTransitionVideo = true
+    });
+    Check(videoReopened.Layout.TransitionVideoPath.Length == 0 && videoReopened.Layout.TransitionVideoStartSeconds == 0,
+        "choosing a plain transition clears the layout's video hand-over");
+
+    videoReopened.RemoveVideoTransition(madeVideo.Id);
+    Check(videoReopened.VideoTransitions.All(video => video.Id != madeVideo.Id),
+        "a video transition can be removed from the show's library");
+}
+finally { try { if (File.Exists(videoTransitionPath)) File.Delete(videoTransitionPath); } catch { } }
 
 Stage8Tests.Run();

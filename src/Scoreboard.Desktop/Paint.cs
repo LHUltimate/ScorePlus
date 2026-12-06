@@ -196,6 +196,11 @@ internal static class Paint
             ? Mix(flat, ColorOf(texture.Tint, flat), texture.TintAmount)
             : flat;
         var group = new DrawingGroup();
+        // The pattern below is drawn in the element's own 0–1 box, and several finishes reach
+        // outside it (chrome bands, glass streaks, hologram stripes). A DrawingBrush does not clip
+        // to its viewbox, so that overflow was painted beside the plate and read as a texture
+        // floating off the shape or the text. Clipping the drawing keeps every finish on the artwork.
+        group.ClipGeometry = new RectangleGeometry(new Rect(0, 0, 1, 1));
         group.Children.Add(new GeometryDrawing(baseBrush, null, new RectangleGeometry(new Rect(0, 0, 1, 1))));
         // An imported picture is the surface; the material above is laid over it.
         if (ImageSurface(texture, width, height) is { } picture) group.Children.Add(picture);

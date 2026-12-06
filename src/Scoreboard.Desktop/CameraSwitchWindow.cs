@@ -61,8 +61,9 @@ public sealed class CameraSwitchWindow : Window
     readonly ComboBox _transitionBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
     Grid? _fxLayer;
     DispatcherTimer? _fxTimer;
+    MediaElement? _fxElement;
 
-    sealed record CameraTransition(string Label, LayoutTransition Kind, MotionClip? Clip = null)
+    sealed record CameraTransition(string Label, LayoutTransition Kind, MotionClip? Clip = null, VideoTransition? Video = null)
     {
         public override string ToString() => Label;
     }
@@ -148,6 +149,8 @@ public sealed class CameraSwitchWindow : Window
 
         _onAir.Text = "PROGRAMME · layout";
         _session?.StateChanged += SessionChanged;
+        // A video hand-over made while this window is open joins the list without a restart.
+        if (_catalog is not null) _catalog.Changed += CatalogChanged;
         Loaded += (_, _) =>
         {
             // Keep the neutral black window surface even if another window's theme pass has
@@ -795,10 +798,11 @@ public sealed class CameraSwitchWindow : Window
         _onAir.Text = $"ON AIR · FILL {(fill == 0 ? "A" : "B")} · {entry.Label} · tag {routed.Tag}";
         var frame = (fill == 0 ? _aFeed.Feed : _bFeed.Feed)?.LastFrame;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", frame);
-        var handover = cut ? null : (_transitionBox.SelectedItem as CameraTransition)?.Clip;
-        if (handover is { IsEmpty: false }) PlayCameraTransition(handover);
+        var chosen = cut ? null : _transitionBox.SelectedItem as CameraTransition;
+        if (chosen?.Clip is { IsEmpty: false } clip) PlayCameraTransition(clip);
+        else if (chosen?.Video is { } video) PlayCameraTransition(video);
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag}"
-            + (handover is { } clip ? $" · {clip.Name}" : "")
+            + (chosen is { } pick ? $" · {pick.Label}" : "")
             + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
         RefreshRouteSummary();
@@ -810,6 +814,12 @@ public sealed class CameraSwitchWindow : Window
     /// and every clip a layout owns. A video hand-over is named as one, so an operator knows the
     /// take carries a picture rather than only motion.
     /// </summary>
+    void CatalogChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
+        RefreshCameraTransitions();
+    }
+
     void RefreshCameraTransitions()
     {
         var options = new List<CameraTransition>
@@ -832,6 +842,13 @@ public sealed class CameraSwitchWindow : Window
                 if (!seen.Add(clip.Id)) continue;
                 options.Add(new CameraTransition($"Layout · {layout.Name}",
                     LayoutTransition.Fade, clip));
+            }
+            foreach (var video in _catalog.VideoTransitions)
+            {
+                if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
+                if (!seen.Add($"video:{video.Id}")) continue;
+                options.Add(new CameraTransition($"Video · {video.Name}",
+                    LayoutTransition.Fade, null, video));
             }
         }
         var selected = _transitionBox.SelectedItem as CameraTransition;
@@ -876,10 +893,61 @@ public sealed class CameraSwitchWindow : Window
         timer.Start();
     }
 
+    /// <summary>
+    /// Plays a video hand-over made from a media clip over the camera cut: the file starts on the
+    /// operator's mark in, its chroma keys paint the backdrop out and its own length clears it.
+    /// </summary>
+    void PlayCameraTransition(VideoTransition video)
+    {
+        if (Content is not Grid root || !System.IO.File.Exists(video.Path)) return;
+        ClearCameraTransition();
+        var element = new MediaElement
+        {
+            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual,
+            ScrubbingEnabled = true, IsMuted = true, Stretch = Stretch.UniformToFill,
+            Width = 1280, Height = 720
+        };
+        var keyed = ChromaKeyStack.Wrap(element, video.EffectiveKeys());
+        var layer = new Grid { IsHitTestVisible = false };
+        layer.Children.Add(new Viewbox
+        {
+            Child = keyed, Stretch = Stretch.UniformToFill, StretchDirection = StretchDirection.Both,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        });
+        Panel.SetZIndex(layer, 9999);
+        root.Children.Add(layer);
+        _fxLayer = layer;
+        _fxElement = element;
+        var start = TimeSpan.FromSeconds(Math.Clamp(video.MarkInSeconds, 0, 3600));
+        element.MediaOpened += (_, _) =>
+        {
+            try { element.Position = start; element.Play(); } catch { }
+        };
+        element.MediaEnded += (_, _) => ClearCameraTransition();
+        element.MediaFailed += (_, _) => ClearCameraTransition();
+        try { element.Source = new Uri(video.Path); } catch { ClearCameraTransition(); return; }
+        var seconds = video.LengthSeconds > video.MarkInSeconds
+            ? video.LengthSeconds - video.MarkInSeconds
+            : 5;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Clamp(seconds + 0.4, 0.5, 60)) };
+        _fxTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (ReferenceEquals(_fxTimer, timer)) ClearCameraTransition();
+        };
+        timer.Start();
+    }
+
     void ClearCameraTransition()
     {
         _fxTimer?.Stop();
         _fxTimer = null;
+        if (_fxElement is { } element)
+        {
+            _fxElement = null;
+            try { element.Stop(); element.Close(); element.Source = null; } catch { }
+        }
         if (_fxLayer is null) return;
         MotionPlayback.Stop(_fxLayer);
         (Content as Grid)?.Children.Remove(_fxLayer);
@@ -1061,6 +1129,7 @@ public sealed class CameraSwitchWindow : Window
         ClearCameraTransition();
         CameraRouting.Clear();
         _session?.StateChanged -= SessionChanged;
+        if (_catalog is not null) _catalog.Changed -= CatalogChanged;
         foreach (var (feed, handler) in _wallHandlers) feed.FrameReady -= handler;
         _wallHandlers.Clear();
         DetachFill(0);

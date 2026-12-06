@@ -34,6 +34,9 @@ public sealed class ClipChannelPlayer : IDisposable
     bool _normalize;
     bool _disposed;
     double _volume = 1;
+    // A mark in set on the fill's scrubber: the clip opens, seeks there and only then plays.
+    double _startAt;
+    bool _playOnOpen;
 
     public ClipChannelPlayer(string channelName)
     {
@@ -99,6 +102,15 @@ public sealed class ClipChannelPlayer : IDisposable
             SyncNaturalSize();
             _picture.Visibility = Visibility.Visible;
             _placeholder.Visibility = Visibility.Collapsed;
+            // Always park on the mark, even at zero: a paused MediaPlayer paints the frame it was
+            // last seeked to, and without a seek the fill monitor opened black.
+            try { _player.Position = TimeSpan.FromSeconds(_startAt); } catch { }
+            _startAt = 0;
+            if (_playOnOpen)
+            {
+                _playOnOpen = false;
+                try { _player.Play(); IsPlaying = true; } catch { }
+            }
             UpdateTime();
             Changed?.Invoke();
         };
@@ -130,10 +142,41 @@ public sealed class ClipChannelPlayer : IDisposable
 
     public event Action? Changed;
 
-    public void Open(MediaEntry? entry, bool play = true)
+    /// <summary>Holds the clip on a frame so the operator can scrub to a mark in.</summary>
+    public void PreviewAt(double seconds)
+    {
+        try
+        {
+            if (IsPlaying) { _player.Pause(); IsPlaying = false; }
+            _player.Position = TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, Duration)));
+            UpdateTime();
+            Changed?.Invoke();
+        }
+        catch { }
+    }
+
+    /// <summary>Moves a loaded clip to the mark in, keeping its playing state.</summary>
+    public void SeekTo(double seconds)
+    {
+        try
+        {
+            var resume = IsPlaying;
+            if (resume) _player.Pause();
+            _player.Position = TimeSpan.FromSeconds(Math.Clamp(seconds, 0, Math.Max(0, Duration)));
+            if (resume) _player.Play();
+            IsPlaying = resume;
+            UpdateTime();
+            Changed?.Invoke();
+        }
+        catch { }
+    }
+
+    public void Open(MediaEntry? entry, bool play = true, double startSeconds = 0)
     {
         Error = null;
         _entry = entry;
+        _startAt = Math.Clamp(double.IsFinite(startSeconds) ? startSeconds : 0, 0, 3600);
+        _playOnOpen = false;
         _player.Stop();
         _player.Close();
         _picture.Visibility = Visibility.Hidden;
@@ -154,8 +197,18 @@ public sealed class ClipChannelPlayer : IDisposable
         {
             _player.Open(new Uri(entry.Path));
             _player.Volume = _muted ? 0 : Math.Clamp(_volume * (_normalize ? 0.89 : 1), 0, 1);
-            if (play) _player.Play(); else _player.Pause();
-            IsPlaying = play;
+            if (play && _startAt <= 0)
+            {
+                _player.Play();
+                IsPlaying = true;
+            }
+            else
+            {
+                // Park until the decoder reports its length, then seek to the mark and start.
+                _player.Pause();
+                IsPlaying = false;
+                _playOnOpen = play;
+            }
         }
         catch (Exception ex)
         {

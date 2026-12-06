@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
+using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
@@ -94,6 +95,9 @@ public partial class MediaDock : UserControl
             Refresh();
         }
     }
+
+    /// <summary>The show's catalogue, so a video can become a hand-over from its right-click menu.</summary>
+    public ScorebugCatalog? Catalog { get; set; }
 
     bool _syncingScreens;
 
@@ -906,6 +910,12 @@ public partial class MediaDock : UserControl
         HorizontalAlignment = HorizontalAlignment.Center
     };
 
+    void OpenVideoTransition(MediaEntry entry)
+    {
+        if (Catalog is null || string.IsNullOrWhiteSpace(entry.Path)) return;
+        VideoTransitionWindow.Create(Window.GetWindow(this), Catalog, entry.Path);
+    }
+
     // ---------- clip tiles ----------
 
     void RefreshTiles(IReadOnlyList<MediaEntry>? clips, MediaPlaylist? playlist)
@@ -959,6 +969,16 @@ public partial class MediaDock : UserControl
                     : $"Double-click to put it on air, again to take it off air · plays from here in {playlist.Name}")
         };
         ThemeManager.SetSkipTheme(tile, true);
+        // A clip can become a hand-over without leaving the media tab: right-clicking it opens the
+        // maker with the file already chosen, and the saved entry appears in every live surface.
+        if (entry.IsVideo)
+        {
+            var menu = new ContextMenu();
+            var create = new MenuItem { Header = "Create video transition…" };
+            create.Click += (_, _) => OpenVideoTransition(entry);
+            menu.Items.Add(create);
+            tile.ContextMenu = menu;
+        }
 
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(_thumbHeight) });

@@ -113,8 +113,8 @@
                 Click="OutputMacroB_Click" ToolTip="Open the Fill B output's own macros"/>
         <Button Content="LIVE · PROGRAMME" Style="{StaticResource MacroAction}" MinHeight="24" Padding="8,2" Margin="0,0,4,0"
                 Click="OutputMacroLive_Click" ToolTip="Open the live programme output's own macros"/>
-        <Button Content="PREVIEW · NEXT" Style="{StaticResource MacroAction}" MinHeight="24" Padding="8,2"
-                Click="OutputMacroPreview_Click" ToolTip="Open the preview output's own macros"/>
+        <Button Content="PREVIEW · NEXT" Style="{StaticResource MacroAction}" MinHeight="24" Padding="8,2" Margin="0"
+                VerticalAlignment="Center" Click="OutputMacroPreview_Click" ToolTip="Open the preview output's own macros"/>
       </StackPanel>
     </DockPanel>
   </Border>

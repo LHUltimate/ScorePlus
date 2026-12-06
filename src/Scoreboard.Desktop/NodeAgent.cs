@@ -340,6 +340,23 @@ public sealed class NodeAgent : IDisposable
                     case ("GET", "/log"):
                         await WriteResponse(stream, 200, "text/plain", ReadLog()).ConfigureAwait(false);
                         return;
+                    case ("GET", "/content"):
+                        // The console's Verify sync presses this: the signature is computed from the
+                        // catalogue this node actually holds, so a package that arrived half-written
+                        // or a file that failed to unpack shows up before the show, not during it.
+                        var content = await _dispatcher.InvokeAsync(() => new
+                        {
+                            signature = _catalog.ContentSignature(),
+                            packageVersion = _packageVersion,
+                            parts = _catalog.ContentSignatureParts()
+                                .Select(part => new { section = part.Section, hash = part.Hash }).ToArray(),
+                            summary = $"{_catalog.Displays.Count} displays · "
+                                + $"{_catalog.Displays.Sum(display => display.Layouts.Count)} layouts · "
+                                + $"{_catalog.Displays.Sum(display => display.Layouts.Sum(layout => layout.Elements.Count))} items · "
+                                + $"{_catalog.VideoTransitions.Count} video transitions"
+                        }).Task.ConfigureAwait(false);
+                        await WriteJson(stream, content).ConfigureAwait(false);
+                        return;
                     case ("POST", "/state"):
                         var state = JsonSerializer.Deserialize<NodeStateMessage>(body, JsonOptions);
                         if (state is null) throw new InvalidOperationException("State message was empty.");
