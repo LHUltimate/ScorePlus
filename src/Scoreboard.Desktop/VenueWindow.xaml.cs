@@ -18,7 +18,7 @@ public sealed class VenueWindow : Window
 
     public VenueWindow(VenueEngine venue, ScorebugCatalog catalog, GameEngine engine,
         MediaPlayback? playback = null, AutomationRuntime? automation = null, string theme = "Dark",
-        NodeService? nodes = null)
+        NodeService? nodes = null, VenueControlRuntime? control = null, OperationsStore? operations = null)
     {
         Title = "ScorePlus — Venue";
         Width = 1480;
@@ -31,7 +31,7 @@ public sealed class VenueWindow : Window
         FontFamily = new FontFamily("Segoe UI");
         _nodes = nodes ?? new NodeService(venue, engine, catalog, Dispatcher);
         _ownsNodes = nodes is null;
-        _desk = new VenueDock(venue, catalog, engine, _nodes, playback, automation, theme);
+        _desk = new VenueDock(venue, catalog, engine, _nodes, playback, automation, theme, control, operations);
         Content = _desk;
         Loaded += (_, _) =>
         {

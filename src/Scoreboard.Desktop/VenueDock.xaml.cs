@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Scoreboard.Core;
 
@@ -27,12 +28,20 @@ public partial class VenueDock : UserControl
     readonly AutomationRuntime? _automation;
     readonly string _theme;
     readonly NodeService _nodes;
+    readonly VenueControlRuntime? _control;
+    readonly OperationsStore? _operations;
     readonly List<ScorebugCanvasView> _displayViews = [];
+    // The live card is read at the same cadence as the venue desk, from the runtime's own clock, so
+    // the timecode never steps six frames at a time on a 250 ms refresh.
+    readonly DispatcherTimer _liveTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    readonly DispatcherTimer _liveClock = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    string _liveSignature = "";
     string? _selectedNodeId;
     bool _refreshing;
 
     public VenueDock(VenueEngine venue, ScorebugCatalog catalog, GameEngine engine, NodeService nodes,
-        MediaPlayback? playback = null, AutomationRuntime? automation = null, string theme = "Dark")
+        MediaPlayback? playback = null, AutomationRuntime? automation = null, string theme = "Dark",
+        VenueControlRuntime? control = null, OperationsStore? operations = null)
     {
         InitializeComponent();
         _venue = venue;
@@ -42,6 +51,8 @@ public partial class VenueDock : UserControl
         _playback = playback;
         _automation = automation;
         _theme = theme;
+        _control = control;
+        _operations = operations;
         _venue.Changed += VenueChanged;
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
@@ -53,6 +64,8 @@ public partial class VenueDock : UserControl
             if (ReferenceEquals(e.Source, Tabs)) RefreshCurrent();
         };
         RefreshAll();
+        BuildLiveCard();
+        RefreshLiveCard();
         Loaded += (_, _) =>
         {
             // The dock can be unloaded when a tab is switched, so reconnect the show sources when
@@ -63,15 +76,31 @@ public partial class VenueDock : UserControl
             _catalog.Changed += CatalogChanged;
             _engine.Changed -= EngineChanged;
             _engine.Changed += EngineChanged;
+            _nodes.Changed -= NodesChanged;
+            _nodes.Changed += NodesChanged;
+            if (_control is not null)
+            {
+                _control.Changed -= LiveControlChanged;
+                _control.Changed += LiveControlChanged;
+            }
             RefreshAll();
+            RefreshLiveCard();
+            _liveTimer.Start();
+            _liveClock.Start();
         };
         Unloaded += (_, _) =>
         {
             _venue.Changed -= VenueChanged;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
+            _nodes.Changed -= NodesChanged;
+            if (_control is not null) _control.Changed -= LiveControlChanged;
+            _liveTimer.Stop();
+            _liveClock.Stop();
             DisposeViews();
         };
+        _liveTimer.Tick += (_, _) => RefreshLiveCard();
+        _liveClock.Tick += (_, _) => RefreshLiveClock();
     }
 
     /// <summary>The window that owns any editor opened from this dock, if it is hosted in one.</summary>
@@ -142,6 +171,266 @@ public partial class VenueDock : UserControl
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(NodesChanged); return; }
         UpdateNodeHeader();
         if (Tabs.SelectedIndex == 6) RefreshNodes(refreshEditor: false);
+    }
+
+    // ── The live card ─────────────────────────────────────────────────────────────────────────
+
+    sealed record LiveZonePick(string Id, string Label) { public override string ToString() => Label; }
+
+    static readonly Brush LiveMuted = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2));
+    static readonly Brush LiveText = new SolidColorBrush(Color.FromRgb(0xF4, 0xF7, 0xFB));
+    static readonly Brush LiveDefault = new SolidColorBrush(Color.FromRgb(0x8E, 0xF0, 0xB5));
+    static readonly Brush LiveCue = new SolidColorBrush(Color.FromRgb(0x78, 0xC8, 0xFF));
+    static readonly Brush LiveTakeover = new SolidColorBrush(Color.FromRgb(0xFF, 0xC4, 0x60));
+    static readonly Brush LiveEmergency = new SolidColorBrush(Color.FromRgb(0xFF, 0x9B, 0x9B));
+    static readonly Brush LiveIdle = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E));
+
+    void LiveControlChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(LiveControlChanged); return; }
+        RefreshLiveCard();
+    }
+
+    /// <summary>
+    /// One row per live action. A null runtime leaves the card in place with a single line instead
+    /// of an empty box: a venue window opened without a control desk should still explain itself.
+    /// </summary>
+    void BuildLiveCard()
+    {
+        if (LivePanel is null) return;
+        LivePanel.Children.Clear();
+        if (_control is null)
+        {
+            LivePanel.Children.Add(new TextBlock
+            {
+                Text = "Venue control is not attached. Open Venue Control to run moments, takeovers and the emergency card.",
+                FontSize = 10, Foreground = LiveMuted, TextWrapping = TextWrapping.Wrap
+            });
+            LiveHintText.Visibility = Visibility.Collapsed;
+            LiveTimecodeText.Text = "--:--:--:--";
+            LiveClockStateText.Text = "not connected";
+            LivePriorityText.Text = "";
+            if (LiveDetailText is not null) LiveDetailText.Text = "";
+            return;
+        }
+        RefreshLiveRows(force: true);
+    }
+
+    void RefreshLiveCard()
+    {
+        if (LivePanel is null || _control is null) return;
+        LiveOpsText.Text = LiveOpsLine();
+        var priority = _control.Priority;
+        LivePriorityText.Text = priority.Banner(DateTimeOffset.Now);
+        LivePriorityText.Foreground = priority.Level switch
+        {
+            VenuePriority.Emergency => LiveEmergency,
+            VenuePriority.Takeover => LiveTakeover,
+            VenuePriority.Cue => LiveCue,
+            _ => LiveDefault
+        };
+        RefreshLiveDetail();
+        RefreshLiveClock();
+        RefreshLiveRows(force: false);
+    }
+
+    /// <summary>Names the takeover, emergency, zone and last moment that own the screens. The banner
+    /// alone said only "TAKEOVER", which never told an operator which one was holding the room.</summary>
+    void RefreshLiveDetail()
+    {
+        if (LiveDetailText is null || _control is null) return;
+        var now = DateTimeOffset.Now;
+        var priority = _control.Priority;
+        var parts = new List<string>();
+        if (priority.Level == VenuePriority.Emergency && priority.IsActive(now))
+        {
+            parts.Add($"EMERGENCY · {priority.Label}");
+            if (priority.ExpiresAt is { } ends) parts.Add($"holds {(ends - now).TotalSeconds:0}s");
+            else parts.Add("holds until released");
+            parts.Add($"fired {priority.Since:HH:mm:ss}");
+        }
+        else if (priority.Level == VenuePriority.Takeover && priority.IsActive(now))
+        {
+            parts.Add($"TAKEOVER · {priority.Label}");
+            parts.Add(string.IsNullOrWhiteSpace(priority.ZoneId)
+                ? "zone: every display"
+                : $"zone: {_control.FindZone(priority.ZoneId)?.Name ?? "every display"}");
+            parts.Add($"by {priority.Source}");
+            if (priority.Since is { } since) parts.Add($"since {since:HH:mm:ss}");
+            if (priority.ExpiresAt is { } ends) parts.Add($"{(ends - now).TotalSeconds:0}s left");
+        }
+        else if (priority.ExclusiveUntil is { } until && until > now)
+        {
+            parts.Add($"EXCLUSIVE · {priority.Label} · {(until - now).TotalSeconds:0}s left");
+        }
+        else
+        {
+            parts.Add("schedule owns the screens");
+        }
+        var displays = _control.Venue.Oversight()
+            .Where(item => item.Layout is not null)
+            .Select(item => $"{item.Display.Name}: {item.Layout!.Name}")
+            .ToArray();
+        if (displays.Length > 0) parts.Add(string.Join(" | ", displays.Take(3)) + (displays.Length > 3 ? $" | +{displays.Length - 3}" : ""));
+        if (_control.LastMoment is { } moment)
+            parts.Add($"last GO · {moment.Name}" + (_control.LastMomentAt is { } at ? $" {at:HH:mm:ss}" : ""));
+        var line = string.Join(" · ", parts);
+        if (!string.Equals(LiveDetailText.Text, line, StringComparison.Ordinal)) LiveDetailText.Text = line;
+    }
+
+    /// <summary>The clock is read on the frame-rate timer, apart from the slower state refresh.</summary>
+    void RefreshLiveClock()
+    {
+        if (LiveTimecodeText is null || _control is null) return;
+        var clock = _control.Timecode;
+        var label = clock.Running ? clock.PositionLabel : "--:--:--:--";
+        if (!string.Equals(LiveTimecodeText.Text, label, StringComparison.Ordinal)) LiveTimecodeText.Text = label;
+        var settings = _control.State.Timecode;
+        var state = clock.Running
+            ? settings.WallClock ? "real-world clock" : $"{settings.Source} · drift {clock.Drift.TotalSeconds:+0.0;-0.0;0.0}s"
+            : settings.Enabled ? "waiting for frames" : "timecode off";
+        if (!string.Equals(LiveClockStateText.Text, state, StringComparison.Ordinal)) LiveClockStateText.Text = state;
+    }
+
+    string LiveOpsLine()
+    {
+        if (_operations is null) return $"{_venue.Store.State.Wayfinding.Count} boards · {_nodes.Nodes.Count} nodes";
+        var operations = _operations.State;
+        var failover = FailoverRules.StateLabel(operations.Cluster, operations.Failover.MachineName,
+            DateTimeOffset.Now, operations.Failover.Enabled);
+        return $"{operations.Rehearsal.Banner} · {Environment.MachineName} · {failover}";
+    }
+
+    /// <summary>
+    /// Rebuilds the buttons only when the venue's moments, zones, boards or emergency preset have
+    /// really changed. Replacing them on every tick would drop the pointer off a button between a
+    /// press and its release.
+    /// </summary>
+    void RefreshLiveRows(bool force)
+    {
+        if (_control is null || LivePanel is null) return;
+        var state = _control.State;
+        var signature = string.Join("|", state.Moments.Select(moment => $"{moment.Id}:{moment.Name}:{moment.Enabled}:{moment.HoldSeconds}"))
+            + "#" + string.Join("|", state.Zones.Select(zone => $"{zone.Id}:{zone.Name}"))
+            + "#" + string.Join("|", state.Wayfinding.Select(board => $"{board.Id}:{board.Name}:{board.Enabled}:{board.DisplayId}"))
+            + "#" + state.Emergency.Name + "#" + state.Emergency.Enabled;
+        if (!force && string.Equals(signature, _liveSignature, StringComparison.Ordinal)) return;
+        _liveSignature = signature;
+        LivePanel.Children.Clear();
+        BuildMomentRow(state);
+        BuildTakeoverRow(state);
+        BuildEmergencyRow(state);
+        BuildBoardRow(state);
+    }
+
+    void BuildMomentRow(VenueState state)
+    {
+        var row = NewLiveRow("MOMENTS");
+        var buttons = new WrapPanel();
+        var moments = state.Moments.Where(moment => moment.Enabled).ToList();
+        foreach (var moment in moments)
+        {
+            var id = moment.Id;
+            var label = moment.HoldSeconds > 0 ? $"{moment.Name} · {moment.HoldSeconds:0.#}s" : moment.Name;
+            var button = LiveButton(label, () => _control?.FireMoment(id));
+            button.ToolTip = moment.Summary;
+            // The last moment fired is the one an operator wants to see named back to them.
+            if (_control?.LastMoment is { } last && string.Equals(last.Id, id, StringComparison.OrdinalIgnoreCase))
+                button.BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3));
+            buttons.Children.Add(button);
+        }
+        if (moments.Count == 0)
+            buttons.Children.Add(LiveNote("No moments yet — add and save one in Venue Control → Moments."));
+        row.Children.Add(buttons);
+        LivePanel.Children.Add(row);
+    }
+
+    void BuildTakeoverRow(VenueState state)
+    {
+        var row = NewLiveRow("TAKEOVER");
+        var line = new WrapPanel();
+        var zone = new ComboBox { Width = 150, MinHeight = 30, FontSize = 10, Margin = new Thickness(0, 0, 6, 0) };
+        zone.ItemsSource = new[] { new LiveZonePick("", "Every display") }
+            .Concat(state.Zones.Select(item => new LiveZonePick(item.Id, item.Name))).ToArray();
+        zone.SelectedIndex = 0;
+        line.Children.Add(zone);
+        line.Children.Add(LiveButton("TAKE THE SCREENS", () => _control?.Takeover((zone.SelectedItem as LiveZonePick)?.Id, null), destructive: true));
+        line.Children.Add(LiveButton("RELEASE", () => _control?.ReleaseTakeover()));
+        line.Children.Add(LiveNote(_control?.Priority.Level == VenuePriority.Takeover
+            ? $"On air · {_control.Priority.Label}"
+            : "Freezes what is on air until released"));
+        row.Children.Add(line);
+        LivePanel.Children.Add(row);
+    }
+
+    void BuildEmergencyRow(VenueState state)
+    {
+        var row = NewLiveRow("EMERGENCY");
+        var line = new WrapPanel();
+        var preset = state.Emergency;
+        line.Children.Add(LiveButton(string.IsNullOrWhiteSpace(preset.Name) ? "FIRE ON EVERY SCREEN" : $"FIRE · {preset.Name}",
+            () => _control?.FireEmergency(), destructive: true));
+        line.Children.Add(LiveButton("RELEASE", () => _control?.ReleaseEmergency()));
+        line.Children.Add(LiveNote(_control?.EmergencyActive == true
+            ? "On air on every display"
+            : preset.HoldSeconds > 0 ? $"Holds {preset.HoldSeconds:0.#}s, then releases itself" : "Stays up until released"));
+        row.Children.Add(line);
+        LivePanel.Children.Add(row);
+    }
+
+    void BuildBoardRow(VenueState state)
+    {
+        var row = NewLiveRow("BOARDS");
+        var line = new WrapPanel();
+        var boards = state.Wayfinding.Where(board => board.Enabled).ToList();
+        foreach (var board in boards)
+        {
+            var id = board.Id;
+            var button = LiveButton(board.Name, () => _control?.PublishWayfinding(id));
+            button.ToolTip = $"{board.Direction} · {board.Minutes} min walking";
+            line.Children.Add(button);
+        }
+        if (boards.Count == 0) line.Children.Add(LiveNote("No concourse boards yet — add one in Venue Control → Wayfinding."));
+        row.Children.Add(line);
+        LivePanel.Children.Add(row);
+    }
+
+    static DockPanel NewLiveRow(string label)
+    {
+        var row = new DockPanel { Margin = new Thickness(2, 3, 0, 0), LastChildFill = true };
+        var name = new TextBlock
+        {
+            Text = label, Width = 86, FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = LiveMuted, VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(name, Dock.Left);
+        row.Children.Add(name);
+        return row;
+    }
+
+    static TextBlock LiveNote(string text) => new()
+    {
+        Text = text, FontSize = 9, Foreground = LiveIdle, VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(6, 0, 0, 0), TextWrapping = TextWrapping.Wrap
+    };
+
+    /// <summary>
+    /// A live action chip. The colours are set here rather than left to the theme pass, so a light
+    /// or dark venue document still reads as a control: a raised plate under white lettering.
+    /// </summary>
+    static Button LiveButton(string text, Action action, bool destructive = false)
+    {
+        var button = new Button
+        {
+            Content = text, FontSize = 10, FontWeight = FontWeights.SemiBold,
+            MinHeight = 30, Padding = new Thickness(11, 4, 11, 4), Margin = new Thickness(0, 0, 5, 0),
+            Background = new SolidColorBrush(destructive ? Color.FromRgb(0x8E, 0x1F, 0x1A) : Color.FromRgb(0x1E, 0x26, 0x2F)),
+            Foreground = LiveText,
+            BorderBrush = new SolidColorBrush(destructive ? Color.FromRgb(0xE0, 0x5A, 0x52) : Color.FromRgb(0x3A, 0x45, 0x52))
+        };
+        ThemeManager.SetSkipTheme(button, true);
+        button.Click += (_, _) => action();
+        return button;
     }
 
     void UpdateStatus()

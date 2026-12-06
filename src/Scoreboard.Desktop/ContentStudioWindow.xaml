@@ -32,7 +32,9 @@
     </Style>
     <Style x:Key="SceneCard" TargetType="Button">
       <Setter Property="Width" Value="168"/>
-      <Setter Property="Height" Value="126"/>
+      <!-- The picture, the scene name and its transition line all have to fit: at 126 the
+           second line was clipped by the card's own background. -->
+      <Setter Property="Height" Value="142"/>
       <Setter Property="Padding" Value="4"/>
       <Setter Property="Margin" Value="0,0,6,0"/>
       <Setter Property="Background" Value="#10151D"/>
@@ -46,7 +48,7 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
-      <RowDefinition Height="196"/>
+      <RowDefinition Height="214"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 

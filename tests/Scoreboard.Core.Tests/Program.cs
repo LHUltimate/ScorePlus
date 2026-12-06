@@ -570,6 +570,17 @@ try
     var ad=reopenedVideo.Layout.Elements.First(x=>x.Kind==ScorebugElementKind.Video);
     Check(ad.PreserveVideoAspect&&Math.Abs(ad.VideoAspect-4.0/3.0)<0.001&&ad.AudioDevice=="speaker-two","a video element keeps its preserved aspect ratio and its own audio output");
     Check(ad.ChromaKeyColor=="#FF00FF00"&&Math.Abs(ad.ChromaKeyTolerance-0.11)<0.001,"a video element keeps its chroma key colour and tolerance across a save");
+    video.Update(layout=>
+    {
+        var element=layout.Elements.First(x=>x.Kind==ScorebugElementKind.Video);
+        element.ChromaKeyColor="";
+        element.ChromaKeys=[new ChromaKeySpec{Color="#FF00B140",Tolerance=0.2},new ChromaKeySpec{Color="#FF0000FF",Tolerance=0.35}];
+    });
+    var multiKeyed=new ScorebugCatalog(videoPath).Layout.Elements.First(x=>x.Kind==ScorebugElementKind.Video);
+    Check(multiKeyed.ChromaKeys.Count==2&&multiKeyed.ChromaKeys[0].Color=="#FF00B140"
+        &&Math.Abs(multiKeyed.ChromaKeys[1].Tolerance-0.35)<0.001
+        &&multiKeyed.ChromaKeyColor=="#FF00B140",
+        "a video box keeps several chroma keys and mirrors the first one for older files");
     Check(Math.Abs(ad.VideoCropLeft-0.1)<0.001&&Math.Abs(ad.VideoCropTop-0.2)<0.001
         &&Math.Abs(ad.VideoCropRight-0.3)<0.001&&Math.Abs(ad.VideoCropBottom-0.15)<0.001,
         "a video element keeps its four-edge crop across a save");
@@ -698,6 +709,16 @@ try
 }
 finally{if(File.Exists(styledPath))File.Delete(styledPath);}
 Check(Enum.GetValues<ScorebugTransition>().Length>=10&&Enum.GetValues<ScorebugColorSource>().Length==5,"there are at least ten value animations and five colour sources");
+// A picture can be shot against more than one backdrop, so a clip carries a list of keys.
+var mergedKeys=ChromaKeySpec.NormalizeAll(
+    [new ChromaKeySpec{Color="#00B140",Tolerance=0.2},new ChromaKeySpec{Color="00B140",Tolerance=0.4},new ChromaKeySpec{Color="nope",Tolerance=0.5}],
+    "#0000FF",0.2);
+Check(mergedKeys.Count==2&&Math.Abs(mergedKeys[0].Tolerance-0.4)<0.001&&mergedKeys[1].Color=="#0000FF",
+    "several chroma keys merge duplicates, accept a bare hex and drop an unusable colour");
+Check(ChromaKeySpec.NormalizeAll([new ChromaKeySpec{Color="#00B140",Tolerance=0}],"",0.16).Count==0,
+    "a key row at zero tolerance is the off switch, not a colour that still disappears");
+Check(Enum.GetValues<ScorebugTransition>().Contains(ScorebugTransition.HoldSwap)&&Math.Abs(new ScorebugElement().TransitionHoldSeconds-0.6)<0.001,
+    "a value can disappear, wait and reappear, with a hold of its own");
 
 // ---------- rotation, borders and a configurable transition speed ----------
 var decorPath=Path.Combine(Path.GetTempPath(),$"decor-{Guid.NewGuid():N}.json");
@@ -720,6 +741,10 @@ try
     decor.Update(layout=>{layout.Elements[^1].Rotation=900;layout.Elements[^1].TransitionSeconds=9;layout.Elements[^1].BorderThickness=90;});
     var clampedDecor=new ScorebugCatalog(decorPath).Layout.Elements[^1];
     Check(clampedDecor.Rotation==360&&clampedDecor.TransitionSeconds==5&&clampedDecor.BorderThickness==40,"rotation, transition speed and border width are clamped to safe ranges");
+    decor.Update(layout=>{layout.Elements[^1].Transition=ScorebugTransition.HoldSwap;layout.Elements[^1].TransitionHoldSeconds=99;});
+    var holdDecor=new ScorebugCatalog(decorPath).Layout.Elements[^1];
+    Check(holdDecor.Transition==ScorebugTransition.HoldSwap&&Math.Abs(holdDecor.TransitionHoldSeconds-30)<0.001,
+        "a hold crossing persists and its wait is capped at thirty seconds");
 }
 finally{if(File.Exists(decorPath))File.Delete(decorPath);}
 

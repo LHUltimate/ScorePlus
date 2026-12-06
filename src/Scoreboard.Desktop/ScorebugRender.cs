@@ -1109,6 +1109,9 @@ public sealed class ScorebugTextBlock : TextBlock
     // JumpFlip owns a fallback timer as well: a hosted animation can be stopped before its
     // Completed event runs, and the text must never stay locked in the animating state.
     DispatcherTimer? _finishTimer;
+    // HoldSwap owns a timer for its empty beat: the new value is set before the wait starts, so
+    // cancelling this timer must also leave the block showing the value it already crossed to.
+    DispatcherTimer? _holdTimer;
     string _shown = "";
     bool _animating;
     // A value that arrives while a crossing is running waits for that crossing to finish, then
@@ -1316,6 +1319,9 @@ public sealed class ScorebugTextBlock : TextBlock
         // values, so a text change that is not a number still falls back to the plain crossing.
         if (transition == ScorebugTransition.ShrinkWheel && TryPlayShrinkWheel(text, beforeValue, total, valueMotion)) return;
         if (transition == ScorebugTransition.JumpFlip && TryPlayJumpFlip(text, beforeValue, total, valueMotion)) return;
+        // Disappear, wait the operator's beat with nothing on the graphic, then reappear with the
+        // new value. It needs its own branch because no out/in pair has an empty hold between them.
+        if (transition == ScorebugTransition.HoldSwap && TryPlayHoldSwap(text, beforeValue, total, valueMotion)) return;
         // A clock is a value with stable character positions. Wheeling the whole block makes every
         // digit move when only one second changed, so a clock rolls only its changed characters.
         if (transition is ScorebugTransition.WheelUp or ScorebugTransition.WheelDown
@@ -1541,6 +1547,54 @@ public sealed class ScorebugTextBlock : TextBlock
         outShift.BeginAnimation(TranslateTransform.YProperty, outRoll);
     }
 
+    /// <summary>
+    /// The value fades away, the block stays empty for the chosen hold, then the new value fades
+    /// in. The text is swapped while nothing is drawn, so an operator never sees the old and new
+    /// numbers side by side, and the beat is a real gap in the picture rather than a cross-fade.
+    /// </summary>
+    bool TryPlayHoldSwap(string text, string beforeValue, double total, MotionClip? valueMotion)
+    {
+        if (!IsLoaded || total < 0.02) return false;
+        var targetOpacity = Math.Clamp(_style?.TextOpacity ?? 1, 0, 1);
+        var hold = TimeSpan.FromSeconds(Math.Clamp(_style?.TransitionHoldSeconds ?? 0.6, 0, 30));
+        var fadeOut = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
+        var fadeIn = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
+        _generation++;
+        _queuedText = null;
+        var generation = _generation;
+        ClearPhase();
+        _animating = true;
+        _shown = text;
+        var away = new DoubleAnimation(targetOpacity, 0, fadeOut)
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        away.Completed += (_, _) =>
+        {
+            if (generation != _generation) return;
+            // The swap happens while the block is invisible, so the wait never shows a number.
+            Text = text;
+            var timer = new DispatcherTimer { Interval = hold };
+            _holdTimer = timer;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (ReferenceEquals(_holdTimer, timer)) _holdTimer = null;
+                if (generation != _generation) return;
+                var back = new DoubleAnimation(0, targetOpacity, fadeIn)
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                back.Completed += (_, _) => FinishCrossing(generation, valueMotion, beforeValue, text);
+                BeginAnimation(OpacityProperty, back);
+            };
+            timer.Start();
+        };
+        BeginAnimation(OpacityProperty, away);
+        return true;
+    }
+
     /// <summary>Shrinks, wheels the old value through every integer like WheelUp, then grows back.
     /// Each step is a real glyph roll, so the count reads as a drum rather than a text swap.</summary>
     bool TryPlayShrinkWheel(string text, string beforeValue, double total, MotionClip? valueMotion)
@@ -1758,6 +1812,8 @@ public sealed class ScorebugTextBlock : TextBlock
         _countTimer = null;
         _finishTimer?.Stop();
         _finishTimer = null;
+        _holdTimer?.Stop();
+        _holdTimer = null;
         TextEffects.Clear();
         ClipToBounds = false;
         MotionPlayback.Stop(this);
@@ -2752,6 +2808,8 @@ public sealed class ScorebugIconView : Grid
             case ScorebugTransition.Cut:
                 return;
             case ScorebugTransition.Fade:
+            // An element arriving with Hold Swap has no old value to hide, so it simply fades in.
+            case ScorebugTransition.HoldSwap:
                 element.Opacity = 0;
                 element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = easing });
                 return;

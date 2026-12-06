@@ -34,7 +34,12 @@ public sealed class VideoSurface : Grid
     // Decoded replay frames are drawn here for the same reason: no media player is involved, so a
     // recorded clip can never come out black or stuck on its first frame.
     readonly Image _replay = new() { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
-    ChromaKeyEffect? _chromaKey;
+    // The three picture layers travel together inside one grid, so a multi-key picture can be
+    // wrapped in a chain of effect hosts without disturbing camera, replay or file drawing.
+    readonly Grid _pictures = new();
+    // The outermost element holding the picture: the grid itself when nothing is keyed, or the
+    // first of the stacked key Borders.
+    FrameworkElement? _keyHost;
     ReplayFeed? _replayFeed;
     readonly bool _mute;
     // True for a surface that is showing what the audience gets, even when it is muted. The
@@ -196,9 +201,10 @@ public sealed class VideoSurface : Grid
         // A decoder that fails mid-seek raises MediaFailed; unhandled, it takes the whole process
         // down. Catch it and blank the element instead, so the show keeps running.
         _player.MediaFailed += (_, _) => Fail();
-        Children.Add(_video);
-        Children.Add(_live);
-        Children.Add(_replay);
+        _pictures.Children.Add(_video);
+        _pictures.Children.Add(_live);
+        _pictures.Children.Add(_replay);
+        Children.Add(_pictures);
 
         if (showPlaceholder)
         {
@@ -244,32 +250,25 @@ public sealed class VideoSurface : Grid
     /// </summary>
     void UpdateChromaKey()
     {
-        Color? colour = null;
-        var text = _item.ChromaKeyColor?.Trim();
-        if (!string.IsNullOrWhiteSpace(text))
+        // Detach the current host chain (or the bare picture grid) before rebuilding it. Zero
+        // tolerance is the off switch: ChromaKeyStack.Active skips that row, and the shader used to
+        // key the exact colour even at zero, which blanked a picture the operator had un-keyed.
+        if (_keyHost is not null && Children.Contains(_keyHost)) Children.Remove(_keyHost);
+        // The picture grid is either the child of the innermost key Border, or still a child of
+        // this surface when no key is on. Either parent has to let go before it can be inserted
+        // again: a Visual that already has a parent cannot be added a second time.
+        switch (_pictures.Parent)
         {
-            try
-            {
-                if (ColorConverter.ConvertFromString(text) is Color parsed) colour = parsed;
-            }
-            catch { }
+            case Border owner: owner.Child = null; break;
+            case Panel panel: panel.Children.Remove(_pictures); break;
         }
-        // Zero tolerance means the key is off. The shader used to key the exact colour even at
-        // zero, so pixels still vanished on a picture the operator had deliberately un-keyed.
-        if (colour is null || _item.ChromaKeyTolerance <= 0)
-        {
-            _chromaKey = null;
-            _video.Effect = null;
-            _live.Effect = null;
-            _replay.Effect = null;
-            return;
-        }
-        _chromaKey ??= new ChromaKeyEffect();
-        _chromaKey.KeyColor = colour.Value;
-        _chromaKey.Tolerance = _item.ChromaKeyTolerance;
-        _video.Effect = _chromaKey;
-        _live.Effect = _chromaKey;
-        _replay.Effect = _chromaKey;
+        _keyHost = null;
+        // Fold the single legacy colour in as a key, so a picture set before multiple keys existed
+        // still renders keyed even before the layout is renormalized.
+        var stacked = ChromaKeyStack.Wrap(_pictures, ChromaKeySpec.NormalizeAll(
+            _item.ChromaKeys, _item.ChromaKeyColor, _item.ChromaKeyTolerance));
+        _keyHost = stacked;
+        Children.Insert(0, stacked);
     }
 
     void SyncClip() => _clip.Rect = new Rect(0, 0, Math.Max(0, ActualWidth), Math.Max(0, ActualHeight));

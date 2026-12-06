@@ -39,7 +39,11 @@ public enum ScorebugTransition
     /// <summary>Shrink, count through the values, then grow back to full size.</summary>
     ShrinkWheel,
     /// <summary>Jump up, flip through a full turn while changing value, then drop back.</summary>
-    JumpFlip
+    JumpFlip,
+    /// <summary>The value leaves, the element stays empty for <see cref="ScorebugElement.TransitionHoldSeconds"/>,
+    /// then the new value appears. A scoreboard can read a correction a beat later without a number
+    /// ever sitting beside the one it replaces.</summary>
+    HoldSwap
 }
 
 /// <summary>The axis and direction of a JumpFlip's full turn.</summary>
@@ -56,6 +60,72 @@ public enum ScorebugJumpDirection
 }
 
 /// <summary>
+/// One colour removed from a picture, and how far a pixel may sit from it and still disappear. A
+/// clip can carry several keys, so a shot that crossed a green wall and a blue screen comes out cut
+/// in one pass instead of forcing the operator to choose a single backdrop.
+/// </summary>
+public sealed class ChromaKeySpec
+{
+    /// <summary>How many keys one picture may carry. Six covers a multi-screen shot without
+    /// turning every frame into a stack of shader passes.</summary>
+    public const int Max = 6;
+
+    public string Color { get; set; } = "";
+    public double Tolerance { get; set; } = 0.16;
+
+    public ChromaKeySpec Copy() => new() { Color = Color, Tolerance = Tolerance };
+
+    /// <summary>A key is real only when it names a colour and reaches at least one pixel.
+    /// Zero tolerance is the operator's off switch for that row.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsKeyed => IsUsableColor(Color) && Tolerance > 0;
+
+    public void Normalize()
+    {
+        var text = (Color ?? "").Trim();
+        // Accept a bare hex string, the way one is usually typed, and store the same shape the
+        // rest of the show parses.
+        if (text.Length > 0 && text[0] != '#' && text.All(Uri.IsHexDigit) && text.Length is 3 or 4 or 6 or 8)
+            text = "#" + text;
+        Color = IsUsableColor(text) ? text : "";
+        Tolerance = Math.Clamp(double.IsFinite(Tolerance) ? Tolerance : 0.16, 0, 1);
+    }
+
+    /// <summary>#RGB, #ARGB, #RRGGBB or #AARRGGBB, the same four shapes the canvas accepts.</summary>
+    public static bool IsUsableColor(string? value) =>
+        value is { Length: > 0 } && value[0] == '#'
+        && value.Length is 4 or 5 or 7 or 9
+        && value.Skip(1).All(Uri.IsHexDigit);
+
+    /// <summary>
+    /// Keeps the usable keys, folds a single legacy colour in as the first key, and caps the list.
+    /// Two rows on the same colour become one key with the wider reach, so a file that carried the
+    /// colour twice cannot make the shader run twice for nothing.
+    /// </summary>
+    public static List<ChromaKeySpec> NormalizeAll(IEnumerable<ChromaKeySpec>? keys, string? legacyColor, double legacyTolerance)
+    {
+        var list = new List<ChromaKeySpec>();
+        void Add(ChromaKeySpec key)
+        {
+            var copy = key.Copy();
+            copy.Normalize();
+            if (!copy.IsKeyed) return;
+            var existing = list.FirstOrDefault(item =>
+                string.Equals(item.Color, copy.Color, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                existing.Tolerance = Math.Max(existing.Tolerance, copy.Tolerance);
+                return;
+            }
+            if (list.Count < Max) list.Add(copy);
+        }
+        foreach (var key in keys ?? []) if (key is not null) Add(key);
+        Add(new ChromaKeySpec { Color = legacyColor ?? "", Tolerance = legacyTolerance });
+        return list;
+    }
+}
+
+/// <summary>
 /// A video played as a score celebration. It is stored on the layout, so a touchdown, field goal or
 /// correction can be a green-screen clip, and the clip keeps its own chroma key when the layout is
 /// exported or the game is reopened.
@@ -63,8 +133,13 @@ public enum ScorebugJumpDirection
 public sealed class ScoreVideo
 {
     public string Path { get; set; } = "";
+
+    /// <summary>The first key, kept for files written before a clip could carry several.</summary>
     public string ChromaKeyColor { get; set; } = "";
     public double ChromaKeyTolerance { get; set; } = 0.16;
+
+    /// <summary>Every colour this clip makes transparent. Empty turns keying off.</summary>
+    public List<ChromaKeySpec> ChromaKeys { get; set; } = [];
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsEmpty => string.IsNullOrWhiteSpace(Path);
@@ -73,14 +148,18 @@ public sealed class ScoreVideo
     {
         Path = Path,
         ChromaKeyColor = ChromaKeyColor,
-        ChromaKeyTolerance = ChromaKeyTolerance
+        ChromaKeyTolerance = ChromaKeyTolerance,
+        ChromaKeys = (ChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
     };
 
     public void Normalize()
     {
         Path = (Path ?? "").Trim();
-        ChromaKeyColor = (ChromaKeyColor ?? "").Trim();
-        ChromaKeyTolerance = Math.Clamp(double.IsFinite(ChromaKeyTolerance) ? ChromaKeyTolerance : 0.16, 0, 1);
+        ChromaKeys = ChromaKeySpec.NormalizeAll(ChromaKeys, ChromaKeyColor, ChromaKeyTolerance);
+        // Write the first key back to the legacy fields: an older build opening this file still
+        // keys the clip, and a newer build reads the whole list.
+        ChromaKeyColor = ChromaKeys.Count > 0 ? ChromaKeys[0].Color : "";
+        ChromaKeyTolerance = ChromaKeys.Count > 0 ? ChromaKeys[0].Tolerance : 0.16;
     }
 }
 
@@ -373,6 +452,12 @@ public sealed class ScorebugElement
     public double ChromaKeyTolerance { get; set; } = 0.16;
 
     /// <summary>
+    /// Every colour this video box removes. The first entry mirrors ChromaKeyColor, so a box set
+    /// before this existed still keys, and a shot with two backdrops is keyed in one picture.
+    /// </summary>
+    public List<ChromaKeySpec> ChromaKeys { get; set; } = [];
+
+    /// <summary>
     /// For video elements: which speaker this element's clip plays through (a WASAPI render device
     /// id). Empty means the Windows default, which is what the audience output uses.
     /// </summary>
@@ -458,6 +543,12 @@ public sealed class ScorebugElement
 
     /// <summary>For <see cref="ScorebugTransition.JumpFlip"/>: which way the full turn travels.</summary>
     public ScorebugJumpDirection TransitionJumpDirection { get; set; } = ScorebugJumpDirection.LeftToRight;
+
+    /// <summary>
+    /// For <see cref="ScorebugTransition.HoldSwap"/>: how long the element stays empty between the
+    /// old value leaving and the new one arriving, in seconds. 0 brings the new value straight back.
+    /// </summary>
+    public double TransitionHoldSeconds { get; set; } = 0.6;
 
     /// <summary>A different crossing for a value that falls. Null uses <see cref="Transition"/> both ways.</summary>
     public ScorebugTransition? TransitionDown { get; set; }
@@ -858,11 +949,16 @@ public sealed class ScorebugLayout
     /// </summary>
     public string TransitionVideoPath { get; set; } = "";
 
-    /// <summary>A colour made transparent in the hand-over video. Empty leaves the clip untouched.</summary>
+    /// <summary>A colour made transparent in the hand-over video. Empty leaves the clip untouched.
+    /// It mirrors the first of <see cref="TransitionVideoChromaKeys"/>.</summary>
     public string TransitionVideoChromaKeyColor { get; set; } = "";
 
-    /// <summary>How far a pixel may be from the hand-over video's key colour, 0–1.</summary>
+    /// <summary>How far a pixel may be from the hand-over video's first key colour, 0–1.</summary>
     public double TransitionVideoChromaKeyTolerance { get; set; } = 0.16;
+
+    /// <summary>Every colour the hand-over video makes transparent, so a clip with two backdrops
+    /// needs no second pass in another program.</summary>
+    public List<ChromaKeySpec> TransitionVideoChromaKeys { get; set; } = [];
 
     /// <summary>
     /// Seconds after the hand-over video starts before the incoming layout cuts in underneath it.
@@ -1061,6 +1157,15 @@ public sealed class ScorebugLayout
     }
 }
 
+/// <summary>What a display exists for. A wayfinding board or the emergency card can own a screen
+/// of its own instead of borrowing whichever show display the operator happened to select.</summary>
+public enum DisplayKind
+{
+    Show,
+    Wayfinding,
+    Emergency
+}
+
 /// <summary>
 /// One program feed. A show usually has a main scorebug display and a lower-thirds display, and
 /// each one keeps its own set of layouts and its own choice of what is on air.
@@ -1069,6 +1174,11 @@ public sealed class ScorebugDisplay
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Program";
+
+    /// <summary>Show, wayfinding or emergency. Everything renders the same way; the kind only
+    /// decides which lists a display is offered in and which boards may claim it.</summary>
+    public DisplayKind Kind { get; set; } = DisplayKind.Show;
+
     public List<ScorebugLayout> Layouts { get; set; } = [];
 
     /// <summary>The layout last open for editing on this display.</summary>
@@ -1319,6 +1429,7 @@ public sealed class ScorebugCatalog
             TransitionVideoPath = first.TransitionVideoPath,
             TransitionVideoChromaKeyColor = first.TransitionVideoChromaKeyColor,
             TransitionVideoChromaKeyTolerance = first.TransitionVideoChromaKeyTolerance,
+            TransitionVideoChromaKeys = first.TransitionVideoChromaKeys,
             TransitionVideoCutSeconds = first.TransitionVideoCutSeconds,
             Handover = first.Handover,
             PartOff = first.PartOff,
@@ -1394,15 +1505,45 @@ public sealed class ScorebugCatalog
     }
 
     /// <summary>Adds a second (or third) program feed and makes it the one being edited.</summary>
-    public int AddDisplay(string? name = null)
+    public int AddDisplay(string? name = null, DisplayKind kind = DisplayKind.Show)
     {
         var display = BlankDisplay(Displays.Count + 1);
+        display.Kind = kind;
         if (!string.IsNullOrWhiteSpace(name)) display.Name = name.Trim();
         Displays.Add(display);
         ActiveDisplayIndex = Displays.Count - 1;
         Save();
         Changed?.Invoke();
         return ActiveDisplayIndex;
+    }
+
+    /// <summary>
+    /// The display a wayfinding board or the emergency card owns, creating it the first time it is
+    /// needed. Idempotent, so publishing a board twice never stacks a second screen behind it.
+    /// </summary>
+    public ScorebugDisplay EnsurePurposeDisplay(DisplayKind kind, string? name, string? preferredId = null)
+    {
+        var clean = (name ?? "").Trim();
+        if (clean.Length == 0) clean = kind == DisplayKind.Emergency ? "Emergency" : "Wayfinding";
+        var display = !string.IsNullOrWhiteSpace(preferredId) ? FindDisplay(preferredId) : null;
+        // A remembered id only counts while that screen still belongs to this purpose. Flipping a
+        // board to its own display must not capture a show display it used to point at.
+        if (display is not null && display.Kind != kind) display = null;
+        display ??= Displays.FirstOrDefault(candidate => candidate.Kind == kind
+            && string.Equals(candidate.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (display is not null) return display;
+        display = new ScorebugDisplay
+        {
+            Name = clean,
+            Kind = kind,
+            Layouts = [new ScorebugLayout { Name = kind == DisplayKind.Emergency ? "EMERGENCY" : "WAYFINDING" }]
+        };
+        // The display is not made the operator's edit target: an emergency must not pull the studio
+        // off the show layout that was being designed when it fired.
+        Displays.Add(display);
+        Save();
+        Changed?.Invoke();
+        return display;
     }
 
     public bool RemoveDisplay(int index)
@@ -1614,6 +1755,7 @@ public sealed class ScorebugCatalog
         {
             display.Layouts ??= [];
             if (display.Layouts.Count == 0) display.Layouts.Add(new ScorebugLayout { Name = "Layout 1" });
+            if (!Enum.IsDefined(display.Kind)) display.Kind = DisplayKind.Show;
             if (string.IsNullOrWhiteSpace(display.Name)) display.Name = "Display";
             if (string.IsNullOrWhiteSpace(display.Id) || !seenDisplays.Add(display.Id)) display.Id = Guid.NewGuid().ToString("N");
             seenDisplays.Add(display.Id);
@@ -1648,11 +1790,13 @@ public sealed class ScorebugCatalog
                 layout.TouchdownVideo = NormalizeScoreVideo(layout.TouchdownVideo);
                 layout.FieldGoalVideo = NormalizeScoreVideo(layout.FieldGoalVideo);
                 layout.ScoreVideos = NormalizeScoreVideoRules(layout.ScoreVideos);
-                layout.TransitionVideoChromaKeyColor = (layout.TransitionVideoChromaKeyColor ?? "").Trim();
-                if (!string.IsNullOrWhiteSpace(layout.TransitionVideoChromaKeyColor) && !IsColor(layout.TransitionVideoChromaKeyColor))
-                    layout.TransitionVideoChromaKeyColor = "";
-                layout.TransitionVideoChromaKeyTolerance = Math.Clamp(
-                    double.IsFinite(layout.TransitionVideoChromaKeyTolerance) ? layout.TransitionVideoChromaKeyTolerance : 0.16, 0, 1);
+                layout.TransitionVideoChromaKeys = ChromaKeySpec.NormalizeAll(
+                    layout.TransitionVideoChromaKeys, layout.TransitionVideoChromaKeyColor,
+                    layout.TransitionVideoChromaKeyTolerance);
+                layout.TransitionVideoChromaKeyColor = layout.TransitionVideoChromaKeys.Count > 0
+                    ? layout.TransitionVideoChromaKeys[0].Color : "";
+                layout.TransitionVideoChromaKeyTolerance = layout.TransitionVideoChromaKeys.Count > 0
+                    ? layout.TransitionVideoChromaKeys[0].Tolerance : 0.16;
                 layout.TransitionVideoCutSeconds = Math.Clamp(
                     double.IsFinite(layout.TransitionVideoCutSeconds) ? layout.TransitionVideoCutSeconds : 0, 0, 30);
                 layout.Handover ??= [];
@@ -1741,8 +1885,11 @@ public sealed class ScorebugCatalog
                         item.VideoCropRight = Math.Max(0, 0.9 - item.VideoCropLeft);
                     if (item.VideoCropTop + item.VideoCropBottom > 0.9)
                         item.VideoCropBottom = Math.Max(0, 0.9 - item.VideoCropTop);
-                    item.ChromaKeyColor = (item.ChromaKeyColor ?? "").Trim();
-                    item.ChromaKeyTolerance = Math.Clamp(double.IsFinite(item.ChromaKeyTolerance) ? item.ChromaKeyTolerance : 0.16, 0, 1);
+                    item.ChromaKeys = ChromaKeySpec.NormalizeAll(item.ChromaKeys, item.ChromaKeyColor, item.ChromaKeyTolerance);
+                    item.ChromaKeyColor = item.ChromaKeys.Count > 0 ? item.ChromaKeys[0].Color : "";
+                    item.ChromaKeyTolerance = item.ChromaKeys.Count > 0 ? item.ChromaKeys[0].Tolerance : 0.16;
+                    item.TransitionHoldSeconds = Math.Clamp(
+                        double.IsFinite(item.TransitionHoldSeconds) ? item.TransitionHoldSeconds : 0.6, 0, 30);
                     item.GradientAngle = Math.Clamp(double.IsFinite(item.GradientAngle) ? item.GradientAngle : 0, -360, 360);
                     item.TextOpacity = Math.Clamp(double.IsFinite(item.TextOpacity) ? item.TextOpacity : 1, 0, 1);
                     item.BackgroundOpacity = Math.Clamp(double.IsFinite(item.BackgroundOpacity) ? item.BackgroundOpacity : 1, 0, 1);
@@ -1820,8 +1967,6 @@ public sealed class ScorebugCatalog
     {
         if (video is null) return null;
         video.Normalize();
-        if (!string.IsNullOrWhiteSpace(video.ChromaKeyColor) && !IsColor(video.ChromaKeyColor))
-            video.ChromaKeyColor = "";
         return video.IsEmpty ? null : video;
     }
 
@@ -1833,8 +1978,6 @@ public sealed class ScorebugCatalog
         {
             if (rule is null) continue;
             rule.Normalize();
-            if (!string.IsNullOrWhiteSpace(rule.Video.ChromaKeyColor) && !IsColor(rule.Video.ChromaKeyColor))
-                rule.Video.ChromaKeyColor = "";
             if (rule.IsEmpty) continue;
             byAmount[rule.Amount] = rule;
         }
@@ -1937,9 +2080,28 @@ public sealed class ScorebugCatalog
         // Rehearsal runs the publish and withholds it: nothing reaches an audience output, and the
         // operator can read back exactly which layouts the run would have taken.
         if (HoldsInRehearsal(display, next)) return;
-        if (display.PublishedIndex == next) return;
+        // Taking the layout that is already on air is a real take: it stamps a new publish serial so
+        // the feeds replay its hand-over instead of the button appearing to do nothing.
+        var taking = display.Layouts.ElementAtOrDefault(next);
+        if (display.PublishedIndex == next)
+        {
+            if (taking is null) return;
+            taking.PublishedMotion = new LayoutMotion
+            {
+                Transition = taking.Transition,
+                Seconds = taking.TransitionSeconds,
+                Clip = taking.TransitionClip?.Snapshot()
+            };
+            taking.PublishedMotion.Normalize();
+            taking.PublishSerial++;
+            display.PublishedAtUtc = DateTime.UtcNow;
+            Save(); Changed?.Invoke();
+            return;
+        }
         display.PublishedIndex = next;
         display.PublishedAtUtc = DateTime.UtcNow;
+        // A first take carries the layout's own hand-over, not a leftover state motion.
+        if (taking is not null) taking.PublishedMotion = null;
         Save(); Changed?.Invoke();
         // Every layout that actually reaches an audience is one event on the show spine, whichever
         // path put it there: the operator, a macro, a rule or a remote page.

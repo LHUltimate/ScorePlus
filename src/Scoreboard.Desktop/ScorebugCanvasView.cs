@@ -234,16 +234,19 @@ public sealed class ScorebugCanvasView : Grid
         // still, so the new layout can be revealed through it rather than snapping into place. Any
         // other rebuild (an edit, a palette change) must never trigger the animation.
         var incoming = Layout;
+        // The look as it stood before this rebuild. A hand-over needs the outgoing artwork, not only
+        // the outgoing id: taking a state moves the same layout object in place. Keeping the old
+        // signature for every feed is what lets Move items and the smart hand-over diff a take; it
+        // used to be overwritten before the swap compared it, so nothing ever looked changed.
+        var previousSignature = _drawnSignature;
+        var signature = JsonSerializer.Serialize(incoming);
         // Staging another layout or opening the studio raises catalog.Changed even when the artwork
         // this view draws has not moved. The audience views compare what they would draw and skip
         // the rebuild, so a preview-only change never replays an entrance animation on air.
-        if (_displayId is not null)
-        {
-            var signature = JsonSerializer.Serialize(incoming);
-            if (_drawnLayout is not null && string.Equals(_drawnSignature, signature, StringComparison.Ordinal))
-                return;
-            _drawnSignature = signature;
-        }
+        if (_displayId is not null && _drawnLayout is not null
+            && string.Equals(previousSignature, signature, StringComparison.Ordinal))
+            return;
+        _drawnSignature = signature;
         var sameLayout = string.Equals(_drawnLayoutId, incoming.Id, StringComparison.OrdinalIgnoreCase);
         var serialChanged = _drawnSerial != incoming.PublishSerial;
         var swapping = !SuppressTransitions
@@ -254,7 +257,7 @@ public sealed class ScorebugCanvasView : Grid
         // that keeps the layout edits the object this feed is already drawing, so the look as it
         // stood is rebuilt from the signature saved on the last draw.
         var outgoingLayout = swapping
-            ? sameLayout ? SnapshotLayout(_drawnSignature) ?? _drawnLayout : _drawnLayout
+            ? sameLayout ? SnapshotLayout(previousSignature) ?? _drawnLayout : _drawnLayout
             : null;
         // This take's own hand-over; null lets the layout's design decide, as every other take does.
         var handover = serialChanged ? incoming.PublishedMotion : null;
@@ -405,14 +408,15 @@ public sealed class ScorebugCanvasView : Grid
         // Position-morph: an item that exists on both layouts (a duplicate keeps its element names)
         // travels from its old spot to its new spot instead of every changed piece entering from
         // the edge. This is the hand-over for moving artwork between two similar layouts.
-        if(incoming.Transition==LayoutTransition.Move&&outgoingLayout is not null)
-        {
-            PlayMoveSwap(outgoingLayout,incoming);
+        if(incoming.Transition==LayoutTransition.Move&&outgoingLayout is not null
+            &&PlayMoveSwap(outgoingLayout,incoming))
             return;
-        }
         // The smart mode keeps every unchanged item exactly where it is and animates only the
-        // items that were added, removed or edited between the two layouts.
-        if(incoming.OnlyAnimateChanges&&outgoingLayout is not null)
+        // items that were added, removed or edited between the two layouts. When nothing changed
+        // (the same take pressed again, or a state that only altered a colour) it must fall
+        // through to the full hand-over instead of returning early and appearing to do nothing.
+        if(incoming.OnlyAnimateChanges&&outgoingLayout is not null
+            &&HasChangedElements(outgoingLayout,incoming))
         {
             PlaySmartSwap(outgoing,outgoingLayout,incoming);
             return;
@@ -591,13 +595,13 @@ public sealed class ScorebugCanvasView : Grid
     /// are paired by id, then by link, then by name: a duplicated layout gets fresh element ids but
     /// keeps the names, so moving a plate on the copy reads as that plate travelling.
     /// </summary>
-    void PlayMoveSwap(ScorebugLayout outgoingLayout,ScorebugLayout incoming)
+    bool PlayMoveSwap(ScorebugLayout outgoingLayout,ScorebugLayout incoming)
     {
         FinishSwap();
         var seconds=Math.Clamp(incoming.TransitionSeconds,0,5);
-        if(seconds<=0)return;
+        if(seconds<=0)return false;
         var matches=MatchElements(outgoingLayout,incoming);
-        if(matches.Count==0)return;
+        if(matches.Count==0)return false;
         var duration=TimeSpan.FromSeconds(seconds);
         var easing=new CubicEase{EasingMode=EasingMode.EaseInOut};
         foreach(var item in incoming.Elements)
@@ -610,8 +614,16 @@ public sealed class ScorebugCanvasView : Grid
             AttachTranslate(visual.Host,original,dx,dy,0,0,duration,easing);
             _swapMoves.Add((item,visual.Host,original));
         }
-        if(_swapMoves.Count==0)return;
+        if(_swapMoves.Count==0)return false;
         StartSwapTimer(seconds,RestoreMovePieces);
+        return true;
+    }
+
+    /// <summary>True when two looks differ in anything a hand-over can animate.</summary>
+    bool HasChangedElements(ScorebugLayout outgoing,ScorebugLayout incoming)
+    {
+        var changes=ChangedElements(outgoing,incoming);
+        return changes.Incoming.Count>0||changes.Outgoing.Count>0;
     }
 
     /// <summary>
@@ -1006,16 +1018,17 @@ public sealed class ScorebugCanvasView : Grid
         var video=new Rectangle{Width=width,Height=height,Fill=brush,IsHitTestVisible=false};
         // The hand-over video can be shot against a green screen just like a camera or a replay.
         // The shader is the same one used by video elements, so the key colour reaches the pixels.
-        var keyed=TryParseColor(incoming.TransitionVideoChromaKeyColor,out var keyColour);
-        // A zero tolerance is the off switch: keying the exact colour still removed pixels.
-        if(keyed&&incoming.TransitionVideoChromaKeyTolerance>0) video.Effect=new ChromaKeyEffect{KeyColor=keyColour,Tolerance=incoming.TransitionVideoChromaKeyTolerance};
+        // Several keys stack as nested effect hosts, and a zero tolerance is the off switch: keying
+        // the exact colour still removed pixels.
+        var keyedVideo=ChromaKeyStack.Wrap(video,ChromaKeySpec.NormalizeAll(
+            incoming.TransitionVideoChromaKeys,incoming.TransitionVideoChromaKeyColor,incoming.TransitionVideoChromaKeyTolerance));
         // The incoming layout is already underneath. Hold the outgoing still over it until the
         // video's first frame is ready, then until the operator's chosen cut beat. A keyed clip
         // needs this too: otherwise its transparent pixels reveal the new layout while the media
         // pipeline is still opening, which is the three-second early cut.
         var cutSeconds=Math.Clamp(incoming.TransitionVideoCutSeconds,0,30);
         stack.Children.Add(still);
-        stack.Children.Add(video);
+        stack.Children.Add(keyedVideo);
         _stage.Children.Add(stack);
         _swapOverlay=stack;
         _swapPlayer=player;
@@ -1641,10 +1654,10 @@ public sealed class ScorebugCanvasView : Grid
         FitVideo();
         player.MediaOpened+=(_,_)=>FitVideo();
         var picture=new Rectangle{Width=boxWidth,Height=boxHeight,Fill=brush,IsHitTestVisible=false};
-        if(TryParseColor(video.ChromaKeyColor,out var keyColour)&&video.ChromaKeyTolerance>0)
-            picture.Effect=new ChromaKeyEffect{KeyColor=keyColour,Tolerance=video.ChromaKeyTolerance};
+        var keyedPicture=ChromaKeyStack.Wrap(picture,ChromaKeySpec.NormalizeAll(
+            video.ChromaKeys,video.ChromaKeyColor,video.ChromaKeyTolerance));
         var box=new Grid{Width=boxWidth,Height=boxHeight,ClipToBounds=true,IsHitTestVisible=false};
-        box.Children.Add(picture);
+        box.Children.Add(keyedPicture);
         if(!string.IsNullOrWhiteSpace(tag))
         {
             var plate=new Border

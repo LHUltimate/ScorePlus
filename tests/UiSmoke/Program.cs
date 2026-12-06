@@ -2679,6 +2679,65 @@ internal static class Program
                 }
             }
 
+            // ---------- taking a state slides the item even though the layout id never changes ----------
+            {
+                var statePath = Path.Combine(Path.GetTempPath(), $"smoke-state-move-{Guid.NewGuid():N}.json");
+                ScorebugCanvasView? stateView = null;
+                Window? stateWindow = null;
+                try
+                {
+                    var stateCatalog = new ScorebugCatalog(statePath);
+                    stateCatalog.Update(layout =>
+                    {
+                        layout.Elements.Clear();
+                        layout.Elements.Add(new ScorebugElement
+                        {
+                            Name = "Game Clock", Content = "12:00", Kind = ScorebugElementKind.Text,
+                            X = 100, Y = 300, Width = 300, Height = 90, FontSize = 48
+                        });
+                        layout.Transition = LayoutTransition.Cut;
+                        layout.TransitionSeconds = 0;
+                    });
+                    // Main is the look at the left. The second state is the same layout with the clock
+                    // moved right, exactly what hiding a play clock does to the game clock.
+                    stateCatalog.EnsureMainState(stateCatalog.Layout);
+                    var clockId = stateCatalog.Layout.Elements[0].Id;
+                    stateCatalog.Update(layout => layout.States.Add(new LayoutState
+                    {
+                        Name = "No play clock", Transition = LayoutTransition.Move, Seconds = 0.5,
+                        Layers = [new LayoutStateLayer { ElementId = clockId, Visible = true, X = 700, Y = 300 }]
+                    }));
+                    var stateId = stateCatalog.Layout.States[0].Id;
+                    stateView = new ScorebugCanvasView(stateCatalog, engine, stateProvider: () => engine.State,
+                        layoutProvider: () => stateCatalog.Layout);
+                    stateWindow = new TestWindow
+                    {
+                        Width = 800, Height = 450, Content = stateView, ShowInTaskbar = false,
+                        WindowStyle = WindowStyle.None, Left = -32000, Top = -32000
+                    };
+                    ShowForSmoke(stateWindow);
+                    stateWindow.UpdateLayout();
+                    Pump(TimeSpan.FromMilliseconds(60));
+                    stateCatalog.ApplyLayoutState(stateCatalog.Layout.Id, stateId);
+                    var stateCanvasField = typeof(ScorebugCanvasView).GetField("_canvas", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    var stateCanvas = (Canvas)stateCanvasField.GetValue(stateView)!;
+                    var stateHost = stateCanvas.Children.OfType<Border>().Single();
+                    var stateSlide = (stateHost.RenderTransform as TransformGroup)?.Children.OfType<TranslateTransform>().LastOrDefault();
+                    if (stateSlide is null || stateSlide.X > -590 || stateSlide.X < -610)
+                        throw new Exception($"FAIL: taking a state did not start the clock at its old position ({stateSlide?.X})");
+                    Pump(TimeSpan.FromMilliseconds(120));
+                    if (stateSlide.X <= -589)
+                        throw new Exception("FAIL: the state's moved item did not travel toward its new position");
+                    Console.WriteLine("PASS: taking a state slides an item from its old spot even though the layout never changed");
+                }
+                finally
+                {
+                    stateView?.Dispose();
+                    stateWindow?.Close();
+                    if (File.Exists(statePath)) File.Delete(statePath);
+                }
+            }
+
             var keybinds = new KeybindsWindow(new KeybindSettings());
             ShowForSmoke(keybinds);
             keybinds.UpdateLayout();
@@ -5963,14 +6022,37 @@ internal static class Program
                 var center = (4 * 8 + 4) * 4;
                 if (keyedPixels[center] < 240 || keyedPixels[center + 1] > 15 || keyedPixels[center + 2] < 240)
                     throw new Exception($"FAIL: the chroma-key shader did not leave the background showing through ({keyedPixels[center]},{keyedPixels[center + 1]},{keyedPixels[center + 2]})");
+                // WPF allows one Effect per element, so each key is a Border in the picture's
+                // ancestor chain. The check follows that chain rather than the rectangle itself.
+                List<ChromaKeyEffect> KeyEffectsOn(DependencyObject? node)
+                {
+                    var found = new List<ChromaKeyEffect>();
+                    while (node is not null)
+                    {
+                        if (node is UIElement element && element.Effect is ChromaKeyEffect effect) found.Add(effect);
+                        node = VisualTreeHelper.GetParent(node);
+                    }
+                    return found;
+                }
                 video.ChromaKeyColor = "#FF00FF00";
                 video.ChromaKeyTolerance = 0.1;
                 surface.SetElement(video);
-                if (picture.Effect is not ChromaKeyEffect)
+                if (KeyEffectsOn(picture).Count != 1)
                     throw new Exception("FAIL: a keyed video box did not receive the chroma-key effect");
+                // A shot against two backdrops carries two keys, and both shader passes must run.
+                video.ChromaKeys =
+                [
+                    new ChromaKeySpec { Color = "#FF00FF00", Tolerance = 0.1 },
+                    new ChromaKeySpec { Color = "#FF0000FF", Tolerance = 0.2 }
+                ];
+                surface.SetElement(video);
+                var keyChain = KeyEffectsOn(picture);
+                if (keyChain.Count != 2 || keyChain.Any(key => key.Tolerance <= 0.05))
+                    throw new Exception($"FAIL: two chroma keys produced {keyChain.Count} shader passes on the video");
+                video.ChromaKeys = [];
                 video.ChromaKeyColor = "";
                 surface.SetElement(video);
-                if (picture.Effect is not null)
+                if (KeyEffectsOn(picture).Count != 0)
                     throw new Exception("FAIL: clearing the chroma key left the effect on the video");
                 surface.Dispose();
                 Console.WriteLine("PASS: video boxes honour the preserved aspect ratio and chroma key, and each element carries its own audio output");

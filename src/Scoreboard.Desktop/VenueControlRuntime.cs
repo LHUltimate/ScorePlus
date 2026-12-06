@@ -801,6 +801,17 @@ public sealed class VenueControlRuntime : IDisposable
 
     void PublishEmergency(EmergencyPreset preset)
     {
+        // The preset owns a screen of its own for authoring and previewing the card, but it is
+        // still published to every display — including screens whose layouts never had it.
+        if (preset.OwnDisplay)
+        {
+            var own = _catalog.EnsurePurposeDisplay(DisplayKind.Emergency, "EMERGENCY", preset.OwnDisplayId);
+            if (!string.Equals(preset.OwnDisplayId, own.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                preset.OwnDisplayId = own.Id;
+                _venue.Store.Save();
+            }
+        }
         foreach (var display in _catalog.Displays.ToArray())
         {
             var layout = string.IsNullOrWhiteSpace(preset.LayoutId) ? null : _catalog.FindLayout(display.Id, preset.LayoutId);
@@ -972,7 +983,16 @@ public sealed class VenueControlRuntime : IDisposable
     {
         var board = FindBoard(boardId);
         if (board is null || !board.Enabled) return false;
-        var display = _catalog.FindDisplay(board.DisplayId) ?? _catalog.ActiveDisplay;
+        // A board with its own display publishes there and leaves every show display alone. The
+        // display is created once and its id is kept on the board, so it survives a restart.
+        var display = board.OwnDisplay
+            ? _catalog.EnsurePurposeDisplay(DisplayKind.Wayfinding, $"WAYFINDING · {board.Name}", board.DisplayId)
+            : _catalog.FindDisplay(board.DisplayId) ?? _catalog.ActiveDisplay;
+        if (board.OwnDisplay && !string.Equals(board.DisplayId, display.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            board.DisplayId = display.Id;
+            _venue.Store.Save();
+        }
         var layout = board.LayoutId.Length > 0 ? _catalog.FindLayout(display.Id, board.LayoutId) : null;
         layout ??= BuildWayfindingLayout(display, board);
         if (layout is null) { Say($"WAYFINDING · {board.Name} · the board could not be built."); return false; }

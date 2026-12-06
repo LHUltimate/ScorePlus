@@ -147,7 +147,7 @@ public partial class ControlRoomWindow : Window
                 : _operations.State.Rehearsal.Enabled ? _operations.State.Rehearsal.Banner
                 : FailoverRules.StateLabel(_operations.State.Cluster, _operations.State.Failover.MachineName,
                     DateTimeOffset.Now, _operations.State.Failover.Enabled)
-                  + $" · {_operations.State.Operators.Count} operators";
+                  + $" · {_operations.State.Rollouts.Count} rollouts";
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
     }
 

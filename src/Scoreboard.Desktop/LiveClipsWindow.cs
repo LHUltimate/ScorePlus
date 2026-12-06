@@ -482,12 +482,16 @@ public sealed class LiveClipsWindow : Window
             if (player.IsPlaying)
             {
                 player.Pause();
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · paused {player.Entry.Label}";
+                // The fill monitor is not the show. The taken clip is drawn by each video box from
+                // the session transport, so pausing here must hold those frames as well.
+                if (_onAirFill == channel) _session?.PauseVideoBoxes();
+                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · paused {player.Entry.Label} · every output holds the frame";
             }
             else
             {
                 player.Play();
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label}";
+                if (_onAirFill == channel) _session?.ResumeVideoBoxes();
+                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label} · outputs follow";
             }
             SyncTransport(channel);
         });

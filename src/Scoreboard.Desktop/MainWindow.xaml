@@ -109,7 +109,7 @@
       </DockPanel>
     </Border>
 
-    <StatusBar DockPanel.Dock="Bottom" Background="#171C25" Foreground="#93A0B2"><StatusBarItem><TextBlock x:Name="StatusText" Text="READY · Local autosave enabled"/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="AutosaveText" Text="Autosave —"/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="ShowHealth" Text="SPINE · starting" ToolTip="The show spine: events seen this session and automation rules matching now. The full list is on the Triggers page of the Event Log."/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="OpsText" Text="LIVE · single machine" ToolTip="Stage 8: PRIMARY, BACKUP or REHEARSAL, and how many operators are set up. Open OPERATIONS in the Control Room for the full desk."/></StatusBarItem></StatusBar>
+    <StatusBar DockPanel.Dock="Bottom" Background="#171C25" Foreground="#93A0B2"><StatusBarItem><TextBlock x:Name="StatusText" Text="READY · Local autosave enabled"/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="AutosaveText" Text="Autosave —"/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="ShowHealth" Text="SPINE · starting" ToolTip="The show spine: events seen this session and automation rules matching now. The full list is on the Triggers page of the Event Log."/></StatusBarItem><Separator/><StatusBarItem><TextBlock x:Name="OpsText" Text="LIVE · single machine" ToolTip="Stage 8: PRIMARY, BACKUP or REHEARSAL. Open OPERATIONS in the Control Room for the full desk."/></StatusBarItem></StatusBar>
 
     <Grid Margin="12">
       <Grid.ColumnDefinitions>

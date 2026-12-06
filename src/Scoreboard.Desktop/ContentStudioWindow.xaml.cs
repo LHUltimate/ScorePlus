@@ -403,7 +403,7 @@ public partial class ContentStudioWindow : Window
     {
         var layout = _catalog.FindLayout(scene.LayoutId);
         var panel = new StackPanel();
-        panel.Children.Add(Text(scene.Name, 17, FontWeights.Bold));
+        panel.Children.Add(Text(scene.Name, 17, FontWeights.Bold, wrap: true));
         panel.Children.Add(Title("SCENE"));
         panel.Children.Add(Label("Name"));
         var name = Box(scene.Name);

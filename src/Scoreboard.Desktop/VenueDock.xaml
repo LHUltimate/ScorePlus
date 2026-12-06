@@ -119,6 +119,55 @@
       </DockPanel>
     </Border>
 
+    <!-- The surface is its own card: what is on air, which priority owns it, which takeover or
+         emergency is holding the room and for how long. Reading the room never shares a plate with
+         the buttons that change it. -->
+    <Border DockPanel.Dock="Top" Style="{StaticResource VenueCard}" Margin="10,10,10,0" Padding="12,9">
+      <StackPanel>
+        <DockPanel>
+          <TextBlock x:Name="LiveOpsText" DockPanel.Dock="Right" Text="" FontSize="10"
+                     Foreground="{DynamicResource VenueMuted}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"/>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Border Width="4" Height="32" CornerRadius="2" Background="#FF9B51" Margin="0,0,10,0"/>
+            <TextBlock Text="VENUE SURFACE" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource VenueText}"
+                       VerticalAlignment="Center"/>
+            <Border Background="#05070A" BorderBrush="{DynamicResource VenueBorder}" BorderThickness="1"
+                    CornerRadius="6" Padding="10,2" Margin="14,0,0,0">
+              <TextBlock x:Name="LiveTimecodeText" Text="--:--:--:--" FontFamily="Consolas" FontSize="20"
+                         FontWeight="Bold" Foreground="#FFD166"/>
+            </Border>
+            <TextBlock x:Name="LiveClockStateText" Text="timecode off" FontSize="10"
+                       Foreground="{DynamicResource VenueMuted}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+            <TextBlock x:Name="LivePriorityText" Text="Default · the schedule owns the screens" FontSize="10"
+                       FontWeight="Bold" Foreground="#8EF0B5" VerticalAlignment="Center" Margin="14,0,0,0"/>
+          </StackPanel>
+        </DockPanel>
+        <!-- Which takeover, emergency, zone and moment is holding the screens. The banner tells
+             the priority; this line names the thing that took them and how long is left. -->
+        <TextBlock x:Name="LiveDetailText" Text="" FontSize="10" FontFamily="Consolas"
+                   Foreground="{DynamicResource VenueMuted}" TextTrimming="CharacterEllipsis"
+                   Margin="4,7,0,0"/>
+      </StackPanel>
+    </Border>
+
+    <!-- The live half of the venue desk. Everything an operator presses during a show sits here,
+         on the second card, instead of behind the settings tabs: one GO per moment, the takeover
+         and emergency guards, and the concourse boards. -->
+    <Border DockPanel.Dock="Top" Style="{StaticResource VenueCard}" Margin="10,8,10,0" Padding="12,9">
+      <StackPanel>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Border Width="4" Height="22" CornerRadius="2" Background="#38D7A3" Margin="0,0,10,0"/>
+          <TextBlock Text="VENUE LIVE" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource VenueText}"
+                     VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel x:Name="LivePanel" Margin="0,8,0,0"/>
+        <TextBlock x:Name="LiveHintText"
+                   Text="A moment is one GO for the graphic, the light cue, the sound and its devices. Takeover and emergency outrank the schedule on every screen."
+                   FontSize="9" Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="2,6,0,0"/>
+      </StackPanel>
+    </Border>
+
     <TabControl x:Name="Tabs" Background="Transparent" BorderThickness="0" Padding="10">
       <TabItem Header="DISPLAYS">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -336,7 +385,7 @@
                 <StackPanel x:Name="SyncGroupPanel"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="Single machine is the default: no agent, no network, no extra licence. Start an agent on another PC with ScorePlus.exe --node --port 8098 --name &quot;Ribbon&quot;. Add its address here, then press Send package."
+            <TextBlock Text="Single machine is the default: no agent, no network, no extra licence. Start an agent on another PC with ScorePlus.exe --node --port 8098 --name &quot;Ribbon&quot;. Add its address here; every layout and venue edit is then pushed to every enabled node automatically (about two seconds after the edit), and Send package is still there for a manual push."
                        FontSize="10" Foreground="{DynamicResource VenueMuted}" TextWrapping="Wrap" Margin="2,9,2,2"/>
           </StackPanel>
         </ScrollViewer>

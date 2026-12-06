@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Windows.Threading;
 using Scoreboard.Core;
@@ -46,8 +47,15 @@ public sealed class NodeService : IDisposable
     readonly CancellationTokenSource _stop = new();
     readonly object _gate = new();
     readonly string _epoch = Guid.NewGuid().ToString("N");
+    // One debounced push for a burst of edits, so dragging a layout does not send a package per
+    // keystroke. A second edit while a send is running queues exactly one more send.
+    readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     long _sequence;
     int _packageVersion = 1;
+    int _syncInFlight;
+    // The content that was last pushed. Selecting a layout is not a content change, so the timer
+    // compares this instead of sending a package (and hashing every asset) for a preview click.
+    string _lastSyncedContent = "";
     bool _disposed;
 
     public NodeService(VenueEngine venue, GameEngine engine, ScorebugCatalog catalog, Dispatcher dispatcher)
@@ -56,10 +64,114 @@ public sealed class NodeService : IDisposable
         _engine = engine;
         _catalog = catalog;
         _dispatcher = dispatcher;
+        _syncTimer.Tick += async (_, _) =>
+        {
+            _syncTimer.Stop();
+            var fingerprint = ContentFingerprint();
+            if (string.Equals(fingerprint, _lastSyncedContent, StringComparison.Ordinal)) return;
+            var result = await SyncContentAsync("auto").ConfigureAwait(true);
+            _lastSyncedContent = result.Ok ? fingerprint : "";
+        };
         _ = Task.Run(PollLoopAsync);
     }
 
     public event Action? Changed;
+
+    /// <summary>True keeps every connected node holding this machine's layouts. A console with no
+    /// nodes pays nothing: no timer runs and no package is built.</summary>
+    public bool AutoSync { get; set; } = true;
+
+    public string LastSyncSummary { get; private set; } = "";
+
+    /// <summary>
+    /// A digest of the content a node would receive, without reading any asset bytes. Runtime state
+    /// is stripped first: which layout is on air, the proof-of-play log and the device heartbeat
+    /// change constantly during a show and must not push a package on every turn.
+    /// </summary>
+    string ContentFingerprint()
+    {
+        try
+        {
+            var document = new ScorebugDocument
+            {
+                Displays = _catalog.Displays,
+                ActiveDisplayIndex = _catalog.ActiveDisplayIndex,
+                Transitions = _catalog.Transitions,
+                Animations = _catalog.Animations,
+                Brand = _catalog.Brand,
+                Storyboard = _catalog.Storyboard,
+                Sponsors = _catalog.Sponsors
+            };
+            var catalog = JsonNode.Parse(JsonSerializer.Serialize(document, DocumentJsonOptions))!;
+            if (catalog["Displays"] is JsonArray displays)
+                foreach (var display in displays)
+                {
+                    if (display is not JsonObject screen) continue;
+                    screen.Remove("PublishedIndex");
+                    if (screen["Layouts"] is not JsonArray layouts) continue;
+                    foreach (var layout in layouts)
+                        if (layout is JsonObject artwork)
+                        {
+                            artwork.Remove("PublishedMotion");
+                            artwork.Remove("PublishSerial");
+                        }
+                }
+            var venue = JsonNode.Parse(JsonSerializer.Serialize(_venue.Store.State, DocumentJsonOptions))!;
+            if (venue is JsonObject settings)
+            {
+                settings.Remove("Proof");
+                settings.Remove("Priority");
+                if (settings["Schedules"] is JsonArray schedules)
+                    foreach (var schedule in schedules)
+                        if (schedule is JsonObject slot) slot.Remove("LastRunAt");
+                if (settings["Devices"] is JsonArray devices)
+                    foreach (var device in devices)
+                    {
+                        if (device is not JsonObject unit) continue;
+                        foreach (var key in new[] { "LastMessage", "LastSeenAt", "LastSentAt", "LastError", "Online" })
+                            unit.Remove(key);
+                    }
+                if (settings["Emergency"] is JsonObject emergency) emergency.Remove("LastFiredAt");
+                if (settings["Timecode"] is JsonObject timecode)
+                {
+                    timecode.Remove("LastFrameAt");
+                    timecode.Remove("LastSource");
+                }
+            }
+            var text = catalog.ToJsonString() + venue.ToJsonString();
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        }
+        catch { return Guid.NewGuid().ToString("N"); }
+    }
+
+    /// <summary>Called whenever the show's content changes. Debounced; safe to call per keystroke.</summary>
+    public void ContentChanged()
+    {
+        if (_disposed || !AutoSync) return;
+        if (!Nodes.Any(node => node.Enabled)) return;
+        _syncTimer.Stop();
+        _syncTimer.Start();
+    }
+
+    /// <summary>Sends the current content now. One send runs at a time; a request that arrives
+    /// while it runs is coalesced into the next one instead of racing it.</summary>
+    public async Task<NodeSendResult> SyncContentAsync(string source)
+    {
+        if (_disposed) return new NodeSendResult { Source = source, Error = "the console is closing" };
+        if (Interlocked.Exchange(ref _syncInFlight, 1) == 1)
+        {
+            ContentChanged();
+            return new NodeSendResult { Source = source };
+        }
+        try
+        {
+            var result = await SendToAllAsync(source).ConfigureAwait(true);
+            LastSyncSummary = result.Message;
+            RaiseChanged();
+            return result;
+        }
+        finally { Interlocked.Exchange(ref _syncInFlight, 0); }
+    }
 
     /// <summary>The console's media library. The host wires this after the session exists; a node
     /// package includes every local file the library or the layouts refer to.</summary>
@@ -79,8 +191,9 @@ public sealed class NodeService : IDisposable
         var node = _venue.Store.AddNode(address, name);
         _venue.Store.Save();
         RaiseChanged();
-        // A probe populates health; deployment stays explicit (Send package) so a newly typed
-        // address cannot race a second package against the operator's first one.
+        // A probe populates health. The first package is still an explicit Send package (or the
+        // next saved edit, which the console pushes automatically): installing content while the
+        // operator is still typing the address caused its own race with the first manual push.
         _ = RefreshHealthAsync(node);
         return node;
     }
@@ -156,12 +269,18 @@ public sealed class NodeService : IDisposable
     public async Task<bool> DeployAsync(DisplayNode node)
     {
         if (_disposed) return false;
+        // A manual push owns the wire: the debounced auto-sync must not race its own package at it.
+        _syncTimer.Stop();
         string? packagePath = null;
         try
         {
             var package = BuildPackage(_packageVersion++);
             (package, packagePath) = await BuildPackageFileAsync(package).ConfigureAwait(false);
-            return await SendPackageAsync(node, packagePath, package).ConfigureAwait(false);
+            var ok = await SendPackageAsync(node, packagePath, package).ConfigureAwait(false);
+            // One sequence for everyone, sent after the install, so two sync-group nodes cannot
+            // report different sequence numbers just because their packages landed apart.
+            if (ok) Broadcast();
+            return ok;
         }
         catch (Exception ex)
         {
@@ -181,6 +300,7 @@ public sealed class NodeService : IDisposable
         var nodes = Nodes.Where(node => node.Enabled).ToArray();
         if (_disposed || nodes.Length == 0)
             return new NodeSendResult { Source = source, Error = _disposed ? "the console is closing" : "" };
+        _syncTimer.Stop();
         try
         {
             var package = BuildPackage(_packageVersion++, extraAssets);
@@ -195,6 +315,7 @@ public sealed class NodeService : IDisposable
                     if (await SendPackageAsync(node, packagePath, package).ConfigureAwait(false)) sent++;
                     else failed++;
                 }
+                if (sent > 0) Broadcast();
                 return new NodeSendResult
                 {
                     PackageVersion = package.Version,
@@ -269,7 +390,6 @@ public sealed class NodeService : IDisposable
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"Node returned {(int)response.StatusCode}.");
             node.Health = node.Health with { PackageVersion = package.Version, Online = true, Error = "" };
             RaiseChanged();
-            Broadcast();
             return true;
         }
         catch (Exception ex)
@@ -580,6 +700,7 @@ public sealed class NodeService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        try { _syncTimer.Stop(); } catch { }
         try { _stop.Cancel(); } catch { }
         _http.Dispose();
         _packageHttp.Dispose();

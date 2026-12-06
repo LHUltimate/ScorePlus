@@ -206,6 +206,10 @@ public sealed class VenueStore
     public string FilePath { get; }
     public VenueState State { get; private set; } = new();
 
+    /// <summary>Raised after the document is written, so connected nodes can be pushed the new
+    /// rotation, schedules, boards and channels without every editor remembering to tell them.</summary>
+    public event Action? Saved;
+
     public VenueStore(string? filePath = null) => FilePath = filePath ?? AppPaths.Combine("venue.json");
 
     public static VenueStore Load(string? filePath = null)
@@ -372,7 +376,9 @@ public sealed class VenueStore
         catch
         {
             // The window can still show the live state; only persistence is lost.
+            return;
         }
+        try { Saved?.Invoke(); } catch { }
     }
 
     /// <summary>

@@ -79,6 +79,7 @@ public sealed class VenueControlWindow : Window
     TextBox _emergencyName = new(), _emergencyMessage = new(), _emergencyHold = new();
     ComboBox _emergencyLayout = new();
     TextBox _emergencyOfflineText = new();
+    CheckBox _emergencyOwnDisplay = new() { Content = "Own display (its card is still fired to every screen)" };
     CheckBox _emergencyEnabled = new() { Content = "Enabled" }, _emergencyRemote = new() { Content = "Phone remote may fire it" },
         _emergencyChannels = new() { Content = "Take every channel off air and show its offline card" };
 
@@ -86,6 +87,7 @@ public sealed class VenueControlWindow : Window
     TextBox _boardName = new(), _boardDirection = new(), _boardMinutes = new();
     ComboBox _boardDisplay = new(), _boardLayout = new();
     CheckBox _boardEnabled = new() { Content = "Enabled" };
+    CheckBox _boardOwnDisplay = new() { Content = "Own display (publishing never changes a show screen)" };
 
     CheckBox _integrationEnabled = new() { Content = "Local API enabled" },
         _integrationCues = new() { Content = "Allow remote moments" },
@@ -170,10 +172,9 @@ public sealed class VenueControlWindow : Window
         });
         header.Children.Add(_banner);
         var quick = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 10, 6) };
-        quick.Children.Add(Button("FIRE EMERGENCY", () => _runtime.FireEmergency(), destructive: true));
-        quick.Children.Add(Button("RELEASE EMERGENCY", () => _runtime.ReleaseEmergency()));
-        quick.Children.Add(Button("TAKE OVER", () => Takeover()));
-        quick.Children.Add(Button("RELEASE TAKEOVER", () => _runtime.ReleaseTakeover()));
+        // Running the room from here is the mistake this desk is fixing: the GO buttons live on the
+        // venue's LIVE card, which is on screen with the schedule it interrupts. This window
+        // configures and saves, and each page's own buttons act on the item selected there.
         quick.Children.Add(Button("SAVE VENUE", () => { _runtime.State.Integrations.Normalize(); _runtime.State.Timecode.Normalize(); _runtime.Hub.EnsureListeners(_runtime.State.Devices); Save(); }));
         quick.Children.Add(Button("EXPORT .SPV", ExportVenue));
         quick.Children.Add(Button("IMPORT .SPV", ImportVenue));
@@ -834,7 +835,8 @@ public sealed class VenueControlWindow : Window
         editor.Children.Add(new TextBlock
         {
             Text = "One moment is one GO: it takes the graphic, starts the light cue, plays the sound and sends the chosen devices. " +
-                   "An exclusive moment keeps ordinary cues off the screens until its hold ends.",
+                   "An exclusive moment keeps ordinary cues off the screens until its hold ends. Run the saved moments " +
+                   "from the venue's LIVE card; FIRE MOMENT above acts on the moment selected here.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4),
             Foreground = Muted
         });
@@ -946,7 +948,8 @@ public sealed class VenueControlWindow : Window
         editor.Children.Add(new TextBlock
         {
             Text = "A takeover outranks schedules and cues, so an unattended timer cannot paint over a halftime look. " +
-                   "Emergency still outranks the takeover. Releasing it resumes the playlist that was running.",
+                   "Emergency still outranks the takeover. Releasing it resumes the playlist that was running. " +
+                   "The zone and the TAKE/RELEASE controls are on the venue's LIVE card; the buttons above take the screens now.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4),
             Foreground = Muted
         });
@@ -1031,6 +1034,7 @@ public sealed class VenueControlWindow : Window
             ("Layout (empty builds the full-frame emergency card)", _emergencyLayout),
             ("Hold seconds (0 keeps it until released)", _emergencyHold),
             ("Channel offline card text", _emergencyOfflineText)));
+        editor.Children.Add(_emergencyOwnDisplay);
         editor.Children.Add(_emergencyEnabled);
         editor.Children.Add(_emergencyRemote);
         editor.Children.Add(_emergencyChannels);
@@ -1042,7 +1046,8 @@ public sealed class VenueControlWindow : Window
         {
             Text = "An emergency publishes to every display at once and cannot be overridden by a cue, a schedule, a moment or a takeover. " +
                    "With channel offline enabled, every venue channel leaves air and shows its own offline card while the displays keep the " +
-                   "emergency message. Zero hold keeps it up until you press Release.",
+                   "emergency message. Zero hold keeps it up until you press Release. FIRE and RELEASE are also on the venue's LIVE card, " +
+                   "where they can be reached without opening this window.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4),
             Foreground = new SolidColorBrush(_light ? Color.FromRgb(0xA3, 0x26, 0x26) : Color.FromRgb(255, 180, 180))
         });
@@ -1054,6 +1059,16 @@ public sealed class VenueControlWindow : Window
         var preset = _runtime.State.Emergency;
         preset.Name = _emergencyName.Text;
         preset.Message = _emergencyMessage.Text;
+        preset.OwnDisplay = _emergencyOwnDisplay.IsChecked == true;
+        // Saving with its own display creates that screen now, so its card can be designed and
+        // previewed before the first emergency rather than only appearing when one fires.
+        if (preset.OwnDisplay)
+        {
+            var own = _catalog.EnsurePurposeDisplay(DisplayKind.Emergency, "EMERGENCY", preset.OwnDisplayId);
+            preset.OwnDisplayId = own.Id;
+            _emergencyLayout.ItemsSource = LayoutPicks();
+            _emergencyLayout.DisplayMemberPath = "Label";
+        }
         preset.LayoutId = (_emergencyLayout.SelectedItem as LayoutPick)?.Id ?? "";
         preset.HoldSeconds = ParseDouble(_emergencyHold.Text, preset.HoldSeconds);
         preset.ChannelsOffline = _emergencyChannels.IsChecked == true;
@@ -1071,10 +1086,13 @@ public sealed class VenueControlWindow : Window
         var editor = new StackPanel();
         editor.Children.Add(Form(
             ("Board name", _boardName),
-            ("Display", _boardDisplay),
+            ("Display (used when the board is not its own screen)", _boardDisplay),
             ("Layout", _boardLayout),
             ("Direction", _boardDirection),
             ("Minutes", _boardMinutes)));
+        editor.Children.Add(_boardOwnDisplay);
+        _boardOwnDisplay.Checked += (_, _) => _boardDisplay.IsEnabled = false;
+        _boardOwnDisplay.Unchecked += (_, _) => _boardDisplay.IsEnabled = true;
         editor.Children.Add(_boardEnabled);
         editor.Children.Add(Buttons(
             Button("Add board", AddBoard),
@@ -1084,7 +1102,8 @@ public sealed class VenueControlWindow : Window
         editor.Children.Add(new TextBlock
         {
             Text = "A wayfinding board is a display with its own layout, direction and walking time. It is not a show graphic, " +
-                   "so it can sit on a concourse screen while the arena runs its rotation.",
+                   "so it can sit on a concourse screen while the arena runs its rotation. Every enabled board has its own " +
+                   "button on the venue's LIVE card; Publish board above shows the board selected here.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4),
             Foreground = Muted
         });
@@ -1105,7 +1124,21 @@ public sealed class VenueControlWindow : Window
     {
         if (SelectedBoard() is not { } board) return;
         board.Name = _boardName.Text;
-        board.DisplayId = (_boardDisplay.SelectedItem as DisplayPick)?.Id ?? "";
+        var own = _boardOwnDisplay.IsChecked == true;
+        // Flipping a board onto its own screen drops the old show display, so the board builds a
+        // fresh wayfinding display instead of capturing the one it used to borrow.
+        if (own != board.OwnDisplay) board.DisplayId = "";
+        board.OwnDisplay = own;
+        if (!own) board.DisplayId = (_boardDisplay.SelectedItem as DisplayPick)?.Id ?? "";
+        else
+        {
+            // Create the board's own screen on save, so it exists (and can be designed) before the
+            // board is first published.
+            var display = _catalog.EnsurePurposeDisplay(DisplayKind.Wayfinding, $"WAYFINDING · {board.Name}", board.DisplayId);
+            board.DisplayId = display.Id;
+            _boardLayout.ItemsSource = LayoutPicks();
+            _boardLayout.DisplayMemberPath = "Label";
+        }
         board.LayoutId = (_boardLayout.SelectedItem as LayoutPick)?.Id ?? "";
         board.Direction = _boardDirection.Text;
         board.Minutes = ParseInt(_boardMinutes.Text, board.Minutes);
@@ -1126,6 +1159,8 @@ public sealed class VenueControlWindow : Window
         if (SelectedBoard() is not { } board) return;
         _boardName.Text = board.Name; _boardDirection.Text = board.Direction;
         _boardMinutes.Text = board.Minutes.ToString(); _boardEnabled.IsChecked = board.Enabled;
+        _boardOwnDisplay.IsChecked = board.OwnDisplay;
+        _boardDisplay.IsEnabled = !board.OwnDisplay;
         _boardDisplay.SelectedItem = _boardDisplay.Items.Cast<DisplayPick>().FirstOrDefault(pick => pick.Id == board.DisplayId);
         _boardLayout.SelectedItem = _boardLayout.Items.Cast<LayoutPick>().FirstOrDefault(pick => pick.Id == board.LayoutId);
     }
@@ -1308,6 +1343,7 @@ public sealed class VenueControlWindow : Window
         SelectFirst(_zoneList);
         SelectFirst(_boardList);
         _emergencyName.Text = _runtime.State.Emergency.Name;
+        _emergencyOwnDisplay.IsChecked = _runtime.State.Emergency.OwnDisplay;
         _emergencyMessage.Text = _runtime.State.Emergency.Message;
         _emergencyHold.Text = _runtime.State.Emergency.HoldSeconds.ToString("0.##");
         _emergencyChannels.IsChecked = _runtime.State.Emergency.ChannelsOffline;

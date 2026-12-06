@@ -264,17 +264,28 @@
             <TextBlock Text="LAYERS" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
             <WrapPanel x:Name="LayerPanel"/>
           </DockPanel>
-          <!-- A part never snaps: every layer chip leaves and arrives on the motion chosen here. -->
+          <!-- A part never snaps: every layer chip leaves and arrives on the motion chosen here,
+               over the length typed beside it. A custom clip carries its own length. -->
           <DockPanel Margin="0,2,0,0">
             <TextBlock Text="PART MOTION" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <StackPanel Orientation="Horizontal">
+            <WrapPanel>
               <TextBlock Text="off" FontSize="9" Foreground="#7C8A9C" VerticalAlignment="Center" Margin="0,0,4,0"/>
-              <ComboBox x:Name="PartOffBox" MinHeight="24" Width="126" FontSize="10" SelectionChanged="PartMotion_Changed"
+              <ComboBox x:Name="PartOffBox" MinHeight="24" Width="118" FontSize="10" SelectionChanged="PartMotion_Changed"
                         ToolTip="How a layer or group leaves the board when its chip is clicked off"/>
-              <TextBlock Text="on" FontSize="9" Foreground="#7C8A9C" VerticalAlignment="Center" Margin="8,0,4,0"/>
-              <ComboBox x:Name="PartOnBox" MinHeight="24" Width="126" FontSize="10" SelectionChanged="PartMotion_Changed"
+              <TextBox x:Name="PartOffSecondsBox" Width="40" Height="24" MinHeight="24" FontSize="10" Padding="3,1"
+                       TextAlignment="Center" VerticalContentAlignment="Center" Margin="3,0,0,0"
+                       TextChanged="PartMotionSeconds_Changed" LostFocus="PartMotionSeconds_LostFocus"
+                       ToolTip="Seconds this part motion takes: 0 cuts, 5 is a slow dissolve"/>
+              <TextBlock Text="s" FontSize="9" Foreground="#7C8A9C" VerticalAlignment="Center" Margin="3,0,10,0"/>
+              <TextBlock Text="on" FontSize="9" Foreground="#7C8A9C" VerticalAlignment="Center" Margin="0,0,4,0"/>
+              <ComboBox x:Name="PartOnBox" MinHeight="24" Width="118" FontSize="10" SelectionChanged="PartMotion_Changed"
                         ToolTip="How a layer or group arrives back when its chip is clicked on"/>
-            </StackPanel>
+              <TextBox x:Name="PartOnSecondsBox" Width="40" Height="24" MinHeight="24" FontSize="10" Padding="3,1"
+                       TextAlignment="Center" VerticalContentAlignment="Center" Margin="3,0,0,0"
+                       TextChanged="PartMotionSeconds_Changed" LostFocus="PartMotionSeconds_LostFocus"
+                       ToolTip="Seconds this part motion takes: 0 cuts, 5 is a slow dissolve"/>
+              <TextBlock Text="s" FontSize="9" Foreground="#7C8A9C" VerticalAlignment="Center" Margin="3,0,0,0"/>
+            </WrapPanel>
           </DockPanel>
           <!-- Display Studio groups are layers here: one chip turns a whole stat panel on. -->
           <DockPanel Margin="0,2,0,0">

@@ -27,12 +27,6 @@ public sealed class OperationsWindow : Window
     FailoverLink? _link;
     DateTimeOffset _monitorRefreshed = DateTimeOffset.MinValue;
 
-    // Operators
-    readonly ListBox _operatorList = new() { Height = 168 };
-    readonly TextBox _operatorName = Field();
-    readonly TextBox _operatorPin = Field();
-    readonly ComboBox _operatorRole = new() { MinHeight = 30 };
-    readonly TextBlock _sessionText = Body("");
     // Audit
     readonly ListBox _auditList = new() { Height = 250 };
     readonly TextBox _auditSearch = Field();
@@ -103,7 +97,6 @@ public sealed class OperationsWindow : Window
         _catalog.Rehearsal = _operations.State.Rehearsal;
         _tick.Tick += (_, _) => Tick();
         _tick.Start();
-        RefreshOperators();
         RefreshAudit();
         RefreshFailover();
         RefreshBackups();
@@ -115,7 +108,6 @@ public sealed class OperationsWindow : Window
 
     public OperationsStore Operations => _operations;
     public TabControl Pages => _tabs;
-    public ListBox OperatorList => _operatorList;
     public ListBox AuditList => _auditList;
     public ListBox MonitorList => _monitorList;
     public ListBox RolloutList => _rolloutList;
@@ -149,8 +141,7 @@ public sealed class OperationsWindow : Window
             Text = "OPERATIONS",
             FontSize = 22, FontWeight = FontWeights.Bold, Margin = new Thickness(2, 0, 2, 2)
         });
-        header.Children.Add(Body("Who is signed in, which machine owns the show, the backups, every machine on the network, the node rollout and the rehearsal switch."));
-        header.Children.Add(_sessionText);
+        header.Children.Add(Body("Which machine owns the show, the backups, every machine on the network, the node rollout and the rehearsal switch."));
         // One status line for every page: the result of the last action stays visible where it was
         // pressed instead of hiding on another tab.
         var footer = new Border { Padding = new Thickness(4, 6, 4, 0), Child = _status };
@@ -164,7 +155,6 @@ public sealed class OperationsWindow : Window
         strip.SetValue(Panel.IsItemsHostProperty, true);
         _tabs.ItemsPanel = new ItemsPanelTemplate(strip);
         _tabs.Margin = new Thickness(0, 8, 0, 0);
-        _tabs.Items.Add(Tab("Operators", BuildOperators()));
         _tabs.Items.Add(Tab("Audit", BuildAudit()));
         _tabs.Items.Add(Tab("Failover", BuildFailover()));
         _tabs.Items.Add(Tab("Backups", BuildBackups()));
@@ -182,103 +172,6 @@ public sealed class OperationsWindow : Window
         return tab;
     }
 
-    // ── Operators ───────────────────────────────────────────────────────────────────────────
-
-    UIElement BuildOperators()
-    {
-        var panel = new StackPanel { Margin = new Thickness(8) };
-        panel.Children.Add(Caption("SIGNED IN"));
-        panel.Children.Add(Buttons(
-            Button("SIGN IN", SignInSelected),
-            Button("SIGN OUT", () => { _operations.SignOut(); RefreshAll(); }),
-            Button("REMOVE", RemoveSelected, destructive: true)));
-        panel.Children.Add(Caption("OPERATORS"));
-        _operatorList.SelectionChanged += (_, _) => LoadOperator();
-        panel.Children.Add(_operatorList);
-        _operatorRole.ItemsSource = Enum.GetValues<OperatorRole>()
-            .Select(role => new RoleChoice(role, OperatorPermissions.Label(role))).ToArray();
-        _operatorRole.SelectedIndex = (int)OperatorRole.Admin;
-        _operatorPin.Width = 90;
-        _operatorPin.ToolTip = "Optional four-digit guard. Leave blank for no PIN";
-        _operatorName.Width = 200;
-        panel.Children.Add(Caption("NAME, ROLE AND PIN"));
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(_operatorName);
-        row.Children.Add(_operatorRole);
-        row.Children.Add(_operatorPin);
-        panel.Children.Add(row);
-        panel.Children.Add(Buttons(
-            Button("ADD OPERATOR", AddOperator),
-            Button("SET PIN", SetPinForSelected)));
-        panel.Children.Add(Caption("PERMISSIONS FOR THE SELECTED ROLE"));
-        var permissions = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 11, Opacity = 0.75 };
-        void ShowRole()
-        {
-            var role = (_operatorRole.SelectedItem as RoleChoice)?.Role ?? OperatorRole.Admin;
-            permissions.Text = string.Join(" · ", OperatorPermissions.For(role).Select(permission => permission.ToString()))
-                + (OperatorPermissions.For(role).Count == 0 ? "watch only" : "");
-        }
-        _operatorRole.SelectionChanged += (_, _) => ShowRole();
-        ShowRole();
-        panel.Children.Add(permissions);
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    }
-
-    void RefreshOperators()
-    {
-        var session = _operations.Session;
-        _sessionText.Text = session.PermissionLine;
-        var selectedId = (_operatorList.SelectedItem as OperatorRow)?.Account.Id;
-        _operatorList.ItemsSource = _operations.State.Operators
-            .Select(account => new OperatorRow(account)).ToList();
-        _operatorList.SelectedItem = _operatorList.Items.OfType<OperatorRow>()
-            .FirstOrDefault(row => row.Account.Id == selectedId);
-    }
-
-    void LoadOperator()
-    {
-        if (_operatorList.SelectedItem is not OperatorRow row) return;
-        _operatorName.Text = row.Account.Name;
-        _operatorRole.SelectedItem = _operatorRole.Items.OfType<RoleChoice>()
-            .FirstOrDefault(choice => choice.Role == row.Account.Role);
-    }
-
-    void AddOperator()
-    {
-        var name = _operatorName.Text.Trim();
-        if (name.Length == 0) { _status.Text = "Type a name for the operator first."; return; }
-        var role = (_operatorRole.SelectedItem as RoleChoice)?.Role ?? OperatorRole.Admin;
-        var account = _operations.AddOperator(name, role, _operatorPin.Text);
-        _status.Text = $"Added {account.Name} · {OperatorPermissions.ShortLabel(role)}. Sign in from the list.";
-        RefreshAll();
-    }
-
-    void SignInSelected()
-    {
-        if (_operatorList.SelectedItem is not OperatorRow row) { _status.Text = "Choose an operator first."; return; }
-        _status.Text = _operations.SignIn(row.Account.Id, _operatorPin.Text, out var message) ? message : message;
-        _engine.Audit = _operations.Audit;
-        RefreshAll();
-    }
-
-    void SetPinForSelected()
-    {
-        if (_operatorList.SelectedItem is not OperatorRow row) { _status.Text = "Choose an operator first."; return; }
-        row.Account.SetPin(_operatorPin.Text);
-        _operations.Audit.Record("PIN changed", row.Account.Name, "operator");
-        _operations.Save();
-        _status.Text = _operatorPin.Text.Trim().Length == 0 ? "PIN cleared." : "PIN set.";
-        RefreshAll();
-    }
-
-    void RemoveSelected()
-    {
-        if (_operatorList.SelectedItem is not OperatorRow row) { _status.Text = "Choose an operator first."; return; }
-        _operations.RemoveOperator(row.Account.Id);
-        _status.Text = $"Removed {row.Account.Name}.";
-        RefreshAll();
-    }
-
     // ── Audit ───────────────────────────────────────────────────────────────────────────────
 
     UIElement BuildAudit()
@@ -288,7 +181,7 @@ public sealed class OperationsWindow : Window
         _auditTime.Width = 80;
         _auditTime.ToolTip = "24-hour time, for example 19:42. The nearest entry within a minute answers.";
         _auditSearch.Width = 200;
-        _auditCategory.ItemsSource = new[] { "Any", "score", "clock", "show", "backup", "rollout", "operator", "device" };
+        _auditCategory.ItemsSource = new[] { "Any", "score", "clock", "show", "backup", "rollout", "device" };
         _auditCategory.SelectedIndex = 0;
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(_auditTime);
@@ -300,7 +193,7 @@ public sealed class OperationsWindow : Window
         panel.Children.Add(_auditAnswer);
         panel.Children.Add(Caption("AUDIT TRAIL · newest first"));
         panel.Children.Add(_auditList);
-        panel.Children.Add(Body("Every score, clock change, layout publish, backup, rollout and sign-in is recorded with the operator who made it. The trail travels in operations.json."));
+        panel.Children.Add(Body("Every score, clock change, layout publish, backup and rollout is recorded with the machine that made it. The trail travels in operations.json."));
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
@@ -740,9 +633,9 @@ public sealed class OperationsWindow : Window
 
     void StartRehearsal()
     {
-        _operations.State.Rehearsal.Start(_operations.Session.Name);
+        _operations.State.Rehearsal.Start("Local operator");
         _catalog.Rehearsal = _operations.State.Rehearsal;
-        _operations.Audit.Record("Rehearsal started", _operations.Session.Name, "show");
+        _operations.Audit.Record("Rehearsal started", "Local operator", "show");
         _operations.Save();
         RefreshRehearsal();
     }
@@ -768,7 +661,6 @@ public sealed class OperationsWindow : Window
 
     void RefreshAll()
     {
-        RefreshOperators();
         RefreshAudit();
         RefreshFailover();
         RefreshBackups();
@@ -842,23 +734,6 @@ public sealed class OperationsWindow : Window
             && !double.TryParse(clean, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
             return Math.Clamp(fallback, min, max);
         return Math.Clamp(value, min, max);
-    }
-
-    sealed record RoleChoice(OperatorRole Role, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    sealed record OperatorRow(OperatorAccount Account)
-    {
-        public override string ToString() =>
-            $"{Account.Name} · {OperatorPermissions.ShortLabel(Account.Role)}"
-            + (Account.Enabled ? "" : " · off")
-            + (_signedIn(Account) ? " · SIGNED IN" : "")
-            + (Account.HasPin ? " · PIN" : "");
-
-        static bool _signedIn(OperatorAccount account) =>
-            account.LastSignedInAt is { } at && (DateTimeOffset.Now - at).TotalMinutes < 1;
     }
 
     sealed record BackupRow(BackupPoint Point)

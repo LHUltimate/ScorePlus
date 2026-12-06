@@ -16,6 +16,42 @@ using Microsoft.Win32;
 using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
+
+/// <summary>
+/// Names the value-change presets in the two pickers. An enum prints “HoldSwap”, which tells an
+/// operator nothing; the picker says what the crossing does. A saved motion clip carries its own
+/// name and falls through untouched.
+/// </summary>
+public sealed class TransitionLabelConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is ScorebugTransition transition
+            ? transition switch
+            {
+                ScorebugTransition.Cut => "Cut — instant",
+                ScorebugTransition.Fade => "Dissolve",
+                ScorebugTransition.FadeScale => "Dissolve + scale",
+                ScorebugTransition.SlideUp => "Slide up",
+                ScorebugTransition.SlideDown => "Slide down",
+                ScorebugTransition.SlideLeft => "Swing left",
+                ScorebugTransition.SlideRight => "Swing right",
+                ScorebugTransition.WheelUp => "Wheel up",
+                ScorebugTransition.WheelDown => "Wheel down",
+                ScorebugTransition.Flip => "Flip",
+                ScorebugTransition.Zoom => "Zoom",
+                ScorebugTransition.Pop => "Pop",
+                ScorebugTransition.Drop => "Drop",
+                ScorebugTransition.ShrinkWheel => "Shrink + count",
+                ScorebugTransition.JumpFlip => "Jump + flip",
+                ScorebugTransition.HoldSwap => "Disappear, hold, reappear",
+                _ => transition.ToString()
+            }
+            : value?.ToString() ?? "";
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
 public partial class ScorebugEditorWindow : Window
 {
     readonly ScorebugCatalog _catalog;
@@ -286,7 +322,7 @@ public partial class ScorebugEditorWindow : Window
 
     void TransitionVideoClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoChromaKeyColor="";});
+        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();});
         SyncTransitionVideo();
         LoadProperties();
     }
@@ -297,14 +333,28 @@ public partial class ScorebugEditorWindow : Window
         var current=_catalog.Layout.TransitionVideoChromaKeyColor;
         var chosen=ColorPickerWindow.Pick(this,string.IsNullOrWhiteSpace(current)?"#FF00B140":current);
         if(chosen is null)return;
-        _catalog.Update(layout=>layout.TransitionVideoChromaKeyColor=chosen);
+        _catalog.Update(layout=>
+        {
+            // The button edits the first key. Writing only the legacy field left the old key in
+            // the list, so the clip was keyed on both colours and the change read as ignored.
+            layout.TransitionVideoChromaKeyColor=chosen;
+            layout.TransitionVideoChromaKeys??=[];
+            if(layout.TransitionVideoChromaKeys.Count==0)
+                layout.TransitionVideoChromaKeys.Add(new ChromaKeySpec{Color=chosen,Tolerance=layout.TransitionVideoChromaKeyTolerance});
+            else
+                layout.TransitionVideoChromaKeys[0]=new ChromaKeySpec{Color=chosen,Tolerance=layout.TransitionVideoChromaKeys[0].Tolerance};
+        });
         SyncTransitionVideo();
         LoadProperties();
     }
 
     void TransitionChromaKeyClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>layout.TransitionVideoChromaKeyColor="");
+        _catalog.Update(layout=>
+        {
+            layout.TransitionVideoChromaKeyColor="";
+            layout.TransitionVideoChromaKeys?.Clear();
+        });
         SyncTransitionVideo();
         LoadProperties();
     }
@@ -314,6 +364,171 @@ public partial class ScorebugEditorWindow : Window
         if(_loading)return;
         if(!double.TryParse(TransitionKeyToleranceInput.Text,out var tolerance))return;
         _catalog.Update(layout=>layout.TransitionVideoChromaKeyTolerance=Math.Clamp(tolerance,0,1));
+    }
+
+    /// <summary>
+    /// The two boxes above the row list edit the first key. Without this the old first colour stayed
+    /// in the list, the picture was keyed on both colours, and changing the colour looked like it
+    /// did nothing.
+    /// </summary>
+    static void SetPrimaryChromaKey(ScorebugElement target,string colour,double tolerance)
+    {
+        target.ChromaKeyColor=(colour??"").Trim();
+        target.ChromaKeyTolerance=Math.Clamp(double.IsFinite(tolerance)?tolerance:0.16,0,1);
+        target.ChromaKeys??=[];
+        if(target.ChromaKeys.Count==0)
+        {
+            if(target.ChromaKeyColor.Length>0)
+                target.ChromaKeys.Add(new ChromaKeySpec{Color=target.ChromaKeyColor,Tolerance=target.ChromaKeyTolerance});
+            return;
+        }
+        target.ChromaKeys[0]=new ChromaKeySpec{Color=target.ChromaKeyColor,Tolerance=target.ChromaKeyTolerance};
+    }
+
+    /// <summary>Adds one more key colour to every selected video box.</summary>
+    void ChromaKeyAdd_Click(object sender,RoutedEventArgs e)
+    {
+        var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(ids.Count==0){CanvasInfo.Text="Select a video box first";return;}
+        var any=false;
+        _catalog.Update(layout=>
+        {
+            foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)&&x.Kind==ScorebugElementKind.Video))
+            {
+                target.ChromaKeys??=[];
+                if(target.ChromaKeys.Count>=ChromaKeySpec.Max)continue;
+                // A second key starts on blue, so a newly added row is never a duplicate of the
+                // first and is visible in the picture straight away.
+                target.ChromaKeys.Add(new ChromaKeySpec{Color="#FF0000FF",Tolerance=0.16});
+                any=true;
+            }
+        });
+        CanvasInfo.Text=any?"Extra key added — choose its colour in the row below the key fields":$"A picture carries up to "+ChromaKeySpec.Max+" keys";
+        LoadProperties();
+        Render();
+    }
+
+    /// <summary>One editable row for an extra key: swatch, colour picker, tolerance and remove.</summary>
+    FrameworkElement ChromaKeyRow(ChromaKeySpec key,int slot,Action<ChromaKeySpec> changed,Action removed)
+    {
+        var row=new DockPanel{Margin=new Thickness(0,0,0,3)};
+        var remove=new Button{Content="×",Width=24,Height=24,FontSize=12,Padding=new Thickness(0),ToolTip="Remove this key colour"};
+        remove.Click+=(_,_)=>removed();
+        DockPanel.SetDock(remove,Dock.Right);
+        row.Children.Add(remove);
+        var tolerance=new TextBox{Width=50,Text=key.Tolerance.ToString("0.00"),Margin=new Thickness(6,0,4,0),ToolTip="How far a pixel may be from this colour and still disappear (0–1)"};
+        tolerance.LostFocus+=(_,_)=>{
+            if(!double.TryParse(tolerance.Text,out var value))return;
+            changed(new ChromaKeySpec{Color=key.Color,Tolerance=Math.Clamp(value,0,1)});
+        };
+        DockPanel.SetDock(tolerance,Dock.Right);
+        row.Children.Add(tolerance);
+        var choose=new Button{Content=string.IsNullOrWhiteSpace(key.Color)?"Choose…":key.Color,MinWidth=86,FontSize=10,Padding=new Thickness(8,2,8,2),Margin=new Thickness(0,0,6,0),ToolTip="Pick the colour this row removes"};
+        choose.Click+=(_,_)=>{
+            var chosen=ColorPickerWindow.Pick(this,string.IsNullOrWhiteSpace(key.Color)?"#FF0000FF":key.Color);
+            if(chosen is null)return;
+            changed(new ChromaKeySpec{Color=chosen,Tolerance=key.Tolerance});
+        };
+        DockPanel.SetDock(choose,Dock.Left);
+        row.Children.Add(choose);
+        var swatch=new Border{Width=18,Height=18,CornerRadius=new CornerRadius(4),BorderThickness=new Thickness(1),
+            Margin=new Thickness(0,0,6,0),
+            Background=TryColor(key.Color,out var colour)?new SolidColorBrush(colour):Brushes.Transparent};
+        DockPanel.SetDock(swatch,Dock.Left);
+        row.Children.Add(swatch);
+        return row;
+    }
+
+    /// <summary>Extra keys on the selected video box. The first one is the pair of fields above.</summary>
+    void RefreshChromaKeyRows()
+    {
+        if(ChromaKeyRows is null)return;
+        ChromaKeyRows.Children.Clear();
+        var element=Selected;
+        if(element is null)return;
+        var keys=element.ChromaKeys??[];
+        for(var index=1;index<keys.Count;index++)
+        {
+            var slot=index;
+            ChromaKeyRows.Children.Add(ChromaKeyRow(keys[slot],slot,
+                key=>ApplyElementChromaKey(slot,key),
+                ()=>RemoveElementChromaKey(slot)));
+        }
+        ChromaKeyRows.Visibility=keys.Count>1?Visibility.Visible:Visibility.Collapsed;
+    }
+
+    void ApplyElementChromaKey(int slot,ChromaKeySpec key)
+    {
+        var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _catalog.Update(layout=>
+        {
+            foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)))
+            {
+                if(target.ChromaKeys.Count<=slot)continue;
+                target.ChromaKeys[slot]=key;
+            }
+        });
+        LoadProperties();
+        Render();
+    }
+
+    void RemoveElementChromaKey(int slot)
+    {
+        var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _catalog.Update(layout=>
+        {
+            foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)))
+            {
+                if(target.ChromaKeys.Count<=slot)continue;
+                target.ChromaKeys.RemoveAt(slot);
+            }
+        });
+        LoadProperties();
+        Render();
+    }
+
+    /// <summary>Adds one more key colour to this layout's hand-over video.</summary>
+    void TransitionKeyAdd_Click(object sender,RoutedEventArgs e)
+    {
+        _catalog.Update(layout=>
+        {
+            layout.TransitionVideoChromaKeys??=[];
+            if(layout.TransitionVideoChromaKeys.Count>=ChromaKeySpec.Max)return;
+            layout.TransitionVideoChromaKeys.Add(new ChromaKeySpec{Color="#FF0000FF",Tolerance=0.16});
+        });
+        SyncTransitionVideo();
+    }
+
+    /// <summary>Extra keys on the hand-over video. The KEY… colour edits the first one.</summary>
+    void RefreshTransitionKeyRows()
+    {
+        if(TransitionKeyRows is null)return;
+        TransitionKeyRows.Children.Clear();
+        var layout=_catalog.Layout;
+        var keys=layout.TransitionVideoChromaKeys??[];
+        for(var index=1;index<keys.Count;index++)
+        {
+            var slot=index;
+            TransitionKeyRows.Children.Add(ChromaKeyRow(keys[slot],slot,
+                key=>{
+                    _catalog.Update(edit=>{
+                        if(edit.TransitionVideoChromaKeys.Count<=slot)return;
+                        edit.TransitionVideoChromaKeys[slot]=key;
+                    });
+                    SyncTransitionVideo();
+                },
+                ()=>{
+                    _catalog.Update(edit=>{
+                        if(edit.TransitionVideoChromaKeys.Count<=slot)return;
+                        edit.TransitionVideoChromaKeys.RemoveAt(slot);
+                    });
+                    SyncTransitionVideo();
+                }));
+        }
+        var hasVideo=!string.IsNullOrWhiteSpace(layout.TransitionVideoPath);
+        TransitionKeyPanel.Visibility=hasVideo?Visibility.Visible:Visibility.Collapsed;
+        // The add button stays reachable until the cap is met; the cap is enforced on the click.
+        TransitionKeyAddButton.Visibility=hasVideo&&keys.Count<ChromaKeySpec.Max?Visibility.Visible:Visibility.Collapsed;
     }
 
     /// <summary>The beat after the video starts before the incoming layout is revealed.</summary>
@@ -343,11 +558,13 @@ public partial class ScorebugEditorWindow : Window
         if(TransitionVideoCutInput.Text!=cut)TransitionVideoCutInput.Text=cut;
         var tolerance=_catalog.Layout.TransitionVideoChromaKeyTolerance.ToString("0.00");
         if(TransitionKeyToleranceInput.Text!=tolerance)TransitionKeyToleranceInput.Text=tolerance;
+        var keyCount=_catalog.Layout.TransitionVideoChromaKeys?.Count(key=>key.IsKeyed)??0;
         TransitionCaption.Text=!hasVideo
             ? "  Saved with this layout — every layout can arrive differently."
             : hasKey
-                ? $"  Video hand-over · {System.IO.Path.GetFileName(path)} · key {_catalog.Layout.TransitionVideoChromaKeyColor}"
+                ? $"  Video hand-over · {System.IO.Path.GetFileName(path)} · {keyCount} key{(keyCount==1?"":"s")}"
                 : $"  Video hand-over · {System.IO.Path.GetFileName(path)}";
+        RefreshTransitionKeyRows();
     }
 
     // ---------- layout states ----------
@@ -1810,7 +2027,7 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
@@ -1840,6 +2057,7 @@ public partial class ScorebugEditorWindow : Window
             TransitionShrinkInput.Text=Math.Clamp(e.TransitionShrink,0.2,1).ToString("0.##");
             TransitionJumpHeightInput.Text=Math.Clamp(e.TransitionJumpHeight,0,300).ToString("0.#");
             TransitionJumpDirectionInput.SelectedIndex=(int)Math.Clamp((int)e.TransitionJumpDirection,0,JumpDirectionLabels.Length-1);
+            TransitionHoldInput.Text=Math.Clamp(e.TransitionHoldSeconds,0,30).ToString("0.##");
             GradientInput.IsChecked=e.BackgroundGradient;
             GradientColorInput.Text=e.BackgroundColor2;
             GradientAngleInput.Text=e.GradientAngle.ToString("0");
@@ -1929,6 +2147,10 @@ public partial class ScorebugEditorWindow : Window
         _loading=false;
         UpdatePropertyVisibility();
         RefreshColorSwatches();
+        // The key rows are model state, not boxes the property writer owns, so they are rebuilt
+        // with the panel and after every change made through them.
+        RefreshChromaKeyRows();
+        RefreshTransitionKeyRows();
         // Picking an element on the canvas does not raise Layers.SelectionChanged (the layer list is
         // synced under a guard), so these two programmatic panels must follow every LoadProperties.
         RefreshBlendPanel();
@@ -2088,6 +2310,8 @@ public partial class ScorebugEditorWindow : Window
         var jumpActive=any&&(selectedTransition==ScorebugTransition.JumpFlip||selectedDown==ScorebugTransition.JumpFlip);
         ShrinkAnimationPanel.Visibility=shrinkActive?Visibility.Visible:Visibility.Collapsed;
         JumpAnimationPanel.Visibility=jumpActive?Visibility.Visible:Visibility.Collapsed;
+        var holdActive=any&&(selectedTransition==ScorebugTransition.HoldSwap||selectedDown==ScorebugTransition.HoldSwap);
+        HoldAnimationPanel.Visibility=holdActive?Visibility.Visible:Visibility.Collapsed;
     }
 
     /// <summary>
@@ -2250,6 +2474,22 @@ public partial class ScorebugEditorWindow : Window
             SaveProperties();
             UpdatePropertyVisibility();
             RefreshAllVisuals();
+            return;
+        }
+        if(sender==TransitionHoldInput)
+        {
+            // One number, written straight to the selected elements: the debounced save rewrites
+            // dozens of fields and reloading the panel here would fight the typing.
+            if(!_loading&&double.TryParse(TransitionHoldInput.Text,out var holdSeconds))
+            {
+                var holdIds=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _catalog.Update(layout=>
+                {
+                    foreach(var target in layout.Elements.Where(x=>holdIds.Contains(x.Id)))
+                        target.TransitionHoldSeconds=Math.Clamp(holdSeconds,0,30);
+                });
+                Render();
+            }
             return;
         }
         if(sender is ComboBox)
@@ -2566,9 +2806,9 @@ public partial class ScorebugEditorWindow : Window
             ||Math.Abs(item.VideoCropRight-cropRight)>0.0001||Math.Abs(item.VideoCropBottom-cropBottom)>0.0001))
             Group(t=>{t.VideoCropLeft=cropLeft;t.VideoCropTop=cropTop;t.VideoCropRight=cropRight;t.VideoCropBottom=cropBottom;});
         if(chromaKeyOk&&!string.Equals(item.ChromaKeyColor,chromaKey,StringComparison.OrdinalIgnoreCase))
-            Group(t=>{if(t.Kind==ScorebugElementKind.Video)t.ChromaKeyColor=chromaKey;});
+            Group(t=>{if(t.Kind==ScorebugElementKind.Video)SetPrimaryChromaKey(t,chromaKey,t.ChromaKeyTolerance);});
         if(chromaToleranceOk&&Math.Abs(item.ChromaKeyTolerance-chromaTolerance)>0.001)
-            Group(t=>{if(t.Kind==ScorebugElementKind.Video)t.ChromaKeyTolerance=chromaTolerance;});
+            Group(t=>{if(t.Kind==ScorebugElementKind.Video)SetPrimaryChromaKey(t,t.ChromaKeyColor,chromaTolerance);});
         if(!string.Equals(item.AudioDevice,audioDevice,StringComparison.Ordinal))Group(t=>t.AudioDevice=string.IsNullOrWhiteSpace(audioDevice)?null:audioDevice);
         if(icon is not null&&item.Icon!=icon)Group(t=>t.Icon=icon.Value);
         if(item.IconVisitors!=iconVisitors)Group(t=>t.IconVisitors=iconVisitors);
@@ -2700,8 +2940,8 @@ public partial class ScorebugEditorWindow : Window
                     target.VideoCropLeft=cropLeft;target.VideoCropTop=cropTop;
                     target.VideoCropRight=cropRight;target.VideoCropBottom=cropBottom;
                 }
-                if(chromaKeyOk&&target.Kind==ScorebugElementKind.Video)target.ChromaKeyColor=chromaKey;
-                if(chromaToleranceOk&&target.Kind==ScorebugElementKind.Video)target.ChromaKeyTolerance=chromaTolerance;
+                if(chromaKeyOk&&target.Kind==ScorebugElementKind.Video)SetPrimaryChromaKey(target,chromaKey,target.ChromaKeyTolerance);
+                if(chromaToleranceOk&&target.Kind==ScorebugElementKind.Video)SetPrimaryChromaKey(target,target.ChromaKeyColor,chromaTolerance);
                 target.AudioDevice=string.IsNullOrWhiteSpace(audioDevice)?null:audioDevice;
                 if(icon is not null&&target.Icon!=icon.Value){target.Icon=icon.Value;artworkChanged=true;}
                 target.IconVisitors=iconVisitors; target.IconFlipped=iconFlipped;

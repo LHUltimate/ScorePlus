@@ -58,29 +58,27 @@ internal static class Stage8Smoke
             var engine = new GameEngine();
             var venue = new VenueEngine(catalog, engine);
             var store = new OperationsStore(operationsPath);
-            var riley = store.AddOperator("Riley", OperatorRole.Scorekeeper, "1942");
-            if (!store.SignIn(riley.Id, "1942", out var signIn)) Fail($"an operator could not sign in ({signIn})");
 
             var window = new OperationsWindow(catalog, engine, venue, store, "Dark", () => new[] { catalogPath });
             Show(window);
             window.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(120));
-            if (window.Pages.Items.Count != 7)
-                Fail($"the operations desk has {window.Pages.Items.Count} pages, not seven");
+            if (window.Pages.Items.Count != 6)
+                Fail($"the operations desk has {window.Pages.Items.Count} pages, not six");
             // A tab's content is skipped by the theme pass, and an unstyled ListBox keeps the
             // system's white plate: every list in this window used to be a white block.
-            var listBackground = window.OperatorList.Background as SolidColorBrush;
+            var listBackground = window.AuditList.Background as SolidColorBrush;
             if (listBackground is null || listBackground.Color.R > 0x30)
-                Fail($"the operator list is painted {listBackground?.Color} instead of the dark input shade");
+                Fail($"the audit list is painted {listBackground?.Color} instead of the dark input shade");
 
             engine.Score(true, 6);
             var answer = store.Audit.Answer(DateTimeOffset.Now, "score");
-            if (!answer.Contains("Riley") || !answer.Contains("+6"))
-                Fail($"the audit trail does not name the operator who changed the score ({answer})");
+            if (!answer.Contains("Local operator") || !answer.Contains("+6"))
+                Fail($"the audit trail does not name what changed the score ({answer})");
 
             var display = catalog.ActiveDisplay;
             var published = display.PublishedIndex;
-            store.State.Rehearsal.Start("Riley");
+            store.State.Rehearsal.Start("Local operator");
             catalog.Rehearsal = store.State.Rehearsal;
             catalog.PublishLayout(display.Id, 0);
             if (display.PublishedIndex != published || store.State.Rehearsal.Held.Count != 1)
@@ -90,7 +88,7 @@ internal static class Stage8Smoke
                 Fail($"monitoring listed {window.MonitorList.Items.Count} surfaces, not the console and its display");
             if (window.FailoverText.Text.Length == 0)
                 Fail("the failover page has no state label");
-            Console.WriteLine("PASS: the operations desk opens with seven pages, credits the score to the signed-in operator, holds a publish in rehearsal and lists the building");
+            Console.WriteLine("PASS: the operations desk opens with six pages, records the score, holds a publish in rehearsal and lists the building");
             window.Close();
 
             Link();

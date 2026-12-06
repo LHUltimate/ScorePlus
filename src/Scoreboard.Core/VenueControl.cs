@@ -404,6 +404,11 @@ public sealed class EmergencyPreset
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Evacuation";
     public string LayoutId { get; set; } = "";
+    /// <summary>True gives the emergency card a display of its own, which is still fired to every
+    /// display when the preset runs. The own display is where its artwork is authored and previewed.</summary>
+    public bool OwnDisplay { get; set; } = true;
+    /// <summary>The display id owned by this preset, kept so a restart reuses the same screen.</summary>
+    public string OwnDisplayId { get; set; } = "";
     public string Message { get; set; } = "Please leave the building by the nearest exit.";
     public double HoldSeconds { get; set; }
     /// <summary>True by default: an emergency takes every venue channel off air and gives its feed
@@ -420,6 +425,7 @@ public sealed class EmergencyPreset
         Name = (Name ?? "").Trim();
         if (Name.Length == 0) Name = "Emergency";
         LayoutId = (LayoutId ?? "").Trim();
+        OwnDisplayId = (OwnDisplayId ?? "").Trim();
         Message = (Message ?? "").Trim();
         if (Message.Length > 400) Message = Message[..400];
         OfflineText = (OfflineText ?? "").Trim();
@@ -437,6 +443,9 @@ public sealed class WayfindingBoard
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Concourse";
     public string DisplayId { get; set; } = "";
+    /// <summary>True gives this board a screen of its own, so publishing it never changes what a
+    /// show display is sending. <see cref="DisplayId"/> then names that board display.</summary>
+    public bool OwnDisplay { get; set; }
     public string LayoutId { get; set; } = "";
     public string Direction { get; set; } = "Gates 1–6";
     public string Message { get; set; } = "";

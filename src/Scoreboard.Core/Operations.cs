@@ -5,130 +5,15 @@ using System.Text.Json;
 
 namespace Scoreboard.Core;
 
-// ── Roles ───────────────────────────────────────────────────────────────────────────────────
-
-/// <summary>What an operator is allowed to do. The roles are the ones a venue actually staffs:
-/// someone scores, someone runs graphics, someone runs the room, someone owns the machine.</summary>
-public enum OperatorRole { Viewer, Scorekeeper, Graphics, Venue, Admin }
-
-/// <summary>The actions a role can be granted. One list, so a permission check is never a special case.</summary>
-public enum OperatorPermission { Score, Graphics, Cues, Video, Venue, Operations }
-
-/// <summary>Who can do what. Kept in Core so the console, the phone remote and the venue API all
-/// ask one function the same question.</summary>
-public static class OperatorPermissions
-{
-    public static IReadOnlySet<OperatorPermission> For(OperatorRole role) => role switch
-    {
-        OperatorRole.Admin => Enum.GetValues<OperatorPermission>().ToHashSet(),
-        OperatorRole.Scorekeeper => new HashSet<OperatorPermission> { OperatorPermission.Score, OperatorPermission.Cues },
-        OperatorRole.Graphics => new HashSet<OperatorPermission>
-            { OperatorPermission.Graphics, OperatorPermission.Cues, OperatorPermission.Video },
-        OperatorRole.Venue => new HashSet<OperatorPermission>
-            { OperatorPermission.Venue, OperatorPermission.Cues, OperatorPermission.Operations },
-        _ => new HashSet<OperatorPermission>()
-    };
-
-    public static bool Allows(OperatorRole role, OperatorPermission permission) => For(role).Contains(permission);
-
-    public static string Label(OperatorRole role) => role switch
-    {
-        OperatorRole.Scorekeeper => "Scorekeeper · score and cues",
-        OperatorRole.Graphics => "Graphics · layouts, video and cues",
-        OperatorRole.Venue => "Venue · room control and operations",
-        OperatorRole.Admin => "Administrator · everything, including operations",
-        _ => "Viewer · can watch, cannot change the show"
-    };
-
-    public static string ShortLabel(OperatorRole role) => role switch
-    {
-        OperatorRole.Scorekeeper => "SCORE",
-        OperatorRole.Graphics => "GFX",
-        OperatorRole.Venue => "VENUE",
-        OperatorRole.Admin => "ADMIN",
-        _ => "VIEW"
-    };
-}
-
-/// <summary>One named operator. A PIN is optional: it is a guard against a stray scorekeeper
-/// pressing GO, not a security boundary, and it is never written in clear text.</summary>
-public sealed class OperatorAccount
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Name { get; set; } = "Operator";
-    public OperatorRole Role { get; set; } = OperatorRole.Admin;
-    public string PinHash { get; set; } = "";
-    public bool Enabled { get; set; } = true;
-    public DateTimeOffset? LastSignedInAt { get; set; }
-
-    [System.Text.Json.Serialization.JsonIgnore]
-    public string RoleLabel => OperatorPermissions.ShortLabel(Role);
-
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool HasPin => !string.IsNullOrWhiteSpace(PinHash);
-
-    public bool CheckPin(string? pin) =>
-        !HasPin || string.Equals(PinHash, PinHashOf(pin), StringComparison.OrdinalIgnoreCase);
-
-    public void SetPin(string? pin) => PinHash = HasPin && string.IsNullOrWhiteSpace(pin)
-        ? PinHash : PinHashOf(pin);
-
-    /// <summary>A salted-free digest is deliberate: a four-digit show PIN is not a password, and
-    /// storing it as a hash keeps it off a shared screen and out of a copied settings file.</summary>
-    public static string PinHashOf(string? pin)
-    {
-        var text = (pin ?? "").Trim();
-        if (text.Length == 0) return "";
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes("ScorePlus" + text));
-        return Convert.ToHexString(bytes)[..16];
-    }
-
-    public void Normalize()
-    {
-        if (string.IsNullOrWhiteSpace(Id)) Id = Guid.NewGuid().ToString("N");
-        Name = (Name ?? "").Trim();
-        if (Name.Length == 0) Name = "Operator";
-        if (Name.Length > 60) Name = Name[..60];
-        if (!Enum.IsDefined(Role)) Role = OperatorRole.Viewer;
-        PinHash = (PinHash ?? "").Trim();
-        if (PinHash.Length > 64) PinHash = PinHash[..64];
-    }
-
-    public override string ToString() => $"{Name} · {Role}";
-}
-
-/// <summary>Who is signed in right now, and what that person may do.</summary>
-public sealed class OperatorSession
-{
-    public OperatorAccount? Account { get; private set; }
-    /// <summary>Every session has an actor, even an unnamed one, so the audit trail is never blank.</summary>
-    public string Name => Account?.Name ?? "Local operator";
-    public OperatorRole Role => Account?.Role ?? OperatorRole.Admin;
-    public bool SignedIn => Account is not null;
-
-    public void SignIn(OperatorAccount? account)
-    {
-        Account = account;
-        if (account is not null) account.LastSignedInAt = DateTimeOffset.Now;
-    }
-
-    public void SignOut() => Account = null;
-
-    public bool Can(OperatorPermission permission) => OperatorPermissions.Allows(Role, permission);
-    public string PermissionLine => SignedIn
-        ? $"{Name} · {OperatorPermissions.Label(Role)}"
-        : "No operator signed in · the console uses an unrestricted local operator";
-}
-
 // ── Audit ───────────────────────────────────────────────────────────────────────────────────
 
-/// <summary>One recorded change: who, when, what and on which part of the show.</summary>
+/// <summary>One recorded change: when, what and on which part of the show. ScorePlus has no
+/// operator accounts, so the actor is the machine that made the change.</summary>
 public sealed class AuditEntry
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public DateTimeOffset At { get; set; } = DateTimeOffset.Now;
     public string Operator { get; set; } = "";
-    public OperatorRole Role { get; set; } = OperatorRole.Admin;
     public string Category { get; set; } = "show";
     public string Action { get; set; } = "";
     public string Detail { get; set; } = "";
@@ -146,7 +31,6 @@ public sealed class AuditEntry
         if (Action.Length == 0) Action = "Change";
         Detail = (Detail ?? "").Trim();
         if (Detail.Length > 240) Detail = Detail[..240];
-        if (!Enum.IsDefined(Role)) Role = OperatorRole.Admin;
     }
 }
 
@@ -161,9 +45,8 @@ public sealed class AuditTrail
 
     public AuditTrail(List<AuditEntry>? entries = null) => _entries = entries ?? [];
 
-    /// <summary>Set by the signed-in session, so a caller never has to pass a name.</summary>
+    /// <summary>The name written on new entries; this is the machine, not an account.</summary>
     public string Actor { get; set; } = "Local operator";
-    public OperatorRole Role { get; set; } = OperatorRole.Admin;
 
     public IReadOnlyList<AuditEntry> Entries => _entries;
 
@@ -173,7 +56,6 @@ public sealed class AuditTrail
         {
             At = DateTimeOffset.Now,
             Operator = Actor,
-            Role = Role,
             Category = (category ?? "show").Trim(),
             Action = action ?? "",
             Detail = detail ?? ""
@@ -222,7 +104,7 @@ public sealed class AuditTrail
         var offset = (entry.At - at).TotalSeconds;
         var when = Math.Abs(offset) < 1 ? "at " + entry.At.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
             : $"{entry.At:HH:mm:ss} ({Math.Abs(offset):0}s {(offset < 0 ? "before" : "after")} {at:HH:mm})";
-        return $"{entry.Action}{(entry.Detail.Length == 0 ? "" : " · " + entry.Detail)} at {when} by {entry.Operator} ({OperatorPermissions.ShortLabel(entry.Role)})";
+        return $"{entry.Action}{(entry.Detail.Length == 0 ? "" : " · " + entry.Detail)} at {when} by {entry.Operator}";
     }
 
     public void Normalize()
@@ -849,9 +731,6 @@ public static class MonitoringReport
 public sealed class OperationsState
 {
     public int Schema { get; set; } = 1;
-    public List<OperatorAccount> Operators { get; set; } = [];
-    /// <summary>The account signed in when the file was last written; a show restarts signed in.</summary>
-    public string SignedInId { get; set; } = "";
     public List<AuditEntry> Audit { get; set; } = [];
     public FailoverSettings Failover { get; set; } = new();
     public FailoverCluster Cluster { get; set; } = new();
@@ -867,11 +746,6 @@ public sealed class OperationsState
     public void Normalize()
     {
         Schema = Math.Max(1, Schema);
-        Operators ??= [];
-        Operators = Operators.Where(account => account is not null).Take(32).ToList();
-        foreach (var account in Operators) account.Normalize();
-        Operators = Operators.GroupBy(account => account.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First()).ToList();
         Audit ??= [];
         var trail = new AuditTrail(Audit);
         trail.Normalize();
@@ -888,22 +762,18 @@ public sealed class OperationsState
         BackupFolder = (BackupFolder ?? "").Trim();
         BackupRetention = Math.Clamp(BackupRetention, 1, 200);
         if (!double.IsFinite(LastFailoverSeconds) || LastFailoverSeconds < 0) LastFailoverSeconds = 0;
-        SignedInId = (SignedInId ?? "").Trim();
-        if (Operators.All(account => !string.Equals(account.Id, SignedInId, StringComparison.OrdinalIgnoreCase)))
-            SignedInId = "";
     }
 }
 
 /// <summary>
-/// Persistence for the operations document. The audit trail and the signed-in operator are written
-/// with it, so a restart keeps both the who and the what.
+/// Persistence for the operations document. The audit trail is written with it, so a restart keeps
+/// the record of what changed and when.
 /// </summary>
 public sealed class OperationsStore
 {
     public string FilePath { get; }
     public OperationsState State { get; private set; } = new();
     public AuditTrail Audit { get; private set; }
-    public OperatorSession Session { get; } = new();
 
     public OperationsStore(string? filePath = null)
     {
@@ -927,72 +797,7 @@ public sealed class OperationsStore
         catch { State = new OperationsState(); }
         State.Normalize();
         Audit = new AuditTrail(State.Audit);
-        var account = State.Operators.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, State.SignedInId, StringComparison.OrdinalIgnoreCase));
-        Session.SignIn(account);
-        SyncActor();
-    }
-
-    /// <summary>Makes the audit trail name the signed-in operator on every later entry.</summary>
-    public void SyncActor()
-    {
-        Audit.Actor = Session.Name;
-        Audit.Role = Session.Role;
-    }
-
-    public bool SignIn(string? accountId, string? pin, out string message)
-    {
-        message = "";
-        var account = State.Operators.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, accountId, StringComparison.OrdinalIgnoreCase));
-        if (account is null) { message = "That operator no longer exists."; return false; }
-        if (!account.Enabled) { message = $"{account.Name} is switched off."; return false; }
-        if (!account.CheckPin(pin)) { message = "That PIN is not right."; return false; }
-        Session.SignIn(account);
-        State.SignedInId = account.Id;
-        SyncActor();
-        Audit.Record("Sign in", account.Role.ToString(), "operator");
-        Save();
-        message = $"{account.Name} signed in · {OperatorPermissions.ShortLabel(account.Role)}";
-        return true;
-    }
-
-    public void SignOut()
-    {
-        var name = Session.Name;
-        Session.SignOut();
-        State.SignedInId = "";
-        SyncActor();
-        if (name.Length > 0) Audit.Record("Sign out", name, "operator");
-        Save();
-    }
-
-    public OperatorAccount AddOperator(string name, OperatorRole role, string? pin = null)
-    {
-        var account = new OperatorAccount { Name = name, Role = role };
-        account.SetPin(pin);
-        account.Normalize();
-        State.Operators.Add(account);
-        Audit.Record("Operator added", $"{account.Name} · {account.Role}", "operator");
-        Save();
-        return account;
-    }
-
-    public bool RemoveOperator(string? id)
-    {
-        var account = State.Operators.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
-        if (account is null) return false;
-        State.Operators.Remove(account);
-        if (string.Equals(State.SignedInId, account.Id, StringComparison.OrdinalIgnoreCase))
-        {
-            State.SignedInId = "";
-            Session.SignOut();
-            SyncActor();
-        }
-        Audit.Record("Operator removed", account.Name, "operator");
-        Save();
-        return true;
+        Audit.Actor = "Local operator";
     }
 
     /// <summary>The files a show cannot be rebuilt without: the game, the displays, the venue and

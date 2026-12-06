@@ -227,6 +227,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             MediaLibrary = () => _session.Library
         };
         _nodes.Changed += NodesChanged;
+        // Content sync: a layout, brand, storyboard or venue edit reaches every connected node as a
+        // new package without the operator pressing Send package again.
+        _scorebug.Changed += _nodes.ContentChanged;
+        _venue.Store.Saved += _nodes.ContentChanged;
         _dataDock = new DataDock(_engine, _preferences.Theme, _leagueCloud)
         {
             OpenLeagueCloudRequested = () => LeagueCloud_Click(this, new RoutedEventArgs()),
@@ -1017,8 +1021,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         OpsText.Text = rehearsal.Enabled
             ? $"REHEARSAL · {rehearsal.Held.Count} held · no audience output"
             : FailoverRules.StateLabel(_operations.State.Cluster, _operations.State.Failover.MachineName,
-                DateTimeOffset.Now, _operations.State.Failover.Enabled)
-              + $" · {_operations.State.Operators.Count} operator{(_operations.State.Operators.Count == 1 ? "" : "s")}";
+                DateTimeOffset.Now, _operations.State.Failover.Enabled);
         ShowHealth.ToolTip =
             $"Show spine: {events} events this session, {live} automation rule{(live == 1 ? "" : "s")} matching now.\n" +
             (_nodes.IsLocalMode
@@ -1110,7 +1113,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         App.ShowQuiet(_showWindow);
     }
 
-    /// <summary>Opens the venue fleet and scheduled-content desk in its own window.</summary>
     void OpenVenueWindow(Window? owner = null)
     {
         if (_venueWindow is { IsVisible: true })
@@ -1119,7 +1121,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             App.ActivateQuiet(_venueWindow);
             return;
         }
-        _venueWindow = new VenueWindow(_venue, _scorebug, _engine, _playback, _automation, _preferences.Theme, _nodes)
+        // The venue desk carries the live surface card, so it needs the same control runtime the
+        // console fires moments, takeovers and emergencies from.
+        _venueWindow = new VenueWindow(_venue, _scorebug, _engine, _playback, _automation, _preferences.Theme, _nodes,
+            _venueControl, _operations)
             { Owner = owner ?? this };
         _venueWindow.Closed += (_, _) => _venueWindow = null;
         App.ShowQuiet(_venueWindow);

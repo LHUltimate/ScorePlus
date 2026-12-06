@@ -2752,6 +2752,38 @@ public sealed class MediaSession
         Status?.Invoke($"PLAYING · {(Current.IsVideo ? "VIDEO" : "AUDIO")} · {Current.Label}");
     }
 
+    /// <summary>
+    /// Holds every video box on its current frame without touching a staged preview. Live Clips
+    /// pauses the fill it took, and the audience must see the same frozen picture as the desk —
+    /// pausing the fill monitor alone only ever froze the preview.
+    /// </summary>
+    public bool PauseVideoBoxes()
+    {
+        if (!_playing || HasReplayPreview || IsReplaying || Current?.IsMicrophone == true) return false;
+        try { _player.Pause(); } catch { }
+        foreach (var routed in _clipRouters.Values) routed.Router.Pause();
+        SetTransportPlaying(false);
+        Status?.Invoke($"PAUSED · {Current?.Label ?? "clip"} · the video boxes hold the same frame");
+        return true;
+    }
+
+    /// <summary>Carries the same clip on from the frame it was held on, on every output.</summary>
+    public bool ResumeVideoBoxes()
+    {
+        if (_playing || Current is null || HasReplayPreview || IsReplaying || Current.IsMicrophone) return false;
+        var (resumeDevice, resumeGain) = OutputFor(Current);
+        _player.Volume = Current.IsVideo || !string.IsNullOrWhiteSpace(resumeDevice)
+            ? 0
+            : (float)Math.Clamp(Current.Volume * resumeGain, 0, 1);
+        try { _player.Play(); } catch { }
+        foreach (var routed in _clipRouters.Values) routed.Router.Resume();
+        SyncCueAudio(Current);
+        SetTransportPlaying(true);
+        if (Current.IsVideo) Playback.Start(Current);
+        Status?.Invoke($"PLAYING · {Current.Label}");
+        return true;
+    }
+
     void SetTransportPlaying(bool playing)
     {
         _playing = playing;

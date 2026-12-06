@@ -24,8 +24,8 @@ public sealed class GraphicsOutputWindow : Window
     readonly DispatcherTimer _render = new() { Interval = TimeSpan.FromMilliseconds(250) };
     readonly ComboBox _layoutBox = new() { MinHeight = 30, Margin = new Thickness(0, 0, 0, 7) };
     readonly ComboBox _standardBox = new() { MinHeight = 30, Margin = new Thickness(0, 0, 0, 7) };
-    readonly TextBox _safeAction = new() { Text = "90", MinHeight = 28, Width = 58 };
-    readonly TextBox _safeTitle = new() { Text = "80", MinHeight = 28, Width = 58 };
+    readonly TextBox _safeAction = new() { Text = "90", MinHeight = 28, Width = 50 };
+    readonly TextBox _safeTitle = new() { Text = "80", MinHeight = 28, Width = 50 };
     readonly Image _fillImage = new() { Stretch = Stretch.Uniform };
     readonly Image _keyImage = new() { Stretch = Stretch.Uniform };
     readonly TextBlock _status = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
@@ -144,10 +144,12 @@ public sealed class GraphicsOutputWindow : Window
         panel.Children.Add(Section("STANDARD"));
         panel.Children.Add(_standardBox);
         var safeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        safeRow.Children.Add(new TextBlock { Text = "SAFE ACTION", FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Width = 86 });
+        // The side panel is fixed at 300px, so the two percentages share it exactly: the long
+        // "SAFE ACTION" caption used to push the TITLE box past the card edge, clipping the number.
+        safeRow.Children.Add(new TextBlock { Text = "ACTION", FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Width = 52, ToolTip = "Safe action area, per cent of frame" });
         safeRow.Children.Add(_safeAction);
         safeRow.Children.Add(new TextBlock { Text = "%", Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 12, 0) });
-        safeRow.Children.Add(new TextBlock { Text = "TITLE", FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Width = 42 });
+        safeRow.Children.Add(new TextBlock { Text = "TITLE", FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Width = 38 });
         safeRow.Children.Add(_safeTitle);
         safeRow.Children.Add(new TextBlock { Text = "%", Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) });
         panel.Children.Add(safeRow);

@@ -7,6 +7,7 @@
   <Window.Resources>
     <local:IconNameConverter x:Key="IconNameConverter"/>
     <local:MotionNameConverter x:Key="MotionNameConverter"/>
+    <local:TransitionLabelConverter x:Key="TransitionLabelConverter"/>
     <Style x:Key="ToolButton" TargetType="Button">
       <Setter Property="FontSize" Value="10"/>
       <Setter Property="Padding" Value="7,6"/>
@@ -158,6 +159,20 @@
               <TextBlock x:Name="TransitionCaption" Text="  Saved with this layout — every layout can arrive differently." Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </StackPanel>
           </DockPanel>
+          <!-- The hand-over video can need more than one key color, so the extra rows live under
+               the video controls instead of squeezing into the TRANSITION IN strip. -->
+          <StackPanel x:Name="TransitionKeyPanel" Margin="0,3,0,0" Visibility="Collapsed">
+            <DockPanel>
+              <TextBlock Text="HAND-OVER KEY COLORS" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <Button x:Name="TransitionKeyAddButton" DockPanel.Dock="Right" Content="+ Add key" FontSize="10"
+                      Padding="8,3" Click="TransitionKeyAdd_Click"
+                      ToolTip="Remove another backdrop color from the hand-over video"/>
+              <TextBlock Text="The KEY… colour above is the first key; each row adds one more." FontSize="10"
+                         Foreground="#5C6B7E" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+            <StackPanel x:Name="TransitionKeyRows" Margin="0,4,0,0"/>
+          </StackPanel>
           <!-- One clip per exact signed score change. The rows are built in code so any value, from
                +6 and +3 to a correction such as -6 or -2, can have its own keyed video. -->
           <DockPanel x:Name="ScoreVideoPanel" Margin="0,7,0,0">
@@ -875,6 +890,13 @@
                    ToolTip="0 keys only the exact color; 0.15–0.25 tolerates uneven lighting and compression"/>
           <TextBlock x:Name="ChromaKeyHintText" Text="Tolerance is how different a pixel can be from the key color and still disappear: 0 keys only the exact color. Raise it if green edges remain; lower it if the subject starts disappearing."
                      Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,6"/>
+          <TextBlock Text="Extra key colors" Style="{StaticResource FieldLabel}"/>
+          <StackPanel x:Name="ChromaKeyRows" Margin="10,0,10,2"/>
+          <Button Content="+ Add another key" FontSize="10" Padding="10,4" Margin="10,0,10,2" HorizontalAlignment="Left"
+                  Click="ChromaKeyAdd_Click"
+                  ToolTip="A shot can carry more than one backdrop color; each row removes one more color from the picture"/>
+          <TextBlock Text="The two fields above are the first key. Every extra row removes one more color, so a shot against two different screens comes out clean in one pass."
+                     Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,6"/>
           <TextBlock Text="Audio output for this element" Style="{StaticResource FieldLabel}"/>
           <ComboBox x:Name="AudioDeviceInput" Margin="10,0,10,4" SelectionChanged="Property_Changed"
                     ToolTip="Each video element can play through its own speaker, so two clips never share one output"/>
@@ -956,7 +978,7 @@
                     ToolTip="How this value crosses to a new number or name">
             <ComboBox.ItemTemplate>
               <DataTemplate>
-                <TextBlock Text="{Binding Converter={StaticResource MotionNameConverter}}"/>
+                <TextBlock Text="{Binding Converter={StaticResource TransitionLabelConverter}}"/>
               </DataTemplate>
             </ComboBox.ItemTemplate>
           </ComboBox>
@@ -971,7 +993,7 @@
                     ToolTip="How this value crosses to a lower number">
             <ComboBox.ItemTemplate>
               <DataTemplate>
-                <TextBlock Text="{Binding Converter={StaticResource MotionNameConverter}}"/>
+                <TextBlock Text="{Binding Converter={StaticResource TransitionLabelConverter}}"/>
               </DataTemplate>
             </ComboBox.ItemTemplate>
           </ComboBox>
@@ -990,6 +1012,11 @@
             <TextBlock Text="Jump direction" Style="{StaticResource FieldLabel}"/>
             <ComboBox x:Name="TransitionJumpDirectionInput" Margin="10,0,10,8" SelectionChanged="Property_Changed"
                       ToolTip="Which way the full 360° turn travels"/>
+          </StackPanel>
+          <StackPanel x:Name="HoldAnimationPanel">
+            <TextBlock Text="Hold time (0–30 seconds)" Style="{StaticResource FieldLabel}"/>
+            <TextBox x:Name="TransitionHoldInput" Style="{StaticResource FieldBox}" TextChanged="Property_Changed"
+                     ToolTip="How long the element stays empty between the old value leaving and the new one appearing"/>
           </StackPanel>
         </StackPanel>
         <!-- The value keeps the hidden box the property writer already understands; the slider is

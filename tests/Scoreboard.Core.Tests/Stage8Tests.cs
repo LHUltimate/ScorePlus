@@ -17,19 +17,49 @@ internal static class Stage8Tests
 
     public static void Run()
     {
-        Check(OperatorPermissions.Allows(OperatorRole.Scorekeeper, OperatorPermission.Score)
-            && !OperatorPermissions.Allows(OperatorRole.Scorekeeper, OperatorPermission.Operations)
-            && OperatorPermissions.Allows(OperatorRole.Graphics, OperatorPermission.Video)
-            && !OperatorPermissions.Allows(OperatorRole.Viewer, OperatorPermission.Score)
-            && Enum.GetValues<OperatorPermission>().All(permission => OperatorPermissions.Allows(OperatorRole.Admin, permission)),
-            "every role grants exactly the actions it names, and a viewer can change nothing");
-
         Audit();
         Failover();
         StoreAndBackups();
         Rollouts();
         Rehearsal();
         Monitoring();
+        VenueScreens();
+    }
+
+    /// <summary>A board can own a screen, an emergency owns one but still fires everywhere, and a
+    /// repeated take still animates.</summary>
+    static void VenueScreens()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"ops-screens-{Guid.NewGuid():N}.json");
+        try
+        {
+            var catalog = new ScorebugCatalog(path);
+            var active = catalog.ActiveDisplayIndex;
+            var board = catalog.EnsurePurposeDisplay(DisplayKind.Wayfinding, "WAYFINDING · Concourse");
+            var again = catalog.EnsurePurposeDisplay(DisplayKind.Wayfinding, "WAYFINDING · Concourse");
+            Check(board.Kind == DisplayKind.Wayfinding && ReferenceEquals(board, again)
+                && catalog.ActiveDisplayIndex == active && catalog.Displays.Count == 2,
+                "a wayfinding board can own a display without stealing the studio's edit target");
+            var emergency = catalog.EnsurePurposeDisplay(DisplayKind.Emergency, "EMERGENCY");
+            Check(emergency.Kind == DisplayKind.Emergency && catalog.Displays.Count == 3
+                && catalog.ActiveDisplayIndex == active,
+                "the emergency card gets a display of its own beside every show display");
+
+            var display = catalog.ActiveDisplay;
+            var layout = display.Layouts[0];
+            layout.Transition = LayoutTransition.SlideLeft;
+            layout.TransitionSeconds = 0.7;
+            catalog.PublishLayout(display.Id, 0);
+            var first = layout.PublishSerial;
+            catalog.PublishLayout(display.Id, 0);
+            Check(layout.PublishSerial > first
+                && layout.PublishedMotion is { Transition: LayoutTransition.SlideLeft },
+                "taking the layout that is already on air still starts its hand-over");
+        }
+        finally
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
     }
 
     static void Audit()
@@ -38,8 +68,8 @@ internal static class Stage8Tests
         var trail = new AuditTrail(new List<AuditEntry>
         {
             new() { At = at.AddMinutes(-5), Operator = "Sam", Category = "score", Action = "Score", Detail = "Away +2" },
-            new() { At = at, Operator = "Riley", Role = OperatorRole.Scorekeeper, Category = "score", Action = "Score", Detail = "Home +6 · now 12→18" },
-            new() { At = at.AddSeconds(40), Operator = "Riley", Role = OperatorRole.Scorekeeper, Category = "clock", Action = "Clock started", Detail = "12:00" }
+            new() { At = at, Operator = "Riley", Category = "score", Action = "Score", Detail = "Home +6 · now 12→18" },
+            new() { At = at.AddSeconds(40), Operator = "Riley", Category = "clock", Action = "Clock started", Detail = "12:00" }
         });
         var answer = trail.Answer(at);
         Check(answer.Contains("Riley") && answer.Contains("Home +6") && answer.Contains("19:42"),
@@ -94,25 +124,21 @@ internal static class Stage8Tests
         try
         {
             var store = new OperationsStore(operationsFile);
-            var riley = store.AddOperator("Riley", OperatorRole.Scorekeeper, "1942");
-            Check(!store.SignIn(riley.Id, "0000", out _), "a wrong PIN is refused");
-            Check(store.SignIn(riley.Id, "1942", out _) && store.Audit.Actor == "Riley",
-                "signing in names the operator on every later entry");
+            Check(store.Audit.Actor == "Local operator",
+                "with no operator accounts the trail names the local console on every entry");
 
             var engine = new GameEngine { Audit = store.Audit };
             engine.Score(true, 6);
             engine.SetScore(false, 3);
-            Check(store.Audit.Entries.Any(entry => entry.Category == "score" && entry.Operator == "Riley" && entry.Detail.Contains("→")),
-                "a score made in the engine writes itself into the trail with the operator's name");
+            Check(store.Audit.Entries.Any(entry => entry.Category == "score" && entry.Operator == "Local operator" && entry.Detail.Contains("→")),
+                "a score made in the engine writes itself into the trail");
             Check(store.Audit.Answer(DateTimeOffset.Now, "score").StartsWith("Score"),
-                "the console can answer who scored a moment ago without a search");
+                "the console can answer what scored a moment ago without a search");
 
             store.Save();
             var reopened = new OperationsStore(operationsFile);
-            Check(reopened.State.Operators.Count == 1 && reopened.Session.Name == "Riley" && reopened.Audit.Entries.Count >= 4,
-                "operators, the signed-in session and the audit trail survive a restart");
-            Check(!reopened.State.Operators[0].PinHash.Contains("1942") && reopened.State.Operators[0].PinHash.Length > 0,
-                "the PIN is stored as a digest, never in clear text");
+            Check(reopened.Audit.Entries.Count >= 2 && reopened.State.Audit.Count >= 2,
+                "the audit trail survives a restart without any account file");
 
             File.WriteAllText(showFile, "{\"Game\":\"before\"}");
             var backups = new BackupStore(backupFolder);

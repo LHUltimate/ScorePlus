@@ -19,7 +19,17 @@ public partial class LiveSwitchWindow : Window
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     readonly DispatcherTimer _colourWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _visionWatch = new() { Interval = TimeSpan.FromMilliseconds(500) };
-    readonly List<ScorebugCanvasView> _views = [];
+    // The program and preview monitors are built once per display and kept. Recreating them on
+    // every click disposed each video and HTML surface and drew the new layout statically, which is
+    // why a take never animated here and why selecting a layout took about a second.
+    ScorebugCanvasView? _programView;
+    ScorebugCanvasView? _previewView;
+    ScorebugLayout? _programLayout;
+    ScorebugLayout? _previewLayout;
+    string _viewsDisplayId = "";
+    // A thumbnail is a full render. Cached per layout signature, so paging the multiview or
+    // re-taking a layout does not re-render every source each time.
+    readonly Dictionary<string, ImageSource> _thumbnails = new(StringComparer.Ordinal);
     bool _refreshing;
     int _previewIndex;
     int _multiviewPage;
@@ -158,7 +168,6 @@ public partial class LiveSwitchWindow : Window
             var publishedIndex = Math.Clamp(display.PublishedIndex, 0, layouts.Count - 1);
             var preview = layouts[_previewIndex];
             var program = layouts[publishedIndex];
-            DisposeViews();
             // A state chip stages a look in the preview monitor only. The preview renders a
             // detached copy, so the programme keeps the published look until TAKE is pressed.
             if (_previewStateId is not null
@@ -182,8 +191,11 @@ public partial class LiveSwitchWindow : Window
                 : $"PREVIEW · {preview.Name} · {staged.Name}";
 
             RefreshTransitions();
-            SetHost(ProgramHost, program);
-            SetHost(PreviewHost, previewLook, showAllLayers: staged is null);
+            EnsureViews(display, program, previewLook);
+            // Rebuild compares the previous look, so the program monitor plays the take's hand-over
+            // exactly as the audience output does instead of appearing to have no transition.
+            _programView?.Rebuild();
+            _previewView?.Rebuild();
             BuildMultiview(layouts, publishedIndex);
             BuildSources(layouts, publishedIndex);
             BuildLayers(preview);
@@ -215,25 +227,51 @@ public partial class LiveSwitchWindow : Window
         Refresh();
     }
 
-    void SetHost(ContentControl host, ScorebugLayout layout, bool showAllLayers = false)
+    /// <summary>Builds the two monitors for a display, or keeps the ones already showing it.</summary>
+    void EnsureViews(ScorebugDisplay display, ScorebugLayout program, ScorebugLayout preview)
     {
-        host.Content = null;
-        var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
-            playback: _playback, layoutProvider: () => layout, liveValues: true)
+        if (_programView is not null && _previewView is not null
+            && string.Equals(_viewsDisplayId, display.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            _programLayout = program;
+            _previewLayout = preview;
+            return;
+        }
+        DisposeViews();
+        _viewsDisplayId = display.Id;
+        _programLayout = program;
+        _previewLayout = preview;
+        _programView = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
+            playback: _playback, layoutProvider: () => _programLayout ?? _catalog.PublishedLayout,
+            liveValues: true)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsHitTestVisible = false
         };
-        _views.Add(view);
-        if (showAllLayers) view.ShowAllLayers();
-        host.Content = view;
+        _previewView = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
+            playback: _playback, layoutProvider: () => _previewLayout ?? _catalog.Layout,
+            liveValues: true)
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false
+        };
+        _previewView.ShowAllLayers();
+        ProgramHost.Content = _programView;
+        PreviewHost.Content = _previewView;
     }
 
     void DisposeViews()
     {
-        foreach (var view in _views) view.Dispose();
-        _views.Clear();
+        _programView?.Dispose();
+        _previewView?.Dispose();
+        _programView = null;
+        _previewView = null;
+        _programLayout = null;
+        _previewLayout = null;
+        _viewsDisplayId = "";
+        _thumbnails.Clear();
         ProgramHost.Content = null;
         PreviewHost.Content = null;
     }
@@ -899,7 +937,7 @@ public partial class LiveSwitchWindow : Window
         return match ?? choices[0];
     }
 
-    /// <summary>Fills both part pickers from the layout's saved motions, without writing them back.</summary>
+    /// <summary>Fills both part pickers and their lengths from the layout, without writing back.</summary>
     void RefreshPartMotions(ScorebugLayout layout)
     {
         if (PartOffBox is null || PartOnBox is null) return;
@@ -911,11 +949,36 @@ public partial class LiveSwitchWindow : Window
             PartOnBox.ItemsSource = choices;
             PartOffBox.SelectedItem = MatchPart(choices, layout.PartOff);
             PartOnBox.SelectedItem = MatchPart(choices, layout.PartOn);
+            ShowPartSeconds(PartOffSecondsBox, layout.PartOff);
+            ShowPartSeconds(PartOnSecondsBox, layout.PartOn);
         }
         finally { _partMotionLoading = false; }
         PartOffBox.ToolTip = $"How a part leaves the board · {(layout.PartOff?.Label ?? "Dissolve")}";
         PartOnBox.ToolTip = $"How a part arrives back · {(layout.PartOn?.Label ?? "Dissolve")}";
     }
+
+    /// <summary>
+    /// Shows one part motion's length. A preset takes whatever the operator types; a custom clip
+    /// carries its own length, so its number is shown read-only rather than typed over.
+    /// </summary>
+    void ShowPartSeconds(TextBox? box, LayoutMotion? motion)
+    {
+        if (box is null) return;
+        var clip = motion?.Clip is not null;
+        var text = (motion?.Seconds ?? 0.3).ToString("0.##");
+        if (!box.IsKeyboardFocusWithin && !string.Equals(box.Text, text, StringComparison.Ordinal))
+            box.Text = text;
+        box.IsEnabled = !clip;
+        box.ToolTip = clip
+            ? "A custom animation carries its own length"
+            : "Seconds this part motion takes: 0 cuts, 5 is a slow dissolve";
+    }
+
+    /// <summary>The length typed beside a picker, or the motion's own value when it is not a number.</summary>
+    static double PartSeconds(TextBox? box, double fallback) =>
+        box is not null && double.TryParse(box.Text.Trim(), out var seconds)
+            ? Math.Clamp(seconds, 0, 5)
+            : Math.Clamp(double.IsFinite(fallback) ? fallback : 0.35, 0, 5);
 
     /// <summary>The motion a chip is about to use, for the status line.</summary>
     string PartMotionLabel(bool leave) =>
@@ -931,11 +994,48 @@ public partial class LiveSwitchWindow : Window
         if ((sender as ComboBox)?.SelectedItem is not TransitionChoice choice) return;
         if (_stateLayoutId.Length == 0 || _catalog.FindLayout(_stateLayoutId) is not { } layout) return;
         var leave = ReferenceEquals(sender, PartOffBox);
-        // A custom clip carries its own length; a preset takes the default beat for a part move.
+        var box = leave ? PartOffSecondsBox : PartOnSecondsBox;
+        // A custom clip carries its own length; a preset takes the number typed beside the picker,
+        // so a slow dissolve or a half-second slide never needs the layout opened.
         var seconds = choice.Clip is { } clip ? clip.TotalSeconds
-            : choice.Kind == LayoutTransition.Cut ? 0 : 0.35;
+            : choice.Kind == LayoutTransition.Cut ? 0
+            : PartSeconds(box, (leave ? layout.PartOff : layout.PartOn)?.Seconds ?? 0.35);
         _catalog.SetPartMotion(layout.Id, leave, choice.Kind, seconds, choice.Clip);
+        _partMotionLoading = true;
+        try { ShowPartSeconds(box, leave ? layout.PartOff : layout.PartOn); }
+        finally { _partMotionLoading = false; }
         StatusText.Text = $"PART {(leave ? "OFF" : "ON")} · {choice.Label} · {seconds:0.##}s · click a layer chip to try it";
+    }
+
+    /// <summary>
+    /// Types the length of a part motion. The number is stored as it is typed; the box is tidied to
+    /// the stored length when it loses focus, so 10 becomes 5 without fighting the keystroke.
+    /// </summary>
+    void PartMotionSeconds_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_partMotionLoading) return;
+        if (sender is not TextBox box) return;
+        if (_stateLayoutId.Length == 0 || _catalog.FindLayout(_stateLayoutId) is not { } layout) return;
+        var leave = ReferenceEquals(box, PartOffSecondsBox);
+        var motion = leave ? layout.PartOff : layout.PartOn;
+        // A custom clip owns its length; a number typed beside it would argue with the clip.
+        if (motion is null || motion.Clip is not null) return;
+        if (!double.TryParse(box.Text.Trim(), out var seconds)) return;
+        seconds = Math.Clamp(seconds, 0, 5);
+        if (Math.Abs(motion.Seconds - seconds) < 0.0001) return;
+        _catalog.SetPartMotion(layout.Id, leave, motion.Transition, seconds, motion.Clip);
+        StatusText.Text = $"PART {(leave ? "OFF" : "ON")} · {motion.Label} · {seconds:0.##}s · click a layer chip to try it";
+    }
+
+    /// <summary>Puts the stored length back after a value outside 0–5, or a blank box.</summary>
+    void PartMotionSeconds_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_partMotionLoading || sender is not TextBox box) return;
+        if (_stateLayoutId.Length == 0 || _catalog.FindLayout(_stateLayoutId) is not { } layout) return;
+        var motion = ReferenceEquals(box, PartOffSecondsBox) ? layout.PartOff : layout.PartOn;
+        _partMotionLoading = true;
+        try { box.Text = (motion?.Seconds ?? 0.3).ToString("0.##"); }
+        finally { _partMotionLoading = false; }
     }
 
     /// <summary>One chip per look. The hand-over named in the tooltip is the one it arrives with.</summary>
@@ -959,6 +1059,12 @@ public partial class LiveSwitchWindow : Window
 
     ImageSource Thumbnail(ScorebugLayout layout, int width, int height)
     {
+        // The signature covers every visual property a thumbnail depends on, so an edited layout
+        // gets a new still and an untouched one is free after the first render.
+        string key;
+        try { key = $"{layout.Id}|{width}x{height}|{System.Text.Json.JsonSerializer.Serialize(layout)}"; }
+        catch { key = $"{layout.Id}|{width}x{height}"; }
+        if (_thumbnails.TryGetValue(key, out var cached)) return cached;
         try
         {
             var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
@@ -974,6 +1080,8 @@ public partial class LiveSwitchWindow : Window
             bitmap.Render(view);
             bitmap.Freeze();
             view.Dispose();
+            if (_thumbnails.Count > 160) _thumbnails.Clear();
+            _thumbnails[key] = bitmap;
             return bitmap;
         }
         catch { return new DrawingImage(); }
