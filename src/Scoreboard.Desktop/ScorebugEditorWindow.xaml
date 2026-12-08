@@ -82,6 +82,9 @@
                   IsEnabled="False" Margin="14,0,0,0" ToolTip="Undo the last studio edit (Ctrl+Z)"/>
           <Button x:Name="RedoButton" Content="REDO" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="Redo_Click"
                   IsEnabled="False" ToolTip="Redo the last undone edit (Ctrl+Y or Ctrl+Shift+Z)"/>
+          <Button x:Name="StudioKeybindsButton" Content="KEYBINDS…" Style="{StaticResource ToolButton}" FontWeight="SemiBold"
+                  Margin="10,0,0,0" Click="StudioKeybinds_Click"
+                  ToolTip="Show the Display Studio shortcuts and change any of them. Each window keeps its own list."/>
         </StackPanel>
       </DockPanel>
 
@@ -327,6 +330,8 @@
             <Button x:Name="UngroupSelectionButton" Content="Ungroup" FontSize="11" Padding="6,6" Margin="3,0,0,0"
                     Click="Ungroup_Click" ToolTip="Take the selected layers out of their groups"/>
           </UniformGrid>
+          <Button x:Name="RemoveLayerButton" Content="Remove selected" FontSize="11" Padding="6,6" Margin="0,0,0,6"
+                  Click="Remove_Click" ToolTip="Delete the selected layers from the artwork (Delete)"/>
         </StackPanel>
         <ListBox x:Name="Layers" Background="#10151D" Foreground="White" BorderBrush="#364151"
                  ItemContainerStyle="{StaticResource LayerRow}"
@@ -409,7 +414,8 @@
         </StackPanel>
         <Border Grid.Row="1" x:Name="CanvasFrame" Background="#171C25" ClipToBounds="True"
                 MouseMove="Canvas_MouseMove" MouseLeftButtonUp="Canvas_MouseUp"
-                SizeChanged="CanvasFrame_SizeChanged" PreviewMouseWheel="CanvasFrame_MouseWheel">
+                SizeChanged="CanvasFrame_SizeChanged" PreviewMouseWheel="CanvasFrame_MouseWheel"
+                PreviewMouseLeftButtonDown="CanvasFrame_PreviewMouseDown">
           <!-- The artwork keeps its real pixel size. A Viewbox fits it to the panel and the scroll
                wheel changes the Viewbox's size; the ScrollViewer gives the enlarged artwork
                somewhere to pan. The edge border shows exactly where the artwork ends. -->

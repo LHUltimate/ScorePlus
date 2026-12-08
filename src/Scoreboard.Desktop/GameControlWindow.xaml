@@ -61,6 +61,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -80,7 +81,7 @@
             <TextBlock Text="DISPLAY" DockPanel.Dock="Left" Foreground="#5C6B7E" FontSize="10" FontWeight="Bold"
                        VerticalAlignment="Center" Margin="0,0,6,0"/>
             <ComboBox x:Name="DisplaySelector" FontSize="11" MinHeight="28" SelectionChanged="Display_Changed"
-                      ToolTip="Choose the display this panel previews and publishes"/>
+                      ToolTip="Choose the display this panel previews"/>
           </DockPanel>
 
           <DockPanel Grid.Row="2" Margin="0,0,0,5">
@@ -122,8 +123,18 @@
             </Grid>
           </Border>
 
-          <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="190">
-            <ContentControl x:Name="AudienceHost"/>
+          <!-- The output choice sits with the output monitor it publishes and shows, so the
+               program preview above only ever chooses what it is looking at. -->
+          <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="230">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
+                <TextBlock Text="OUTPUT" DockPanel.Dock="Left" Foreground="#5C6B7E" FontSize="10" FontWeight="Bold"
+                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="OutputSelector" Height="24" FontSize="11" SelectionChanged="Output_Changed"
+                          ToolTip="The display Update Output publishes and this monitor shows"/>
+              </DockPanel>
+              <ContentControl x:Name="AudienceHost"/>
+            </DockPanel>
           </Border>
         </Grid>
       </Border>

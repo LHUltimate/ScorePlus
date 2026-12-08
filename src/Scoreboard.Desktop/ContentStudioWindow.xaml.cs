@@ -41,6 +41,7 @@ public partial class ContentStudioWindow : Window
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
         _playback.Tick += Playback_Tick;
+        WindowKeybinds.Attach(this, WindowKeys.ContentStudio, RunWindowShortcut);
         BuildTree();
         SelectTemplate(ContentTemplateCatalog.All.FirstOrDefault());
         RefreshStoryboard();
@@ -67,6 +68,36 @@ public partial class ContentStudioWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(EngineChanged); return; }
         // The preview follows live game data through the view itself; a scene's label only needs the
         // score when the window is rebuilt.
+    }
+
+    /// <summary>This window's own keys: scene stepping, play/stop and publish. Using line-up
+    /// arithmetic here keeps a shortcut from doing anything when there are no scenes yet.</summary>
+    bool RunWindowShortcut(string action)
+    {
+        var count = _catalog.Storyboard.Scenes.Count;
+        switch (action)
+        {
+            case "content.previous" when count > 0:
+                ShowScene((_sceneIndex - 1 + count) % count);
+                return true;
+            case "content.next" when count > 0:
+                ShowScene((_sceneIndex + 1) % count);
+                return true;
+            case "content.play":
+                Play_Click(this, new RoutedEventArgs());
+                return true;
+            case "content.stop":
+                Stop();
+                return true;
+            case "content.publish":
+                Publish_Click(this, new RoutedEventArgs());
+                return true;
+            case "content.remove" when count > 0:
+                RemoveScene_Click(this, new RoutedEventArgs());
+                return true;
+            default:
+                return false;
+        }
     }
 
     // ---------- gallery tree ----------

@@ -105,6 +105,7 @@ public sealed class LiveClipsWindow : Window
         Foreground = Solid("#F4F7FB");
         FontFamily = new FontFamily("Segoe UI");
         WindowOwnerGuard.Attach(this);
+        WindowKeybinds.Attach(this, WindowKeys.LiveClips, RunWindowShortcut);
 
         _wallScroll = new ScrollViewer
         {
@@ -965,6 +966,20 @@ public sealed class LiveClipsWindow : Window
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
         _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
+    }
+
+    /// <summary>This window's own keys: take and clear each fill, so a clip can go to air without
+    /// reaching for the mouse. Bound per window, so the same key does nothing in another window.</summary>
+    bool RunWindowShortcut(string action)
+    {
+        switch (action)
+        {
+            case "clips.takeA": Take(0); return true;
+            case "clips.clearA": Clear(0); return true;
+            case "clips.takeB": Take(1); return true;
+            case "clips.clearB": Clear(1); return true;
+            default: return false;
+        }
     }
 
     void Clear(int channel)

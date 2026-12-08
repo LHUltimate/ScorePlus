@@ -1081,7 +1081,11 @@ public sealed class MultiviewWindow : Window
         if (!_editing && _tiles.Count > 0)
         {
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            var bound = KeybindStore.Match(KeybindStore.Load(), key, Keyboard.Modifiers);
+            // This wall's own list first, then the console's camera keys, so an existing binding keeps
+            // working while a key can also be set for the Multiview alone.
+            var settings = KeybindStore.Load();
+            var bound = KeybindStore.Match(settings, WindowKeys.Multiview, key, Keyboard.Modifiers)
+                ?? KeybindStore.Match(settings, key, Keyboard.Modifiers);
             if (bound is not null && TryCameraAction(bound))
             {
                 e.Handled = true;

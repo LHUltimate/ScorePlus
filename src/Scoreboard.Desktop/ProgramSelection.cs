@@ -15,14 +15,24 @@ public sealed class ProgramSelection
     readonly Dictionary<string, string> _staged = new(StringComparer.OrdinalIgnoreCase);
     readonly ScorebugCatalog _catalog;
     string _displayId;
+    // The display Update Output publishes. It starts on the previewed display — which starts on the
+    // one that is on air — and then belongs to the operator, so a panel can look at a second screen
+    // while the chosen program display is the one that goes out.
+    string _outputDisplayId;
+    // Until the operator picks an output display themselves, it follows the preview, so a window that
+    // never touches the second picker behaves exactly as it did with one.
+    bool _outputPinned;
     // The catalog's active layout as this window last saw it. Quick-layout activation changes it;
     // ordinary studio edits raise Changed too, but must not rewrite another panel's staged choice.
     (string DisplayId, int Index)? _seenActive;
 
-    public ProgramSelection(ScorebugCatalog catalog, string? displayId = null)
+    public ProgramSelection(ScorebugCatalog catalog, string? displayId = null, string? outputDisplayId = null)
     {
         _catalog = catalog;
-        _displayId = (catalog.FindDisplay(displayId) ?? catalog.Displays[0]).Id;
+        // The show's on-air display, not the first one in the list: an operator who added a second
+        // display and took it to air should find the panel already looking at it.
+        _displayId = (catalog.FindDisplay(displayId) ?? catalog.FindDisplay(catalog.ActiveDisplay.Id) ?? catalog.Displays[0]).Id;
+        _outputDisplayId = (catalog.FindDisplay(outputDisplayId) ?? catalog.FindDisplay(_displayId))!.Id;
         _catalog.Changed += Sync;
         Sync();
     }
@@ -37,6 +47,14 @@ public sealed class ProgramSelection
     public ScorebugDisplay Display => _catalog.FindDisplay(_displayId) ?? _catalog.Displays[0];
 
     public string DisplayId => Display.Id;
+
+    /// <summary>The display Update Output publishes; its own choice, independent of the preview.</summary>
+    public ScorebugDisplay OutputDisplay => _catalog.FindDisplay(_outputDisplayId) ?? Display;
+
+    public string OutputDisplayId => OutputDisplay.Id;
+
+    /// <summary>The look this window would send out for the output display.</summary>
+    public ScorebugLayout? OutputLayout => LayoutFor(OutputDisplay.Id);
 
     public int LayoutIndex => IndexFor(Display.Id);
 
@@ -87,6 +105,20 @@ public sealed class ProgramSelection
         var display = _catalog.FindDisplay(displayId);
         if (display is null || string.Equals(display.Id, _displayId, StringComparison.OrdinalIgnoreCase)) return;
         _displayId = display.Id;
+        if (!_outputPinned) _outputDisplayId = display.Id;
+        Changed?.Invoke();
+    }
+
+    /// <summary>True while Update Output still follows the previewed display.</summary>
+    public bool OutputFollowsPreview => !_outputPinned;
+
+    /// <summary>Points Update Output at a display without moving the preview off the one it shows.</summary>
+    public void SelectOutputDisplay(string? displayId)
+    {
+        var display = _catalog.FindDisplay(displayId);
+        if (display is null || string.Equals(display.Id, _outputDisplayId, StringComparison.OrdinalIgnoreCase)) return;
+        _outputDisplayId = display.Id;
+        _outputPinned = true;
         Changed?.Invoke();
     }
 
@@ -137,15 +169,28 @@ public sealed class ProgramSelection
     public bool HasStagedChanges => _catalog.Displays.Any(display =>
         display.Layouts.Count > 0 && IndexFor(display.Id) != Math.Clamp(display.PublishedIndex, 0, display.Layouts.Count - 1));
 
-    /// <summary>Puts every staged layout on air, one display at a time.</summary>
+    /// <summary>
+    /// Puts the chosen output display's staged layout on air, plus any display its link chain stages
+    /// — one Update Output still changes a linked pair. A display another panel has staged but the
+    /// operator did not choose as the output keeps its look waiting rather than going out with this
+    /// press.
+    /// </summary>
     public void PublishStaged()
     {
-        foreach (var display in _catalog.Displays)
+        var output = OutputDisplay;
+        if (output.Layouts.Count == 0) return;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = (DisplayId: output.Id, LayoutIndex: IndexFor(output.Id));
+        for (var hop = 0; hop < 8; hop++)
         {
-            if (display.Layouts.Count == 0) continue;
-            var index = IndexFor(display.Id);
+            var display = _catalog.FindDisplay(current.DisplayId);
+            if (display is null || display.Layouts.Count == 0) break;
+            var index = Math.Clamp(current.LayoutIndex, 0, display.Layouts.Count - 1);
             if (index != Math.Clamp(display.PublishedIndex, 0, display.Layouts.Count - 1))
                 _catalog.PublishLayout(display.Id, index);
+            var link = _catalog.LinkTarget(display.Id, index);
+            if (link is null || !visited.Add(link.DisplayId)) break;
+            current = (link.DisplayId, link.LayoutIndex);
         }
     }
 
@@ -154,6 +199,9 @@ public sealed class ProgramSelection
     {
         foreach (var stale in _staged.Keys.Where(id => _catalog.FindDisplay(id) is null).ToArray()) _staged.Remove(stale);
         if (_catalog.FindDisplay(_displayId) is null) _displayId = _catalog.Displays[0].Id;
+        // A deleted output display falls back to the previewed one, not to the first display; the
+        // operator's explicit choice is otherwise left alone across edits, renames and new displays.
+        if (_catalog.FindDisplay(_outputDisplayId) is null) { _outputDisplayId = _displayId; _outputPinned = false; }
         // A quick-layout press changes the catalog's active layout without going through this
         // window's SelectLayout, so follow that one event. Ordinary studio edits also raise
         // Changed, and must not overwrite a panel that deliberately staged a different layout.

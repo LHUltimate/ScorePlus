@@ -125,6 +125,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -197,10 +198,20 @@
             </StackPanel>
           </Border>
 
-          <!-- What the audience is actually watching: the published layout, on a display of
-               its own choice, smaller than the staged preview above it. -->
-          <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="206">
-            <ContentControl x:Name="AudienceHost"/>
+          <!-- What the room is shown, with the display it is published to beside it: the output
+               choice belongs on the output monitor, not on the program preview above. -->
+          <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="246">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
+                <TextBlock Text="OUTPUT" DockPanel.Dock="Left" Foreground="#5C6B7E" FontSize="10" FontWeight="Bold"
+                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBlock Text="AUDIENCE" DockPanel.Dock="Right" Foreground="#38D7A3" FontSize="9" FontWeight="Bold"
+                           VerticalAlignment="Center" Margin="6,0,0,0"/>
+                <ComboBox x:Name="OutputSelector" Height="24" FontSize="11" SelectionChanged="Output_Changed"
+                          ToolTip="The display Update Output publishes and this monitor shows. It can differ from the preview."/>
+              </DockPanel>
+              <ContentControl x:Name="AudienceHost"/>
+            </DockPanel>
           </Border>
         </Grid>
       </Border>

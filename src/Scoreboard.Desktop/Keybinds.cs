@@ -1,11 +1,137 @@
 using System.IO;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
 public sealed record ControlActionDefinition(string Id, string Group, string Label);
+
+/// <summary>One shortcut a single window offers. Each window keeps its own list, so Take can be
+/// bound in Live Clips without the same key doing anything on the scoreboard.</summary>
+public sealed record WindowKeyAction(string Id, string Group, string Label);
+
+/// <summary>One window's shortcut list. The id is what keybinds.json stores, so it never changes.</summary>
+public sealed record WindowKeyScope(string Id, string Name, IReadOnlyList<WindowKeyAction> Actions);
+
+/// <summary>
+/// Every window that carries its own shortcuts, with the default gesture for each action. The
+/// console's own buttons stay in <see cref="ControlActions"/>; these are the editor and live
+/// windows, because "Delete" or "Undo" means something different on each of them.
+/// </summary>
+public static class WindowKeys
+{
+    public const string Console = "console";
+    public const string DisplayStudio = "display-studio";
+    public const string ContentStudio = "content-studio";
+    public const string MotionMaker = "motion-maker";
+    public const string LiveSwitch = "live-switch";
+    public const string LiveClips = "live-clips";
+    public const string Multiview = "multiview";
+    public const string ReplayBooth = "replay-booth";
+
+    public static IReadOnlyList<WindowKeyScope> All { get; } = Build();
+
+    static List<WindowKeyScope> Build() =>
+    [
+        new(DisplayStudio, "Display Studio",
+        [
+            new("studio.undo", "Editing", "Undo the last edit"),
+            new("studio.redo", "Editing", "Redo the last undone edit"),
+            new("studio.delete", "Editing", "Delete the selected layers"),
+            new("studio.copy", "Editing", "Copy the selected layers"),
+            new("studio.paste", "Editing", "Paste the copied layers"),
+            new("studio.selectall", "Editing", "Select every layer"),
+            new("studio.grid", "Canvas", "Turn the snap grid on / off"),
+            new("studio.front", "Order", "Bring the selection to the front"),
+            new("studio.back", "Order", "Send the selection to the back")
+        ]),
+        new(ContentStudio, "Content Studio",
+        [
+            new("content.previous", "Storyboard", "Previous scene"),
+            new("content.next", "Storyboard", "Next scene"),
+            new("content.play", "Storyboard", "Play the storyboard from this scene"),
+            new("content.stop", "Storyboard", "Stop the storyboard"),
+            new("content.publish", "Storyboard", "Publish this scene"),
+            new("content.remove", "Storyboard", "Remove this scene")
+        ]),
+        new(LiveSwitch, "Live Switch",
+        [
+            new("switch.take", "Switching", "Take the preview to air"),
+            new("switch.cut", "Switching", "Publish instantly, ignoring the transition"),
+            new("switch.next", "Switching", "Preview the next source"),
+            new("switch.previous", "Switching", "Preview the previous source"),
+            new("switch.update", "Switching", "Update Output")
+        ]),
+        new(LiveClips, "Live Clips",
+        [
+            new("clips.takeA", "Fill A", "Take fill A to air"),
+            new("clips.clearA", "Fill A", "Clear fill A"),
+            new("clips.takeB", "Fill B", "Take fill B to air"),
+            new("clips.clearB", "Fill B", "Clear fill B")
+        ]),
+        new(Multiview, "Multiview",
+        [
+            new("camera.left", "Cameras", "Select the camera to the left"),
+            new("camera.right", "Cameras", "Select the camera to the right"),
+            new("camera.up", "Cameras", "Select the camera above"),
+            new("camera.down", "Cameras", "Select the camera below"),
+            new("camera.enter", "Cameras", "Enlarge / restore the selected camera"),
+            new("camera.back", "Cameras", "Return to the camera wall")
+        ]),
+        new(ReplayBooth, "Replay Booth",
+        [
+            new("camera.left", "Cameras", "Select the camera to the left"),
+            new("camera.right", "Cameras", "Select the camera to the right"),
+            new("camera.up", "Cameras", "Select the camera above"),
+            new("camera.down", "Cameras", "Select the camera below"),
+            new("camera.enter", "Cameras", "Enlarge / restore the selected camera"),
+            new("camera.back", "Cameras", "Return to the camera wall"),
+            new("replay.playpause", "Replay", "Play / pause the replay"),
+            new("replay.back", "Replay", "Replay back 2 seconds"),
+            new("replay.forward", "Replay", "Replay forward 2 seconds"),
+            new("replay.live", "Replay", "Jump to the live edge"),
+            new("replay.start", "Replay", "Jump to the start of the replay")
+        ])
+    ];
+
+    public static WindowKeyScope? Find(string? id) => string.IsNullOrWhiteSpace(id)
+        ? null
+        : All.FirstOrDefault(scope => string.Equals(scope.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The out-of-the-box gesture for every window action, so a fresh install can type
+    /// while a bound key still does what its tooltip says.</summary>
+    public static Dictionary<string, Dictionary<string, string>> Defaults()
+    {
+        var defaults = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [DisplayStudio] = Bindings(
+                ("studio.undo", "Ctrl+Z"), ("studio.redo", "Ctrl+Y"), ("studio.delete", "Delete"),
+                ("studio.copy", "Ctrl+C"), ("studio.paste", "Ctrl+V"), ("studio.selectall", "Ctrl+A"),
+                ("studio.grid", "Ctrl+G"), ("studio.front", "Ctrl+Shift+]"), ("studio.back", "Ctrl+Shift+[")),
+            [ContentStudio] = Bindings(
+                ("content.previous", "PageUp"), ("content.next", "PageDown"),
+                ("content.play", "F5"), ("content.stop", "Shift+F5"),
+                ("content.publish", "Ctrl+Enter"), ("content.remove", "Ctrl+Delete")),
+            [LiveSwitch] = Bindings(
+                ("switch.take", "Ctrl+Enter"), ("switch.cut", "Ctrl+Space"),
+                ("switch.next", "PageDown"), ("switch.previous", "PageUp"), ("switch.update", "Ctrl+U")),
+            [LiveClips] = Bindings(
+                ("clips.takeA", "Ctrl+Enter"), ("clips.clearA", "Ctrl+Backspace"),
+                ("clips.takeB", "Ctrl+Shift+Enter"), ("clips.clearB", "Ctrl+Shift+Backspace"))
+        };
+        return defaults;
+    }
+
+    static Dictionary<string, string> Bindings(params (string Action, string Gesture)[] pairs)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (action, gesture) in pairs) map[action] = gesture;
+        return map;
+    }
+}
 
 public static class ControlActions
 {
@@ -238,7 +364,29 @@ public sealed class KeybindSettings
 {
     public Dictionary<string, string> Bindings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public KeybindSettings Clone() => new() { Bindings = new Dictionary<string, string>(Bindings, StringComparer.OrdinalIgnoreCase) };
+    /// <summary>Each window's own shortcuts, keyed by the window scope id. A window that has never
+    /// been edited still loads its defaults, so an untouched install is usable.</summary>
+    public Dictionary<string, Dictionary<string, string>> Windows { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The bindings for one window, created empty on first use.</summary>
+    public Dictionary<string, string> ForWindow(string? windowId)
+    {
+        var id = string.IsNullOrWhiteSpace(windowId) ? WindowKeys.Console : windowId;
+        if (!Windows.TryGetValue(id, out var map) || map is null)
+            Windows[id] = map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        return map;
+    }
+
+    public KeybindSettings Clone()
+    {
+        var copy = new KeybindSettings
+        {
+            Bindings = new Dictionary<string, string>(Bindings, StringComparer.OrdinalIgnoreCase)
+        };
+        foreach (var (window, map) in Windows)
+            copy.Windows[window] = new Dictionary<string, string>(map ?? [], StringComparer.OrdinalIgnoreCase);
+        return copy;
+    }
 }
 
 public static class KeybindStore
@@ -260,11 +408,23 @@ public static class KeybindStore
     {
         try
         {
-            if (!File.Exists(FilePath)) return Defaults();
-            var stored = JsonSerializer.Deserialize<KeybindSettings>(File.ReadAllText(FilePath)) ?? Defaults();
-            return IsLegacyDefaults(stored) ? new() : stored;
+            if (!File.Exists(FilePath)) return WithWindowDefaults(new KeybindSettings());
+            var stored = JsonSerializer.Deserialize<KeybindSettings>(File.ReadAllText(FilePath)) ?? new KeybindSettings();
+            return WithWindowDefaults(IsLegacyDefaults(stored) ? new KeybindSettings() : stored);
         }
-        catch { return new(); }
+        catch { return WithWindowDefaults(new KeybindSettings()); }
+    }
+
+    /// <summary>Fills in a window that has no entry yet. A window the operator deliberately cleared
+    /// keeps its empty map, so "no key" is a real choice and is never reclaimed on the next start.</summary>
+    static KeybindSettings WithWindowDefaults(KeybindSettings settings)
+    {
+        foreach (var (window, defaults) in WindowKeys.Defaults())
+        {
+            if (settings.Windows.ContainsKey(window)) continue;
+            settings.Windows[window] = new Dictionary<string, string>(defaults, StringComparer.OrdinalIgnoreCase);
+        }
+        return settings;
     }
 
     static bool IsLegacyDefaults(KeybindSettings settings) =>
@@ -278,7 +438,14 @@ public static class KeybindStore
         var temp = FilePath + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(temp, FilePath, true);
+        _current = settings.Clone();
     }
+
+    static KeybindSettings? _current;
+
+    /// <summary>The settings every window reads on a keypress. Loaded once and refreshed on save so a
+    /// window does not re-read the file for every keystroke.</summary>
+    public static KeybindSettings Current => _current ??= Load();
 
     public static string ToText(Key key, ModifierKeys modifiers)
     {
@@ -362,6 +529,39 @@ public static class KeybindStore
         return null;
     }
 
+    /// <summary>The action one window has bound to this gesture, or null when the key is free.</summary>
+    public static string? Match(KeybindSettings settings, string? windowId, Key key, ModifierKeys modifiers)
+    {
+        if (!settings.Windows.TryGetValue(windowId ?? WindowKeys.Console, out var bindings) || bindings is null) return null;
+        foreach (var (actionId, gesture) in bindings)
+        {
+            if (!TryParse(gesture, out var boundKey, out var boundModifiers)) continue;
+            if (boundKey == key && boundModifiers == modifiers) return actionId;
+        }
+        return null;
+    }
+
     /// <summary>No shortcuts out of the box: every binding is the operator's own choice.</summary>
     public static KeybindSettings Defaults() => new();
+}
+
+/// <summary>
+/// Runs one window's own shortcut list. It is attached to the window itself, so a binding only ever
+/// fires while that window is in front, and never while the operator is typing in a field.
+/// </summary>
+public static class WindowKeybinds
+{
+    public static void Attach(Window window, string scopeId, Func<string, bool> run)
+    {
+        window.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Handled) return;
+            if (WindowKeys.Find(scopeId) is null) return;
+            if (Keyboard.FocusedElement is TextBox) return;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            var action = KeybindStore.Match(KeybindStore.Current, scopeId, key, Keyboard.Modifiers);
+            if (action is null) return;
+            if (run(action)) e.Handled = true;
+        };
+    }
 }

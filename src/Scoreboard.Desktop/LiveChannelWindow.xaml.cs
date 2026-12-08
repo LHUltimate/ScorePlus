@@ -64,6 +64,7 @@ public partial class LiveChannelWindow : Window
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
         _stream.HealthProvider = BuildStreamHealth;
+        PushNetworkAddresses();
         _streamTimer.Tick += (_, _) => CaptureStreamFrames();
         _venueWatch.Tick += (_, _) => RefreshVenueIfChanged();
         _venueWatch.Start();
@@ -147,6 +148,7 @@ public partial class LiveChannelWindow : Window
                 ChannelHost.Content = _channelView;
             }
             BuildOutputStrip();
+            SyncNetworkFields();
             LayoutMonitorsLabel.Text = channel is null
                 ? "LAYOUT MONITORS · CLICK TO VIEW · RIGHT-CLICK FOR COLOUR"
                 : "DISPLAY LAYOUTS · CLICK TO VIEW · RIGHT-CLICK FOR COLOUR";
@@ -330,6 +332,63 @@ public partial class LiveChannelWindow : Window
         BuildHealth();
     }
 
+    // ---------- advertised addresses ----------
+
+    /// <summary>
+    /// Hands the saved hosts to the headend so every printed link uses them. The socket still listens
+    /// on this machine; only the address written into a link changes, which is what lets video sit on
+    /// one card and sound on another.
+    /// </summary>
+    void PushNetworkAddresses()
+    {
+        var broadcast = _venue.State.Broadcast;
+        _stream.VideoAddress = broadcast.VideoAddress;
+        _stream.AudioAddress = broadcast.AudioAddress;
+        _stream.CombinedAddress = broadcast.CombinedAddress;
+    }
+
+    /// <summary>Fills the boxes from the saved venue, without overwriting a field being typed in.</summary>
+    void SyncNetworkFields()
+    {
+        var broadcast = _venue.State.Broadcast;
+        if (!NetworkVideoBox.IsKeyboardFocusWithin) NetworkVideoBox.Text = broadcast.VideoAddress;
+        if (!NetworkAudioBox.IsKeyboardFocusWithin) NetworkAudioBox.Text = broadcast.AudioAddress;
+        if (!NetworkCombinedBox.IsKeyboardFocusWithin) NetworkCombinedBox.Text = broadcast.CombinedAddress;
+    }
+
+    void ApplyNetwork_Click(object sender, RoutedEventArgs e)
+    {
+        var broadcast = _venue.State.Broadcast;
+        broadcast.VideoAddress = BroadcastSettings.NormalizeAddress(NetworkVideoBox.Text);
+        broadcast.AudioAddress = BroadcastSettings.NormalizeAddress(NetworkAudioBox.Text);
+        broadcast.CombinedAddress = BroadcastSettings.NormalizeAddress(NetworkCombinedBox.Text);
+        _venue.Save();
+        PushNetworkAddresses();
+        SyncNetworkFields();
+        BuildHealth();
+        NetworkHint.Text = "  saved · links rebuilt";
+        StatusText.Text = $"NETWORK · video {_stream.VideoBaseUrl} · audio {_stream.AudioBaseUrl} · combined {_stream.BaseUrl}";
+    }
+
+    /// <summary>The three links for whatever is being monitored: one channel, or one display.</summary>
+    (string Video, string Audio, string Combined) LinksForView()
+    {
+        var id = _viewChannelId is { Length: > 0 } channelId ? channelId : _displayId;
+        return (_stream.PlayerUrl(id), _stream.VideoPlayerUrl(id), _stream.AudioUrl(id));
+    }
+
+    void CopyLinks_Click(object sender, RoutedEventArgs e)
+    {
+        var (player, video, audio) = LinksForView();
+        var text = $"COMBINED  {player}\nPLAYER  {video}\nAUDIO  {audio}";
+        try
+        {
+            Clipboard.SetText(text);
+            NetworkHint.Text = "  links copied · combined, picture-only player and audio";
+        }
+        catch (Exception ex) { NetworkHint.Text = "  could not use the clipboard: " + ex.Message; }
+    }
+
     /// <summary>
     /// Opens only the cameras a configured venue channel actually uses. A camera already opened by
     /// the media desk is shared and left running; one this page opened is stopped when the stream
@@ -385,19 +444,23 @@ public partial class LiveChannelWindow : Window
         EnsureCameras();
         foreach (var display in _catalog.Displays)
         {
+            // A 720p frame is a real render, so only a stream somebody is watching is redrawn. The
+            // first frame after Start stream is always made, which keeps the health rows honest.
+            if (_stream.HasFrame(display.Id) && !_stream.IsWatched(display.Id)) continue;
             var layout = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1)));
             if (layout is null) continue;
-            var frame = JpegFrame(layout, 480, 270);
+            var frame = JpegFrame(layout, StreamWidth, StreamHeight, quality: StreamQuality);
             if (frame.Length > 0) _stream.UpdateFrame(display.Id, frame);
         }
         // A channel is a camera with the scorebug composited over it. Its URL is separate from the
         // clean display feed, so an operator can send either the graphic alone or the full channel.
         foreach (var channel in _venue.State.Channels.Where(channel => channel.Enabled))
         {
+            if (_stream.HasFrame(channel.Id) && !_stream.IsWatched(channel.Id)) continue;
             var layout = ChannelLayout(channel);
             if (layout is null) continue;
             _cameraFrames.TryGetValue(Math.Clamp(channel.CameraIndex, 1, 64), out var camera);
-            var frame = JpegFrame(layout, 480, 270, camera);
+            var frame = JpegFrame(layout, StreamWidth, StreamHeight, camera, StreamQuality);
             if (frame.Length > 0) _stream.UpdateFrame(channel.Id, frame);
         }
     }
@@ -473,36 +536,58 @@ public partial class LiveChannelWindow : Window
             DockPanel.SetDock(state, Dock.Right);
             line.Children.Insert(0, state);
             entry.Children.Add(line);
-            var urlLine = new DockPanel { Margin = new Thickness(13, 2, 0, 0) };
-            var copy = new Button { Content = "COPY", MinHeight = 20, MinWidth = 38, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top };
             var player = string.IsNullOrWhiteSpace(row.PlayerUrl) ? _stream.PlayerUrl(row.Id) : row.PlayerUrl;
-            var urls = $"PLAYER  {player}\nMJPEG  {row.Url}" + (string.IsNullOrWhiteSpace(row.AudioUrl) ? "" : $"\nAUDIO  {row.AudioUrl}");
-            copy.ToolTip = urls;
-            copy.Click += (_, _) => { try { Clipboard.SetText(urls); } catch { } };
-            var open = new Button { Content = "OPEN", MinHeight = 20, MinWidth = 40, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Open the browser player for this stream" };
-            open.Click += (_, _) =>
+            // Three links, each named for what it carries: the combined player, the picture-only
+            // player and the sound on its own. The raw MJPEG URL stays on the COPY tooltip for a
+            // capture card or OBS, which cannot open a player page.
+            var links = new (string Kind, string Detail, string Url)[]
             {
-                try { Process.Start(new ProcessStartInfo(player) { UseShellExecute = true }); }
-                catch (Exception ex) { StatusText.Text = "PLAYER · could not open a browser: " + ex.Message; }
+                ("COMBINED", "picture and sound", player),
+                ("PLAYER", "picture only", _stream.VideoPlayerUrl(row.Id)),
+                ("AUDIO", "sound only", row.AudioUrl)
             };
-            DockPanel.SetDock(copy, Dock.Right);
-            urlLine.Children.Add(copy);
-            DockPanel.SetDock(open, Dock.Right);
-            urlLine.Children.Add(open);
-            urlLine.Children.Add(new TextBlock
+            var urls = string.Join("\n", links.Select(link => $"{link.Kind}  {link.Url}"));
+            for (var index = 0; index < links.Length; index++)
             {
-                Text = urls, FontFamily = new FontFamily("Consolas"), FontSize = 8, TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C)), Margin = new Thickness(0, 0, 5, 0)
-            });
-            entry.Children.Add(urlLine);
+                var linkLine = new DockPanel { Margin = new Thickness(13, 2, 0, 0) };
+                var link = links[index];
+                var open = new Button { Content = "OPEN", MinHeight = 20, MinWidth = 40, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 4, 0), ToolTip = $"Open the {link.Detail} link in a browser" };
+                open.Click += (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo(link.Url) { UseShellExecute = true }); }
+                    catch (Exception ex) { StatusText.Text = "PLAYER · could not open a browser: " + ex.Message; }
+                };
+                DockPanel.SetDock(open, Dock.Right);
+                linkLine.Children.Add(open);
+                if (index == 0)
+                {
+                    var copy = new Button { Content = "COPY", MinHeight = 20, MinWidth = 38, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top, ToolTip = urls + $"\nMJPEG  {row.Url}" };
+                    copy.Click += (_, _) => { try { Clipboard.SetText(urls); } catch { } };
+                    DockPanel.SetDock(copy, Dock.Right);
+                    linkLine.Children.Add(copy);
+                }
+                linkLine.Children.Add(new TextBlock
+                {
+                    Text = $"{link.Kind}  {link.Url}", FontFamily = new FontFamily("Consolas"), FontSize = 8,
+                    TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C)),
+                    Margin = new Thickness(0, 0, 5, 0), ToolTip = link.Detail
+                });
+                entry.Children.Add(linkLine);
+            }
             HealthPanel.Children.Add(entry);
         }
         StreamStatusText.Text = _stream.IsRunning
-            ? $"STREAM ON · {_stream.BaseUrl}/ · browser players letterbox the whole picture · video + system audio"
+            ? $"STREAM ON · {_stream.BaseUrl}/ · 1280 × 720 picture · browser player letterboxes it · sound on its own link"
             : "STREAM OFF · Start stream to publish every display";
     }
 
-    byte[] JpegFrame(ScorebugLayout layout, int width, int height, BitmapSource? camera = null)
+    // The browser player is a programme monitor, so it carries a real HD picture instead of a
+    // 480x270 thumbnail. Frames are only made for streams that are being watched.
+    const int StreamWidth = 1280;
+    const int StreamHeight = 720;
+    const int StreamQuality = 90;
+
+    byte[] JpegFrame(ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82)
     {
         try
         {
@@ -528,7 +613,7 @@ public partial class LiveChannelWindow : Window
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
-            var encoder = new JpegBitmapEncoder { QualityLevel = 82 };
+            var encoder = new JpegBitmapEncoder { QualityLevel = quality };
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using var output = new MemoryStream();
             encoder.Save(output);

@@ -1083,7 +1083,11 @@ public sealed class ReplayBoothWindow : Window
         }
         // Every arrow and the replay transport can be rebound. A binding wins over the built-in
         // gesture; the A/D/W/S and arrow fallbacks keep the booth usable before anything is bound.
-        var bound = KeybindStore.Match(KeybindStore.Load(), key, Keyboard.Modifiers);
+        // This booth's own list first, then the console's camera and replay keys, so an existing
+        // binding keeps working while a key can also be set for the booth alone.
+        var keySettings = KeybindStore.Load();
+        var bound = KeybindStore.Match(keySettings, WindowKeys.ReplayBooth, key, Keyboard.Modifiers)
+            ?? KeybindStore.Match(keySettings, key, Keyboard.Modifiers);
         if (bound is not null && TryReplayAction(bound))
         {
             e.Handled = true;

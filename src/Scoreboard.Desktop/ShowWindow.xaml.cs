@@ -17,16 +17,20 @@ public partial class ShowWindow : Window
     readonly ScorebugCatalog _catalog;
     readonly GameEngine _engine;
     readonly string _theme;
+    readonly ProgramSelection? _program;
+    bool _pickerSync;
     Window? _ownerWindow;
     WindowState? _ownerState;
 
 
-    public ShowWindow(ScorebugCatalog catalog, GameEngine engine, MacroDock showBoard, string theme = "Dark")
+    public ShowWindow(ScorebugCatalog catalog, GameEngine engine, MacroDock showBoard, string theme = "Dark",
+        ProgramSelection? program = null)
     {
         InitializeComponent();
         _catalog = catalog;
         _engine = engine;
         _theme = theme;
+        _program = program;
         ShowBoard = showBoard;
         // The live book has its own fixed palette. Do not run the operator theme pass over it: it
         // repaints the designed dark panels to the generic window surface and makes the page look
@@ -54,11 +58,14 @@ public partial class ShowWindow : Window
         Background = Frozen(Color.FromRgb(0x00, 0x00, 0x00));
         _catalog.Changed += Changed;
         _engine.Changed += Changed;
+        if (_program is not null) _program.Changed += Changed;
         Refresh();
+        SyncDisplayPickers();
         Closed += (_, _) =>
         {
             _catalog.Changed -= Changed;
             _engine.Changed -= Changed;
+            if (_program is not null) _program.Changed -= Changed;
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -83,6 +90,49 @@ public partial class ShowWindow : Window
     {
         MacroBadge.Text = $"{_engine.State.Macros.Count} MACROS";
         StatusText.Text = $"SHOW READY · {_catalog.ActiveDisplay.Name} · {_engine.State.Macros.Count} macros";
+        SyncDisplayPickers();
+    }
+
+    /// <summary>
+    /// The two display choices the show page needs: which display the four monitors are looking at,
+    /// and which display Update Output publishes. The output choice follows the viewed display until
+    /// the operator pins it, so a second screen can be lined up behind the live one.
+    /// </summary>
+    void SyncDisplayPickers()
+    {
+        if (ViewDisplaySelector is null || OutputDisplaySelector is null) return;
+        _pickerSync = true;
+        try
+        {
+            var names = _catalog.Displays.Select((display, index) => $"{index + 1} · {display.Name}").ToArray();
+            if (ViewDisplaySelector.ItemsSource is not IEnumerable<string> view || !view.SequenceEqual(names))
+                ViewDisplaySelector.ItemsSource = names;
+            if (OutputDisplaySelector.ItemsSource is not IEnumerable<string> output || !output.SequenceEqual(names))
+                OutputDisplaySelector.ItemsSource = names;
+            var viewIndex = _catalog.Displays.FindIndex(display =>
+                string.Equals(display.Id, _catalog.ActiveDisplay.Id, StringComparison.OrdinalIgnoreCase));
+            if (viewIndex >= 0 && ViewDisplaySelector.SelectedIndex != viewIndex) ViewDisplaySelector.SelectedIndex = viewIndex;
+            var outputIndex = _program is null ? -1 : _catalog.Displays.FindIndex(display =>
+                string.Equals(display.Id, _program.OutputDisplayId, StringComparison.OrdinalIgnoreCase));
+            if (outputIndex >= 0 && OutputDisplaySelector.SelectedIndex != outputIndex) OutputDisplaySelector.SelectedIndex = outputIndex;
+        }
+        finally { _pickerSync = false; }
+    }
+
+    void ViewDisplay_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pickerSync || ViewDisplaySelector.SelectedIndex < 0
+            || ViewDisplaySelector.SelectedIndex >= _catalog.Displays.Count) return;
+        _catalog.SelectDisplay(ViewDisplaySelector.SelectedIndex);
+        SyncDisplayPickers();
+    }
+
+    void OutputDisplay_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pickerSync || _program is null || OutputDisplaySelector.SelectedIndex < 0
+            || OutputDisplaySelector.SelectedIndex >= _catalog.Displays.Count) return;
+        _program.SelectOutputDisplay(_catalog.Displays[OutputDisplaySelector.SelectedIndex].Id);
+        SyncDisplayPickers();
     }
 
     static Brush Frozen(Color color)

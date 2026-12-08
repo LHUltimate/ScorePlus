@@ -122,6 +122,7 @@ public partial class LiveSwitchWindow : Window
         _visionWatch.Start();
         WindowOwnerGuard.Attach(this);
         BuildProductionTabs();
+        WindowKeybinds.Attach(this, WindowKeys.LiveSwitch, RunWindowShortcut);
         Refresh();
         Closed += (_, _) =>
         {
@@ -1256,6 +1257,20 @@ public partial class LiveSwitchWindow : Window
     void Duration_Changed(object sender, TextChangedEventArgs e)
     {
         // Half-typed values are ignored; the button reads the field when it fires.
+    }
+
+    /// <summary>This window's own keys: take, cut, step the preview and update output.</summary>
+    bool RunWindowShortcut(string action)
+    {
+        switch (action)
+        {
+            case "switch.take": Take(_previewIndex); return true;
+            case "switch.cut": Publish(_previewIndex, cut: true); return true;
+            case "switch.next": MovePreview(1); return true;
+            case "switch.previous": MovePreview(-1); return true;
+            case "switch.update": Take(_previewIndex); return true;
+            default: return false;
+        }
     }
 
     void Take_Click(object sender, RoutedEventArgs e) => Take(_previewIndex);

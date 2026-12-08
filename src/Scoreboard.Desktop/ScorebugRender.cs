@@ -1112,6 +1112,9 @@ public sealed class ScorebugTextBlock : TextBlock
     // HoldSwap owns a timer for its empty beat: the new value is set before the wait starts, so
     // cancelling this timer must also leave the block showing the value it already crossed to.
     DispatcherTimer? _holdTimer;
+    // The value that will land when the empty beat ends. A clock keeps ticking while the element is
+    // blank, so the beat always lands the newest value without restarting its own timing.
+    string? _holdLandingText;
     string _shown = "";
     bool _animating;
     // A value that arrives while a crossing is running waits for that crossing to finish, then
@@ -1290,6 +1293,17 @@ public sealed class ScorebugTextBlock : TextBlock
         // value must leave that transition alone, and it also cancels a value queued behind it:
         // the latest state is the value already crossing in, not an older detour.
         if (!force && _shown == text) { _queuedText = null; return; }
+        // A value that arrives while the empty beat is running simply becomes the value that lands
+        // when the beat ends. Queueing it would start the whole disappear-hold-reappear again, which
+        // is why a ticking clock made a two-second blank look like it never ended.
+        if (!force && _animating && _holdTimer is { IsEnabled: true })
+        {
+            _shown = text;
+            _queuedText = null;
+            _holdLandingText = text;
+            if (Opacity <= 0.01) Text = text;
+            return;
+        }
         // A different value that arrives mid-crossing waits its turn. A cut still snaps, because
         // a cut is supposed to land immediately.
         if (_animating && transition != ScorebugTransition.Cut && total >= 0.02)
@@ -1567,6 +1581,7 @@ public sealed class ScorebugTextBlock : TextBlock
         ClearPhase();
         _animating = true;
         _shown = text;
+        _holdLandingText = text;
         if (!fade)
         {
             // The cut variant ignores the general crossing time: nothing about it is gradual.
@@ -1582,13 +1597,21 @@ public sealed class ScorebugTextBlock : TextBlock
                 if (generation != _generation) return;
                 BeginAnimation(OpacityProperty, null);
                 Opacity = targetOpacity;
-                FinishCrossing(generation, valueMotion, beforeValue, text);
+                // Land whatever the newest value was while the element sat blank.
+                var landing = _holdLandingText ?? text;
+                _holdLandingText = null;
+                Text = landing;
+                FinishCrossing(generation, valueMotion, beforeValue, landing);
             };
             cutTimer.Start();
             return true;
         }
-        var fadeOut = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
-        var fadeIn = TimeSpan.FromSeconds(Math.Clamp(total * 0.25, 0.06, 0.8));
+        // The dissolve is read, not measured: at the generic 0.2-second crossing the old quarter
+        // times gave a 60 ms fade, which on screen is a cut. Keep a visible floor, and let a longer
+        // crossing dissolve for longer than the old 0.8 s cap allowed.
+        var fadeSeconds = Math.Clamp(total * 0.3, 0.15, 0.9);
+        var fadeOut = TimeSpan.FromSeconds(fadeSeconds);
+        var fadeIn = TimeSpan.FromSeconds(fadeSeconds);
         var away = new DoubleAnimation(targetOpacity, 0, fadeOut)
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
@@ -1606,11 +1629,14 @@ public sealed class ScorebugTextBlock : TextBlock
                 timer.Stop();
                 if (ReferenceEquals(_holdTimer, timer)) _holdTimer = null;
                 if (generation != _generation) return;
+                var landing = _holdLandingText ?? text;
+                _holdLandingText = null;
+                Text = landing;
                 var back = new DoubleAnimation(0, targetOpacity, fadeIn)
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
                 };
-                back.Completed += (_, _) => FinishCrossing(generation, valueMotion, beforeValue, text);
+                back.Completed += (_, _) => FinishCrossing(generation, valueMotion, beforeValue, landing);
                 BeginAnimation(OpacityProperty, back);
             };
             timer.Start();
@@ -1838,6 +1864,7 @@ public sealed class ScorebugTextBlock : TextBlock
         _finishTimer = null;
         _holdTimer?.Stop();
         _holdTimer = null;
+        _holdLandingText = null;
         TextEffects.Clear();
         ClipToBounds = false;
         MotionPlayback.Stop(this);

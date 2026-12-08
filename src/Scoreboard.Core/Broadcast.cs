@@ -172,6 +172,19 @@ public sealed class BroadcastSettings
     /// <summary>Where the local fill/key and stream headend listens. 0 lets the app pick a free port.</summary>
     public int PreferredPort { get; set; } = 8100;
 
+    /// <summary>
+    /// The address advertised for the picture (MJPEG and the browser player's frames). Blank means
+    /// "this machine's LAN address". A second network card can carry video on one subnet while
+    /// audio stays on the show network, so the three hosts are set separately.
+    /// </summary>
+    public string VideoAddress { get; set; } = "";
+
+    /// <summary>The address advertised for programme audio. Blank follows the video address.</summary>
+    public string AudioAddress { get; set; } = "";
+
+    /// <summary>The address advertised for the combined player page (picture and sound together).</summary>
+    public string CombinedAddress { get; set; } = "";
+
     public string GenlockSource { get; set; } = "System clock";
 
     public void Normalize()
@@ -185,7 +198,37 @@ public sealed class BroadcastSettings
         StreamLayoutId = (StreamLayoutId ?? "").Trim();
         GraphicsLayoutId = (GraphicsLayoutId ?? "").Trim();
         PreferredPort = PreferredPort <= 0 ? 0 : Math.Clamp(PreferredPort, 1024, 65535);
+        VideoAddress = NormalizeAddress(VideoAddress);
+        AudioAddress = NormalizeAddress(AudioAddress);
+        CombinedAddress = NormalizeAddress(CombinedAddress);
         GenlockSource = string.IsNullOrWhiteSpace(GenlockSource) ? "System clock" : GenlockSource.Trim();
+    }
+
+    /// <summary>
+    /// Keeps a typed host usable: a pasted URL is reduced to its host, surrounding spaces and a
+    /// trailing slash are dropped, and an optional port is kept. A nonsense value becomes blank, so
+    /// the headend falls back to this machine's address instead of advertising a broken link.
+    /// </summary>
+    public static string NormalizeAddress(string? value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return "";
+        var scheme = text.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) text = text[(scheme + 3)..];
+        text = text.TrimEnd('/');
+        // A path or query never belongs in a host, and neither does a space.
+        if (text.Length == 0 || text.Length > 80 || text.Any(c => char.IsWhiteSpace(c) || c == '/' || c == '?' || c == '#'))
+            return "";
+        if (text.Contains("::", StringComparison.Ordinal)) return text;
+        var colon = text.LastIndexOf(':');
+        if (colon > 0)
+        {
+            var port = text[(colon + 1)..];
+            if (port.Length == 0 || !port.All(char.IsAsciiDigit) || !int.TryParse(port, out var number)
+                || number is < 1 or > 65535)
+                return "";
+        }
+        return text;
     }
 
     public BroadcastSettings Copy() => new()
@@ -195,6 +238,9 @@ public sealed class BroadcastSettings
         StreamLayoutId = StreamLayoutId,
         GraphicsLayoutId = GraphicsLayoutId,
         PreferredPort = PreferredPort,
+        VideoAddress = VideoAddress,
+        AudioAddress = AudioAddress,
+        CombinedAddress = CombinedAddress,
         GenlockSource = GenlockSource
     };
 }

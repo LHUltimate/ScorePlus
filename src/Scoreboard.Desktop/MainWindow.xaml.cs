@@ -45,6 +45,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly DataDock _dataDock;
     LeagueCloudService? _leagueCloud;
     bool _displaySync;
+    bool _outputSync;
     readonly MediaPlayback _playback;
     // Every audience window ever opened this session. Opening the output again adds another one
     // instead of focusing the old window, so a show can spread the graphic over several displays.
@@ -271,7 +272,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         PreviewHost.Content = _preview;
         // The monitor reads the published engine and the published layout, so it is a real
         // reflection of the audience window rather than another staged preview.
-        _audience = new AudiencePreview(_scorebug, _publishedEngine, _playback, _program.DisplayId, _automation);
+        _audience = new AudiencePreview(_scorebug, _publishedEngine, _playback, _program.OutputDisplayId, _automation);
         AudienceHost.Content = _audience;
         RefreshEndGameButton();
         SyncDisplayPicker();
@@ -771,7 +772,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         PublishGameState();
         _program.PublishStaged();
         RefreshLayoutIndicators();
-        StatusText.Text = $"OUTPUT UPDATED · {LayoutLabel.ToUpperInvariant()} · {DateTime.Now:HH:mm:ss}";
+        // Name the display that actually received it: the output picker can differ from the preview.
+        var sent = _program.OutputDisplay.Name.ToUpperInvariant();
+        StatusText.Text = $"OUTPUT UPDATED · {sent} · {_program.LabelFor(_program.OutputDisplayId).ToUpperInvariant()} · {DateTime.Now:HH:mm:ss}";
         _panel.Refresh();
         foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
     }
@@ -783,7 +786,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _preview?.Rebuild();
         RefreshLayoutIndicators();
         StatusText.Text = _program.HasStagedChanges
-            ? $"LAYOUT · {LayoutLabel} · preview only — press Update Output"
+            ? _program.OutputFollowsPreview
+                ? $"LAYOUT · {LayoutLabel} · preview only — press Update Output"
+                : $"LAYOUT · {LayoutLabel} · staged for preview {_program.Display.Name} · OUTPUT stays on {_program.OutputDisplay.Name}"
             : $"LAYOUT · {LayoutLabel} · ON AIR";
         _panel.Refresh();
         foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
@@ -792,6 +797,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     void ProgramChanged()
     {
         SyncDisplayPicker();
+        // A deleted output display falls back to the preview, so the monitor follows it there.
+        _audience?.SelectDisplay(_program.OutputDisplayId);
         RefreshLayoutIndicators();
         // Arm the hand-over video while the operator is still looking at the preview. If they wait
         // a beat before Update Output, the first frame is decoded and the cut does not start with a
@@ -815,15 +822,20 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     void SyncDisplayPicker()
     {
         _displaySync = true;
+        _outputSync = true;
         try
         {
             var names = _scorebug.Displays.Select((display, index) => $"{index + 1} · {display.Name}").ToArray();
             if (DisplaySelector.ItemsSource is not IEnumerable<string> existing || !existing.SequenceEqual(names))
                 DisplaySelector.ItemsSource = names;
+            if (OutputSelector.ItemsSource is not IEnumerable<string> outputExisting || !outputExisting.SequenceEqual(names))
+                OutputSelector.ItemsSource = names;
             var index = _scorebug.Displays.FindIndex(display => string.Equals(display.Id, _program.DisplayId, StringComparison.OrdinalIgnoreCase));
             if (index >= 0 && DisplaySelector.SelectedIndex != index) DisplaySelector.SelectedIndex = index;
+            var outputIndex = _scorebug.Displays.FindIndex(display => string.Equals(display.Id, _program.OutputDisplayId, StringComparison.OrdinalIgnoreCase));
+            if (outputIndex >= 0 && OutputSelector.SelectedIndex != outputIndex) OutputSelector.SelectedIndex = outputIndex;
         }
-        finally { _displaySync = false; }
+        finally { _displaySync = false; _outputSync = false; }
     }
 
     void Display_Changed(object sender, SelectionChangedEventArgs e)
@@ -831,8 +843,28 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (_displaySync || DisplaySelector.SelectedIndex < 0 || DisplaySelector.SelectedIndex >= _scorebug.Displays.Count) return;
         _program.SelectDisplay(_scorebug.Displays[DisplaySelector.SelectedIndex].Id);
         _preview?.Rebuild();
+        SyncDisplayPicker();
         RefreshLayoutIndicators();
-        StatusText.Text = $"PREVIEW · {_program.Display.Name} · {LayoutLabel}";
+        StatusText.Text = _program.OutputFollowsPreview
+            ? $"PREVIEW · {_program.Display.Name} · {LayoutLabel}"
+            : $"PREVIEW · {_program.Display.Name} · OUTPUT {_program.OutputDisplay.Name} · {_program.LabelFor(_program.OutputDisplayId)}";
+    }
+
+    /// <summary>
+    /// Points Update Output at another display. The preview stays where it is, and the audience
+    /// monitor moves to the chosen display, so the operator can line up one screen and watch what
+    /// the room is being shown on another.
+    /// </summary>
+    void Output_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_outputSync || OutputSelector.SelectedIndex < 0 || OutputSelector.SelectedIndex >= _scorebug.Displays.Count) return;
+        _program.SelectOutputDisplay(_scorebug.Displays[OutputSelector.SelectedIndex].Id);
+        _audience?.SelectDisplay(_program.OutputDisplayId);
+        SyncDisplayPicker();
+        RefreshLayoutIndicators();
+        StatusText.Text = _program.OutputDisplayId == _program.DisplayId
+            ? $"OUTPUT · {_program.OutputDisplay.Name} · {_program.LabelFor(_program.OutputDisplayId)} · Update Output sends this display"
+            : $"OUTPUT · {_program.OutputDisplay.Name} · previewing {_program.Display.Name} · Update Output sends {_program.OutputDisplay.Name}";
     }
 
     void RefreshLayoutIndicators()
@@ -1109,7 +1141,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             App.ActivateQuiet(_showWindow);
             return;
         }
-        _showWindow = new ShowWindow(_scorebug, _engine, _macroDock, _preferences.Theme) { Owner = owner ?? this };
+        _showWindow = new ShowWindow(_scorebug, _engine, _macroDock, _preferences.Theme, _program) { Owner = owner ?? this };
         _showWindow.Closed += (_, _) => _showWindow = null;
         App.ShowQuiet(_showWindow);
     }

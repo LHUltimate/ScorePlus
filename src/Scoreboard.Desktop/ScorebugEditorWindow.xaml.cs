@@ -152,6 +152,15 @@ public partial class ScorebugEditorWindow : Window
     long _lastLivePreviewMs;
     const double GridStep = 20;
     bool _gridSnap;
+    // The drawn grid divides the canvas into a whole number of cells, so the margin at the right
+    // and bottom edges matches the left and top ones instead of leaving a short last cell. Snapping
+    // uses those same two steps, so a drag always lands on a line the operator can see.
+    double _snapX = GridStep;
+    double _snapY = GridStep;
+    // True while a state chip is loading a look: that change must not be captured straight back.
+    bool _applyingState;
+    bool _stateAutoSaving;
+    KeybindSettings _keybinds = KeybindStore.Current;
 
     sealed record PeriodOption(string? Key, string Label)
     {
@@ -642,8 +651,11 @@ public partial class ScorebugEditorWindow : Window
             _stateSignature = "";
             // Picking a state loads its saved look into the studio canvas, so every state can be
             // inspected and edited on its own instead of every chip showing the same design. This
-            // is the preview step: nothing goes on air until Take is pressed.
-            _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false);
+            // is the preview step: nothing goes on air until Take is pressed. The guard stops the
+            // load from being captured straight back into the state it came from.
+            _applyingState = true;
+            try { _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false); }
+            finally { _applyingState = false; }
             Render();
             RefreshStates();
             StateHintText.Text = $"  {label} previewed in the studio · press Take to put it on air · Update saves the canvas into it.";
@@ -712,10 +724,30 @@ public partial class ScorebugEditorWindow : Window
         RefreshStates();
     }
 
+    /// <summary>
+    /// A saved look is edited on its own. Every change made while a state is selected is written
+    /// back into that state, so switching chips never carries one look's text, colour or position
+    /// into another and the states stay individual without pressing Update after each edit.
+    /// </summary>
+    void AutoSaveSelectedState()
+    {
+        if (_applyingState || _stateAutoSaving || _stateLoading || _loading) return;
+        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)) return;
+        if (SelectedLayoutState is null) return;
+        _stateAutoSaving = true;
+        try { _catalog.UpdateLayoutState(_catalog.Layout.Id, _stateSelectionId); }
+        finally { _stateAutoSaving = false; }
+        _stateSignature = "";
+    }
+
     void StateTake_Click(object sender, RoutedEventArgs e)
     {
         // The chip stages a look in the studio; Take is the button that puts that look on air.
-        if (!_catalog.ApplyLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
+        _applyingState = true;
+        bool taken;
+        try { taken = _catalog.ApplyLayoutState(_catalog.Layout.Id, _stateSelectionId); }
+        finally { _applyingState = false; }
+        if (!taken) return;
         _stateSignature = "";
         RefreshStates();
         Render();
@@ -1094,6 +1126,7 @@ public partial class ScorebugEditorWindow : Window
         _propertySave.Tick+=(_,_)=>{_propertySave.Stop();if(_resizing||_resizeSettling)return;SaveProperties();RefreshAllVisuals();};
         _catalog.Changed += Render;
         _catalog.Changed += CaptureLayoutHistory;
+        _catalog.Changed += AutoSaveSelectedState;
         _engine.Changed += RefreshBoundText;
         _wallClock.Tick+=(_,_)=>{if(UsesWallClock())RefreshBoundText();};
         _wallClock.Start();
@@ -2461,7 +2494,7 @@ public partial class ScorebugEditorWindow : Window
         if(sender==TransitionDownInput)
         {
             if(TransitionDownInput.SelectedItem is ScorebugTransition specialDown
-                &&specialDown is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip
+                &&specialDown is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap
                 &&double.TryParse(TransitionDownSpeedInput.Text,out var configuredDownSpeed)&&configuredDownSpeed<=0.201)
                 TransitionDownSpeedInput.Text=ScorebugElement.ReadableSpecialTransitionSeconds.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
             SaveProperties();UpdatePropertyVisibility();RefreshAllVisuals();return;
@@ -2496,12 +2529,12 @@ public partial class ScorebugEditorWindow : Window
         }
         if(sender is ComboBox)
         {
-            // The two special presets are much bigger movements than a fade or slide. Leaving
+            // The large presets are much bigger movements than a fade or slide. Leaving
             // them at the generic 0.2-second default made a full 360° jump unreadable, so a newly
             // chosen preset starts at a readable one second. A speed the operator typed earlier is
             // left alone; only the untouched 0.2 default is promoted.
             if(sender==TransitionInput&&TransitionInput.SelectedItem is ScorebugTransition special
-                &&special is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip
+                &&special is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap
                 &&double.TryParse(TransitionSpeedInput.Text,out var configuredSpeed)&&configuredSpeed<=0.201)
                 TransitionSpeedInput.Text=ScorebugElement.ReadableSpecialTransitionSeconds.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
             // Shape/font/animation changes need fresh geometry or a new face.
@@ -2781,7 +2814,11 @@ public partial class ScorebugEditorWindow : Window
         else if(animation is not null&&item.Animation!=animation)Group(t=>{t.Animation=animation.Value;t.MotionAnimation=null;});
         if(transitionClip is not null&&!string.Equals(item.MotionTransition?.Id,transitionClip.Clip.Id,StringComparison.OrdinalIgnoreCase))
             Group(t=>t.MotionTransition=transitionClip.Clip.Snapshot());
-        else if(transition is not null&&item.Transition!=transition)Group(t=>{t.Transition=transition.Value;t.MotionTransition=null;});
+        // Choosing a built-in preset always drops a saved hand-over, even when the preset is the one
+        // already stored. A clip picked earlier kept playing otherwise, because the value never
+        // changed and the guard skipped the write, so "Fade out, hold, reappear" looked ignored.
+        else if(transition is not null&&(item.Transition!=transition||item.MotionTransition is not null))
+            Group(t=>{t.Transition=transition.Value;t.MotionTransition=null;});
         if(shape is not null&&item.Shape!=shape)Group(t=>t.Shape=shape.Value);
         if(Math.Abs(item.CornerRadius-cornerRadius)>0.001)
             Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.CornerRadius=cornerRadius;});
@@ -4357,6 +4394,76 @@ public partial class ScorebugEditorWindow : Window
 
     void Remove_Click(object sender,RoutedEventArgs e) => RemoveSelected();
 
+    // ---------- this window's own shortcuts ----------
+
+    /// <summary>Opens the shortcut editor on this window's list, so Undo or Delete can be rebound
+    /// for the studio without touching the console's keys.</summary>
+    void StudioKeybinds_Click(object sender,RoutedEventArgs e)
+    {
+        var dialog=new KeybindsWindow(_keybinds,windowScope:WindowKeys.DisplayStudio,theme:_theme){Owner=this};
+        if(dialog.ShowDialog()!=true)return;
+        _keybinds=dialog.Result;
+        KeybindStore.Save(_keybinds);
+        CanvasInfo.Text="shortcuts saved for Display Studio";
+    }
+
+    /// <summary>
+    /// Runs one of the Display Studio bindings. The list lives in keybinds.json under the studio's
+    /// own scope, so rebinding Undo here never changes Undo in another window.
+    /// </summary>
+    bool RunStudioShortcut(KeyEventArgs e)
+    {
+        var key=e.Key==Key.System?e.SystemKey:e.Key;
+        var action=KeybindStore.Match(KeybindStore.Current,WindowKeys.DisplayStudio,key,Keyboard.Modifiers);
+        if(action is null)return false;
+        switch(action)
+        {
+            case "studio.undo": Undo(); break;
+            case "studio.redo": Redo(); break;
+            case "studio.delete":
+                if(_selectedIds.Count==0)return false;
+                RemoveSelected();
+                break;
+            case "studio.copy": CopySelection(); break;
+            case "studio.paste": PasteSelection(); break;
+            case "studio.selectall": SelectAllLayers(); break;
+            case "studio.grid": ToggleCanvasGrid(); break;
+            case "studio.front": MoveSelectedLayer(1); break;
+            case "studio.back": MoveSelectedLayer(-1); break;
+            default: return false;
+        }
+        e.Handled=true;
+        return true;
+    }
+
+    /// <summary>Selects every unlocked layer, the way Ctrl+A is expected to work in an editor.</summary>
+    void SelectAllLayers()
+    {
+        var ids=_catalog.Layout.Elements.Where(item=>!item.Locked).Select(item=>item.Id).ToArray();
+        if(ids.Length==0)return;
+        _selectedIds.Clear();
+        _selectedIds.AddRange(ids);
+        _selectedId=ids[^1];
+        SyncLayersFromSelection();
+        RefreshAllVisuals();
+        LoadProperties();
+        CanvasInfo.Text=ids.Length==1?"1 layer selected":$"{ids.Length} layers selected";
+    }
+
+    void ToggleCanvasGrid()
+    {
+        CanvasGridInput.IsChecked=CanvasGridInput.IsChecked!=true;
+        CanvasGrid_Changed(CanvasGridInput,new RoutedEventArgs());
+    }
+
+    /// <summary>Clicking the artwork hands the keyboard back to the canvas, so Delete and Ctrl+Z
+    /// act on the artwork instead of resuming in whatever property field was focused last.</summary>
+    void CanvasFrame_PreviewMouseDown(object sender,MouseButtonEventArgs e)
+    {
+        if(e.ChangedButton!=MouseButton.Left)return;
+        if(Keyboard.FocusedElement is TextBox)Keyboard.ClearFocus();
+    }
+
     /// <summary>Leaves this copy alone from now on; its linked siblings keep following each other.</summary>
     void BreakLink_Click(object sender,RoutedEventArgs e)
     {
@@ -4453,7 +4560,7 @@ public partial class ScorebugEditorWindow : Window
             var element=_catalog.Layout.Elements.FirstOrDefault(x=>x.Id==selectedId);
             if(element is null)continue;
             var x=origin.X+dx; var y=origin.Y+dy;
-            if(_gridSnap){x=Snap(x);y=Snap(y);}
+            if(_gridSnap){x=SnapX(x);y=SnapY(y);}
             x=Math.Clamp(x,0,Math.Max(0,_catalog.Layout.Width-element.Width));
             y=Math.Clamp(y,0,Math.Max(0,_catalog.Layout.Height-element.Height));
             element.X=x; element.Y=y;
@@ -4554,7 +4661,7 @@ public partial class ScorebugEditorWindow : Window
         var maxHeight=Math.Max(24,_catalog.Layout.Height-top);
         var width=Math.Clamp(_resizeStartWidth+(p.X-_resizeStartX),24,maxWidth);
         var height=Math.Clamp(_resizeStartHeight+(p.Y-_resizeStartY),24,maxHeight);
-        if(_gridSnap){width=Math.Clamp(Snap(width),24,maxWidth);height=Math.Clamp(Snap(height),24,maxHeight);}
+        if(_gridSnap){width=Math.Clamp(SnapX(width),24,maxWidth);height=Math.Clamp(SnapY(height),24,maxHeight);}
         var ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
         var shift=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
         // A video box that preserves its aspect ratio can only be resized along one diagonal;
@@ -4800,18 +4907,16 @@ public partial class ScorebugEditorWindow : Window
     // Enter inside a property field commits that value. It must never close the studio.
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
+        // Either a focused field or the field the key was raised on counts as typing, so a key
+        // that tunnels in from a property box never triggers an artwork shortcut.
         var field=Keyboard.FocusedElement as TextBox??e.OriginalSource as TextBox;
         var ctrlDown=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
         var shiftDown=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
         var altDown=(Keyboard.Modifiers&ModifierKeys.Alt)!=0;
-        // Object-level clipboard and history. A text field keeps its own Ctrl+Z / Ctrl+C / Ctrl+V.
-        if(field is null&&ctrlDown)
-        {
-            if(e.Key==Key.Z){if(shiftDown)Redo();else Undo();e.Handled=true;return;}
-            if(e.Key==Key.Y){Redo();e.Handled=true;return;}
-            if(e.Key==Key.C&&!shiftDown&&!altDown){CopySelection();e.Handled=true;return;}
-            if(e.Key==Key.V&&!shiftDown&&!altDown){PasteSelection();e.Handled=true;return;}
-        }
+        // This window's own shortcut list runs first, so a rebind made in KEYBINDS… is what actually
+        // happens here. A text field keeps its own keys; clicking the canvas takes focus out of the
+        // property panel, which is what made Delete and Ctrl+Z look broken.
+        if(field is null&&RunStudioShortcut(e))return;
         // Arrow keys nudge the selected items. Text fields, pickers and lists keep their own arrow
         // behaviour; a chunk is 10 px, or the grid step when snapping is on.
         if(_selectedIds.Count>0&&field is null&&Keyboard.FocusedElement is not ComboBox
@@ -4846,16 +4951,6 @@ public partial class ScorebugEditorWindow : Window
                 SyncLayersFromSelection();
                 RefreshAllVisuals();
                 LoadProperties();
-                e.Handled=true;
-                return;
-            }
-        }
-        // Delete removes every selected object, but never while the operator is typing a value.
-        if(e.Key==Key.Delete&&Keyboard.FocusedElement is not TextBox&&e.OriginalSource is not TextBox)
-        {
-            if(_selectedIds.Count>0)
-            {
-                RemoveSelected();
                 e.Handled=true;
                 return;
             }
@@ -4904,7 +4999,9 @@ public partial class ScorebugEditorWindow : Window
         _catalog.Update(layout=>{var moved=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(to,moved);});
     }
 
-    static double Snap(double value)=>Math.Round(value/GridStep, MidpointRounding.AwayFromZero)*GridStep;
+    /// <summary>Rounds to the drawn grid's own column, so a drag lands on a line that is visible.</summary>
+    double SnapX(double value)=>Math.Round(value/Math.Max(1,_snapX),MidpointRounding.AwayFromZero)*Math.Max(1,_snapX);
+    double SnapY(double value)=>Math.Round(value/Math.Max(1,_snapY),MidpointRounding.AwayFromZero)*Math.Max(1,_snapY);
 
     void CopySize_Click(object sender,RoutedEventArgs e)=>CopySize();
     void PasteSize_Click(object sender,RoutedEventArgs e)=>PasteSize();
@@ -4982,7 +5079,7 @@ public partial class ScorebugEditorWindow : Window
             var item=layout.Elements.FirstOrDefault(element=>element.Id==id);
             if(item is null||item.Locked)continue;
             var x=item.X+dx; var y=item.Y+dy;
-            if(_gridSnap){x=Snap(x);y=Snap(y);}
+            if(_gridSnap){x=SnapX(x);y=SnapY(y);}
             x=Math.Clamp(x,0,Math.Max(0,layout.Width-item.Width));
             y=Math.Clamp(y,0,Math.Max(0,layout.Height-item.Height));
             if(Math.Abs(x-item.X)<0.001&&Math.Abs(y-item.Y)<0.001)continue;
@@ -5012,14 +5109,21 @@ public partial class ScorebugEditorWindow : Window
     void RefreshCanvasGrid()
     {
         if(_catalog is null||GridCanvas is null)return;
-        GridCanvas.Width=_catalog.Layout.Width;
-        GridCanvas.Height=_catalog.Layout.Height;
+        var layout=_catalog.Layout;
+        GridCanvas.Width=layout.Width;
+        GridCanvas.Height=layout.Height;
+        // A symmetrical guide: a whole number of equal cells across and down, so the margin at the
+        // right and bottom edge matches the left and top instead of the last cell ending short.
+        var columns=Math.Max(1,(int)Math.Round(layout.Width/GridStep,MidpointRounding.AwayFromZero));
+        var rows=Math.Max(1,(int)Math.Round(layout.Height/GridStep,MidpointRounding.AwayFromZero));
+        _snapX=layout.Width/columns;
+        _snapY=layout.Height/rows;
         if(!_gridSnap)
         {
             GridCanvas.Visibility=Visibility.Collapsed;
             return;
         }
-        GridCanvas.Background=GridBrush(_catalog.Layout.Width,_catalog.Layout.Height);
+        GridCanvas.Background=GridBrush(layout.Width,layout.Height,_snapX,_snapY);
         GridCanvas.Visibility=Visibility.Visible;
     }
 
@@ -5057,16 +5161,20 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>The studio's grid is a guide only: it is never part of the artwork or the output.</summary>
-    Brush GridBrush(double width,double height)
+    Brush GridBrush(double width,double height,double stepX,double stepY)
     {
         width=Math.Max(1,width); height=Math.Max(1,height);
+        stepX=Math.Max(4,stepX); stepY=Math.Max(4,stepY);
         var group=new DrawingGroup();
         var minor=new GeometryGroup();
         var major=new GeometryGroup();
-        for(var x=GridStep;x<width;x+=GridStep)
-            (x%100==0?major:minor).Children.Add(new LineGeometry(new Point(x,0),new Point(x,height)));
-        for(var y=GridStep;y<height;y+=GridStep)
-            (y%100==0?major:minor).Children.Add(new LineGeometry(new Point(0,y),new Point(width,y)));
+        // Every fifth line is the heavier one, which keeps the guide readable without a ruler.
+        var column=0;
+        for(var x=stepX;x<width-0.5;x+=stepX)
+            ((++column%5)==0?major:minor).Children.Add(new LineGeometry(new Point(x,0),new Point(x,height)));
+        var row=0;
+        for(var y=stepY;y<height-0.5;y+=stepY)
+            ((++row%5)==0?major:minor).Children.Add(new LineGeometry(new Point(0,y),new Point(width,y)));
         group.Children.Add(new GeometryDrawing(null,new Pen(new SolidColorBrush(Color.FromArgb(0x45,0x38,0xD7,0xA3)),1),minor));
         group.Children.Add(new GeometryDrawing(null,new Pen(new SolidColorBrush(Color.FromArgb(0x85,0x38,0xD7,0xA3)),1),major));
         group.Freeze();

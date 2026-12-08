@@ -2096,6 +2096,12 @@ internal static class Program
                 throw new Exception("FAIL: studio lost selection after an edit");
             Console.WriteLine("PASS: studio edits apply to the selected element only");
 
+            // Removing a layer has a visible control, not only the Delete key on a row.
+            if (FindAll<Button>(editor).All(button => (button.Content as string) != "Remove selected"))
+                throw new Exception("FAIL: Display Studio has no Remove button for the selected layers");
+            // The studio owns a shortcut list, so it can be shown and changed from inside it.
+            if (FindAll<Button>(editor).All(button => (button.Content as string) != "KEYBINDS…"))
+                throw new Exception("FAIL: Display Studio has no keybind list button");
             editor.Close();
             Console.WriteLine("PASS: Display Studio loads");
 
@@ -2789,6 +2795,33 @@ internal static class Program
             if (matched != "home.score.plus2" || !parsed || parsedKey != Key.D2 || parsedMods != ModifierKeys.Control)
                 throw new Exception("FAIL: keybind round trip");
             Console.WriteLine($"PASS: keybind round trip ({text})");
+
+            // Every window carries its own list. A key bound in one window never matches in another.
+            var windowSettings = new KeybindSettings();
+            windowSettings.Windows[WindowKeys.DisplayStudio] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["studio.undo"] = KeybindStore.ToText(Key.Z, ModifierKeys.Control)
+            };
+            windowSettings.Windows[WindowKeys.LiveSwitch] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["switch.take"] = KeybindStore.ToText(Key.Enter, ModifierKeys.Control)
+            };
+            if (KeybindStore.Match(windowSettings, WindowKeys.DisplayStudio, Key.Z, ModifierKeys.Control) != "studio.undo")
+                throw new Exception("FAIL: the Display Studio did not read its own binding");
+            if (KeybindStore.Match(windowSettings, WindowKeys.LiveSwitch, Key.Z, ModifierKeys.Control) is not null)
+                throw new Exception("FAIL: a window binding fired in another window");
+            if (KeybindStore.Match(windowSettings, WindowKeys.DisplayStudio, Key.Enter, ModifierKeys.Control) is not null)
+                throw new Exception("FAIL: Live Switch's Take fired in the Display Studio");
+            if (!WindowKeys.Defaults().ContainsKey(WindowKeys.DisplayStudio) || WindowKeys.All.Count < 4)
+                throw new Exception("FAIL: the per-window shortcut lists are missing");
+            var windowEditor = new KeybindsWindow(new KeybindSettings(), windowScope: WindowKeys.DisplayStudio);
+            ShowForSmoke(windowEditor);
+            windowEditor.UpdateLayout();
+            var windowListed = FindAll<ListBox>(windowEditor).First().Items.Cast<object>().Select(item => item.ToString() ?? "").ToArray();
+            if (!windowListed.Any(item => item.Contains("Undo the last edit", StringComparison.Ordinal)))
+                throw new Exception("FAIL: the keybind editor does not offer the Display Studio list");
+            windowEditor.Close();
+            Console.WriteLine("PASS: every window keeps its own keybind list");
 
             var outWindow = new OutputWindow(new GameEngine(), catalog);
             ShowForSmoke(outWindow);
@@ -5631,6 +5664,19 @@ internal static class Program
                 if (styled.Transition != ScorebugTransition.WheelUp || styled.ForegroundSource != ScorebugColorSource.HomePrimary
                     || styled.Bold || !styled.Italic || !styled.Underline || !styled.StrikeThrough)
                     throw new Exception($"FAIL: the studio did not save type style / colour slot / transition ({styled.Transition}, {styled.ForegroundSource}, bold={styled.Bold})");
+                // An element can still carry a hand-over clip picked in the Transition Builder. If the
+                // operator then chooses a built-in preset again, the picker already shows that preset,
+                // so the write must clear the clip anyway or it keeps playing instead of the preset.
+                styled.Transition = ScorebugTransition.HoldSwap;
+                styled.MotionTransition = MotionClip.NewTransition("Old hand-over");
+                ((ComboBox)styleEditor.FindName("TransitionInput")!).SelectedItem = ScorebugTransition.HoldSwap;
+                Pump(TimeSpan.FromMilliseconds(500));
+                if (styleCatalog.Layout.Elements[0].MotionTransition is not null
+                    || styleCatalog.Layout.Elements[0].Transition != ScorebugTransition.HoldSwap)
+                    throw new Exception("FAIL: re-choosing a built-in preset left its saved hand-over clip in place");
+                styled.Transition = ScorebugTransition.WheelUp;
+                ((ComboBox)styleEditor.FindName("TransitionInput")!).SelectedItem = ScorebugTransition.WheelUp;
+                Pump(TimeSpan.FromMilliseconds(500));
                 var styledText = FindAll<ScorebugTextBlock>((Canvas)styleEditor.FindName("DesignCanvas")!).FirstOrDefault(t => t.Text == "Home Town")
                     ?? throw new Exception("FAIL: the styled text is missing from the studio canvas");
                 if (styledText.FontStyle != FontStyles.Italic || styledText.TextDecorations is null || styledText.TextDecorations.Count != 2)
@@ -6294,10 +6340,53 @@ internal static class Program
                     if (!cutLanded || cutBlock.Text != "17")
                         throw new Exception($"FAIL: the cut hold landed at '{cutBlock.Text}' with opacity {cutBlock.Opacity:0.00}");
                     cutHost.Close();
+                    // A value that arrives during the empty beat becomes the one that lands. It must
+                    // not restart the beat, or a ticking clock never lets the element come back.
+                    var tickHolder = new ScorebugElement
+                    {
+                        Transition = ScorebugTransition.HoldCut, TransitionSeconds = 0.2, TransitionHoldSeconds = 2, FontSize = 40
+                    };
+                    var tickBlock = new ScorebugTextBlock(tickHolder);
+                    var tickHost = new TestWindow { Width = 360, Height = 160, Content = tickBlock };
+                    ShowForSmoke(tickHost);
+                    tickHost.UpdateLayout();
+                    tickBlock.UpdateText("10", ScorebugTransition.Cut);
+                    tickBlock.UpdateText("17", ScorebugTransition.HoldCut, 0.2);
+                    Pump(TimeSpan.FromMilliseconds(900));
+                    tickBlock.UpdateText("18", ScorebugTransition.HoldCut, 0.2);
+                    Pump(TimeSpan.FromMilliseconds(700));
+                    if (tickBlock.Opacity > 0.05)
+                        throw new Exception("FAIL: a value arriving during the hold restarted the empty beat");
+                    var tickLanded = false;
+                    for (var step = 0; step < 40 && !tickLanded; step++)
+                    {
+                        Pump(TimeSpan.FromMilliseconds(50));
+                        tickLanded = tickBlock.Opacity > 0.95;
+                    }
+                    if (!tickLanded || tickBlock.Text != "18")
+                        throw new Exception($"FAIL: the held element landed at '{tickBlock.Text}' with opacity {tickBlock.Opacity:0.00}");
+                    tickHost.Close();
                     var fadeHolder = new ScorebugElement
                     {
                         Transition = ScorebugTransition.HoldSwap, TransitionSeconds = 1, TransitionHoldSeconds = 2, FontSize = 40
                     };
+                    // The generic 0.2-second crossing used to fade out in 60 ms, which read as a cut.
+                    // At the default speed the dissolve must still be visibly in progress a tenth of
+                    // a second in, not already gone.
+                    var quickHolder = new ScorebugElement
+                    {
+                        Transition = ScorebugTransition.HoldSwap, TransitionSeconds = 0.2, TransitionHoldSeconds = 1, FontSize = 40
+                    };
+                    var quickBlock = new ScorebugTextBlock(quickHolder);
+                    var quickHost = new TestWindow { Width = 360, Height = 160, Content = quickBlock };
+                    ShowForSmoke(quickHost);
+                    quickHost.UpdateLayout();
+                    quickBlock.UpdateText("10", ScorebugTransition.Cut);
+                    quickBlock.UpdateText("12", ScorebugTransition.HoldSwap, 0.2);
+                    Pump(TimeSpan.FromMilliseconds(100));
+                    if (quickBlock.Opacity <= 0.05 || quickBlock.Opacity >= 0.95)
+                        throw new Exception($"FAIL: the default-speed fade hold cut instead of dissolving (opacity {quickBlock.Opacity:0.00})");
+                    quickHost.Close();
                     var fadeBlock = new ScorebugTextBlock(fadeHolder);
                     var fadeHost = new TestWindow { Width = 360, Height = 160, Content = fadeBlock };
                     ShowForSmoke(fadeHost);
@@ -8334,7 +8423,7 @@ internal static class Program
             var frameMethod = typeof(LiveChannelWindow).GetMethod("JpegFrame", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new Exception("FAIL: Live Channel has no frame renderer");
             var composite = (byte[])frameMethod.Invoke(liveChannel,
-                new object?[] { new ScorebugLayout { Width = 480, Height = 270, Background = "#00000000" }, 480, 270, smokeCamera })!;
+                new object?[] { new ScorebugLayout { Width = 480, Height = 270, Background = "#00000000" }, 480, 270, smokeCamera, 90 })!;
             if (composite.Length == 0)
                 throw new Exception("FAIL: the channel camera compositor produced no JPEG");
             using var compositeStream = new MemoryStream(composite);
@@ -8929,6 +9018,18 @@ internal static class Program
                 if (!playerPage.Contains("object-fit:contain", StringComparison.Ordinal)
                     || !playerPage.Contains("/frame/", StringComparison.Ordinal))
                     throw new Exception("FAIL: the channel headend has no letterboxed browser player");
+                // The player shows the programme and nothing else: no bar, no buttons, no key hints.
+                // The combined link carries the audio stream; the picture-only link must not.
+                if (playerPage.Contains("F fullscreen", StringComparison.Ordinal)
+                    || playerPage.Contains("<button", StringComparison.Ordinal)
+                    || playerPage.Contains("Sound (M)", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the browser player still draws a control bar");
+                if (!playerPage.Contains("/audio/program", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the combined player does not carry programme audio");
+                var pictureOnly = client.GetStringAsync("http://127.0.0.1:18099/video/program").GetAwaiter().GetResult();
+                if (pictureOnly.Contains("/audio/program", StringComparison.Ordinal)
+                    || pictureOnly.Contains("<button", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the picture-only player carries audio or controls");
                 using var frameResponse = client.GetAsync("http://127.0.0.1:18099/frame/program.jpg").GetAwaiter().GetResult();
                 if (!frameResponse.IsSuccessStatusCode
                     || frameResponse.Content.Headers.ContentType?.MediaType != "image/jpeg")

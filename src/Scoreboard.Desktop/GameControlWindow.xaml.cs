@@ -28,6 +28,7 @@ public partial class GameControlWindow : Window
     int _meterLit = -1;
     bool _tabHook;
     bool _displaySync;
+    bool _outputSync;
     ConsoleTab _tab = ConsoleTab.Control;
 
     /// <summary>The desks a control window can carry; the main window also hosts Macros.</summary>
@@ -100,7 +101,7 @@ public partial class GameControlWindow : Window
         _preview = new ScorebugCanvasView(catalog, engine, stateProvider: () => engine.State, playback: media?.Playback, layoutProvider: () => Program!.Layout, displayId: Program!.DisplayId, automation: automation);
         PreviewHost.Content = _preview;
         // The monitor reads the published engine and layout, so it reflects a real audience window.
-        _audience = new AudiencePreview(catalog, previewEngine, media?.Playback, Program.DisplayId, automation);
+        _audience = new AudiencePreview(catalog, previewEngine, media?.Playback, Program.OutputDisplayId, automation);
         AudienceHost.Content = _audience;
         var host = new WindowHost(Program, publishGameState, hasStagedGame, setLiveScoreClock, getLiveScoreClock, () => NewPanelRequested?.Invoke());
         Panel = new ControlPanelView(engine, host);
@@ -201,6 +202,8 @@ public partial class GameControlWindow : Window
         PreviewLayoutLabel.Text = Program.Label;
         var count = Program.Display.Layouts.Count;
         LayoutPrevButton.IsEnabled = LayoutNextButton.IsEnabled = count > 1;
+        // The audience monitor is the output: it follows the output picker, not the preview.
+        _audience?.SelectDisplay(Program.OutputDisplayId);
         _preview?.PrepareTransition(Program.Layout);
         _preview?.Rebuild();
         Panel.Refresh();
@@ -269,7 +272,7 @@ public partial class GameControlWindow : Window
         }
         OnAirInfo.Text = Program.HasStagedChanges
             ? "STAGED · UPDATE TO AIR"
-            : $"ON AIR · {Program.Display.Name.ToUpperInvariant()}";
+            : $"ON AIR · {Program.OutputDisplay.Name.ToUpperInvariant()}";
         var state = _publishedEngine?.State ?? _engine.State;
         ShowInfo.Text = $"{state.AwayAbbreviation} {state.AwayScore} · {state.HomeAbbreviation} {state.HomeScore} · {GameEngine.FormatClock(state.ClockSeconds)} · {PeriodDisplay.Format(state)}";
     }
@@ -279,15 +282,20 @@ public partial class GameControlWindow : Window
     {
         if (_catalog is null || Program is null) return;
         _displaySync = true;
+        _outputSync = true;
         try
         {
             var names = _catalog.Displays.Select((display, index) => $"{index + 1} · {display.Name}").ToArray();
             if (DisplaySelector.ItemsSource is not IEnumerable<string> existing || !existing.SequenceEqual(names))
                 DisplaySelector.ItemsSource = names;
+            if (OutputSelector.ItemsSource is not IEnumerable<string> outputExisting || !outputExisting.SequenceEqual(names))
+                OutputSelector.ItemsSource = names;
             var index = _catalog.Displays.FindIndex(display => string.Equals(display.Id, Program.DisplayId, StringComparison.OrdinalIgnoreCase));
             if (index >= 0 && DisplaySelector.SelectedIndex != index) DisplaySelector.SelectedIndex = index;
+            var outputIndex = _catalog.Displays.FindIndex(display => string.Equals(display.Id, Program.OutputDisplayId, StringComparison.OrdinalIgnoreCase));
+            if (outputIndex >= 0 && OutputSelector.SelectedIndex != outputIndex) OutputSelector.SelectedIndex = outputIndex;
         }
-        finally { _displaySync = false; }
+        finally { _displaySync = false; _outputSync = false; }
     }
 
     void Display_Changed(object sender, SelectionChangedEventArgs e)
@@ -295,6 +303,24 @@ public partial class GameControlWindow : Window
         if (_displaySync || Program is null || _catalog is null || DisplaySelector.SelectedIndex < 0) return;
         var display = _catalog.Displays[DisplaySelector.SelectedIndex];
         Program.SelectDisplay(display.Id);
+        SyncDisplayPicker();
+    }
+
+    /// <summary>
+    /// Points Update Output at another display without moving the preview. The audience monitor
+    /// follows the output, so the operator sees the screen that is being sent out.
+    /// </summary>
+    void Output_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_outputSync || Program is null || _catalog is null || OutputSelector.SelectedIndex < 0
+            || OutputSelector.SelectedIndex >= _catalog.Displays.Count) return;
+        Program.SelectOutputDisplay(_catalog.Displays[OutputSelector.SelectedIndex].Id);
+        _audience?.SelectDisplay(Program.OutputDisplayId);
+        SyncDisplayPicker();
+        RefreshMeterStatus();
+        MediaStatus.Text = Program.OutputDisplayId == Program.DisplayId
+            ? $"OUTPUT · {Program.OutputDisplay.Name} · Update Output sends {Program.LabelFor(Program.OutputDisplayId)}"
+            : $"OUTPUT · {Program.OutputDisplay.Name} · previewing {Program.Display.Name}";
     }
 
     void LayoutPrev_Click(object sender, RoutedEventArgs e) => Program?.Shift(-1);

@@ -61,6 +61,52 @@
             <TextBlock Text="OUTPUTS" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
           </StackPanel>
         </DockPanel>
+        <!-- Video, audio and the combined player can be advertised on different hosts, so a
+             second network card can carry the picture while sound stays on the show network.
+             One line of links per plane is printed in the health list below. -->
+        <Border DockPanel.Dock="Bottom" Margin="1,8,1,0" Padding="9,7" Background="#10151D"
+                BorderBrush="#242F3C" BorderThickness="1" CornerRadius="6">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Content="Copy links" Padding="9,5" MinHeight="28" FontSize="10" Margin="0,0,5,0"
+                      Click="CopyLinks_Click" ToolTip="Copy the video, audio and combined URLs for what is being monitored"/>
+              <Button Content="Apply" Padding="12,5" MinHeight="28" FontSize="10" Click="ApplyNetwork_Click"
+                      ToolTip="Save the advertised hosts and rebuild every link"/>
+            </StackPanel>
+            <StackPanel>
+              <DockPanel>
+                <TextBlock Text="NETWORK" FontSize="9" FontWeight="Bold" Foreground="#7FD1FF" VerticalAlignment="Center"/>
+                <TextBlock x:Name="NetworkHint" Text="  blank = this machine's LAN address · a host may carry its own port"
+                           FontSize="9" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="6,0,0,0"
+                           TextTrimming="CharacterEllipsis"/>
+              </DockPanel>
+              <Grid Margin="0,5,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="8"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="8"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Text="VIDEO" FontSize="9" FontWeight="Bold" Foreground="#8DEBCB" Margin="1,0,0,2"/>
+                  <TextBox x:Name="NetworkVideoBox" MinHeight="26" FontSize="11" FontFamily="Consolas"
+                           ToolTip="Host advertised for the MJPEG picture and the player's frames"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="AUDIO" FontSize="9" FontWeight="Bold" Foreground="#F4C15D" Margin="1,0,0,2"/>
+                  <TextBox x:Name="NetworkAudioBox" MinHeight="26" FontSize="11" FontFamily="Consolas"
+                           ToolTip="Host advertised for the programme audio stream"/>
+                </StackPanel>
+                <StackPanel Grid.Column="4">
+                  <TextBlock Text="COMBINED PLAYER" FontSize="9" FontWeight="Bold" Foreground="#7FD1FF" Margin="1,0,0,2"/>
+                  <TextBox x:Name="NetworkCombinedBox" MinHeight="26" FontSize="11" FontFamily="Consolas"
+                           ToolTip="Host advertised for the one-page browser player: picture and sound together"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </DockPanel>
+        </Border>
         <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
           <StackPanel x:Name="OutputStrip" Orientation="Horizontal"/>
         </ScrollViewer>
