@@ -10,6 +10,138 @@ namespace Scoreboard.Desktop;
 /// <summary>One camera as the Replay Booth presents it to the operator and the browser.</summary>
 public sealed record ReplayBoothCamera(int Index, string Label, string Path = "");
 
+/// <summary>
+/// The review desk's own settings: the capture frame rate, and per-camera frame offsets and angle
+/// roles. They are saved in their own file instead of the operator preferences, so lining up a
+/// camera never rewrites the console's settings and a booth layout can be copied between machines.
+/// </summary>
+public sealed class ReplayBoothSettings
+{
+    /// <summary>Schema version of this file. Version 1 is the b1.3 shape; it only ever grows.</summary>
+    public int SchemaVersion { get; set; } = 1;
+
+    /// <summary>The capture rate every frame number and timecode is counted in.</summary>
+    public double FrameRate { get; set; } = 60;
+
+    /// <summary>Whole frames each camera is nudged by, keyed by camera index. Positive is later.</summary>
+    public Dictionary<int, int> CameraOffsets { get; set; } = [];
+
+    /// <summary>The angle's role (wide, tight, end zone…), keyed by camera index.</summary>
+    public Dictionary<int, string> CameraRoles { get; set; } = [];
+
+    /// <summary>The angle that was last on air, so the desk opens where the review left it.</summary>
+    public string LastCameraPath { get; set; } = "";
+
+    /// <summary>Step size in seconds for the coarse transport, remembered per sport.</summary>
+    public Dictionary<string, int> SportSteps { get; set; } = [];
+
+    /// <summary>The angle each sport was last reviewed on, by camera path.</summary>
+    public Dictionary<string, string> SportCameras { get; set; } = [];
+
+    /// <summary>The replay speed each sport was last reviewed at.</summary>
+    public Dictionary<string, double> SportSpeeds { get; set; } = [];
+}
+
+/// <summary>
+/// One cut in a replay sequence: which angle, the in and out points back from the live edge, the
+/// speed of the segment, whether it holds on its last frame, and how it arrives. A sequence is the
+/// whole replay, so it can be repeated, cued and exported instead of re-cut by hand.
+/// </summary>
+public sealed record ReplaySequenceStep(
+    int CameraIndex,
+    double MarkInBack,
+    double MarkOutBack,
+    double Speed,
+    double HoldSeconds,
+    string Transition);
+
+/// <summary>A saved replay: an ordered list of cuts over the angles that cover it.</summary>
+public sealed class ReplaySequence
+{
+    public string Name { get; set; } = "Replay";
+    public List<ReplaySequenceStep> Steps { get; set; } = [];
+    /// <summary>The switch animation or switch video the sequence arrives and leaves on.</summary>
+    public string Sting { get; set; } = "Camera";
+    public int SchemaVersion { get; set; } = 1;
+
+    public double Length => Steps.Sum(step => Math.Max(0, step.MarkInBack - step.MarkOutBack) / Math.Max(0.1, step.Speed) + Math.Max(0, step.HoldSeconds));
+}
+
+/// <summary>Loads and saves the desk's replay sequences beside its other settings.</summary>
+public static class ReplaySequenceStore
+{
+    static readonly object Gate = new();
+
+    public static List<ReplaySequence> Load()
+    {
+        try
+        {
+            var path = AppPaths.Combine("replay-sequences.json");
+            if (!File.Exists(path)) return [];
+            var loaded = JsonSerializer.Deserialize<List<ReplaySequence>>(File.ReadAllText(path)) ?? [];
+            foreach (var sequence in loaded)
+            {
+                sequence.Steps ??= [];
+                sequence.Name = string.IsNullOrWhiteSpace(sequence.Name) ? "Replay" : sequence.Name.Trim();
+            }
+            return loaded;
+        }
+        catch { return []; }
+    }
+
+    public static void Save(IEnumerable<ReplaySequence> sequences)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                File.WriteAllText(AppPaths.Combine("replay-sequences.json"),
+                    JsonSerializer.Serialize(sequences.ToList(), new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch { }
+        }
+    }
+}
+
+/// <summary>Loads and saves the review desk's settings beside the operator preferences.</summary>
+public static class ReplayBoothSettingsStore
+{
+    static readonly object Gate = new();
+
+    public static ReplayBoothSettings Load()
+    {
+        try
+        {
+            var path = AppPaths.Combine("replay-booth.json");
+            if (!File.Exists(path)) return new();
+            var loaded = JsonSerializer.Deserialize<ReplayBoothSettings>(File.ReadAllText(path)) ?? new();
+            // Games and desks saved before a field existed open with sensible defaults, so a new
+            // key never breaks an old settings file.
+            loaded.CameraOffsets ??= [];
+            loaded.CameraRoles ??= [];
+            loaded.SportSteps ??= [];
+            loaded.SportCameras ??= [];
+            loaded.SportSpeeds ??= [];
+            if (loaded.SchemaVersion < 1) loaded.SchemaVersion = 1;
+            return loaded;
+        }
+        catch { return new(); }
+    }
+
+    public static void Save(ReplayBoothSettings settings)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                File.WriteAllText(AppPaths.Combine("replay-booth.json"),
+                    JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch { }
+        }
+    }
+}
+
 /// <summary>What the game clocks read at a point in the camera recording.</summary>
 public sealed record ReplayBoothClock(
     DateTimeOffset At,
@@ -109,6 +241,7 @@ public sealed class ReplayBoothController : IDisposable
     readonly Dictionary<int, ReplayFeed> _feeds = [];
     readonly Dictionary<int, List<CameraSegment>> _segments = [];
     readonly Dictionary<int, (BitmapSource Frame, byte[] Data)> _liveJpegCache = [];
+    readonly ReplayBoothSettings _settings = ReplayBoothSettingsStore.Load();
     int _selected;
     bool _active;
     bool _prepared;
@@ -118,6 +251,18 @@ public sealed class ReplayBoothController : IDisposable
     DateTime _lastSnapshot = DateTime.MinValue;
     DateTime? _playStartedAt;
     double _playStartedBack;
+    // Drop-out detection: the frame version each camera last showed, and when it last changed.
+    readonly Dictionary<int, long> _lastVersion = [];
+    readonly Dictionary<int, DateTime> _lastVersionAt = [];
+    // Replay sequences: the saved replays, and the one currently playing to air.
+    readonly List<ReplaySequence> _sequences = ReplaySequenceStore.Load();
+    ReplaySequence? _sequenceOnAir;
+    int _sequenceStepIndex;
+    DateTime _sequenceStepStarted = DateTime.MinValue;
+    DateTime _holdUntil = DateTime.MinValue;
+    // The show's replay animation before a saved replay took over, put back when it ends.
+    string _sequenceStingBefore = "";
+    bool _sequenceStingApplied;
 
     public ReplayBoothController(MediaSession session, GameEngine engine, UserPreferences preferences)
     {
@@ -147,14 +292,384 @@ public sealed class ReplayBoothController : IDisposable
     /// <summary>The booth wall's own column count, or zero for an automatic grid.</summary>
     public int Columns => Math.Clamp(_preferences.ReplayBoothColumns, 0, 6);
 
+    /// <summary>The roles an angle can be given. The exports and the remote read these names.</summary>
+    public static IReadOnlyList<string> Roles { get; } = ["Wide", "Tight", "End zone", "Bench", "Iso", "Goal", "Other"];
+
+    /// <summary>The rates the desk offers. A rate outside these would make frame numbers meaningless.</summary>
+    public static IReadOnlyList<double> FrameRates { get; } = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+
+    /// <summary>
+    /// The rate frame numbers are counted in. A malformed saved value falls back to 60, and the
+    /// picker's own list is the only range the desk can be put in, so a hand-edited file cannot
+    /// turn every frame step into a jump.
+    /// </summary>
+    public double FrameRate
+    {
+        get => FrameRates.Contains(Math.Round(_settings.FrameRate, 3)) ? Math.Round(_settings.FrameRate, 3) : 60;
+        set
+        {
+            var next = Math.Round(FrameRates.OrderBy(rate => Math.Abs(rate - value)).First(), 3);
+            if (Math.Abs(_settings.FrameRate - next) < 0.001) return;
+            _settings.FrameRate = next;
+            SaveSettings();
+        }
+    }
+
+    /// <summary>Frames back from the live edge at the shared playhead.</summary>
+    public int FrameAtPlayhead => (int)Math.Round(Math.Max(0, _back) * FrameRate);
+
+    /// <summary>HH:MM:SS:FF for the playhead, counted from the oldest frame in the window.</summary>
+    public string TimecodeAtPlayhead => FormatTimecode(FrameAtPlayhead);
+
+    /// <summary>Frame number, timecode and time back from the live edge, all from one clock.</summary>
+    public string PlayheadReadout => $"f {FrameAtPlayhead} · {TimecodeAtPlayhead} · {Math.Max(0, _back):0.00}s back";
+
+    /// <summary>Turns a frame count into the broadcast form the desk, the exports and the remote read.</summary>
+    public string FormatTimecode(int frames)
+    {
+        var rate = Math.Max(1, (int)Math.Round(FrameRate));
+        var total = Math.Max(0, frames);
+        var ff = total % rate;
+        var seconds = total / rate;
+        return $"{seconds / 3600:00}:{seconds / 60 % 60:00}:{seconds % 60:00}:{ff:00}";
+    }
+
+    /// <summary>Moves the shared playhead to a frame number back from the live edge.</summary>
+    public bool SeekFrames(int framesBack) => Seek(Math.Max(0, framesBack) / FrameRate);
+
+    /// <summary>
+    /// Steps whole frames. Every step is a seek, so the wall and the big picture stay on the same
+    /// playhead and the frame number on screen cannot drift away from the picture.
+    /// </summary>
+    public bool StepFrames(int frames) => Seek(_back + frames / FrameRate);
+
+    /// <summary>Steps one field (half a frame), the smallest move an interlaced camera can show.</summary>
+    public bool StepField(int direction) => Seek(_back + direction * 0.5 / FrameRate);
+
+    /// <summary>Whole frames this camera is nudged by. Zero lines it up with the reference angle.</summary>
+    public int CameraOffset(int cameraIndex) =>
+        _settings.CameraOffsets.TryGetValue(cameraIndex, out var frames) ? Math.Clamp(frames, -300, 300) : 0;
+
+    /// <summary>
+    /// Nudges one angle against the reference camera. Positive shows a later moment, negative an
+    /// earlier one; the feeds are reopened so the wall shows the new alignment at once.
+    /// </summary>
+    public void SetCameraOffset(int cameraIndex, int frames)
+    {
+        var next = Math.Clamp(frames, -300, 300);
+        if (next == 0) _settings.CameraOffsets.Remove(cameraIndex);
+        else _settings.CameraOffsets[cameraIndex] = next;
+        SaveSettings();
+        if (_prepared) OpenAll(_back, playing: _playing);
+    }
+
+    /// <summary>The angle's role, or an empty string when the operator has not named it yet.</summary>
+    public string CameraRole(int cameraIndex) =>
+        _settings.CameraRoles.TryGetValue(cameraIndex, out var role) && Roles.Contains(role) ? role : string.Empty;
+
+    public void SetCameraRole(int cameraIndex, string role)
+    {
+        var next = Roles.FirstOrDefault(item => string.Equals(item, (role ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+        if (CameraRole(cameraIndex) == next) return;
+        if (next.Length == 0) _settings.CameraRoles.Remove(cameraIndex);
+        else _settings.CameraRoles[cameraIndex] = next;
+        SaveSettings();
+    }
+
+    /// <summary>The angle's name as every surface shows it: its label and its role.</summary>
+    public string CameraTitle(int cameraIndex)
+    {
+        var label = _cameras.FirstOrDefault(camera => camera.Index == cameraIndex)?.Label
+            ?? _allCameras.FirstOrDefault(camera => camera.Index == cameraIndex)?.Label
+            ?? $"Camera {cameraIndex + 1}";
+        var role = CameraRole(cameraIndex);
+        return role.Length == 0 ? label : $"{label} · {role}";
+    }
+
+    /// <summary>
+    /// How far this camera's newest finished recording sits from the reference angle's, in
+    /// milliseconds. A camera over 40 ms is the one to line up before the review starts.
+    /// </summary>
+    public int CameraDrift(int cameraIndex)
+    {
+        var reference = NewestEdge();
+        var camera = SegmentsFor(cameraIndex).LastOrDefault()?.EndsAt;
+        if (reference is null || camera is null) return 0;
+        return (int)Math.Round((camera.Value - reference.Value).TotalMilliseconds);
+    }
+
+    void SaveSettings() => ReplayBoothSettingsStore.Save(_settings);
+
+    /// <summary>
+    /// Seconds of finished recording one camera holds, capped by the rolling window. A camera that
+    /// has only just started is shallow, and that is the limit a marked range must respect.
+    /// </summary>
+    public double CameraDepth(int cameraIndex)
+    {
+        var segments = SegmentsFor(cameraIndex);
+        if (segments.Count == 0) return 0;
+        var depth = (segments[^1].EndsAt - segments[0].StartedAt).TotalSeconds;
+        return Math.Min(CameraFeed.ReplayWindowSeconds, Math.Max(0, depth));
+    }
+
+    /// <summary>The shallowest angle that is actually recording. Zero when nothing is buffered.</summary>
+    public double ShallowestDepth
+    {
+        get
+        {
+            var depths = _cameras.Select(camera => CameraDepth(camera.Index)).Where(depth => depth > 0).ToArray();
+            return depths.Length == 0 ? 0 : depths.Min();
+        }
+    }
+
+    /// <summary>How many seconds a mark reaches past the shallowest angle. Zero when it fits.</summary>
+    public double RangeOverrun(double markInBack) => Math.Max(0, markInBack - ShallowestDepth);
+
+    /// <summary>Clamps an in/out pair to the shallowest angle, so a clip never gets a black tail.</summary>
+    public bool ClampToBuffer(ref double markInBack, ref double markOutBack)
+    {
+        var limit = ShallowestDepth;
+        if (limit <= 0) return false;
+        markInBack = Math.Clamp(markInBack, 0, limit);
+        markOutBack = Math.Clamp(markOutBack, 0, markInBack);
+        return true;
+    }
+
+    /// <summary>The recorded spans of one camera, measured back from its own newest edge.</summary>
+    public IReadOnlyList<(double BackStart, double BackEnd)> CameraActivity(int cameraIndex)
+    {
+        var segments = SegmentsFor(cameraIndex);
+        if (segments.Count == 0) return [];
+        var newest = segments[^1].EndsAt;
+        var bars = new List<(double BackStart, double BackEnd)>();
+        foreach (var segment in segments)
+        {
+            var start = Math.Max(0, (newest - segment.EndsAt).TotalSeconds);
+            var end = Math.Max(0, (newest - segment.StartedAt).TotalSeconds);
+            bars.Add((start, end));
+        }
+        return bars;
+    }
+
+    /// <summary>True when this camera has not delivered a new frame for three seconds: it dropped out.</summary>
+    public bool CameraStale(int cameraIndex) =>
+        _lastVersionAt.TryGetValue(cameraIndex, out var at) && (DateTime.UtcNow - at).TotalSeconds > 3;
+
+    /// <summary>
+    /// True when an angle is not delivering: its replay decoder failed or its live picture stopped.
+    /// The desk holds the last frame and says so, instead of freezing every angle.
+    /// </summary>
+    public bool CameraUnavailable(int cameraIndex) =>
+        (_feeds.TryGetValue(cameraIndex, out var feed) && feed.HasFailed) || CameraStale(cameraIndex);
+
+    /// <summary>The measured cost of the last shared seek, in milliseconds, printed in the status line.</summary>
+    public double SeekLatencyMs { get; private set; }
+
+    // ---------- compare mode ----------
+
+    /// <summary>Compare mode: a second angle at the same frame, blended over the first.</summary>
+    public bool CompareEnabled { get; set; }
+    public int CompareIndex { get; set; } = -1;
+    public double CompareBlend { get; set; } = 0.5;
+    public ReplayBoothCamera? CompareCamera => _cameras.FirstOrDefault(camera => camera.Index == CompareIndex);
+    public BitmapSource? CompareFrame => CompareEnabled && CompareIndex >= 0 ? FrameFor(CompareIndex) : null;
+
+    /// <summary>Picks the other angle for compare mode, skipping the one in the big view.</summary>
+    public void CycleCompare(int delta)
+    {
+        if (_cameras.Count < 2)
+        {
+            CompareEnabled = false;
+            return;
+        }
+        var current = _cameras.FindIndex(camera => camera.Index == CompareIndex);
+        var next = current < 0 ? 0 : (current + delta + _cameras.Count) % _cameras.Count;
+        if (_cameras[next].Index == SelectedCamera?.Index)
+            next = (next + (delta == 0 ? 1 : delta) + _cameras.Count) % _cameras.Count;
+        CompareIndex = _cameras[next].Index;
+        CompareEnabled = true;
+    }
+
+    // ---------- zoom and pan on a held frame ----------
+
+    /// <summary>Zoom on the held frame, 1x to 8x around the pointer.</summary>
+    public double Zoom { get; private set; } = 1;
+    public double PanX { get; private set; }
+    public double PanY { get; private set; }
+
+    public void SetZoom(double zoom) => Zoom = Math.Clamp(double.IsFinite(zoom) ? zoom : 1, 1, 8);
+
+    public void PanBy(double dx, double dy)
+    {
+        var limit = (Zoom - 1) / 2;
+        PanX = Math.Clamp(PanX + dx, -limit, limit);
+        PanY = Math.Clamp(PanY + dy, -limit, limit);
+    }
+
+    /// <summary>Places the view at an exact pan, in fractions of the picture. Used while dragging.</summary>
+    public void SetPan(double x, double y)
+    {
+        var limit = (Zoom - 1) / 2;
+        PanX = Math.Clamp(double.IsFinite(x) ? x : 0, -limit, limit);
+        PanY = Math.Clamp(double.IsFinite(y) ? y : 0, -limit, limit);
+    }
+
+    public void ResetView()
+    {
+        Zoom = 1;
+        PanX = 0;
+        PanY = 0;
+    }
+
+    /// <summary>The places a review usually zooms to, as a zoom and a pan over the picture.</summary>
+    public void ZoomPreset(string preset)
+    {
+        ResetView();
+        switch ((preset ?? "").Trim().ToLowerInvariant())
+        {
+            case "goal line": SetZoom(3); PanX = -0.3; break;
+            case "sideline": SetZoom(2.5); PanY = 0.3; break;
+            case "net": SetZoom(3.5); PanX = 0.3; PanY = -0.2; break;
+            case "plate": SetZoom(4); PanY = -0.3; break;
+            default: break;
+        }
+    }
+
+    // ---------- replay sequences ----------
+
+    public IReadOnlyList<ReplaySequence> Sequences => _sequences;
+    public bool SequenceOnAir => _sequenceOnAir is not null;
+    /// <summary>Raised when a saved replay ends or is cancelled, so the desk can say so once.</summary>
+    public event Action<string>? SequenceEnded;
+
+    public void AddSequence(ReplaySequence sequence)
+    {
+        if (sequence is null || sequence.Steps.Count == 0) return;
+        _sequences.RemoveAll(item => string.Equals(item.Name, sequence.Name, StringComparison.OrdinalIgnoreCase));
+        _sequences.Add(sequence);
+        ReplaySequenceStore.Save(_sequences);
+    }
+
+    public bool DeleteSequence(string name)
+    {
+        var removed = _sequences.RemoveAll(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)) > 0;
+        if (removed) ReplaySequenceStore.Save(_sequences);
+        return removed;
+    }
+
+    /// <summary>Plays a saved replay from the desk: each cut in order, at its own speed and hold.</summary>
+    public bool StartSequence(ReplaySequence sequence)
+    {
+        if (sequence is null || sequence.Steps.Count == 0) return false;
+        if (!EnsureBuffer()) return false;
+        _sequenceOnAir = sequence;
+        _sequenceStepIndex = 0;
+        // A saved replay arrives on its own sting: the sequence names one of the show's clip
+        // animations as its in and out, so the replay does not land with a hard cut.
+        if (sequence.Sting is { Length: > 0 } sting
+            && !string.Equals(_preferences.ReplaySwitchTransition, sting, StringComparison.OrdinalIgnoreCase))
+        {
+            _sequenceStingBefore = _preferences.ReplaySwitchTransition ?? "";
+            _preferences.ReplaySwitchTransition = sting;
+            _sequenceStingApplied = true;
+            PreferencesStore.Save(_preferences);
+        }
+        return BeginSequenceStep();
+    }
+
+    bool BeginSequenceStep()
+    {
+        if (_sequenceOnAir is not { } sequence || _sequenceStepIndex < 0 || _sequenceStepIndex >= sequence.Steps.Count)
+        {
+            EndSequence("REPLAY SEQUENCE · finished");
+            return false;
+        }
+        var step = sequence.Steps[_sequenceStepIndex];
+        var camera = step.CameraIndex;
+        if (_cameras.Count > 0 && _cameras.All(item => item.Index != camera)) camera = _cameras[0].Index;
+        SelectCamera(camera);
+        // A cut deeper than this angle reaches is shortened here, not played into a black tail.
+        var limit = Math.Max(0, Math.Min(CameraDepth(camera), _depth));
+        var from = Math.Clamp(step.MarkInBack, 0, limit);
+        _sequenceStartBack = from;
+        _back = from;
+        _playing = true;
+        _playStartedAt = DateTime.UtcNow;
+        _playStartedBack = from;
+        _holdUntil = DateTime.MinValue;
+        _sequenceStepStarted = DateTime.UtcNow;
+        foreach (var feed in _feeds.Values) feed.Speed = Math.Clamp(step.Speed, 0.1, 2.0);
+        OpenAll(from, playing: true);
+        return true;
+    }
+
+    double _sequenceStartBack;
+
+    /// <summary>What the desk shows while a saved replay is on air: angle, cut and time left.</summary>
+    public string SequenceTally
+    {
+        get
+        {
+            if (_sequenceOnAir is not { } sequence) return "";
+            var total = sequence.Steps.Count;
+            var index = Math.Min(_sequenceStepIndex + 1, total);
+            if (_sequenceStepIndex >= total) return $"{sequence.Name} · finished";
+            var step = sequence.Steps[_sequenceStepIndex];
+            if (_holdUntil > DateTime.MinValue)
+                return $"{sequence.Name} · HOLD · {index}/{total} · {Math.Max(0, (_holdUntil - DateTime.UtcNow).TotalSeconds):0.0}s";
+            var left = Math.Max(0, _back - step.MarkOutBack) / Math.Max(0.1, step.Speed);
+            return $"{sequence.Name} · {CameraTitle(step.CameraIndex)} · {index}/{total} · {left:0.0}s left";
+        }
+    }
+
+    void EndSequence(string message)
+    {
+        _sequenceOnAir = null;
+        _sequenceStepIndex = 0;
+        _holdUntil = DateTime.MinValue;
+        foreach (var feed in _feeds.Values) feed.Speed = Speed;
+        // Put the show's own replay animation back after the saved replay's sting.
+        if (_sequenceStingApplied)
+        {
+            _preferences.ReplaySwitchTransition = _sequenceStingBefore;
+            _sequenceStingBefore = "";
+            _sequenceStingApplied = false;
+            PreferencesStore.Save(_preferences);
+        }
+        SequenceEnded?.Invoke(message);
+    }
+
+    /// <summary>Stops a saved replay and puts the program back on the layout at once.</summary>
+    public void CancelSequence()
+    {
+        if (_sequenceOnAir is null) return;
+        Pause();
+        EndSequence("REPLAY SEQUENCE · cancelled · program back on the layout");
+    }
+
     /// <summary>Replay playback rate, 0.1x to 2.0x, shared with the media rail.</summary>
     public double Speed
     {
-        get => Math.Clamp(_preferences.ReplaySpeed, 0.1, 2.0);
+        // The desk remembers the speed per sport, so a soccer review opens at the pace it was left
+        // at without changing what the rest of the show uses for another sport.
+        get
+        {
+            var sport = _engine.State.SportId ?? "";
+            if (sport.Length > 0 && _settings.SportSpeeds.TryGetValue(sport, out var remembered))
+                return Math.Clamp(remembered, 0.1, 2.0);
+            return Math.Clamp(_preferences.ReplaySpeed, 0.1, 2.0);
+        }
         set
         {
             var clamped = Math.Clamp(double.IsFinite(value) ? value : 1, 0.1, 2.0);
-            if (Math.Abs(_preferences.ReplaySpeed - clamped) < 0.0001) return;
+            var sport = _engine.State.SportId ?? "";
+            if (sport.Length > 0) _settings.SportSpeeds[sport] = clamped;
+            SaveSettings();
+            if (Math.Abs(_preferences.ReplaySpeed - clamped) < 0.0001)
+            {
+                foreach (var feed in _feeds.Values) feed.Speed = clamped;
+                return;
+            }
             _preferences.ReplaySpeed = clamped;
             PreferencesStore.Save(_preferences);
             foreach (var feed in _feeds.Values) feed.Speed = clamped;
@@ -233,7 +748,17 @@ public sealed class ReplayBoothController : IDisposable
         {
             try { CameraFeed.Get(camera.Index).Start(); } catch { }
         }
-        if (_selected < 0 && _cameras.Count > 0) _selected = 0;
+        if (_selected < 0 && _cameras.Count > 0)
+        {
+            // Open on the angle the review last used for this sport, else the last angle on any
+            // sport, else the first camera. Never assumed to be camera 1.
+            var sport = _engine.State.SportId ?? "";
+            var preferred = _settings.SportCameras.GetValueOrDefault(sport) is { Length: > 0 } bySport
+                ? bySport
+                : _settings.LastCameraPath;
+            var index = _cameras.FindIndex(camera => string.Equals(camera.Path, preferred, StringComparison.OrdinalIgnoreCase));
+            _selected = index >= 0 ? index : 0;
+        }
         _timer.Start();
     }
 
@@ -287,7 +812,31 @@ public sealed class ReplayBoothController : IDisposable
         if (_cameras.Count == 0) { _selected = -1; return; }
         _selected = Math.Clamp(index, 0, _cameras.Count - 1);
         if (SelectedCamera is { } camera)
+        {
             try { CameraFeed.Get(camera.Index).Start(); } catch { }
+            // The desk opens where the review left it: remember this angle beside the sport, so a
+            // fresh booth on the next game night starts on the angle that was on air.
+            _settings.LastCameraPath = camera.Path;
+            var sport = _engine.State.SportId ?? "";
+            if (sport.Length > 0) _settings.SportCameras[sport] = camera.Path;
+            SaveSettings();
+        }
+    }
+
+    /// <summary>Coarse step in seconds for the desk, remembered per sport like the angle.</summary>
+    public int StepSeconds
+    {
+        get
+        {
+            var sport = _engine.State.SportId ?? "";
+            return _settings.SportSteps.TryGetValue(sport, out var seconds) ? Math.Clamp(seconds, 1, 30) : 5;
+        }
+        set
+        {
+            var sport = _engine.State.SportId ?? "";
+            _settings.SportSteps[sport] = Math.Clamp(value, 1, 30);
+            SaveSettings();
+        }
     }
 
     public void SelectDelta(int delta) => Select(_selected + delta);
@@ -307,7 +856,18 @@ public sealed class ReplayBoothController : IDisposable
         if (!_active) return;
         RefreshCameras();
         foreach (var camera in _cameras)
+        {
             try { CameraFeed.Get(camera.Index).Start(); } catch { }
+            // Remember when each angle last delivered a new frame. A tile that has not moved for
+            // three seconds is the one that dropped out, and the desk can say so instead of
+            // freezing the whole wall.
+            var version = CameraFeed.Get(camera.Index).FrameVersion;
+            if (!_lastVersion.TryGetValue(camera.Index, out var seen) || seen != version)
+            {
+                _lastVersion[camera.Index] = version;
+                _lastVersionAt[camera.Index] = DateTime.UtcNow;
+            }
+        }
         // The first finished clip on any camera is enough to make the scrubber useful, so the booth
         // does not wait for every camera to roll a full segment.
         if (!_prepared && (DateTime.UtcNow - _lastSnapshot).TotalSeconds >= 2)
@@ -370,9 +930,45 @@ public sealed class ReplayBoothController : IDisposable
     /// <summary>Moves the shared playhead while the cameras are playing.</summary>
     void TrackPlaying()
     {
+        // A sequence hold: the picture stays on the out-point for the saved seconds, then the next
+        // cut begins. Nothing else moves while a hold is running.
+        if (_holdUntil > DateTime.MinValue)
+        {
+            if (DateTime.UtcNow < _holdUntil) return;
+            _holdUntil = DateTime.MinValue;
+            if (_sequenceOnAir is not null)
+            {
+                _sequenceStepIndex++;
+                BeginSequenceStep();
+                return;
+            }
+        }
         if (!_playing || _playStartedAt is not { } started) return;
-        var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+        // The playhead must move at the speed the picture is played at. Counting seconds at 1x was
+        // why a replay at 0.5x or 2x drifted away from the frame on screen.
+        var rate = SequenceOnAir && _sequenceOnAir is { } sequence && _sequenceStepIndex < sequence.Steps.Count
+            ? Math.Clamp(sequence.Steps[_sequenceStepIndex].Speed, 0.1, 2.0)
+            : Speed;
+        var elapsed = (DateTime.UtcNow - started).TotalSeconds * rate;
         var back = _playStartedBack - Math.Max(0, elapsed);
+        // A sequence cut ends at its own out-point: hold or cut, never play on into the next play.
+        if (SequenceOnAir && _sequenceOnAir is { } saved && _sequenceStepIndex < saved.Steps.Count)
+        {
+            var step = saved.Steps[_sequenceStepIndex];
+            var stopAt = Math.Clamp(step.MarkOutBack, 0, Math.Max(0, _depth));
+            if (back <= stopAt)
+            {
+                _back = stopAt;
+                Pause();
+                if (step.HoldSeconds > 0.05) _holdUntil = DateTime.UtcNow.AddSeconds(step.HoldSeconds);
+                else
+                {
+                    _sequenceStepIndex++;
+                    BeginSequenceStep();
+                }
+                return;
+            }
+        }
         if (back <= 0)
         {
             // The playhead reached the live edge. Hold the last frame rather than wrapping.
@@ -440,6 +1036,9 @@ public sealed class ReplayBoothController : IDisposable
     /// </summary>
     void OpenAll(double secondsBack, bool playing)
     {
+        // Frame-accurate seek costs money; measuring it is how the desk proves it stays inside one
+        // frame at the wall's full size, instead of promising it.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         foreach (var camera in _cameras)
         {
             var feed = FeedFor(camera.Index);
@@ -450,6 +1049,10 @@ public sealed class ReplayBoothController : IDisposable
                 continue;
             }
             var target = segments[^1].EndsAt.AddSeconds(-Math.Clamp(secondsBack, 0, Math.Max(0, _depth)));
+            // The angle's offset is applied here, the one place every seek passes through, so a
+            // nudge lines the wall up at every playhead position instead of only the first one.
+            if (CameraOffset(camera.Index) is var offsetFrames && offsetFrames != 0)
+                target = target.AddSeconds(-offsetFrames / FrameRate);
             var index = -1;
             for (var candidate = 0; candidate < segments.Count; candidate++)
                 if (target < segments[candidate].EndsAt) { index = candidate; break; }
@@ -458,6 +1061,7 @@ public sealed class ReplayBoothController : IDisposable
             var offset = Math.Clamp((target - segment.StartedAt).TotalSeconds, 0, Math.Max(0, segment.Seconds - 0.05));
             feed.Open(segment.Path, offset, playing);
         }
+        SeekLatencyMs = watch.Elapsed.TotalMilliseconds;
     }
 
     ReplayFeed FeedFor(int cameraIndex)
@@ -581,6 +1185,15 @@ public sealed class ReplayBoothController : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// The saved replays that sit in the media library, newest first. The desk lists them itself, so
+    /// the clip list and the playhead are one surface instead of two windows to alt-tab between.
+    /// </summary>
+    public IReadOnlyList<MediaEntry> SavedReplays => _session.Library
+        .Where(entry => !entry.IsCamera && entry.TagList.Any(tag => string.Equals(tag, "REPLAY", StringComparison.OrdinalIgnoreCase)))
+        .Reverse()
+        .ToList();
+
     /// <summary>Plays a saved replay through the main media bus, so it can be seen and heard again.</summary>
     public bool PlaySavedReplay(string path)
     {
@@ -614,6 +1227,17 @@ public sealed class ReplayBoothController : IDisposable
             selectedLabel = selected?.Label ?? "",
             depth = Math.Round(_depth, 2),
             back = Math.Round(_back, 2),
+            // Frame truth travels to the remote page too: the same frame number, timecode and rate
+            // the desk shows, so a phone and the review desk cannot disagree.
+            frame = FrameAtPlayhead,
+            frameRate = FrameRate,
+            readout = PlayheadReadout,
+            seekMs = Math.Round(SeekLatencyMs),
+            compare = CompareEnabled,
+            compareCamera = CompareIndex,
+            sequence = _sequenceOnAir?.Name ?? "",
+            tally = SequenceTally,
+            shallowest = Math.Round(ShallowestDepth, 2),
             playing = _playing,
             hasReplay = HasReplay,
             windowSeconds = Math.Round(Math.Max(1, CameraFeed.ReplayWindowSeconds)),
@@ -651,6 +1275,22 @@ public sealed class ReplayBoothController : IDisposable
                 return Seek(Decimal("back", _back));
             case "step":
                 return Step(Decimal("delta", 0));
+            case "framestep":
+                return StepFrames(Number("frames", 1));
+            case "field":
+                return StepField(Number("delta", 1));
+            case "compare":
+                if (form.TryGetValue("value", out var compareValue) && compareValue == "0") CompareEnabled = false;
+                else CycleCompare(1);
+                return true;
+            case "sequence":
+                var sequenceName = form.TryGetValue("name", out var requestedName) ? requestedName : "";
+                var sequence = _sequences.FirstOrDefault(item => string.Equals(item.Name, sequenceName, StringComparison.OrdinalIgnoreCase))
+                    ?? _sequences.FirstOrDefault();
+                return sequence is not null && StartSequence(sequence);
+            case "sequencecancel":
+                CancelSequence();
+                return true;
             case "play":
                 return Play();
             case "pause":

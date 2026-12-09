@@ -20,6 +20,16 @@ public sealed class TickerWindow : Window
     readonly TextBox _dwell = new();
     readonly TextBox _transition = new();
     readonly TextBox _news = new() { AcceptsReturn = true, MinHeight = 88, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly TextBox _separator = new();
+    readonly ComboBox _caseBox = new();
+    readonly CheckBox _newsFirst = new() { Content = "Show headlines before the league games" };
+    readonly TextBlock _preview = new()
+    {
+        FontSize = 11,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 2, 0, 2),
+        Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xDF, 0xE8))
+    };
     readonly StackPanel _gamesPanel = new();
     readonly TextBlock _gamesHint = new()
     {
@@ -108,9 +118,38 @@ public sealed class TickerWindow : Window
         gameButtons.Children.Add(none);
         panel.Children.Add(gameButtons);
 
+        var style = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        style.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        style.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var mark = new StackPanel { Margin = new Thickness(0, 0, 5, 0) };
+        mark.Children.Add(Label("Text between cards"));
+        mark.Children.Add(_separator);
+        mark.Children.Add(Help("For example • or · or |. Leave it empty to keep only the built-in gap."));
+        _separator.TextChanged += (_, _) => Save();
+        var letterCase = new StackPanel { Margin = new Thickness(5, 0, 0, 0) };
+        letterCase.Children.Add(Label("Text case"));
+        _caseBox.ItemsSource = new[] { "As written", "Upper", "Lower" };
+        _caseBox.MinHeight = 26;
+        _caseBox.SelectionChanged += (_, _) => Save();
+        letterCase.Children.Add(_caseBox);
+        letterCase.Children.Add(Help("Upper prints every card in capitals, as a headline ticker does."));
+        Grid.SetColumn(letterCase, 1);
+        style.Children.Add(mark);
+        style.Children.Add(letterCase);
+        panel.Children.Add(style);
+
+        _newsFirst.Checked += (_, _) => Save();
+        _newsFirst.Unchecked += (_, _) => Save();
+        panel.Children.Add(_newsFirst);
+        panel.Children.Add(Help("Speed of the scrolling line is set on the ticker element in the studio, with Ticker and Ticker speed."));
+
         panel.Children.Add(Label("News headlines"));
         panel.Children.Add(_news);
-        panel.Children.Add(Help("One headline per line. They join the rotation after the selected games."));
+        panel.Children.Add(Help("One headline per line. They join the rotation with the selected games."));
+        _news.TextChanged += (_, _) => Save();
+
+        panel.Children.Add(Label("Rotation preview"));
+        panel.Children.Add(_preview);
 
         var scroll = new ScrollViewer
         {
@@ -141,14 +180,36 @@ public sealed class TickerWindow : Window
         Margin = new Thickness(0, 2, 0, 2)
     };
 
+    // True while the window fills its controls, so the live save does not write half-typed
+    // settings (or an empty game list) back into the show.
+    bool _loading;
+
     void Fill()
     {
+        _loading = true;
         var state = _engine.State;
         _auto.IsChecked = state.TickerAutoRotate;
         _alerts.IsChecked = state.TickerScoreAlerts;
+        _auto.Checked += (_, _) => Save();
+        _auto.Unchecked += (_, _) => Save();
+        _alerts.Checked += (_, _) => Save();
+        _alerts.Unchecked += (_, _) => Save();
+        _dwell.TextChanged += (_, _) => Save();
+        _transition.TextChanged += (_, _) => Save();
         _dwell.Text = state.TickerDwellSeconds.ToString("0.##", CultureInfo.CurrentCulture);
         _transition.Text = state.TickerTransitionSeconds.ToString("0.##", CultureInfo.CurrentCulture);
         _news.Text = string.Join(Environment.NewLine, state.TickerNews ?? []);
+        _separator.Text = state.TickerSeparator ?? "";
+        _caseBox.SelectedItem = state.TickerCase is "Upper" or "Lower" ? state.TickerCase : "As written";
+        _newsFirst.IsChecked = state.TickerNewsFirst;
+        RefreshPreview();
+        _loading = false;
+    }
+
+    void RefreshPreview()
+    {
+        var text = TickerRotation.Format(_engine.State);
+        _preview.Text = text.Length <= 600 ? text : text[..600] + "…";
     }
 
     void OnGamesChanged(IReadOnlyList<LeagueGame> games)
@@ -211,6 +272,7 @@ public sealed class TickerWindow : Window
 
     bool Save()
     {
+        if (_loading) return true;
         var ids = _gameChecks
             .Where(pair => pair.Value.IsChecked == true && !pair.Key.StartsWith("__game-", StringComparison.Ordinal))
             .Select(pair => pair.Key)
@@ -227,7 +289,9 @@ public sealed class TickerWindow : Window
         if (!double.TryParse(_transition.Text.Trim(), NumberStyles.Float, CultureInfo.CurrentCulture, out var transition)
             && !double.TryParse(_transition.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out transition))
             transition = _engine.State.TickerTransitionSeconds;
-        _engine.SetTickerSettings(ids, lines, _auto.IsChecked == true, _alerts.IsChecked == true, dwell, transition);
+        _engine.SetTickerSettings(ids, lines, _auto.IsChecked == true, _alerts.IsChecked == true, dwell, transition,
+            _separator.Text, _caseBox.SelectedItem as string, _newsFirst.IsChecked == true);
+        RefreshPreview();
         return true;
     }
 }

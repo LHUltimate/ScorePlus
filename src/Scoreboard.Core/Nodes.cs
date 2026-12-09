@@ -179,7 +179,27 @@ public sealed record NodeHealthReport
     public string Resolution { get; init; } = "";
     public bool TestPattern { get; init; }
     public string Error { get; init; } = "";
+    /// <summary>This machine's speakers and microphones as JSON (see TalkbackDeviceShare). A console
+    /// keeps it so talkback can aim at another machine's speaker. Empty means the node runs an older
+    /// build that does not publish devices.</summary>
+    public string Devices { get; init; } = "";
     public DateTimeOffset LastSeen { get; init; }
+}
+
+/// <summary>One audio endpoint a machine offers for talkback: a speaker, headphones or microphone.
+/// Kind is "speaker" or "microphone".</summary>
+public sealed record TalkbackDevice(string Id, string Name, string Kind);
+
+/// <summary>The audio endpoints a machine publishes, so another machine can list them and aim
+/// talkback at one. It travels with the node health report and the state message.</summary>
+public sealed record TalkbackDeviceShare
+{
+    public string NodeId { get; init; } = "";
+    public string Machine { get; init; } = "";
+    public List<TalkbackDevice> Render { get; init; } = [];
+    public List<TalkbackDevice> Capture { get; init; } = [];
+    public string Address { get; init; } = "";
+    public int Port { get; init; }
 }
 
 /// <summary>One immutable state send. Sequence is the de-duplication key; ApplyAt is the shared
@@ -198,6 +218,12 @@ public sealed record NodeStateMessage
     public NodeOutputSettings Output { get; init; } = new();
     public NodeCalibration Calibration { get; init; } = new();
     public bool TestPattern { get; init; }
+    /// <summary>The controller's multiview wall as text (see MultiviewWallMessage). A node machine
+    /// keeps it so its own multiview can open the same wall. Empty means no wall was published.</summary>
+    public string MultiviewWall { get; init; } = "";
+    /// <summary>The console's own speakers and microphones as JSON, so a node machine can list them
+    /// and aim talkback back at the console. Empty on an older console.</summary>
+    public string TalkbackDevices { get; init; } = "";
 }
 
 /// <summary>A versioned content push: layouts, brand kit, storyboard and sponsor map. The node

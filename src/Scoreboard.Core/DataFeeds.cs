@@ -52,7 +52,14 @@ public enum DataFeedTarget
     HomePlayerPosition,
     AwayPlayerPosition,
     HomePlayerStat,
-    AwayPlayerStat
+    AwayPlayerStat,
+    // Game state a league feed also carries. Appended for the same reason as above.
+    Down,
+    Distance,
+    Possession,
+    TimeoutClock,
+    HomePossession,
+    PeriodLabel
 }
 
 /// <summary>One source value to one game value. Key is a JSON path, CSV header, XML leaf name or
@@ -64,6 +71,11 @@ public sealed class DataFeedMapping
     /// <summary>A custom value name, or the stat name for a player-stat mapping.</summary>
     public string CustomName { get; set; } = "";
     /// <summary>
+    /// The player stats this mapping writes. The operator can tick more than one stat after
+    /// choosing the player; the feed value is written to each of them.
+    /// </summary>
+    public List<string> Stats { get; set; } = [];
+    /// <summary>
     /// Which roster player a player mapping writes. Empty means the player currently on the graphic
     /// for that side, which is what most feeds want: a live box score follows the selected player.
     /// </summary>
@@ -74,6 +86,8 @@ public sealed class DataFeedMapping
     public string Label => Target switch
     {
         DataFeedTarget.CustomValue when !string.IsNullOrWhiteSpace(CustomName) => $"{Key} → {CustomName}",
+        DataFeedTarget.HomePlayerStat or DataFeedTarget.AwayPlayerStat when Stats.Count > 0
+            => $"{Key} → {(Target == DataFeedTarget.HomePlayerStat ? "Home" : "Away")} player {string.Join(", ", Stats)}",
         DataFeedTarget.HomePlayerStat or DataFeedTarget.AwayPlayerStat when !string.IsNullOrWhiteSpace(CustomName)
             => $"{Key} → {(Target == DataFeedTarget.HomePlayerStat ? "Home" : "Away")} player {CustomName}",
         _ => $"{Key} → {DataFeedLabels.Target(Target)}"
@@ -125,7 +139,8 @@ public sealed class DataFeed
         Mappings = Mappings.Select(mapping => new DataFeedMapping
         {
             Key = mapping.Key, Target = mapping.Target, CustomName = mapping.CustomName,
-            PlayerId = mapping.PlayerId, Scale = mapping.Scale, Offset = mapping.Offset
+            PlayerId = mapping.PlayerId, Scale = mapping.Scale, Offset = mapping.Offset,
+            Stats = [.. mapping.Stats]
         }).ToList()
     };
 }
@@ -166,6 +181,12 @@ public static class DataFeedLabels
         DataFeedTarget.AwayPlayerPosition => "Visitors player position",
         DataFeedTarget.HomePlayerStat => "Home player stat",
         DataFeedTarget.AwayPlayerStat => "Visitors player stat",
+        DataFeedTarget.Down => "Down",
+        DataFeedTarget.Distance => "Distance to go",
+        DataFeedTarget.Possession => "Possession (home/away)",
+        DataFeedTarget.TimeoutClock => "Timeout clock",
+        DataFeedTarget.HomePossession => "Home has possession",
+        DataFeedTarget.PeriodLabel => "Period label",
         DataFeedTarget.CustomValue => "Custom value",
         _ => target.ToString()
     };
@@ -472,10 +493,30 @@ public static class DataFeedApplier
                     if (SetPlayerField(engine, home: false, mapping, raw, PlayerField.Position)) applied++;
                     break;
                 case DataFeedTarget.HomePlayerStat:
-                    if (TryInt(number, out var homeStat) && SetPlayerField(engine, home: true, mapping, homeStat, PlayerField.Stat)) applied++;
+                    if (TryInt(number, out var homeStat) && SetPlayerStats(engine, home: true, mapping, homeStat)) applied++;
                     break;
                 case DataFeedTarget.AwayPlayerStat:
-                    if (TryInt(number, out var awayStat) && SetPlayerField(engine, home: false, mapping, awayStat, PlayerField.Stat)) applied++;
+                    if (TryInt(number, out var awayStat) && SetPlayerStats(engine, home: false, mapping, awayStat)) applied++;
+                    break;
+                case DataFeedTarget.Down:
+                    if (TryInt(number, out var down)) { engine.SetDown(down); applied++; }
+                    break;
+                case DataFeedTarget.Distance:
+                    if (TryInt(number, out var toGo)) { engine.SetYardsToGo(toGo); applied++; }
+                    break;
+                case DataFeedTarget.Possession:
+                    if (raw.Length > 0) { engine.SetPossession(PossessionIsHome(engine, raw)); applied++; }
+                    break;
+                case DataFeedTarget.HomePossession:
+                    if (raw.Length > 0) { engine.SetPossession(PossessionIsHome(engine, raw)); applied++; }
+                    break;
+                case DataFeedTarget.TimeoutClock:
+                    if (LeagueCloudImport.TryParseClock(raw, out var timeoutClock)) { engine.SetTimeoutClock(timeoutClock); applied++; }
+                    break;
+                case DataFeedTarget.PeriodLabel:
+                    // Only the four styles the engine knows can be applied; a feed that sends its
+                    // own words leaves the setting alone rather than blanking it.
+                    if (raw is "Full" or "Short" or "Number" or "Ordinal") { engine.SetPeriodFormat(raw); applied++; }
                     break;
                 case DataFeedTarget.CustomValue:
                     var name = string.IsNullOrWhiteSpace(mapping.CustomName) ? mapping.Key : mapping.CustomName.Trim();
@@ -526,6 +567,40 @@ public static class DataFeedApplier
             home ? state.HomeRecordDisplay : state.AwayRecordDisplay,
             home ? state.HomeRanking : state.AwayRanking,
             home ? state.HomeDivisionRecord : state.AwayDivisionRecord);
+    }
+
+    /// <summary>Reads a possession value the way a league feed writes it: a team name, HOME, or 1.</summary>
+    static bool PossessionIsHome(GameEngine engine, string raw)
+    {
+        var text = raw.Trim();
+        var state = engine.State;
+        if (text.Equals("home", StringComparison.OrdinalIgnoreCase)) return true;
+        if (text.Equals("away", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("visitor", StringComparison.OrdinalIgnoreCase)
+            || text.Equals("visitors", StringComparison.OrdinalIgnoreCase)) return false;
+        if (text.Equals(state.HomeTeam, StringComparison.OrdinalIgnoreCase)
+            || text.Equals(state.HomeAbbreviation, StringComparison.OrdinalIgnoreCase)) return true;
+        if (text.Equals(state.AwayTeam, StringComparison.OrdinalIgnoreCase)
+            || text.Equals(state.AwayAbbreviation, StringComparison.OrdinalIgnoreCase)) return false;
+        return text is "1" or "true" or "H" or "h";
+    }
+
+    /// <summary>Writes the feed value to every stat the operator ticked for this player.</summary>
+    static bool SetPlayerStats(GameEngine engine, bool home, DataFeedMapping mapping, int value)
+    {
+        var names = (mapping.Stats ?? []).Where(name => !string.IsNullOrWhiteSpace(name)).ToList();
+        if (names.Count == 0 && !string.IsNullOrWhiteSpace(mapping.CustomName)) names.Add(mapping.CustomName.Trim());
+        var wrote = false;
+        foreach (var name in names)
+        {
+            var single = new DataFeedMapping
+            {
+                Key = mapping.Key, Target = mapping.Target, PlayerId = mapping.PlayerId,
+                CustomName = name, Scale = mapping.Scale, Offset = mapping.Offset
+            };
+            if (SetPlayerField(engine, home, single, value, PlayerField.Stat)) wrote = true;
+        }
+        return wrote;
     }
 
     enum PlayerField { Name, Number, Position, Stat }
@@ -650,6 +725,12 @@ public sealed class DataFeedStore
                 mapping.Key = (mapping.Key ?? "").Trim();
                 mapping.CustomName = (mapping.CustomName ?? "").Trim();
                 mapping.PlayerId = (mapping.PlayerId ?? "").Trim();
+                mapping.Stats = (mapping.Stats ?? [])
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Select(name => name.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(12)
+                    .ToList();
                 mapping.Scale = double.IsFinite(mapping.Scale) ? mapping.Scale : 1;
                 mapping.Offset = double.IsFinite(mapping.Offset) ? mapping.Offset : 0;
             }

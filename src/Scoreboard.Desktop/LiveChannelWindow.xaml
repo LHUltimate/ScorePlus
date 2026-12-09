@@ -64,10 +64,14 @@
         <!-- Video, audio and the combined player can be advertised on different hosts, so a
              second network card can carry the picture while sound stays on the show network.
              One line of links per plane is printed in the health list below. -->
-        <Border DockPanel.Dock="Bottom" Margin="1,8,1,0" Padding="9,7" Background="#10151D"
-                BorderBrush="#242F3C" BorderThickness="1" CornerRadius="6">
+        <!-- The advertised hosts are an advanced setting, so the strip stays folded away until the
+             operator asks for it. Ordinary use is: start the stream and copy the links. -->
+        <Border x:Name="NetworkPanel" DockPanel.Dock="Bottom" Margin="1,8,1,0" Padding="9,7" Background="#10151D"
+                BorderBrush="#242F3C" BorderThickness="1" CornerRadius="6" Visibility="Collapsed">
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Content="Network…" Padding="9,5" MinHeight="28" FontSize="10" Margin="0,0,5,0"
+                      Click="NetworkToggle_Click" ToolTip="Choose which network address the video, sound and combined player links advertise"/>
               <Button Content="Copy links" Padding="9,5" MinHeight="28" FontSize="10" Margin="0,0,5,0"
                       Click="CopyLinks_Click" ToolTip="Copy the video, audio and combined URLs for what is being monitored"/>
               <Button Content="Apply" Padding="12,5" MinHeight="28" FontSize="10" Click="ApplyNetwork_Click"

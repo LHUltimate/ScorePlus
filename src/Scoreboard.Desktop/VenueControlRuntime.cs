@@ -23,6 +23,10 @@ public sealed class VenueControlRuntime : IDisposable
     readonly VenueEngine _venue;
     readonly List<LightingRun> _lighting = [];
     readonly List<AudioFade> _audioFades = [];
+    // Venue sound has its own output. A house cue is heard even while the programme transport is
+    // busy with a video, and running a cue never changes the programme picture.
+    readonly AudioRouter _venueAudio = new();
+    string _venueAudioPath = "";
     readonly MtcDecoder _mtc = new();
     readonly Dictionary<string, int> _restoreScreens = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Windows.Threading.Dispatcher _dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
@@ -640,31 +644,145 @@ public sealed class VenueControlRuntime : IDisposable
             Changed?.Invoke();
             return true;
         }
-        var entry = ResolveMedia(cue.MediaPath);
-        if (entry is null) { Say($"AUDIO · {cue.Name} · the media file is not in the library."); return false; }
+        // The file itself is enough. A cue used to need its file inside the media library, and a
+        // cue that was never imported reported "not in the library" and stayed silent.
+        var path = cue.MediaPath;
+        if (!File.Exists(path))
+        {
+            var resolved = ResolveMedia(path);
+            if (resolved is null)
+            {
+                Say($"AUDIO · {cue.Name} · no sound file at {path}.");
+                return false;
+            }
+            path = resolved.Path;
+        }
+        var entry = _session?.Library.FirstOrDefault(item =>
+            string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
+        var device = SpeakerDeviceFor(cue.SpeakerTag);
         switch (cue.Action)
         {
             case AudioSceneAction.Play:
-                _session.Play(entry);
-                _session.SetClipVolume(entry, cue.Level);
+                _venueAudio.Play(path, device, cue.Level);
+                _venueAudioPath = path;
+                if (_venueAudio.LastError is { } error)
+                {
+                    Say($"AUDIO · {cue.Name} · {error}");
+                    return false;
+                }
                 break;
             case AudioSceneAction.Stop:
-                if (string.Equals(_session.Current?.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) _session.Stop();
+                if (string.Equals(_venueAudioPath, path, StringComparison.OrdinalIgnoreCase)) _venueAudio.Stop();
+                if (entry is not null
+                    && string.Equals(_session?.Current?.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) _session.Stop();
                 break;
             case AudioSceneAction.Fade:
-                _audioFades.Add(new AudioFade(entry, cue.Level, cue.FadeSeconds));
+                EnsureVenueAudio(path, device, cue.Level);
+                if (entry is not null) _audioFades.Add(new AudioFade(entry, cue.Level, cue.FadeSeconds));
+                _venueAudio.SetVolume(cue.Level);
                 break;
             case AudioSceneAction.Duck:
-                _audioFades.Add(new AudioFade(entry, cue.Level, cue.FadeSeconds <= 0 ? 0.5 : cue.FadeSeconds));
+                EnsureVenueAudio(path, device, cue.Level);
+                if (entry is not null) _audioFades.Add(new AudioFade(entry, cue.Level, cue.FadeSeconds <= 0 ? 0.5 : cue.FadeSeconds));
+                _venueAudio.SetVolume(cue.Level * 0.35);
                 break;
             default:
-                _audioFades.Add(new AudioFade(entry, 1, cue.FadeSeconds <= 0 ? 0.5 : cue.FadeSeconds));
+                EnsureVenueAudio(path, device, 1);
+                _venueAudio.SetVolume(1);
                 break;
         }
         _engine.RecordEvent("Audio", $"{cue.Name} · {cue.Summary}");
         Say($"AUDIO · {cue.Name} · {cue.Action}");
         Changed?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// Stops one audio cue, whatever started it: the venue output stream, a clip on the programme
+    /// transport, a rounded speaker bus, or a fade still running. Safe to call twice, and safe when
+    /// the cue is not playing.
+    /// </summary>
+    public bool StopAudioCue(string? cueId) => StopAudio(cueId, quiet: false);
+
+    /// <summary>Stops every audio cue at once, for the Stop all button.</summary>
+    public bool StopAllAudio()
+    {
+        var stopped = false;
+        foreach (var cue in State.AudioCues.ToArray()) stopped |= StopAudio(cue.Id, quiet: true);
+        // Sound left behind by a cue that has been edited or removed still goes quiet.
+        if (_venueAudio.IsPlaying) { _venueAudio.Stop(); _venueAudioPath = ""; stopped = true; }
+        if (_audioFades.Count > 0) { _audioFades.Clear(); stopped = true; }
+        Say(stopped ? "AUDIO · all cues stopped" : "AUDIO · nothing was playing");
+        if (stopped) _engine.RecordEvent("Audio", "All cues stopped");
+        Changed?.Invoke();
+        return stopped;
+    }
+
+    bool StopAudio(string? cueId, bool quiet)
+    {
+        var cue = FindAudioCue(cueId);
+        if (cue is null)
+        {
+            if (!quiet) Say("AUDIO · no cue to stop.");
+            return false;
+        }
+        var did = false;
+        var path = cue.MediaPath?.Trim() ?? "";
+        // The venue output stream this cue started.
+        if (_venueAudio.IsPlaying && (path.Length == 0 || string.Equals(_venueAudioPath, path, StringComparison.OrdinalIgnoreCase)))
+        {
+            _venueAudio.Stop();
+            _venueAudioPath = "";
+            did = true;
+        }
+        // A fade or duck for this cue must not keep turning the level after the stop.
+        if (path.Length > 0) did |= _audioFades.RemoveAll(fade =>
+            string.Equals(fade.Entry.Path, path, StringComparison.OrdinalIgnoreCase)) > 0;
+        // A speaker bus cue is stopped by muting the bus it names.
+        if (path.Length == 0 && cue.SpeakerTag.Length > 0 && _session is not null)
+        {
+            var bus = _session.Library.FirstOrDefault(entry => entry.IsSpeaker
+                && (entry.Label.Contains(cue.SpeakerTag, StringComparison.OrdinalIgnoreCase)
+                    || entry.Tag.Contains(cue.SpeakerTag, StringComparison.OrdinalIgnoreCase)));
+            if (bus is not null) { _session.SetSpeakerMuted(bus, true); did = true; }
+        }
+        // A library clip that reached the programme transport goes off air with the stop.
+        if (path.Length > 0 && _session is not null
+            && string.Equals(_session.Current?.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            _session.Stop(keepStatus: true);
+            did = true;
+        }
+        if (!quiet)
+            Say(did ? $"AUDIO · {cue.Name} stopped" : $"AUDIO · {cue.Name} was not playing");
+        if (did) _engine.RecordEvent("Audio", $"{cue.Name} · stopped");
+        Changed?.Invoke();
+        return did;
+    }
+
+    /// <summary>
+    /// The speaker a cue names: a library speaker bus with that tag or label gives its device, else
+    /// a device with that name or id is used, else the default output (null).
+    /// </summary>
+    string? SpeakerDeviceFor(string? tag)
+    {
+        var clean = (tag ?? "").Trim();
+        if (clean.Length == 0) return null;
+        var bus = _session?.Library.FirstOrDefault(entry => entry.IsSpeaker
+            && (entry.Label.Contains(clean, StringComparison.OrdinalIgnoreCase)
+                || entry.Tag.Contains(clean, StringComparison.OrdinalIgnoreCase)));
+        if (!string.IsNullOrWhiteSpace(bus?.AudioDevice)) return bus.AudioDevice;
+        var match = AudioRouter.Devices().FirstOrDefault(device =>
+            string.Equals(device.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(device.Name, clean, StringComparison.OrdinalIgnoreCase));
+        return match?.Id;
+    }
+
+    void EnsureVenueAudio(string path, string? device, double level)
+    {
+        if (_venueAudio.IsPlaying && string.Equals(_venueAudioPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        _venueAudio.Play(path, device, level);
+        _venueAudioPath = path;
     }
 
     MediaEntry? ResolveMedia(string? path)
@@ -693,6 +811,9 @@ public sealed class VenueControlRuntime : IDisposable
             if (Math.Abs(level - fade.LastApplied) >= 0.02 || progress >= 1)
             {
                 _session.SetClipVolume(fade.Entry, level);
+                // A cue played by the venue output follows the same ramp on its own stream.
+                if (string.Equals(fade.Entry.Path, _venueAudioPath, StringComparison.OrdinalIgnoreCase))
+                    _venueAudio.SetVolume(level);
                 fade.LastApplied = level;
             }
             if (progress >= 1) _audioFades.Remove(fade);
@@ -1348,6 +1469,7 @@ public sealed class VenueControlRuntime : IDisposable
         _disposed = true;
         _venue.PublishGuard = null;
         StopIntegrations();
+        _venueAudio.Dispose();
         Hub.Dispose();
     }
 

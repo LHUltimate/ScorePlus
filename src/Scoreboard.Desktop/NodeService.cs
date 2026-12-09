@@ -259,10 +259,68 @@ public sealed class NodeService : IDisposable
                 Game = game,
                 Output = node.Output.Copy(),
                 Calibration = node.Calibration.Copy(),
-                TestPattern = node.Output.TestPattern
+                TestPattern = node.Output.TestPattern,
+                MultiviewWall = _multiviewWall,
+                // The console's own endpoints, so a node's operator can aim talkback back here.
+                TalkbackDevices = TalkbackSharing.Local("console", Environment.MachineName, 0).AsJson()
             };
             _ = SendStateAsync(node, message);
         }
+    }
+
+    /// <summary>The multiview wall every node should show, as wall text. It rides on the state
+    /// message so it costs no extra request, and survives a node that was offline for a moment.</summary>
+    string _multiviewWall = "";
+
+    /// <summary>
+    /// Every machine's speakers and headphones, as last reported. Written to
+    /// %LOCALAPPDATA%\ScorePlus\talkback-peers.json so the talkback window can list them without a
+    /// handle on this service, exactly as the multiview wall is shared.
+    /// </summary>
+    readonly Dictionary<string, TalkbackDeviceShare> _peers = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyCollection<TalkbackDeviceShare> Peers
+    {
+        get { lock (_gate) return _peers.Values.ToArray(); }
+    }
+
+    /// <summary>Keeps a node's device list from this health report, and saves the whole set.</summary>
+    void RecordDevices(DisplayNode node, NodeHealthReport report)
+    {
+        if (string.IsNullOrWhiteSpace(report.Devices)) return;
+        TalkbackDeviceShare? share;
+        try { share = JsonSerializer.Deserialize<TalkbackDeviceShare>(report.Devices, JsonOptions); }
+        catch { return; }
+        if (share is null) return;
+        var filled = share with
+        {
+            NodeId = string.IsNullOrWhiteSpace(share.NodeId) ? node.Id : share.NodeId,
+            Machine = string.IsNullOrWhiteSpace(share.Machine) ? node.Name : share.Machine,
+            Address = node.Address,
+            Port = node.Port
+        };
+        lock (_gate)
+        {
+            _peers[filled.NodeId] = filled;
+            try
+            {
+                var folder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus");
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder, "talkback-peers.json"),
+                    JsonSerializer.Serialize(_peers.Values.ToList(), JsonOptions));
+            }
+            catch { /* a read-only profile must not stop the show */ }
+        }
+    }
+
+    /// <summary>Publishes a wall change to every enabled node with the next state broadcast.</summary>
+    public void PublishWall(string wall)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(wall)) return;
+        if (string.Equals(wall, _multiviewWall, StringComparison.Ordinal)) return;
+        _multiviewWall = wall;
+        Broadcast();
     }
 
     /// <summary>Pushes the current layouts, brand, storyboard, sponsors, venue rotation and every
@@ -698,6 +756,7 @@ public sealed class NodeService : IDisposable
                     LastSeen = DateTimeOffset.UtcNow,
                     Error = ""
                 };
+                RecordDevices(node, report);
                 RaiseChanged();
                 return true;
             }

@@ -227,22 +227,9 @@ public sealed class CameraSwitchWindow : Window
         monitors.Children.Add(_fillBCard);
         stack.Children.Add(monitors);
 
-        var sourceHead = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
-        sourceHead.Children.Add(Section("CAMERA SOURCES"));
-        var hint = new TextBlock { Text = "Click to load · double-click to take", FontSize = 9, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(hint, Dock.Right);
-        sourceHead.Children.Add(hint);
-        stack.Children.Add(sourceHead);
-        stack.Children.Add(new Border
-        {
-            Background = Solid("#050505"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7), Padding = new Thickness(5), Height = 126,
-            Child = new ScrollViewer
-            {
-                Content = _cameraPanel, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
-            }
-        });
+        // The strip of camera thumbnails under the fills is gone: the multiview above and the
+        // source slots on the switch panel already list every input, and the third copy of the
+        // same tiles only took height from the two fill monitors.
         return stack;
     }
 

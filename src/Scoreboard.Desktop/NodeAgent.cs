@@ -211,6 +211,9 @@ public sealed class NodeAgent : IDisposable
             Role = _options.Role,
             DisplayId = NodeDisplayId,
             SyncGroupId = _options.SyncGroupId,
+            // Every health poll republishes the endpoints: a pair of headphones plugged in after
+            // the node started must appear on the operator's console without a restart.
+            Devices = TalkbackSharing.Local(NodeId, _options.Name, _options.Port).AsJson(),
             Version = Version,
             Sequence = Interlocked.Read(ref _appliedSequence),
             LastFrameMs = _frameMs,
@@ -256,6 +259,8 @@ public sealed class NodeAgent : IDisposable
                 if (parts.Length < 2) return;
                 var method = parts[0].ToUpperInvariant();
                 var path = parts[1].Split('?')[0];
+                // Kept whole as well: a talkback post names its session and speaker in the query.
+                var query = parts[1].Contains('?') ? parts[1][(parts[1].IndexOf('?') + 1)..] : "";
                 var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 while (true)
                 {
@@ -323,6 +328,36 @@ public sealed class NodeAgent : IDisposable
                     return;
                 }
 
+                // Talkback from another machine: raw 48 kHz / 16-bit / mono PCM aimed at one of
+                // this machine's speakers. The bytes are played the moment they arrive, so a held
+                // button is heard with no file and no encoder in between.
+                if (route == ("POST", "/talkback"))
+                {
+                    if (!hasLength || contentLength <= 0 || contentLength > 4L * 1024 * 1024)
+                    {
+                        await WriteResponse(stream, 411, "application/json", "{\"error\":\"pcm length required\"}").ConfigureAwait(false);
+                        return;
+                    }
+                    var values = query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(pair => pair.Split('=', 2))
+                        .Where(pair => pair.Length == 2)
+                        .ToDictionary(pair => pair[0], pair => Uri.UnescapeDataString(pair[1]), StringComparer.OrdinalIgnoreCase);
+                    var pcm = new byte[contentLength];
+                    var played = 0;
+                    while (played < pcm.Length)
+                    {
+                        var count = await stream.ReadAsync(pcm.AsMemory(played, pcm.Length - played), _stop.Token).ConfigureAwait(false);
+                        if (count <= 0) break;
+                        played += count;
+                    }
+                    var heard = TalkbackSharing.PlayOnDevice(
+                        values.GetValueOrDefault("session") ?? "peer",
+                        values.GetValueOrDefault("device") ?? "",
+                        pcm, played);
+                    await WriteJson(stream, new { accepted = heard }).ConfigureAwait(false);
+                    return;
+                }
+
                 if (contentLength > MaxJsonBodyBytes)
                 {
                     await WriteResponse(stream, 413, "application/json", "{\"error\":\"body too large\"}").ConfigureAwait(false);
@@ -361,6 +396,7 @@ public sealed class NodeAgent : IDisposable
                         var state = JsonSerializer.Deserialize<NodeStateMessage>(body, JsonOptions);
                         if (state is null) throw new InvalidOperationException("State message was empty.");
                         _lastStateAt = DateTimeOffset.UtcNow;
+                        SaveMultiviewWall(state);
                         _ = ApplyStateAsync(state);
                         await WriteJson(stream, new { accepted = true, sequence = state.Sequence }).ConfigureAwait(false);
                         return;
@@ -420,6 +456,23 @@ public sealed class NodeAgent : IDisposable
             read += count;
         }
         return Encoding.UTF8.GetString(buffer, 0, read);
+    }
+
+    /// <summary>Keeps the controller's multiview wall on this machine, so a wall opened here is the
+    /// same wall. A malformed or empty wall is ignored and never replaces a good one.</summary>
+    static void SaveMultiviewWall(NodeStateMessage state)
+    {
+        if (string.IsNullOrWhiteSpace(state.MultiviewWall)) return;
+        try
+        {
+            var folder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus");
+            Directory.CreateDirectory(folder);
+            var file = new { sentAt = state.SentAt, from = state.Epoch, wall = state.MultiviewWall };
+            File.WriteAllText(Path.Combine(folder, "multiview-wall.json"),
+                JsonSerializer.Serialize(file, JsonOptions));
+        }
+        catch { /* A read-only profile must not stop the picture. */ }
     }
 
     async Task ApplyStateAsync(NodeStateMessage state)

@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Scoreboard.Core;
@@ -24,6 +25,58 @@ public sealed class ReplayBoothWindow : Window
     readonly Grid _wall = new() { Background = Brushes.Black, ClipToBounds = true };
     readonly Grid _bigView = new() { Background = Brushes.Black };
     readonly Image _bigImage = new() { Stretch = Stretch.Uniform };
+    // Compare mode: a second angle at the same frame, blended over the first.
+    readonly Image _compareImage = new() { Stretch = Stretch.Uniform, Opacity = 0.5, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+    // Zoom and pan belong to the held frame, so they scale the picture layer, never the window.
+    readonly Grid _pictureLayer = new();
+    readonly ScaleTransform _zoomScale = new(1, 1);
+    readonly TranslateTransform _zoomPan = new(0, 0);
+    readonly Border _loupe = new()
+    {
+        Width = 168,
+        Height = 96,
+        BorderThickness = new Thickness(1),
+        HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(12),
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed
+    };
+    bool _panning;
+    Point _panStart;
+    double _panXStart;
+    double _panYStart;
+    readonly Button _compareButton = new() { Content = "Compare", MinWidth = 74, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Show a second angle at the same frame (C)" };
+    readonly ComboBox _compareBox = new() { Width = 128, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "The angle compared against the big view" };
+    readonly Slider _compareBlend = new() { Minimum = 0, Maximum = 100, Value = 50, Width = 108, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Blend between the big view and the compare angle" };
+    readonly ComboBox _zoomPresetBox = new() { Width = 120, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Jump the view to where the question usually is" };
+    readonly TextBlock _seekLabel = new()
+    {
+        Text = "seek 0 ms",
+        FontSize = 10,
+        FontFamily = new FontFamily("Consolas"),
+        Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(8, 0, 0, 0),
+        MinWidth = 92,
+        TextAlignment = TextAlignment.Right,
+        ToolTip = "Measured cost of the last shared seek across every angle"
+    };
+    // Saved replays: cuts collected from the marks, played to air with a tally and a cancel.
+    readonly ComboBox _sequenceBox = new() { Width = 168, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly Button _sequencePlay = new() { Content = "Play replay", MinWidth = 96, Margin = new Thickness(0, 0, 4, 0) };
+    readonly Button _sequenceCancel = new() { Content = "Cancel on air", MinWidth = 104, Margin = new Thickness(0, 0, 4, 0), Visibility = Visibility.Collapsed };
+    readonly Button _sequenceAdd = new() { Content = "Add this cut", MinWidth = 96, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Add the current angle and marked range as the next cut" };
+    readonly Button _sequenceSave = new() { Content = "Save cut list", MinWidth = 100, Margin = new Thickness(0, 0, 4, 0) };
+    readonly TextBox _sequenceName = new() { Width = 132, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Name for the saved replay" };
+    readonly TextBlock _sequenceTally = new() { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+    readonly TextBlock _cutCount = new() { FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+    readonly List<ReplaySequenceStep> _pendingSteps = [];
+    TimelineStrip? _bigTimeline;
+    TimelineStrip? _wallTimeline;
+    bool _updatingCompare;
+    string _sequenceSignature = "";
+    string _compareSignature = "";
     readonly Border _bigNamePlate = new()
     {
         HorizontalAlignment = HorizontalAlignment.Left,
@@ -55,6 +108,39 @@ public sealed class ReplayBoothWindow : Window
     readonly TextBlock _wallWindow = new() { Text = "2 MIN", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     bool _updatingWallScrub;
     readonly TextBlock _timeLabel = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66)), VerticalAlignment = VerticalAlignment.Center, MinWidth = 104 };
+    // Frame truth: every transport surface reads the same frame number, timecode and distance back
+    // from the live edge, so a review can name the exact frame everyone is looking at.
+    readonly TextBlock _frameLabel = new()
+    {
+        Text = "f 0 · 00:00:00:00",
+        FontSize = 11,
+        FontWeight = FontWeights.Bold,
+        FontFamily = new FontFamily("Consolas"),
+        Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xC4, 0xD2)),
+        VerticalAlignment = VerticalAlignment.Center,
+        TextAlignment = TextAlignment.Right,
+        MinWidth = 250,
+        Margin = new Thickness(10, 0, 0, 0)
+    };
+    readonly TextBlock _wallFrameLabel = new()
+    {
+        Text = "f 0 · 00:00:00:00",
+        FontSize = 10,
+        FontWeight = FontWeights.Bold,
+        FontFamily = new FontFamily("Consolas"),
+        Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xC4, 0xD2)),
+        VerticalAlignment = VerticalAlignment.Center,
+        TextAlignment = TextAlignment.Right,
+        MinWidth = 210,
+        Margin = new Thickness(10, 0, 0, 0)
+    };
+    readonly ComboBox _frameRateBox = new() { Width = 96, Margin = new Thickness(0, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+    bool _updatingFrameRate;
+    // J/L shuttle: each press within the ramp window doubles the distance, so a long review can be
+    // pulled back without the picture ever leaving a real frame.
+    int _shuttleDirection;
+    double _shuttleSeconds = 1;
+    DateTime _lastShuttle = DateTime.MinValue;
     readonly TextBlock _windowLabel = new() { Text = "2 MIN", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     readonly StackPanel _stoppagePanel = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Visibility = Visibility.Collapsed };
     readonly TextBlock _stoppageValue = new() { Text = "0:00", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 8, 0), MinWidth = 38 };
@@ -92,6 +178,11 @@ public sealed class ReplayBoothWindow : Window
     double? _markOut;
     string _lastSavedReplay = "";
     readonly Button _backButton = new() { Content = "◀ Wall", MinWidth = 76, Margin = new Thickness(0, 0, 6, 0), Visibility = Visibility.Collapsed };
+    // The Edit icon steps out of the way after five still seconds so the review picture stays
+    // clean, and returns on the first mouse move. Only the icon fades: the transport stays ready.
+    readonly Button _editButton = new() { Content = "✎ Edit", MinWidth = 72, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Edit the booth's labels and wall options" };
+    readonly DispatcherTimer _editIdle = new() { Interval = TimeSpan.FromSeconds(5) };
+    bool _editVisible = true;
     readonly CheckBox _labelsCheck = new() { Content = "Show camera names on the bottom corner", IsChecked = true };
     readonly Border _editor = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(10, 7, 10, 7) };
     readonly Border _transportBar = new() { Padding = new Thickness(12, 8, 12, 10) };
@@ -188,15 +279,27 @@ public sealed class ReplayBoothWindow : Window
         RenderWall();
         ThemeManager.Apply(this, preferences.Theme);
         Palette();
+        // A saved replay that ends or is cancelled says so once, and stops its tally.
+        _booth.SequenceEnded += message =>
+        {
+            _status.Text = message;
+            RefreshSequences();
+            RefreshUi();
+        };
 
         _tick.Tick += (_, _) => RefreshUi();
         _tick.Start();
-        Closed += (_, _) => _tick.Stop();
+        Closed += (_, _) => { _tick.Stop(); _editIdle.Stop(); };
+        // Any mouse movement over the booth wakes the Edit icon and restarts the still timer.
+        PreviewMouseMove += (_, _) => WakeEditIcon();
+        PreviewMouseDown += (_, _) => WakeEditIcon();
+        _editIdle.Tick += (_, _) => FadeEditIcon(0);
         Loaded += (_, _) =>
         {
             Palette();
             Focus();
             RefreshUi();
+            WakeEditIcon();
         };
     }
 
@@ -209,8 +312,7 @@ public sealed class ReplayBoothWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(14, 11, 14, 7), LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var edit = new Button { Content = "✎ Edit", MinWidth = 72, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Edit the booth's labels and wall options" };
-        edit.Click += (_, _) => ToggleEditing();
+        _editButton.Click += (_, _) => ToggleEditing();
         var refresh = new Button { Content = "Refresh recordings", Margin = new Thickness(0, 0, 6, 0), ToolTip = "Pick up the newest recorded camera segments now" };
         refresh.Click += (_, _) =>
         {
@@ -219,7 +321,7 @@ public sealed class ReplayBoothWindow : Window
         };
         _backButton.Click += (_, _) => ToggleExpanded(false);
         actions.Children.Add(_backButton);
-        actions.Children.Add(edit);
+        actions.Children.Add(_editButton);
         actions.Children.Add(refresh);
         actions.Children.Add(_stoppagePanel);
         DockPanel.SetDock(actions, Dock.Right);
@@ -246,6 +348,29 @@ public sealed class ReplayBoothWindow : Window
         // its own camera order, and its own set of hidden cameras.
         var editorStack = new StackPanel();
         editorStack.Children.Add(_labelsCheck);
+        // The capture rate every frame number is counted in. It lives with the desk's own settings,
+        // so changing it never rewrites the operator's preferences file.
+        var rateRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
+        rateRow.Children.Add(new TextBlock
+        {
+            Text = "FRAME RATE",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        _frameRateBox.ItemsSource = ReplayBoothController.FrameRates;
+        _frameRateBox.SelectedItem = _booth.FrameRate;
+        _frameRateBox.SelectionChanged += (_, _) =>
+        {
+            if (_updatingFrameRate || _frameRateBox.SelectedItem is not double rate) return;
+            _booth.FrameRate = rate;
+            RefreshUi();
+            _status.Text = $"FRAME RATE · {_booth.FrameRate:0.###} fps · frame numbers and timecodes follow it";
+        };
+        rateRow.Children.Add(_frameRateBox);
+        editorStack.Children.Add(rateRow);
         var columnsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
         columnsRow.Children.Add(new TextBlock
         {
@@ -337,6 +462,15 @@ public sealed class ReplayBoothWindow : Window
         wallRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         wallRow.Children.Add(_wall);
         var wallTransport = new DockPanel { LastChildFill = true, Margin = new Thickness(14, 2, 14, 8) };
+        // The wall page gets the same buffer strip as the big view, so the whole desk reads one
+        // timeline: click a bar to select that angle at that frame.
+        _wallTimeline = new TimelineStrip(_booth, () => (_markIn, _markOut), PickFromTimeline)
+        {
+            Height = 40,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        DockPanel.SetDock(_wallTimeline, Dock.Top);
+        wallTransport.Children.Add(_wallTimeline);
         wallTransport.Children.Add(new TextBlock
         {
             Text = "LIVE",
@@ -349,6 +483,8 @@ public sealed class ReplayBoothWindow : Window
         wallTransport.Children.Add(_wallWindow);
         DockPanel.SetDock(_wallTime, Dock.Right);
         wallTransport.Children.Add(_wallTime);
+        DockPanel.SetDock(_wallFrameLabel, Dock.Right);
+        wallTransport.Children.Add(_wallFrameLabel);
         wallTransport.Children.Add(_wallScrub);
         Grid.SetRow(wallTransport, 1);
         wallRow.Children.Add(wallTransport);
@@ -376,12 +512,47 @@ public sealed class ReplayBoothWindow : Window
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var picture = new Grid { Margin = new Thickness(8, 0, 8, 0) };
-        picture.Children.Add(_bigImage);
-        picture.Children.Add(_bigHint);
+        // The picture layer is clipped and transformed, so zooming a held frame never moves the
+        // controls or the nameplate, and the picture always fills the same box.
+        var picture = new Border
+        {
+            Margin = new Thickness(8, 0, 8, 0),
+            Background = Brushes.Black,
+            ClipToBounds = true
+        };
+        var pictureStack = new Grid();
+        _pictureLayer.Children.Add(_bigImage);
+        _pictureLayer.Children.Add(_compareImage);
+        var transform = new TransformGroup();
+        transform.Children.Add(_zoomScale);
+        transform.Children.Add(_zoomPan);
+        _pictureLayer.RenderTransform = transform;
+        _pictureLayer.RenderTransformOrigin = new Point(0.5, 0.5);
+        pictureStack.Children.Add(_pictureLayer);
+        pictureStack.Children.Add(_bigHint);
         _bigNamePlate.Child = _bigName;
         ThemeManager.SetSkipTheme(_bigNamePlate, true);
-        picture.Children.Add(_bigNamePlate);
+        pictureStack.Children.Add(_bigNamePlate);
+        pictureStack.Children.Add(_loupe);
+        picture.Child = pictureStack;
+        picture.MouseWheel += (_, e) => { ZoomBy(e.Delta > 0 ? 1.2 : 1 / 1.2); e.Handled = true; };
+        picture.MouseMove += (_, e) =>
+        {
+            if (_panning)
+            {
+                var point = e.GetPosition(picture);
+                _booth.SetPan(_panXStart - (point.X - _panStart.X) / Math.Max(1, picture.ActualWidth),
+                    _panYStart - (point.Y - _panStart.Y) / Math.Max(1, picture.ActualHeight));
+                ApplyZoom();
+                return;
+            }
+            UpdateLoupe(e.GetPosition(_bigImage));
+        };
+        picture.MouseLeftButtonDown += (_, e) => BeginPan(e.GetPosition(picture));
+        picture.MouseLeftButtonUp += (_, _) => _panning = false;
+        picture.MouseRightButtonDown += (_, e) => BeginPan(e.GetPosition(picture));
+        picture.MouseRightButtonUp += (_, _) => _panning = false;
+        picture.MouseLeave += (_, _) => { _panning = false; _loupe.Visibility = Visibility.Collapsed; };
         grid.Children.Add(picture);
 
         var controls = _transportBar;
@@ -415,8 +586,21 @@ public sealed class ReplayBoothWindow : Window
         var scrubRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 4, 0, 0) };
         scrubRow.Children.Add(new TextBlock { Text = "LIVE", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         scrubRow.Children.Add(_windowLabel);
+        DockPanel.SetDock(_frameLabel, Dock.Right);
+        scrubRow.Children.Add(_frameLabel);
         scrubRow.Children.Add(_scrub);
         stack.Children.Add(scrubRow);
+        // Frame transport sits under the scrub bar: one frame, one field, and the marks either side.
+        stack.Children.Add(BuildFrameTransport());
+        // The timeline strip draws what exists in the buffer before a scrub: one bar per angle,
+        // the marks, the marked range and the live edge.
+        _bigTimeline = new TimelineStrip(_booth, () => (_markIn, _markOut), PickFromTimeline);
+        _bigTimeline.Height = 44;
+        _bigTimeline.Margin = new Thickness(0, 4, 0, 0);
+        stack.Children.Add(_bigTimeline);
+        stack.Children.Add(BuildCompareRow());
+        stack.Children.Add(BuildSequenceRow());
+        stack.Children.Add(BuildClipRow());
         var speedRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) };
         speedRow.Children.Add(new TextBlock
         {
@@ -484,11 +668,392 @@ public sealed class ReplayBoothWindow : Window
         };
     }
 
+    // ---------- compare, zoom and the buffer strip ----------
+
+    /// <summary>The compare and zoom row: a second angle, a blend, and the region presets.</summary>
+    StackPanel BuildCompareRow()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        _compareButton.Click += (_, _) => ToggleCompare(!_booth.CompareEnabled);
+        _compareBox.ItemsSource = AngleOptions();
+        _compareBox.SelectionChanged += (_, _) =>
+        {
+            if (_updatingCompare || _compareBox.SelectedItem is not AngleOption option) return;
+            _booth.CompareIndex = option.Index;
+            _booth.CompareEnabled = true;
+            RefreshCompare();
+        };
+        _compareBlend.ValueChanged += (_, e) =>
+        {
+            if (_updatingCompare) return;
+            _booth.CompareBlend = Math.Clamp(e.NewValue / 100, 0, 1);
+            RefreshCompare();
+        };
+        _zoomPresetBox.ItemsSource = new[] { "Reset view", "Goal line", "Sideline", "Net", "Plate" };
+        _zoomPresetBox.SelectedIndex = 0;
+        _zoomPresetBox.SelectionChanged += (_, _) =>
+        {
+            if (_zoomPresetBox.SelectedItem is not string preset || preset == "Reset view")
+            {
+                _booth.ResetView();
+                ApplyZoom();
+                _status.Text = "VIEW · whole frame";
+                return;
+            }
+            _booth.ZoomPreset(preset);
+            ApplyZoom();
+            _status.Text = $"VIEW · {preset} · {_booth.Zoom:0.#}× · wheel to zoom, drag to pan";
+        };
+        row.Children.Add(new TextBlock
+        {
+            Text = "COMPARE",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        row.Children.Add(_compareButton);
+        row.Children.Add(_compareBox);
+        row.Children.Add(_compareBlend);
+        row.Children.Add(new TextBlock
+        {
+            Text = "VIEW",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 6, 0)
+        });
+        row.Children.Add(_zoomPresetBox);
+        row.Children.Add(_seekLabel);
+        return row;
+    }
+
+    /// <summary>The saved replays: collect cuts from the marks, play one to air, cancel it.</summary>
+    StackPanel BuildSequenceRow()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        _sequencePlay.Click += (_, _) => PlaySequence();
+        _sequenceCancel.Click += (_, _) =>
+        {
+            _booth.CancelSequence();
+            RefreshSequences();
+            RefreshUi();
+        };
+        _sequenceAdd.Click += (_, _) => AddPendingCut();
+        _sequenceSave.Click += (_, _) => SavePendingSequence();
+        _sequenceBox.SelectionChanged += (_, _) => RefreshSequences();
+        row.Children.Add(new TextBlock
+        {
+            Text = "SAVED REPLAY",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        row.Children.Add(_sequenceBox);
+        row.Children.Add(_sequencePlay);
+        row.Children.Add(_sequenceCancel);
+        row.Children.Add(_sequenceAdd);
+        row.Children.Add(_sequenceName);
+        row.Children.Add(_sequenceSave);
+        row.Children.Add(_cutCount);
+        row.Children.Add(_sequenceTally);
+        return row;
+    }
+
+    // The desk's own clip list: every saved replay in the library, playable without leaving the
+    // review surface.
+    readonly ComboBox _clipBox = new() { Width = 220, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Saved replays in the media library" };
+    readonly Button _clipPlay = new() { Content = "Play clip", MinWidth = 84, Margin = new Thickness(0, 0, 4, 0) };
+    readonly Button _clipRefresh = new() { Content = "List clips", MinWidth = 84 };
+    string _clipSignature = "";
+
+    StackPanel BuildClipRow()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        _clipBox.DisplayMemberPath = nameof(MediaEntry.Label);
+        _clipPlay.Click += (_, _) =>
+        {
+            if (_clipBox.SelectedItem is not MediaEntry entry) return;
+            _status.Text = _booth.PlaySavedReplay(entry.Path)
+                ? $"CLIP · {entry.Label} on the media bus"
+                : $"CLIP · {entry.Label} is no longer in the library";
+        };
+        _clipRefresh.Click += (_, _) => RefreshClips(force: true);
+        row.Children.Add(new TextBlock
+        {
+            Text = "CLIPS",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        row.Children.Add(_clipBox);
+        row.Children.Add(_clipPlay);
+        row.Children.Add(_clipRefresh);
+        return row;
+    }
+
+    void RefreshClips(bool force = false)
+    {
+        var clips = _booth.SavedReplays;
+        var signature = string.Join("|", clips.Select(entry => $"{entry.Label}:{entry.Path}"));
+        if (!force && signature == _clipSignature) return;
+        _clipSignature = signature;
+        var chosen = (_clipBox.SelectedItem as MediaEntry)?.Path;
+        _clipBox.ItemsSource = clips;
+        _clipBox.SelectedItem = clips.FirstOrDefault(entry => string.Equals(entry.Path, chosen, StringComparison.OrdinalIgnoreCase))
+            ?? clips.FirstOrDefault();
+        _clipPlay.IsEnabled = clips.Count > 0;
+    }
+
+    sealed record AngleOption(int Index, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    List<AngleOption> AngleOptions() =>
+        _booth.Cameras.Select(camera => new AngleOption(camera.Index, _booth.CameraTitle(camera.Index))).ToList();
+
+    /// <summary>Switches compare mode, picking a sensible second angle the first time.</summary>
+    void ToggleCompare(bool enabled)
+    {
+        if (enabled && _booth.CompareIndex < 0) _booth.CycleCompare(1);
+        _booth.CompareEnabled = enabled && _booth.Cameras.Count > 1;
+        if (enabled && _booth.Cameras.Count < 2)
+            _status.Text = "COMPARE · two cameras are needed to compare angles";
+        else _status.Text = _booth.CompareEnabled ? "COMPARE · two angles at one frame · blend to taste" : "COMPARE · off";
+        RefreshCompare();
+    }
+
+    void RefreshCompare()
+    {
+        _updatingCompare = true;
+        try
+        {
+            var options = AngleOptions();
+            // Rebuilding the picker every tick would close it while the operator is choosing.
+            var signature = string.Join("|", options.Select(option => $"{option.Index}:{option.Label}"));
+            if (signature != _compareSignature)
+            {
+                _compareSignature = signature;
+                _compareBox.ItemsSource = options;
+            }
+            var chosen = options.FirstOrDefault(option => option.Index == _booth.CompareIndex);
+            if (_booth.CompareIndex < 0 && options.Count > 1)
+            {
+                _booth.CycleCompare(1);
+                chosen = options.FirstOrDefault(option => option.Index == _booth.CompareIndex);
+            }
+            if (chosen is not null) _compareBox.SelectedItem = chosen;
+            _compareBox.IsEnabled = options.Count > 1;
+            _compareButton.Content = _booth.CompareEnabled ? "Compare on" : "Compare";
+            _compareImage.Source = _booth.CompareFrame;
+            _compareImage.Opacity = Math.Clamp(_booth.CompareBlend, 0, 1);
+            _compareImage.Visibility = _booth.CompareEnabled && _booth.CompareFrame is not null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            _compareBlend.Value = Math.Clamp(_booth.CompareBlend * 100, 0, 100);
+        }
+        finally { _updatingCompare = false; }
+    }
+
+    void ZoomBy(double factor)
+    {
+        _booth.SetZoom(_booth.Zoom * factor);
+        ApplyZoom();
+        _status.Text = _booth.Zoom <= 1.01
+            ? "VIEW · whole frame"
+            : $"VIEW · {_booth.Zoom:0.#}× · drag to pan · wheel to zoom";
+    }
+
+    void BeginPan(Point point)
+    {
+        if (_booth.Zoom <= 1.01) return;
+        _panning = true;
+        _panStart = point;
+        _panXStart = _booth.PanX;
+        _panYStart = _booth.PanY;
+    }
+
+    /// <summary>Applies the desk's zoom and pan to the picture layer only.</summary>
+    void ApplyZoom()
+    {
+        _zoomScale.ScaleX = _booth.Zoom;
+        _zoomScale.ScaleY = _booth.Zoom;
+        _zoomPan.X = -_booth.PanX * Math.Max(1, _pictureLayer.ActualWidth);
+        _zoomPan.Y = -_booth.PanY * Math.Max(1, _pictureLayer.ActualHeight);
+        if (_booth.Zoom <= 1.01) _loupe.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>A loupe that shows the pointer's neighbourhood at a fixed magnification.</summary>
+    void UpdateLoupe(Point point)
+    {
+        if (_booth.Zoom <= 1.01 || _booth.DisplayFrame is not { } frame)
+        {
+            _loupe.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var width = Math.Max(1, frame.PixelWidth);
+        var height = Math.Max(1, frame.PixelHeight);
+        var viewWidth = width / 6;
+        var viewHeight = height / 6;
+        var left = Math.Clamp(point.X - viewWidth / 2, 0, Math.Max(0, width - viewWidth));
+        var top = Math.Clamp(point.Y - viewHeight / 2, 0, Math.Max(0, height - viewHeight));
+        _loupe.Background = new VisualBrush(_bigImage)
+        {
+            Stretch = Stretch.Fill,
+            ViewboxUnits = BrushMappingMode.Absolute,
+            Viewbox = new Rect(left, top, viewWidth, viewHeight)
+        };
+        _loupe.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Clicking the strip selects the angle and moves the shared playhead there.</summary>
+    void PickFromTimeline(int cameraIndex)
+    {
+        _booth.SelectCamera(cameraIndex);
+        UpdateSelection();
+        RefreshUi();
+    }
+
+    /// <summary>Collects the current angle and marked range as the next cut of a saved replay.</summary>
+    void AddPendingCut()
+    {
+        if (_markIn is null)
+        {
+            _status.Text = "SAVED REPLAY · mark IN and OUT first";
+            return;
+        }
+        var from = _markIn.Value;
+        var to = _markOut ?? 0;
+        _booth.ClampToBuffer(ref from, ref to);
+        var overrun = _booth.RangeOverrun(_markIn.Value);
+        _pendingSteps.Add(new ReplaySequenceStep(
+            _booth.SelectedCamera?.Index ?? 0,
+            from,
+            to,
+            _booth.Speed,
+            0.4,
+            _preferences.ReplaySwitchTransition ?? "Cut"));
+        _cutCount.Text = $"{_pendingSteps.Count} cut{(_pendingSteps.Count == 1 ? "" : "s")}";
+        _status.Text = $"SAVED REPLAY · cut {_pendingSteps.Count} added · {_booth.CameraTitle(_booth.SelectedCamera?.Index ?? 0)} · {from - to:0.0}s"
+            + (overrun > 0.1 ? $" · shortened {overrun:0.0}s to the oldest angle" : "");
+    }
+
+    void SavePendingSequence()
+    {
+        if (_pendingSteps.Count == 0)
+        {
+            _status.Text = "SAVED REPLAY · add at least one cut first";
+            return;
+        }
+        var name = string.IsNullOrWhiteSpace(_sequenceName.Text) ? $"Replay {DateTime.Now:HHmmss}" : _sequenceName.Text.Trim();
+        _booth.AddSequence(new ReplaySequence
+        {
+            Name = name,
+            Steps = _pendingSteps.ToList(),
+            Sting = _preferences.ReplaySwitchTransition ?? "Camera"
+        });
+        _pendingSteps.Clear();
+        _cutCount.Text = "";
+        _sequenceName.Text = "";
+        RefreshSequences(select: name);
+        _status.Text = $"SAVED REPLAY · {name} · saved with its cuts, speeds and holds";
+    }
+
+    void PlaySequence()
+    {
+        if (_sequenceBox.SelectedItem is not ReplaySequence sequence)
+        {
+            _status.Text = "SAVED REPLAY · save a cut list first";
+            return;
+        }
+        if (_booth.StartSequence(sequence))
+        {
+            RefreshUi();
+            _status.Text = $"SAVED REPLAY · {sequence.Name} on air · {sequence.Steps.Count} cut{(sequence.Steps.Count == 1 ? "" : "s")} · {sequence.Length:0.0}s";
+        }
+        else _status.Text = "SAVED REPLAY · no finished recording yet";
+    }
+
+    void RefreshSequences(string? select = null)
+    {
+        var current = select ?? (_sequenceBox.SelectedItem as ReplaySequence)?.Name;
+        var sequences = _booth.Sequences.ToList();
+        // Rebuilding the list while the picker is open would close it under the operator's hand.
+        var signature = string.Join("|", sequences.Select(sequence => $"{sequence.Name}:{sequence.Steps.Count}"));
+        if (!_sequenceBox.IsDropDownOpen && signature != _sequenceSignature)
+        {
+            _sequenceSignature = signature;
+            _sequenceBox.ItemsSource = sequences;
+            _sequenceBox.SelectedItem = sequences.FirstOrDefault(sequence => string.Equals(sequence.Name, current, StringComparison.OrdinalIgnoreCase))
+                ?? sequences.FirstOrDefault();
+        }
+        else if (_sequenceBox.SelectedItem is null) _sequenceBox.SelectedItem = sequences.FirstOrDefault();
+        _sequencePlay.IsEnabled = sequences.Count > 0;
+        _sequenceCancel.Visibility = _booth.SequenceOnAir ? Visibility.Visible : Visibility.Collapsed;
+        _sequenceTally.Text = _booth.SequenceOnAir ? _booth.SequenceTally : "";
+        if (_pendingSteps.Count > 0) _cutCount.Text = $"{_pendingSteps.Count} cut{(_pendingSteps.Count == 1 ? "" : "s")}";
+    }
+
     static string Stars(int rating) => new string('★', Math.Clamp(rating, 0, 5)) + new string('☆', 5 - Math.Clamp(rating, 0, 5));
+
+    /// <summary>Shows the Edit icon and starts the five second still timer again.</summary>
+    void WakeEditIcon()
+    {
+        if (!IsVisible) return;
+        _editIdle.Stop();
+        FadeEditIcon(1);
+        _editIdle.Start();
+    }
+
+    /// <summary>Fades the Edit icon to <paramref name="target"/> and turns its clicks off when hidden.</summary>
+    void FadeEditIcon(double target)
+    {
+        if (target <= 0.01) _editIdle.Stop();
+        // A mouse move every few milliseconds must not restart the fade over and over.
+        if (_editVisible == target > 0.01) return;
+        _editVisible = target > 0.01;
+        _editButton.IsHitTestVisible = target > 0.01;
+        var fade = new DoubleAnimation(_editButton.Opacity, target, TimeSpan.FromMilliseconds(target > 0 ? 120 : 700));
+        fade.Completed += (_, _) =>
+        {
+            _editButton.BeginAnimation(UIElement.OpacityProperty, null);
+            _editButton.Opacity = target;
+        };
+        _editButton.BeginAnimation(UIElement.OpacityProperty, fade);
+    }
 
     void MarkIn()
     {
         _markIn = Math.Max(0, _booth.Back);
+        // The range must fit the shallowest angle: a mark past it would cut a clip with a black tail.
+        var limit = _booth.ShallowestDepth;
+        if (limit > 0 && _markIn > limit)
+        {
+            _markIn = limit;
+            _status.Text = $"MARK IN · clamped to the oldest angle · {limit:0.0}s back";
+        }
         _markOut ??= 0;
         UpdateMarkStatus();
     }
@@ -501,6 +1066,8 @@ public sealed class ReplayBoothWindow : Window
             return;
         }
         _markOut = Math.Max(0, _booth.Back);
+        var limit = _booth.ShallowestDepth;
+        if (limit > 0 && _markOut > limit) _markOut = limit;
         if (_markOut > _markIn)
         {
             _markIn = _markOut;
@@ -519,7 +1086,9 @@ public sealed class ReplayBoothWindow : Window
         }
         var outBack = _markOut ?? 0;
         var length = Math.Max(0, _markIn.Value - outBack);
-        _markStatus.Text = $"MARKED IN {_markIn:0.0}s back · OUT {outBack:0.0}s back · {length:0.0}s · {Stars((int)Math.Round(_ratingSlider.Value))}";
+        var overrun = _booth.RangeOverrun(_markIn.Value);
+        var warning = overrun > 0.1 ? $" · {overrun:0.0}s past the oldest angle, Save clamps it" : "";
+        _markStatus.Text = $"MARKED IN {_markIn:0.0}s back · OUT {outBack:0.0}s back · {length:0.0}s · {Stars((int)Math.Round(_ratingSlider.Value))}{warning}";
     }
 
     void SaveReplay()
@@ -541,11 +1110,16 @@ public sealed class ReplayBoothWindow : Window
             FileName = $"{stem}-{DateTime.Now:yyyyMMdd-HHmmss}.avi"
         };
         if (dialog.ShowDialog(this) != true) return;
+        // Clamp to the shallowest angle before the cut, so the file is whole and the operator is
+        // told why the clip is shorter than the marks.
+        var from = _markIn.Value;
+        var to = _markOut ?? 0;
+        _booth.ClampToBuffer(ref from, ref to);
         var selection = new ReplaySelection
         {
             CameraIndex = _booth.SelectedCamera?.Index ?? 0,
-            MarkInBack = _markIn.Value,
-            MarkOutBack = _markOut ?? 0,
+            MarkInBack = from,
+            MarkOutBack = to,
             Rating = (int)Math.Round(_ratingSlider.Value)
         };
         selection.SetTags(_tagsBox.Text);
@@ -584,6 +1158,8 @@ public sealed class ReplayBoothWindow : Window
         _stoppageValue.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66));
         _status.Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA8, 0xB8));
         _bigMeta.Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xC4, 0xD2));
+        _loupe.BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3));
+        _seekLabel.Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4));
     }
 
     void ToggleEditing()
@@ -657,7 +1233,7 @@ public sealed class ReplayBoothWindow : Window
                 Margin = new Thickness(8),
                 Child = new TextBlock
                 {
-                    Text = camera.Label,
+                    Text = _booth.CameraTitle(camera.Index),
                     FontSize = 11,
                     FontWeight = FontWeights.Bold,
                     Foreground = Brushes.White,
@@ -668,6 +1244,22 @@ public sealed class ReplayBoothWindow : Window
             };
             ThemeManager.SetSkipTheme(plate, true);
             body.Children.Add(plate);
+            // A camera that drops out holds its last frame and says so here, rather than freezing
+            // the desk or turning the whole wall black.
+            var drop = new TextBlock
+            {
+                Tag = "drop",
+                Text = "NO SIGNAL",
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x8A, 0x8A)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(8),
+                Visibility = Visibility.Collapsed
+            };
+            ThemeManager.SetSkipTheme(drop, true);
+            body.Children.Add(drop);
             var border = new Border
             {
                 Margin = new Thickness(3),
@@ -742,8 +1334,18 @@ public sealed class ReplayBoothWindow : Window
         // Every tile draws at the one shared playhead, so the wall is the same instant from every
         // angle: scrub once and the whole wall moves, whether or not a camera is expanded.
         foreach (var (index, image) in _tileImages)
+        {
             if (_booth.FrameFor(index) is { } frame && !ReferenceEquals(image.Source, frame))
                 image.Source = frame;
+            if (_tileBorders.TryGetValue(index, out var border) && border.Child is Grid body
+                && body.Children.OfType<TextBlock>().FirstOrDefault(child => (child.Tag as string) == "drop") is { } drop)
+            {
+                drop.Visibility = _booth.CameraUnavailable(index) ? Visibility.Visible : Visibility.Collapsed;
+                drop.ToolTip = drop.Visibility == Visibility.Visible
+                    ? "This angle stopped delivering: it holds its last frame while the others keep playing"
+                    : null;
+            }
+        }
         RefreshWallScrub();
     }
 
@@ -752,6 +1354,7 @@ public sealed class ReplayBoothWindow : Window
     {
         _wallWindow.Text = WindowLabel();
         _wallTime.Text = !_booth.HasReplay ? "LIVE" : _booth.Back < 0.15 ? "LIVE EDGE" : $"{Math.Round(_booth.Back)}s BACK";
+        _wallFrameLabel.Text = _booth.HasReplay ? _booth.PlayheadReadout : "f 0 · 00:00:00:00";
         _updatingWallScrub = true;
         try
         {
@@ -770,6 +1373,136 @@ public sealed class ReplayBoothWindow : Window
         _stoppageToggle.Content = _booth.StoppageRunning ? "Stop" : "Start";
     }
 
+    // ---------- frame transport ----------
+
+    /// <summary>The frame and field steps, and the mark jumps, as one row under the scrub bar.</summary>
+    StackPanel BuildFrameTransport()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
+        Button Make(string label, string tip, Action action)
+        {
+            var button = new Button { Content = label, MinWidth = label.Length <= 7 ? 62 : 76, Margin = new Thickness(0, 0, 4, 0) };
+            button.ToolTip = tip;
+            button.Click += (_, _) => action();
+            return button;
+        }
+        row.Children.Add(Make("◀ field", "Step back one field, half a frame", () => StepField(1)));
+        row.Children.Add(Make("◀ frame", "Step back one frame (comma)", () => StepFrame(1)));
+        row.Children.Add(Make("frame ▶", "Step forward one frame (period)", () => StepFrame(-1)));
+        row.Children.Add(Make("field ▶", "Step forward one field, half a frame", () => StepField(-1)));
+        row.Children.Add(Make("◀ mark", "Jump to the older mark", () => JumpMark(1)));
+        row.Children.Add(Make("mark ▶", "Jump to the newer mark", () => JumpMark(-1)));
+        return row;
+    }
+
+    /// <summary>Steps whole frames. The readout and the wall follow, because every step is a seek.</summary>
+    void StepFrame(int frames)
+    {
+        if (!_booth.HasReplay)
+        {
+            _booth.RefreshBuffer();
+            RefreshUi();
+            _status.Text = "FRAME · no finished recording yet";
+            return;
+        }
+        _booth.StepFrames(frames);
+        RefreshUi();
+        _status.Text = $"FRAME · {(frames < 0 ? "forward" : "back")} one frame · {_booth.PlayheadReadout}";
+    }
+
+    /// <summary>Steps one field, which is half a frame on an interlaced camera.</summary>
+    void StepField(int direction)
+    {
+        if (!_booth.HasReplay)
+        {
+            _booth.RefreshBuffer();
+            RefreshUi();
+            _status.Text = "FIELD · no finished recording yet";
+            return;
+        }
+        _booth.StepField(direction);
+        RefreshUi();
+        _status.Text = $"FIELD · {(direction < 0 ? "forward" : "back")} half a frame · {_booth.PlayheadReadout}";
+    }
+
+    /// <summary>
+    /// J and L shuttle along the recording. Each press inside the ramp window doubles the step, so the
+    /// picture always lands on a real frame instead of running at a guessed rate.
+    /// </summary>
+    void Shuttle(int direction)
+    {
+        if (!_booth.HasReplay)
+        {
+            _booth.RefreshBuffer();
+            RefreshUi();
+            _status.Text = "SHUTTLE · no finished recording yet";
+            return;
+        }
+        var now = DateTime.UtcNow;
+        if (direction != _shuttleDirection || (now - _lastShuttle).TotalMilliseconds > 700)
+        {
+            _shuttleDirection = direction;
+            _shuttleSeconds = 1;
+        }
+        else _shuttleSeconds = Math.Min(8, _shuttleSeconds * 2);
+        _lastShuttle = now;
+        _booth.Step(direction > 0 ? -_shuttleSeconds : _shuttleSeconds);
+        RefreshUi();
+        _status.Text = $"SHUTTLE · {(direction > 0 ? "forward" : "back")} {_shuttleSeconds:0.#}s · {_booth.PlayheadReadout}";
+    }
+
+    /// <summary>Jumps the playhead to the older (+1) or newer (-1) marked frame.</summary>
+    void JumpMark(int direction)
+    {
+        var marks = new[] { _markIn, _markOut }.Where(mark => mark.HasValue).Select(mark => mark!.Value).ToArray();
+        if (marks.Length == 0)
+        {
+            _status.Text = "MARKS · mark IN and OUT first";
+            return;
+        }
+        _booth.Seek(direction > 0 ? marks.Max() : marks.Min());
+        RefreshUi();
+        _status.Text = $"MARK · {(direction > 0 ? "older" : "newer")} point · {_booth.PlayheadReadout}";
+    }
+
+    /// <summary>The saved offset as a short signed frame count.</summary>
+    string OffsetText(int cameraIndex)
+    {
+        var frames = _booth.CameraOffset(cameraIndex);
+        return frames == 0 ? "0f" : $"{frames:+0;-0}f";
+    }
+
+    /// <summary>The angle's drift from the reference, in milliseconds, flagged when it is too far.</summary>
+    TextBlock DriftLabel(int cameraIndex)
+    {
+        var drift = _booth.CameraDrift(cameraIndex);
+        return new TextBlock
+        {
+            Text = $"{drift:+0;-0;0} ms",
+            Width = 62,
+            FontSize = 10,
+            FontFamily = new FontFamily("Consolas"),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Right,
+            Margin = new Thickness(0, 0, 6, 0),
+            Foreground = Math.Abs(drift) > 40
+                ? new SolidColorBrush(Color.FromRgb(0xFF, 0x8A, 0x8A))
+                : new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            ToolTip = Math.Abs(drift) > 40
+                ? "This camera is over 40 ms from the reference; nudge its offset to line it up"
+                : "Arrival time against the reference camera"
+        };
+    }
+
+    /// <summary>A role or offset change renames the tiles, so the wall is rebuilt once.</summary>
+    void RetitleCameras()
+    {
+        _cameraSignature = "";
+        _selectedIndex = -2;
+        RenderWall();
+        RefreshUi();
+    }
+
     /// <summary>Rebuilds the booth's own layout editor from the saved wall.</summary>
     void BuildWallEditor()
     {
@@ -778,6 +1511,9 @@ public sealed class ReplayBoothWindow : Window
         try
         {
             _wallColumnsBox.SelectedIndex = Math.Clamp(_booth.Columns, 0, 4);
+            _updatingFrameRate = true;
+            try { _frameRateBox.SelectedItem = _booth.FrameRate; }
+            finally { _updatingFrameRate = false; }
             _wallCameraList.Children.Clear();
             var order = _booth.WallOrder.ToList();
             var hidden = new HashSet<string>(_booth.WallHidden, StringComparer.OrdinalIgnoreCase);
@@ -810,11 +1546,144 @@ public sealed class ReplayBoothWindow : Window
                 };
                 check.Checked += (_, _) => ApplyWallEditor();
                 check.Unchecked += (_, _) => ApplyWallEditor();
+                // Angle role, drift and frame offset live on the same row as the hide switch, so an
+                // operator lines the wall up before the game without opening another surface.
+                var roleBox = new ComboBox { Width = 104, FontSize = 11, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                var roleChoices = new List<string> { "(no role)" };
+                roleChoices.AddRange(ReplayBoothController.Roles);
+                roleBox.ItemsSource = roleChoices;
+                var role = _booth.CameraRole(camera.Index);
+                roleBox.SelectedItem = role.Length == 0 ? "(no role)" : role;
+                roleBox.SelectionChanged += (_, _) =>
+                {
+                    if (_updatingLayout) return;
+                    var choice = roleBox.SelectedItem as string ?? "(no role)";
+                    _booth.SetCameraRole(camera.Index, choice == "(no role)" ? string.Empty : choice);
+                    RetitleCameras();
+                };
+                roleBox.ToolTip = "Name this angle's role; the wall, the big view and the remote read it";
+                DockPanel.SetDock(roleBox, Dock.Right);
+                row.Children.Add(roleBox);
+                var plus = new Button { Content = "+", Width = 24, MinHeight = 22, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), ToolTip = "Show this angle one frame later" };
+                var zero = new Button { Content = "0", Width = 24, MinHeight = 22, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), ToolTip = "Clear the offset and line this angle up with the reference" };
+                var minus = new Button { Content = "−", Width = 24, MinHeight = 22, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), ToolTip = "Show this angle one frame earlier" };
+                var offset = new TextBlock
+                {
+                    Text = OffsetText(camera.Index),
+                    Width = 38,
+                    FontSize = 10,
+                    FontFamily = new FontFamily("Consolas"),
+                    TextAlignment = TextAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = _labelsCheck.Foreground
+                };
+                void ApplyOffset(int delta)
+                {
+                    _booth.SetCameraOffset(camera.Index, _booth.CameraOffset(camera.Index) + delta);
+                    offset.Text = OffsetText(camera.Index);
+                    RefreshUi();
+                    _status.Text = $"OFFSET · {_booth.CameraTitle(camera.Index)} · {offset.Text}";
+                }
+                plus.Click += (_, _) => ApplyOffset(1);
+                minus.Click += (_, _) => ApplyOffset(-1);
+                zero.Click += (_, _) =>
+                {
+                    _booth.SetCameraOffset(camera.Index, 0);
+                    offset.Text = OffsetText(camera.Index);
+                    RefreshUi();
+                    _status.Text = $"OFFSET · {_booth.CameraTitle(camera.Index)} · lined up";
+                };
+                var drift = DriftLabel(camera.Index);
+                DockPanel.SetDock(drift, Dock.Right);
+                row.Children.Add(drift);
+                // How much buffer this angle actually holds: a short angle is the one to warn about.
+                var depth = new TextBlock
+                {
+                    Text = $"{_booth.CameraDepth(camera.Index):0.0}s",
+                    Width = 46,
+                    FontSize = 10,
+                    FontFamily = new FontFamily("Consolas"),
+                    TextAlignment = TextAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = _labelsCheck.Foreground,
+                    ToolTip = "Seconds of finished recording on this angle"
+                };
+                DockPanel.SetDock(depth, Dock.Right);
+                row.Children.Add(depth);
+                var lineUp = new Button { Content = "Line up…", MinWidth = 66, MinHeight = 22, Margin = new Thickness(4, 0, 0, 0), ToolTip = "Solve this angle's offset from a clap on both pictures" };
+                lineUp.Click += (_, _) => LineUpCamera(camera);
+                DockPanel.SetDock(lineUp, Dock.Right);
+                row.Children.Add(lineUp);
+                DockPanel.SetDock(plus, Dock.Right);
+                DockPanel.SetDock(offset, Dock.Right);
+                DockPanel.SetDock(zero, Dock.Right);
+                DockPanel.SetDock(minus, Dock.Right);
+                row.Children.Add(plus);
+                row.Children.Add(offset);
+                row.Children.Add(zero);
+                row.Children.Add(minus);
                 row.Children.Add(check);
                 _wallCameraList.Children.Add(row);
             }
         }
         finally { _updatingLayout = false; }
+    }
+
+    /// <summary>
+    /// Solves an angle's offset from a clap. The operator reads the reference frame and this
+    /// angle's frame at the same clap; the difference is saved as the offset, so the two pictures
+    /// agree at every playhead position instead of being nudged by eye.
+    /// </summary>
+    void LineUpCamera(ReplayBoothCamera camera)
+    {
+        var dialog = new Window
+        {
+            Title = "Line up on this frame",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 440,
+            Height = 300,
+            ResizeMode = ResizeMode.NoResize,
+            Background = TryFindResource("OperatorPanelBrush") as Brush ?? new SolidColorBrush(Color.FromRgb(0x1E, 0x23, 0x2B)),
+            Foreground = Brushes.White
+        };
+        var stack = new StackPanel { Margin = new Thickness(16) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"Line up {_booth.CameraTitle(camera.Index)} on one clap.\nEnter the reference frame and the frame this angle shows at that same clap.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10)
+        });
+        stack.Children.Add(new TextBlock { Text = "REFERENCE FRAME", FontSize = 10, FontWeight = FontWeights.Bold, Opacity = 0.7 });
+        var referenceBox = new TextBox { Text = _booth.FrameAtPlayhead.ToString(), Margin = new Thickness(0, 3, 0, 8) };
+        stack.Children.Add(referenceBox);
+        stack.Children.Add(new TextBlock { Text = $"{_booth.CameraTitle(camera.Index).ToUpperInvariant()} FRAME", FontSize = 10, FontWeight = FontWeights.Bold, Opacity = 0.7 });
+        var angleBox = new TextBox
+        {
+            Text = (_booth.FrameAtPlayhead + _booth.CameraOffset(camera.Index)).ToString(),
+            Margin = new Thickness(0, 3, 0, 8)
+        };
+        stack.Children.Add(angleBox);
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"Current offset {OffsetText(camera.Index)} · frame numbers count back from the live edge at {_booth.FrameRate:0.###} fps.",
+            FontSize = 10,
+            Opacity = 0.7,
+            TextWrapping = TextWrapping.Wrap
+        });
+        var apply = new Button { Content = "Line up", IsDefault = true, MinWidth = 96, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        apply.Click += (_, _) =>
+        {
+            var reference = int.TryParse(referenceBox.Text.Trim(), out var parsedReference) ? parsedReference : _booth.FrameAtPlayhead;
+            var angle = int.TryParse(angleBox.Text.Trim(), out var parsedAngle) ? parsedAngle : reference;
+            _booth.SetCameraOffset(camera.Index, Math.Clamp(reference - angle, -300, 300));
+            dialog.Close();
+            RetitleCameras();
+            _status.Text = $"LINE UP · {_booth.CameraTitle(camera.Index)} · offset {OffsetText(camera.Index)}";
+        };
+        stack.Children.Add(apply);
+        dialog.Content = stack;
+        dialog.ShowDialog();
     }
 
     void MoveWallCamera(DockPanel row, int delta)
@@ -938,6 +1807,13 @@ public sealed class ReplayBoothWindow : Window
         RefreshStoppage();
         RenderWall();
         UpdateSelection();
+        // The strip, the compare blend and the saved-replay tally all read the same desk state.
+        RefreshCompare();
+        RefreshSequences();
+        RefreshClips();
+        _seekLabel.Text = $"seek {_booth.SeekLatencyMs:0} ms";
+        _bigTimeline?.InvalidateVisual();
+        _wallTimeline?.InvalidateVisual();
         if (_expanded) RefreshBigView();
         else RefreshWallFrames();
     }
@@ -950,7 +1826,7 @@ public sealed class ReplayBoothWindow : Window
 
     void RefreshBigView()
     {
-        _bigName.Text = _booth.SelectedLabel;
+        _bigName.Text = _booth.CameraTitle(_booth.SelectedCamera?.Index ?? -1);
         _bigNamePlate.Visibility = _booth.ShowLabels ? Visibility.Visible : Visibility.Collapsed;
         RefreshStoppage();
         _windowLabel.Text = WindowLabel();
@@ -969,8 +1845,17 @@ public sealed class ReplayBoothWindow : Window
                 if (_booth.ShowStoppage) parts.Add($"STOPPAGE {clock.Stoppage}");
                 parts.Add(clock.Period.ToUpperInvariant());
             }
+            // Drift belongs on screen with the frame, not only in the wall editor: a review that
+            // names a frame must also say how far out the angle is.
+            var cameraIndex = _booth.SelectedCamera?.Index ?? -1;
+            if (cameraIndex >= 0)
+            {
+                var drift = _booth.CameraDrift(cameraIndex);
+                parts.Add($"DRIFT {drift:+0;-0;0} ms");
+            }
             _bigMeta.Text = string.Join("   ·   ", parts);
             _timeLabel.Text = _booth.Back < 0.15 ? "LIVE EDGE" : $"{Math.Round(_booth.Back)}s BACK";
+            _frameLabel.Text = _booth.PlayheadReadout;
             _playButton.Content = _booth.IsPlaying ? "Pause" : "Play";
             _updatingScrub = true;
             try
@@ -984,10 +1869,13 @@ public sealed class ReplayBoothWindow : Window
         {
             _bigMeta.Text = "Waiting for a finished recording clip";
             _timeLabel.Text = "LIVE";
+            _frameLabel.Text = "f 0 · 00:00:00:00";
             _playButton.Content = "Play";
             _updatingScrub = true;
             try { _scrub.Value = 0; } finally { _updatingScrub = false; }
         }
+        // Zoom and pan live on the picture layer, so they survive a frame update and a resize.
+        ApplyZoom();
     }
 
     /// <summary>Moves in the wall's real grid instead of treating Up as Left. The selected tile
@@ -1060,14 +1948,142 @@ public sealed class ReplayBoothWindow : Window
                 _booth.TogglePlay();
                 RefreshUi();
                 return true;
+            case "replay.frameback":
+                StepFrame(1);
+                return true;
+            case "replay.frameforward":
+                StepFrame(-1);
+                return true;
+            case "replay.fieldback":
+                StepField(1);
+                return true;
+            case "replay.fieldforward":
+                StepField(-1);
+                return true;
+            case "replay.prevmark":
+                JumpMark(1);
+                return true;
+            case "replay.nextmark":
+                JumpMark(-1);
+                return true;
+            case "replay.shuttleback":
+                Shuttle(-1);
+                return true;
+            case "replay.shuttleforward":
+                Shuttle(1);
+                return true;
             default:
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// The buffer strip: one activity bar per angle, the marked range, both marks, the live edge and
+    /// the shared playhead. It shows what exists in the buffer before a scrub, and a click seeks the
+    /// playhead and selects the angle under the pointer, so the strip and the wall share a highlight.
+    /// </summary>
+    sealed class TimelineStrip : FrameworkElement
+    {
+        readonly ReplayBoothController _booth;
+        readonly Func<(double? In, double? Out)> _marks;
+        readonly Action<int> _pick;
+        static readonly Brush Track = Frozen(Color.FromRgb(0x14, 0x18, 0x1E));
+        static readonly Brush Bar = Frozen(Color.FromRgb(0x2F, 0x6D, 0x5C));
+        static readonly Brush BarSelected = Frozen(Color.FromRgb(0x38, 0xD7, 0xA3));
+        static readonly Brush Range = Frozen(Color.FromArgb(0x66, 0xFF, 0xD2, 0x66));
+        static readonly Brush MarkBrush = Frozen(Color.FromRgb(0xFF, 0xD2, 0x66));
+        static readonly Brush Edge = Frozen(Color.FromRgb(0x38, 0xD7, 0xA3));
+        static readonly Brush Playhead = Frozen(Color.FromRgb(0xFF, 0xFF, 0xFF));
+
+        static Brush Frozen(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
+
+        public TimelineStrip(ReplayBoothController booth, Func<(double? In, double? Out)> marks, Action<int> pick)
+        {
+            _booth = booth;
+            _marks = marks;
+            _pick = pick;
+            Cursor = Cursors.Hand;
+            SnapsToDevicePixels = true;
+            ToolTip = "What is in the buffer: one bar per angle, the marks, the marked range and the live edge";
+        }
+
+        double Max => Math.Max(1, _booth.Depth);
+        const double Top = 12;
+
+        double X(double back) => ActualWidth * Math.Clamp(1 - back / Max, 0, 1);
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            var width = ActualWidth;
+            var height = ActualHeight;
+            if (width <= 1 || height <= 1) return;
+            dc.DrawRoundedRectangle(Track, null, new Rect(0, 0, width, height), 4, 4);
+            var (markIn, markOut) = _marks();
+            if (markIn is { } inMark && markOut is { } outMark)
+            {
+                var a = X(inMark);
+                var b = X(outMark);
+                dc.DrawRectangle(Range, null, new Rect(Math.Min(a, b), 1, Math.Max(1, Math.Abs(a - b)), height - 2));
+            }
+            var cameras = _booth.Cameras;
+            var rows = Math.Max(1, cameras.Count);
+            var rowHeight = Math.Max(2.5, (height - Top - 3) / rows);
+            for (var index = 0; index < cameras.Count; index++)
+            {
+                var camera = cameras[index];
+                var y = Top + index * rowHeight;
+                var selected = index == _booth.SelectedIndex;
+                foreach (var (backStart, backEnd) in _booth.CameraActivity(camera.Index))
+                {
+                    var x1 = X(backEnd);
+                    var x2 = X(backStart);
+                    dc.DrawRectangle(selected ? BarSelected : Bar, null,
+                        new Rect(Math.Min(x1, x2), y, Math.Max(1, Math.Abs(x2 - x1)), Math.Max(2, rowHeight - 1)));
+                }
+                // A camera that dropped out gets a red cap at the live end of its bar, so the desk
+                // says which angle is stale instead of freezing the whole wall.
+                if (_booth.CameraUnavailable(camera.Index))
+                    dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0xFF, 0x8A, 0x8A)), null,
+                        new Rect(Math.Max(0, width - 5), y, 4, Math.Max(2, rowHeight - 1)));
+            }
+            if (markIn is { } inLine) dc.DrawRectangle(MarkBrush, null, new Rect(Math.Clamp(X(inLine) - 1, 0, width - 2), 0, 2, height));
+            if (markOut is { } outLine) dc.DrawRectangle(MarkBrush, null, new Rect(Math.Clamp(X(outLine) - 1, 0, width - 2), 0, 2, height));
+            dc.DrawRectangle(Edge, null, new Rect(Math.Max(0, width - 2), 0, 2, height));
+            if (_booth.HasReplay)
+                dc.DrawRectangle(Playhead, null, new Rect(Math.Clamp(X(_booth.Back), 0, width - 1.5), 0, 1.5, height));
+        }
+
+        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        {
+            var point = e.GetPosition(this);
+            var width = Math.Max(1, ActualWidth);
+            _booth.Seek(Math.Clamp((1 - point.X / width) * Max, 0, Max));
+            var cameras = _booth.Cameras;
+            if (cameras.Count > 0)
+            {
+                var rowHeight = Math.Max(2.5, (ActualHeight - Top - 3) / Math.Max(1, cameras.Count));
+                var row = (int)Math.Clamp((point.Y - Top) / rowHeight, 0, cameras.Count - 1);
+                _pick(cameras[row].Index);
+            }
+            e.Handled = true;
+            InvalidateVisual();
         }
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // Typing a replay name or a number must never trigger a review shortcut.
+        if (Keyboard.FocusedElement is TextBox || Keyboard.FocusedElement is ComboBox)
+        {
+            base.OnPreviewKeyDown(e);
+            return;
+        }
         // Enter finishes the edit strip and returns to the wall. Previously the edit guard swallowed
         // it, so pressing Enter in that state felt as though the booth's keyboard had stopped working.
         if (_editing)
@@ -1135,6 +2151,18 @@ public sealed class ReplayBoothWindow : Window
             case Key.D: if (TryReplayAction("replay.forward")) e.Handled = true; return;
             case Key.W: if (TryReplayAction("replay.live")) e.Handled = true; return;
             case Key.S: if (TryReplayAction("replay.start")) e.Handled = true; return;
+            // J/K/L shuttle, comma and period for single frames, Space for play/pause: the standard
+            // review keys, each of which can also be rebound in this window's keybind list.
+            case Key.J: Shuttle(-1); e.Handled = true; return;
+            case Key.K: _booth.Pause(); RefreshUi(); e.Handled = true; return;
+            case Key.L: Shuttle(1); e.Handled = true; return;
+            case Key.OemComma: StepFrame(1); e.Handled = true; return;
+            case Key.OemPeriod: StepFrame(-1); e.Handled = true; return;
+            case Key.Space: if (TryReplayAction("replay.playpause")) e.Handled = true; return;
+            // Review extras: compare two angles, cycle the compare angle, and drop the zoom.
+            case Key.C: ToggleCompare(!_booth.CompareEnabled); e.Handled = true; return;
+            case Key.V: _booth.CycleCompare(1); RefreshCompare(); e.Handled = true; return;
+            case Key.Z: _booth.ResetView(); ApplyZoom(); _status.Text = "VIEW · whole frame"; e.Handled = true; return;
         }
         base.OnPreviewKeyDown(e);
     }

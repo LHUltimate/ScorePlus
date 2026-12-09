@@ -59,6 +59,9 @@ internal static class Program
             // The sport-switch warning is a real operator guard, but these checks change sports on
             // purpose, so it is off for the run and covered by the core suite instead.
             MainWindow.WarnOnSportSwitch = false;
+            // Save/load and live-sync round trips are pure core work with no window and no timing,
+            // so they run first: a flaky animation check later in the run cannot hide them.
+            GamePersistSyncSmoke.Run();
 
             // The studio's background editor and the per-direction transition, exercised through the
             // real window: pick a colour on an element that starts with "no background", then tick a
@@ -1980,8 +1983,12 @@ internal static class Program
             // The top row is icon-only now; the name lives in the tooltip.
             if (!FindAll<Button>(shell).Any(b => (b.ToolTip as string ?? string.Empty).StartsWith("Event log", StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("FAIL: the event log button is missing from the top row");
-            if (!FindAll<Button>(shell).Any(b => (b.ToolTip as string ?? string.Empty).StartsWith("League cloud", StringComparison.OrdinalIgnoreCase)))
-                throw new Exception("FAIL: the league-cloud button is missing from the top row");
+            // The cloud and ticker icons were removed from the top row on request, so the row must
+            // not carry them any more; both tools stay reachable from the menu.
+            if (FindAll<Button>(shell).Any(b => (b.ToolTip as string ?? string.Empty).StartsWith("League cloud", StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("FAIL: the league-cloud button is still in the top row");
+            if (FindAll<Button>(shell).Any(b => (b.ToolTip as string ?? string.Empty).StartsWith("Ticker", StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("FAIL: the ticker button is still in the top row");
             // The phone's media card must separate a paused clip from playing media, and speakers
             // are their own on-air row rather than being reported as playing clips.
             Directory.CreateDirectory(appDataPath);
@@ -2097,7 +2104,7 @@ internal static class Program
             Console.WriteLine("PASS: studio edits apply to the selected element only");
 
             // Removing a layer has a visible control, not only the Delete key on a row.
-            if (FindAll<Button>(editor).All(button => (button.Content as string) != "Remove selected"))
+            if (FindAll<Button>(editor).All(button => (button.Content as string) != "Remove Selected"))
                 throw new Exception("FAIL: Display Studio has no Remove button for the selected layers");
             // The studio owns a shortcut list, so it can be shown and changed from inside it.
             if (FindAll<Button>(editor).All(button => (button.Content as string) != "KEYBINDS…"))
@@ -6352,11 +6359,14 @@ internal static class Program
                     tickHost.UpdateLayout();
                     tickBlock.UpdateText("10", ScorebugTransition.Cut);
                     tickBlock.UpdateText("17", ScorebugTransition.HoldCut, 0.2);
+                    Console.WriteLine($"    [diag] after IN hold={tickBlock.HoldRunning} animating={tickBlock.IsAnimating} holdSeconds={tickBlock.DebugHoldSeconds} opacity={tickBlock.Opacity:0.000}");
                     Pump(TimeSpan.FromMilliseconds(900));
+                    Console.WriteLine($"    [diag] at 900 hold={tickBlock.HoldRunning} animating={tickBlock.IsAnimating} opacity={tickBlock.Opacity:0.000} text='{tickBlock.Text}'");
                     tickBlock.UpdateText("18", ScorebugTransition.HoldCut, 0.2);
                     Pump(TimeSpan.FromMilliseconds(700));
+                    Console.WriteLine($"    [diag] hold={tickBlock.HoldRunning} opacity={tickBlock.Opacity:0.000} text='{tickBlock.Text}' animating={tickBlock.IsAnimating}");
                     if (tickBlock.Opacity > 0.05)
-                        throw new Exception("FAIL: a value arriving during the hold restarted the empty beat");
+                        throw new Exception($"FAIL: a value arriving during the hold restarted the empty beat (hold running {tickBlock.HoldRunning}, opacity {tickBlock.Opacity:0.00}, text '{tickBlock.Text}')");
                     var tickLanded = false;
                     for (var step = 0; step < 40 && !tickLanded; step++)
                     {
@@ -8297,9 +8307,18 @@ internal static class Program
                 throw new Exception("FAIL: Live Book did not go live");
             using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) })
             {
-                using var response = client.GetAsync(liveBook.StreamUrl, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                // A decoder still gets the raw MJPEG stream; a browser gets the player page that
+                // fills the window. Both must answer on the same URL.
+                using var decoderRequest = new HttpRequestMessage(HttpMethod.Get, liveBook.StreamUrl);
+                decoderRequest.Headers.Add("User-Agent", "VLC/3.0.20 LibVLC/3.0.20");
+                using var response = client.Send(decoderRequest, HttpCompletionOption.ResponseHeadersRead);
                 if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "multipart/x-mixed-replace")
-                    throw new Exception("FAIL: Live Book did not publish a local programme MJPEG stream");
+                    throw new Exception($"FAIL: Live Book did not publish a local programme stream to a decoder ({response.StatusCode}, {response.Content.Headers.ContentType?.MediaType})");
+                using var pageRequest = new HttpRequestMessage(HttpMethod.Get, liveBook.StreamUrl);
+                pageRequest.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36");
+                using var page = client.Send(pageRequest, HttpCompletionOption.ResponseHeadersRead);
+                if (!page.IsSuccessStatusCode || page.Content.Headers.ContentType?.MediaType != "text/html")
+                    throw new Exception($"FAIL: a browser got the raw stream instead of the player page ({page.StatusCode}, {page.Content.Headers.ContentType?.MediaType})");
             }
             liveBook.Close();
             try { File.Delete(liveBookFile); } catch { }
@@ -9015,9 +9034,13 @@ internal static class Program
                     throw new Exception("FAIL: the channel headend did not report display health");
                 headend.UpdateFrame("program", [0xFF, 0xD8, 0xFF, 0xD9]);
                 var playerPage = client.GetStringAsync("http://127.0.0.1:18099/player/program").GetAwaiter().GetResult();
-                if (!playerPage.Contains("object-fit:contain", StringComparison.Ordinal)
-                    || !playerPage.Contains("/frame/", StringComparison.Ordinal))
-                    throw new Exception("FAIL: the channel headend has no letterboxed browser player");
+                // The player fills the window instead of letterboxing: the operator asked for a
+                // full-screen picture, so the page must cover and must still poll /frame/.
+                var fillsWindow = playerPage.Contains("width:100%;height:100%", StringComparison.Ordinal)
+                    && (playerPage.Contains("object-fit:fill", StringComparison.Ordinal)
+                        || playerPage.Contains("object-fit:cover", StringComparison.Ordinal));
+                if (!fillsWindow || !playerPage.Contains("/frame/", StringComparison.Ordinal))
+                    throw new Exception("FAIL: the channel headend has no full-window browser player");
                 // The player shows the programme and nothing else: no bar, no buttons, no key hints.
                 // The combined link carries the audio stream; the picture-only link must not.
                 if (playerPage.Contains("F fullscreen", StringComparison.Ordinal)
@@ -9037,11 +9060,14 @@ internal static class Program
                 if (!client.GetStringAsync("http://127.0.0.1:18099/").GetAwaiter().GetResult()
                         .Contains("/player/program", StringComparison.Ordinal))
                     throw new Exception("FAIL: the channel headend front page does not link the browser player");
-                using var streamResponse = client.GetAsync("http://127.0.0.1:18099/display/program.mjpeg",
-                    HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                // A decoder asks with a decoder's name; a plain client (no user agent) is treated
+                // as a browser and gets the page instead.
+                using var streamRequest = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18099/display/program.mjpeg");
+                streamRequest.Headers.Add("User-Agent", "VLC/3.0.20 LibVLC/3.0.20");
+                using var streamResponse = client.Send(streamRequest, HttpCompletionOption.ResponseHeadersRead);
                 if (!streamResponse.IsSuccessStatusCode
                     || streamResponse.Content.Headers.ContentType?.MediaType != "multipart/x-mixed-replace")
-                    throw new Exception("FAIL: the channel headend did not serve an MJPEG stream");
+                    throw new Exception($"FAIL: the channel headend did not serve an MJPEG stream ({streamResponse.StatusCode}, {streamResponse.Content.Headers.ContentType?.MediaType})");
                 using var stream = streamResponse.Content.ReadAsStream();
                 var frame = new byte[128];
                 if (stream.Read(frame, 0, frame.Length) <= 0)

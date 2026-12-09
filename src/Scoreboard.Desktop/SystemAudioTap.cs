@@ -20,6 +20,22 @@ public sealed class SystemAudioTap : IDisposable
     bool _running;
     int _clients;
 
+    /// <summary>1 is the normal programme mix, 0 is talkback silence. Set by the talkback window.</summary>
+    public static volatile float Duck = 1f;
+
+    /// <summary>Scales the 16-bit samples in place, so the mix fades rather than clicking.</summary>
+    static void DuckSamples(byte[] data)
+    {
+        var amount = Math.Clamp(Duck, 0f, 1f);
+        for (var offset = 0; offset + 2 <= data.Length; offset += 2)
+        {
+            var sample = (short)(data[offset] | (data[offset + 1] << 8));
+            var scaled = (short)(sample * amount);
+            data[offset] = (byte)(scaled & 0xFF);
+            data[offset + 1] = (byte)((scaled >> 8) & 0xFF);
+        }
+    }
+
     public int SampleRate => _format.SampleRate;
     public int Channels => _format.Channels;
     public int Clients => Volatile.Read(ref _clients);
@@ -87,19 +103,52 @@ public sealed class SystemAudioTap : IDisposable
             data = new byte[e.BytesRecorded];
             Array.Copy(e.Buffer, data, e.BytesRecorded);
         }
+        // Talkback bypasses the programme mix: while the operator holds the button the room
+        // hears the microphone and the on-air mix is silent, and it is back the instant it ends.
+        if (Duck < 0.999f) DuckSamples(data);
         _chunks.Enqueue(data);
-        while (_chunks.Count > 80) _chunks.TryDequeue(out _);
+        // Keep under a second of lead, so a clip that has already stopped cannot play on for long.
+        while (_chunks.Count > 40) _chunks.TryDequeue(out _);
     }
 
-    /// <summary>Reads the next chunk, or a correctly sized silence buffer while nothing is playing.</summary>
+    /// <summary>
+    /// Hands the WAV client about 100 ms of sound at a time. A loopback device delivers 10 ms
+    /// buffers, and writing each one on its own made a browser drop and repeat samples, which is
+    /// heard as choppy sound. One hundred milliseconds of lead is enough to hide a late packet
+    /// and far too small to be noticed against the picture.
+    /// </summary>
     public async Task<byte[]> ReadAsync(CancellationToken token)
     {
-        // One 20 ms wait keeps an empty/silent feed real-time. Waiting five times before returning
-        // 20 ms of silence made the WAV stream underrun whenever no capture device was present.
-        if (_chunks.TryDequeue(out var chunk) && chunk.Length > 0) return chunk;
-        await Task.Delay(20, token).ConfigureAwait(false);
-        if (_chunks.TryDequeue(out chunk) && chunk.Length > 0) return chunk;
-        return new byte[Math.Max(2, SampleRate / 50 * Math.Max(1, Channels) * 2)];
+        // Forty milliseconds is enough to stop the choppy gaps and short enough that the sound
+        // stays in step with the picture.
+        var wanted = Math.Max(2, SampleRate / 25 * Math.Max(1, Channels) * 2);
+        var parts = new List<byte[]>();
+        var total = 0;
+        void Drain()
+        {
+            while (total < wanted && _chunks.TryDequeue(out var next))
+            {
+                if (next.Length == 0) continue;
+                parts.Add(next);
+                total += next.Length;
+            }
+        }
+        Drain();
+        for (var attempt = 0; attempt < 10 && total < wanted; attempt++)
+        {
+            await Task.Delay(10, token).ConfigureAwait(false);
+            Drain();
+        }
+        if (total == 0) return new byte[wanted];
+        if (parts.Count == 1) return parts[0];
+        var buffer = new byte[total];
+        var offset = 0;
+        foreach (var part in parts)
+        {
+            Buffer.BlockCopy(part, 0, buffer, offset, part.Length);
+            offset += part.Length;
+        }
+        return buffer;
     }
 
     public byte[] WavHeader()

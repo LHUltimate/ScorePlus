@@ -162,6 +162,12 @@ public partial class ScorebugEditorWindow : Window
     bool _stateAutoSaving;
     KeybindSettings _keybinds = KeybindStore.Current;
 
+    /// <summary>How long a timecode element's clock prints: the full time of day, or to the second, or to the minute.</summary>
+    sealed record TimecodeOption(string? Key, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     sealed record PeriodOption(string? Key, string Label)
     {
         public override string ToString() => Label;
@@ -1016,6 +1022,13 @@ public partial class ScorebugEditorWindow : Window
         new("Ordinal", "1st")
     ];
 
+    static readonly TimecodeOption[] TimecodeOptions =
+    [
+        new(null, "HH:MM:SS:TM (full time of day)"),
+        new("Seconds", "HH:MM:SS"),
+        new("Minutes", "HH:MM")
+    ];
+
     static readonly ColorSourceOption[] ColorSources =
     [
         new(ScorebugColorSource.Custom, "Custom colour"),
@@ -1097,6 +1110,7 @@ public partial class ScorebugEditorWindow : Window
             RefreshAllVisuals(); Render(); UpdatePropertyVisibility();
         };
         PeriodFormatInput.ItemsSource=PeriodOptions;
+        TimecodeFormatInput.ItemsSource=TimecodeOptions;
         TransitionJumpDirectionInput.ItemsSource=JumpDirectionLabels;
         TextAlignInput.ItemsSource=AlignOptions;
         ForegroundSourceInput.ItemsSource=ColorSources;
@@ -1169,7 +1183,7 @@ public partial class ScorebugEditorWindow : Window
     bool UsesWallClock()
     {
         foreach(var item in _catalog.Layout.Elements)
-            if(item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase))return true;
+            if(item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))return true;
         return false;
     }
 
@@ -1261,6 +1275,13 @@ public partial class ScorebugEditorWindow : Window
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(Render);return;}
         if(_skipRebuild)return;
         if(_dragElement is not null)return; // never rebuild under an active gesture
+        // Say plainly when this design is not the one on air. Materials, colours and words edited
+        // here only reach the audience once this layout is published.
+        var display=_catalog.FindDisplay(_catalog.ActiveDisplay.Id);
+        var onAir=display is null||_catalog.IsPublished(display.Id,display.ActiveIndex);
+        HeaderHint.Text=onAir
+            ? "   Arrange audience graphics · edits save automatically"
+            : "   NOT ON AIR · press Update Output to show this layout to the audience";
         _selectedIds.RemoveAll(id=>_catalog.Layout.Elements.All(x=>x.Id!=id));
         // A locked layer can never stay selected, even when the click that locked it came from a
         // multi-selection. This is what makes a finished part of the artwork feel pinned down.
@@ -1468,7 +1489,7 @@ public partial class ScorebugEditorWindow : Window
             +$"{item.Foreground}:{item.ForegroundSource}:{item.Background}:{item.BackgroundSource}:"
             +$"{item.BackgroundColor2}:{item.BackgroundSource2}:{item.BackgroundGradient}:{item.TransparentBackground}:"
             +$"{item.Opacity}:{item.TextOpacity}:{item.BackgroundOpacity}:{item.BorderOpacity}:"
-            +$"{item.BorderThickness}:{item.BorderColor}:{item.BorderSource}:{item.Icon}:{item.IconScale}:{item.IconVertical}:{item.IconRounded}:{item.IconTimeoutFromRight}:{item.PeriodLowercase}:{item.IconRotation}:"
+            +$"{item.BorderThickness}:{item.BorderColor}:{item.BorderSource}:{item.Icon}:{item.IconScale}:{item.IconVertical}:{item.IconRounded}:{item.IconTimeoutFromRight}:{item.PeriodLowercase}:{item.TimecodeFormat}:{item.IconRotation}:"
             +$"{item.IconFillColor}:{item.IconFillSource}:{item.IconBorderThickness}:{item.IconBorderColor}:{item.IconBackground}:{item.IconOpacity}:{item.IconUsedColor}:{item.GameClockLeadingZero}:{item.ClockDecimals}:"
             +$"{item.Animation}:{item.MotionAnimation?.Id}:{item.MotionTransition?.Id}:{item.TransitionShrink}:{item.TransitionJumpHeight}:{item.TransitionJumpDirection}:"
             +$"{item.Shape}:{item.CornerRadius}:{item.Visible}:{item.LogoSide}:{item.ImagePath}:"
@@ -1792,7 +1813,7 @@ public partial class ScorebugEditorWindow : Window
         {
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             if(visual.Content is ScorebugTextBlock block)
-                ScorebugRender.ApplyToContent(block,item,_engine.State,ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase));
+                ScorebugRender.ApplyToContent(block,item,_engine.State,ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat));
             else if(visual.Content is ScorebugIconView iconView)
                 iconView.Update();
             else if(visual.Content is VideoSurface videoSurface)
@@ -1834,7 +1855,7 @@ public partial class ScorebugEditorWindow : Window
             else if(visual.Content is ScorebugTextBlock block)
             {
                 block.ApplyStyle(item,_engine.State);
-                block.UpdateText(ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase),item.Transition,item.TransitionSeconds);
+                block.UpdateText(ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat),item.Transition,item.TransitionSeconds);
             }
             else if(visual.Content is TickerView tickerView)
                 tickerView.Update(item,_engine.State);
@@ -1938,7 +1959,7 @@ public partial class ScorebugEditorWindow : Window
             PlayerBindingHint.Text="This text is not tied to a player yet. Pick a team, player and value above, or type any binding in CONTENT.";
             return;
         }
-        var printed=ScoreboardTemplates.Bind(ContentInput.Text,_engine.State,Selected?.PeriodFormat,DownCapsInput.IsChecked==true,PlayClockColonInput.IsChecked==true,GameClockLeadingZeroInput.IsChecked==true,Math.Max(0,ClockDecimalsInput.SelectedIndex),Selected?.RecordIncludesDivision==true,PlayClockLeadingZeroInput.IsChecked==true,PeriodLowercaseInput.IsChecked==true);
+        var printed=ScoreboardTemplates.Bind(ContentInput.Text,_engine.State,Selected?.PeriodFormat,DownCapsInput.IsChecked==true,PlayClockColonInput.IsChecked==true,GameClockLeadingZeroInput.IsChecked==true,Math.Max(0,ClockDecimalsInput.SelectedIndex),Selected?.RecordIncludesDivision==true,PlayClockLeadingZeroInput.IsChecked==true,PeriodLowercaseInput.IsChecked==true,Selected?.TimecodeFormat);
         PlayerBindingHint.Text=printed.Length==0
             ? "Prints nothing: that player or value is empty right now."
             : $"Prints now: \"{printed}\"";
@@ -2061,7 +2082,7 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
@@ -2138,6 +2159,7 @@ public partial class ScorebugEditorWindow : Window
             LogoImagePathText.ToolTip=string.IsNullOrWhiteSpace(e.ImagePath)?null:e.ImagePath;
             PlayerPhotoSideInput.SelectedItem=PlayerPhotoSides.FirstOrDefault(o=>o.Side==e.PlayerPhotoSide)??PlayerPhotoSides[0];
             PeriodFormatInput.SelectedItem=PeriodOptions.FirstOrDefault(o=>o.Key==e.PeriodFormat)??PeriodOptions[0];
+            TimecodeFormatInput.SelectedItem=TimecodeOptions.FirstOrDefault(o=>o.Key==e.TimecodeFormat)??TimecodeOptions[0];
             PeriodLowercaseInput.IsChecked=e.PeriodLowercase;
             IconInput.SelectedItem=e.Icon; IconVisitorsInput.IsChecked=e.IconVisitors; IconFlipInput.IsChecked=e.IconFlipped;
             IconRotationInput.Text=e.IconRotation.ToString("0.#");
@@ -2293,6 +2315,8 @@ public partial class ScorebugEditorWindow : Window
         DownFormatSection.Visibility=downContent?Visibility.Visible:Visibility.Collapsed;
         PlayClockFormatSection.Visibility=any&&boundSource.Contains("{{PLAY_CLOCK}}",StringComparison.OrdinalIgnoreCase)?Visibility.Visible:Visibility.Collapsed;
         GameClockFormatSection.Visibility=any&&boundSource.Contains("{{GAME_CLOCK}}",StringComparison.OrdinalIgnoreCase)?Visibility.Visible:Visibility.Collapsed;
+        // A timecode element may drop the finer digits: a clock plate often wants HH:MM only.
+        TimecodeFormatSection.Visibility=any&&boundSource.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase)?Visibility.Visible:Visibility.Collapsed;
         // Player data only means something on text that actually prints a player value. On a stats
         // element the pickers would overwrite {{YARDS}} with a player binding, and on a plain label
         // they change nothing at all; unbound text becomes a player element through the studio's
@@ -2676,6 +2700,8 @@ public partial class ScorebugEditorWindow : Window
         chromaTolerance=Math.Clamp(chromaToleranceOk?chromaTolerance:0.16,0,1);
         var audioDevice=(AudioDeviceInput.SelectedItem as AudioOption)?.Id;
         var periodFormat=PeriodFormatInput.SelectedItem is PeriodOption period?(string?)period.Key:null;
+        // The timecode clock length travels with the element, like the quarter style.
+        var timecodeFormat=TimecodeFormatInput.SelectedItem is TimecodeOption timecode?(string?)timecode.Key:null;
         var downCaps=DownCapsInput.IsChecked==true;
         var playClockColon=PlayClockColonInput.IsChecked==true;
         var playClockLeadingZero=PlayClockLeadingZeroInput.IsChecked==true;
@@ -2752,6 +2778,7 @@ public partial class ScorebugEditorWindow : Window
             &&(item.Kind!=ScorebugElementKind.Shape||item.Shape!=ScorebugShape.Rectangle||Math.Abs(item.CornerRadius-cornerRadius)<0.001)
             &&item.Visible==visible&&item.TransparentBackground==transparent
             &&item.MediaTag==mediaTag&&(periodFormat is null||item.PeriodFormat==periodFormat)
+            &&(timecodeFormat is null||item.TimecodeFormat==timecodeFormat)
             &&item.DownCaps==downCaps&&item.PlayClockColon==playClockColon&&item.PlayClockLeadingZero==playClockLeadingZero&&item.GameClockLeadingZero==gameClockLeadingZero&&item.ClockDecimals==clockDecimals&&item.RecordIncludesDivision==recordDivision
             &&(!transitionShrinkOk||Math.Abs(item.TransitionShrink-transitionShrink)<0.001)
             &&(!transitionJumpOk||Math.Abs(item.TransitionJumpHeight-transitionJump)<0.001)
@@ -2830,6 +2857,7 @@ public partial class ScorebugEditorWindow : Window
         if(item.TransparentBackground!=transparent)Group(t=>t.TransparentBackground=transparent);
         if(item.MediaTag!=mediaTag)Group(t=>{if(t.Kind==ScorebugElementKind.Video)t.MediaTag=mediaTag;});
         if(periodFormat is not null&&item.PeriodFormat!=periodFormat)Group(t=>t.PeriodFormat=periodFormat);
+        if(timecodeFormat is not null&&item.TimecodeFormat!=timecodeFormat)Group(t=>t.TimecodeFormat=timecodeFormat);
         if(item.DownCaps!=downCaps)Group(t=>t.DownCaps=downCaps);
         if(item.PlayClockColon!=playClockColon)Group(t=>t.PlayClockColon=playClockColon);
         if(item.PlayClockLeadingZero!=playClockLeadingZero)Group(t=>t.PlayClockLeadingZero=playClockLeadingZero);
@@ -2958,6 +2986,7 @@ public partial class ScorebugEditorWindow : Window
                 if(target.Kind==ScorebugElementKind.Layout)target.NestedPreserveAspect=nestedAspect;
                 if(target.Kind==ScorebugElementKind.Video)target.MediaTag=mediaTag;
                 if(periodFormat is not null||target.PeriodFormat is not null)target.PeriodFormat=periodFormat;
+                if(timecodeFormat is not null||target.TimecodeFormat is not null)target.TimecodeFormat=timecodeFormat;
                 target.DownCaps=downCaps;
                 target.PlayClockColon=playClockColon;
                 target.PlayClockLeadingZero=playClockLeadingZero;
@@ -3379,6 +3408,11 @@ public partial class ScorebugEditorWindow : Window
     }
 
     void AddText_Click(object sender,RoutedEventArgs e)=>Add(new ScorebugElement{Name="New text",Content="EDIT TEXT",X=480,Y=470,TransparentBackground=true});
+
+    /// <summary>Adds a timecode that ticks every second with its frame number, like a broadcast clock.</summary>
+    void AddTimecode_Click(object sender,RoutedEventArgs e)=>Add(new ScorebugElement{
+        Name="Timecode",Content="{{TIMECODE}}",X=700,Y=470,Width=420,Height=70,FontSize=46,
+        TransparentBackground=true});
 
     /// <summary>A ready-to-use bottom ribbon; its text separates items with a bar and scrolls itself.</summary>
     void AddTicker_Click(object sender,RoutedEventArgs e)
@@ -4484,6 +4518,9 @@ public partial class ScorebugEditorWindow : Window
         // Clicking the artwork takes focus out of a property field. Without this, Ctrl+C after a
         // click copied the text still focused in the property panel instead of the selected item.
         ReleaseFocus();
+        // The click belongs to the artwork from here on: the window keeps the keyboard so Delete,
+        // Ctrl+Z and the arrow keys act on the layer that was just picked on the canvas.
+        Focus();
         var ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
         var shift=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
         // A click anywhere inside an already-selected box belongs to that box, even when a larger
@@ -4703,7 +4740,7 @@ public partial class ScorebugEditorWindow : Window
                     Canvas.SetLeft(visual.Host,target.X); Canvas.SetTop(visual.Host,target.Y);
                     visual.Content.Width=double.NaN; visual.Content.Height=double.NaN;
                     ScorebugRender.ApplyToContent(visual.Content,target,_engine.State,
-                        ScoreboardTemplates.Bind(target.Content,_engine.State,target.PeriodFormat,target.DownCaps,target.PlayClockColon,target.GameClockLeadingZero,target.ClockDecimals,target.RecordIncludesDivision,periodLowercase:target.PeriodLowercase));
+                        ScoreboardTemplates.Bind(target.Content,_engine.State,target.PeriodFormat,target.DownCaps,target.PlayClockColon,target.GameClockLeadingZero,target.ClockDecimals,target.RecordIncludesDivision,periodLowercase:target.PeriodLowercase,timecodeFormat:target.TimecodeFormat));
                 }
             }
             UpdateGroupSelectionAdorners();
@@ -4727,7 +4764,7 @@ public partial class ScorebugEditorWindow : Window
                     visual.Host.Width=target.Width; visual.Host.Height=target.Height;
                     visual.Content.Width=double.NaN; visual.Content.Height=double.NaN;
                     ScorebugRender.ApplyToContent(visual.Content,target,_engine.State,
-                        ScoreboardTemplates.Bind(target.Content,_engine.State,target.PeriodFormat,target.DownCaps,target.PlayClockColon,target.GameClockLeadingZero,target.ClockDecimals,target.RecordIncludesDivision,periodLowercase:target.PeriodLowercase));
+                        ScoreboardTemplates.Bind(target.Content,_engine.State,target.PeriodFormat,target.DownCaps,target.PlayClockColon,target.GameClockLeadingZero,target.ClockDecimals,target.RecordIncludesDivision,periodLowercase:target.PeriodLowercase,timecodeFormat:target.TimecodeFormat));
                 }
             }
             if(ctrl)RefreshAllVisuals();
@@ -4917,6 +4954,15 @@ public partial class ScorebugEditorWindow : Window
         // happens here. A text field keeps its own keys; clicking the canvas takes focus out of the
         // property panel, which is what made Delete and Ctrl+Z look broken.
         if(field is null&&RunStudioShortcut(e))return;
+        // A layer picked on the artwork is a real selection, so Delete must remove it even when no
+        // studio binding was ever saved for this window. Clicking the canvas used to leave focus in
+        // a property box, which swallowed the key.
+        if(field is null&&e.Key==Key.Delete&&_selectedIds.Count>0)
+        {
+            RemoveSelected();
+            e.Handled=true;
+            return;
+        }
         // Arrow keys nudge the selected items. Text fields, pickers and lists keep their own arrow
         // behaviour; a chunk is 10 px, or the grid step when snapping is on.
         if(_selectedIds.Count>0&&field is null&&Keyboard.FocusedElement is not ComboBox

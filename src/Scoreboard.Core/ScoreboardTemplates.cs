@@ -19,8 +19,8 @@ public static class ScoreboardTemplates
     /// </summary>
     static readonly Regex SportToken = new(@"\{\{SPORT:(?<id>[^}]+)\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    public static string Bind(string content, GameState state, string? periodFormat = null, bool downCaps = false, bool playClockColon = false, bool gameClockLeadingZero = true, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false) =>
-        PlayerToken.Replace(StatToken.Replace(SportToken.Replace(ReplaceFixed(content, state, periodFormat, downCaps, playClockColon, gameClockLeadingZero, clockDecimals, recordIncludesDivision, playClockLeadingZero, periodLowercase), match =>
+    public static string Bind(string content, GameState state, string? periodFormat = null, bool downCaps = false, bool playClockColon = false, bool gameClockLeadingZero = true, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null) =>
+        PlayerToken.Replace(StatToken.Replace(SportToken.Replace(ReplaceFixed(content, state, periodFormat, downCaps, playClockColon, gameClockLeadingZero, clockDecimals, recordIncludesDivision, playClockLeadingZero, periodLowercase, timecodeFormat), match =>
         {
             var control = SportValues.FindControl(state, match.Groups["id"].Value.Trim());
             return control is null ? string.Empty : SportValues.Display(state, control);
@@ -48,9 +48,10 @@ public static class ScoreboardTemplates
             return player?.Field(field) ?? string.Empty;
         });
 
-    static string ReplaceFixed(string content, GameState state, string? periodFormat, bool downCaps, bool playClockColon, bool gameClockLeadingZero, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false) => content
+    static string ReplaceFixed(string content, GameState state, string? periodFormat, bool downCaps, bool playClockColon, bool gameClockLeadingZero, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null) => content
         // Team names render exactly as the operator typed them: full text, original case.
         .Replace("{{HOME_TEAM}}", state.HomeTeam)
+
         .Replace("{{AWAY_TEAM}}", state.AwayTeam)
         .Replace("{{HOME_ABBR}}", state.HomeAbbreviation)
         .Replace("{{AWAY_ABBR}}", state.AwayAbbreviation)
@@ -151,7 +152,27 @@ public static class ScoreboardTemplates
         .Replace("{{INNING_HALF}}", SportValues.Read(state, "baseball.half") != 0 ? "BOTTOM" : "TOP")
         .Replace("{{POWERPLAY}}", SportValues.Read(state, "hockey.powerplay") != 0 ? "PP" : string.Empty)
         .Replace("{{DATE}}", DateTime.Now.ToString("yyyy-MM-dd"))
-        .Replace("{{TIME}}", DateTime.Now.ToString("HH:mm:ss"));
+        .Replace("{{TIME}}", DateTime.Now.ToString("HH:mm:ss"))
+        // Timecode is the time of day with two finer digits after the seconds, so a replay, a
+        // stream and a graphic can all be lined up. The element may choose a shorter clock.
+        .Replace("{{TIMECODE}}", TimecodeNow(timecodeFormat));
+
+    /// <summary>
+    /// Time of day as HH:MM:SS:TM: after the seconds come exactly two digits, the tenths (0-9) and
+    /// then the hundredths (0-9), for example 12:34:56:34. It used to print three digits, and before
+    /// that a 25 fps frame number whose first digit climbed to 2 before rolling over.
+    /// A shorter clock is chosen on the element: "Seconds" prints HH:MM:SS and "Minutes" prints
+    /// HH:MM. Anything else, including null, prints the full time of day with the two finer digits.
+    /// </summary>
+    static string TimecodeNow(string? format)
+    {
+        var now = DateTime.Now;
+        if (string.Equals(format, "Minutes", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm");
+        if (string.Equals(format, "Seconds", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm:ss");
+        var tenths = now.Millisecond / 100;
+        var hundredths = now.Millisecond % 100 / 10;
+        return $"{now:HH:mm:ss}:{tenths}{hundredths}";
+    }
 
     /// <summary>The full-caps option uppercases the words of the down line, not the ordinal.</summary>
     static string DownCaps(string value, bool enabled) => enabled

@@ -100,21 +100,17 @@ public partial class ShowWindow : Window
     /// </summary>
     void SyncDisplayPickers()
     {
-        if (ViewDisplaySelector is null || OutputDisplaySelector is null) return;
+        if (ViewDisplaySelector is null) return;
         _pickerSync = true;
         try
         {
             var names = _catalog.Displays.Select((display, index) => $"{index + 1} · {display.Name}").ToArray();
             if (ViewDisplaySelector.ItemsSource is not IEnumerable<string> view || !view.SequenceEqual(names))
                 ViewDisplaySelector.ItemsSource = names;
-            if (OutputDisplaySelector.ItemsSource is not IEnumerable<string> output || !output.SequenceEqual(names))
-                OutputDisplaySelector.ItemsSource = names;
+            var viewedId = ShowBoard.ViewDisplayId ?? _catalog.ActiveDisplay.Id;
             var viewIndex = _catalog.Displays.FindIndex(display =>
-                string.Equals(display.Id, _catalog.ActiveDisplay.Id, StringComparison.OrdinalIgnoreCase));
+                string.Equals(display.Id, viewedId, StringComparison.OrdinalIgnoreCase));
             if (viewIndex >= 0 && ViewDisplaySelector.SelectedIndex != viewIndex) ViewDisplaySelector.SelectedIndex = viewIndex;
-            var outputIndex = _program is null ? -1 : _catalog.Displays.FindIndex(display =>
-                string.Equals(display.Id, _program.OutputDisplayId, StringComparison.OrdinalIgnoreCase));
-            if (outputIndex >= 0 && OutputDisplaySelector.SelectedIndex != outputIndex) OutputDisplaySelector.SelectedIndex = outputIndex;
         }
         finally { _pickerSync = false; }
     }
@@ -123,17 +119,12 @@ public partial class ShowWindow : Window
     {
         if (_pickerSync || ViewDisplaySelector.SelectedIndex < 0
             || ViewDisplaySelector.SelectedIndex >= _catalog.Displays.Count) return;
-        _catalog.SelectDisplay(ViewDisplaySelector.SelectedIndex);
+        // The page's monitors look at this display. It is not the console's output: the operator can
+        // watch one screen here while another is on air.
+        ShowBoard.SetViewDisplay(_catalog.Displays[ViewDisplaySelector.SelectedIndex].Id);
         SyncDisplayPickers();
     }
 
-    void OutputDisplay_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_pickerSync || _program is null || OutputDisplaySelector.SelectedIndex < 0
-            || OutputDisplaySelector.SelectedIndex >= _catalog.Displays.Count) return;
-        _program.SelectOutputDisplay(_catalog.Displays[OutputDisplaySelector.SelectedIndex].Id);
-        SyncDisplayPickers();
-    }
 
     static Brush Frozen(Color color)
     {

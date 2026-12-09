@@ -24,6 +24,25 @@ public sealed class LeagueGame
     public string PeriodLabel { get; set; } = "";
     public string Clock { get; set; } = "";
     public string Status { get; set; } = "live";
+    public string HomeLogo { get; set; } = "";
+    public string AwayLogo { get; set; } = "";
+    public string HomePrimaryColor { get; set; } = "";
+    public string HomeSecondaryColor { get; set; } = "";
+    public string AwayPrimaryColor { get; set; } = "";
+    public string AwaySecondaryColor { get; set; } = "";
+    public string PlayClock { get; set; } = "";
+    public int PlayClockSeconds { get; set; }
+    public int Down { get; set; }
+    public string DownLabel { get; set; } = "";
+    public int Distance { get; set; }
+    public string DownDistance { get; set; } = "";
+    public int HomeTimeouts { get; set; }
+    public int AwayTimeouts { get; set; }
+    public string Possession { get; set; } = "";
+    public string TimeoutClock { get; set; } = "";
+    public int TimeoutClockSeconds { get; set; }
+    public bool TimeoutClockRunning { get; set; }
+    public Dictionary<string, int> CustomValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     [JsonIgnore]
@@ -66,6 +85,25 @@ public sealed class LeagueGame
         PeriodLabel = PeriodLabel,
         Clock = Clock,
         Status = Status,
+        HomeLogo = HomeLogo,
+        AwayLogo = AwayLogo,
+        HomePrimaryColor = HomePrimaryColor,
+        HomeSecondaryColor = HomeSecondaryColor,
+        AwayPrimaryColor = AwayPrimaryColor,
+        AwaySecondaryColor = AwaySecondaryColor,
+        PlayClock = PlayClock,
+        PlayClockSeconds = PlayClockSeconds,
+        Down = Down,
+        DownLabel = DownLabel,
+        Distance = Distance,
+        DownDistance = DownDistance,
+        HomeTimeouts = HomeTimeouts,
+        AwayTimeouts = AwayTimeouts,
+        Possession = Possession,
+        TimeoutClock = TimeoutClock,
+        TimeoutClockSeconds = TimeoutClockSeconds,
+        TimeoutClockRunning = TimeoutClockRunning,
+        CustomValues = new Dictionary<string, int>(CustomValues ?? [], StringComparer.OrdinalIgnoreCase),
         UpdatedAt = UpdatedAt
     };
 }
@@ -104,6 +142,27 @@ public sealed class LeagueCloudUpload
     public string Status { get; set; } = "live";
     public string HomeRecord { get; set; } = "";
     public string AwayRecord { get; set; } = "";
+    // Team identity and the rest of the board travel with the score, so a cloud viewer shows the
+    // same crests, colours, clocks and custom values as the venue screens.
+    public string HomeLogo { get; set; } = "";
+    public string AwayLogo { get; set; } = "";
+    public string HomePrimaryColor { get; set; } = "";
+    public string HomeSecondaryColor { get; set; } = "";
+    public string AwayPrimaryColor { get; set; } = "";
+    public string AwaySecondaryColor { get; set; } = "";
+    public string PlayClock { get; set; } = "";
+    public int PlayClockSeconds { get; set; }
+    public int Down { get; set; }
+    public string DownLabel { get; set; } = "";
+    public int Distance { get; set; }
+    public string DownDistance { get; set; } = "";
+    public int HomeTimeouts { get; set; }
+    public int AwayTimeouts { get; set; }
+    public string Possession { get; set; } = "";
+    public string TimeoutClock { get; set; } = "";
+    public int TimeoutClockSeconds { get; set; }
+    public bool TimeoutClockRunning { get; set; }
+    public Dictionary<string, int> CustomValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public static LeagueCloudUpload From(GameState state, string league)
@@ -129,6 +188,25 @@ public sealed class LeagueCloudUpload
             Status = status,
             HomeRecord = state.HomeRecordDisplay,
             AwayRecord = state.AwayRecordDisplay,
+            HomeLogo = state.HomeLogoPath ?? "",
+            AwayLogo = state.AwayLogoPath ?? "",
+            HomePrimaryColor = state.HomePrimaryColor,
+            HomeSecondaryColor = state.HomeSecondaryColor,
+            AwayPrimaryColor = state.AwayPrimaryColor,
+            AwaySecondaryColor = state.AwaySecondaryColor,
+            PlayClock = state.PlayClockText,
+            PlayClockSeconds = state.PlayClockSeconds,
+            Down = state.Down,
+            DownLabel = state.DownDisplay,
+            Distance = state.YardsToGo,
+            DownDistance = state.DownDistanceDisplay,
+            HomeTimeouts = state.HomeTimeouts,
+            AwayTimeouts = state.AwayTimeouts,
+            Possession = state.HomePossession ? "home" : "away",
+            TimeoutClock = GameEngine.FormatClock(state.TimeoutClockSeconds, ClockStyle.Padded),
+            TimeoutClockSeconds = state.TimeoutClockSeconds,
+            TimeoutClockRunning = state.TimeoutClockRunning,
+            CustomValues = new Dictionary<string, int>(state.SportValues ?? [], StringComparer.OrdinalIgnoreCase),
             UpdatedAt = DateTimeOffset.UtcNow
         };
     }
@@ -140,7 +218,13 @@ public enum LeagueImportField
     HomeScore,
     AwayScore,
     GameClock,
-    Period
+    Period,
+    PlayClock,
+    Down,
+    HomeTimeouts,
+    AwayTimeouts,
+    Possession,
+    TimeoutClock
 }
 
 /// <summary>
@@ -177,6 +261,43 @@ public static class LeagueCloudImport
                     {
                         engine.SetPeriod(game.Period);
                         applied.Add($"period {game.Period}");
+                    }
+                    break;
+                case LeagueImportField.PlayClock:
+                    if (game.PlayClockSeconds > 0)
+                    {
+                        engine.SetPlayClock(game.PlayClockSeconds);
+                        applied.Add($"play clock {game.PlayClockSeconds}");
+                    }
+                    break;
+                case LeagueImportField.Down:
+                    if (game.Down > 0)
+                    {
+                        engine.SetDown(game.Down);
+                        applied.Add($"down {game.Down}");
+                    }
+                    break;
+                case LeagueImportField.HomeTimeouts:
+                    engine.SetTimeoutCount(home: true, game.HomeTimeouts);
+                    applied.Add($"home timeouts {game.HomeTimeouts}");
+                    break;
+                case LeagueImportField.AwayTimeouts:
+                    engine.SetTimeoutCount(home: false, game.AwayTimeouts);
+                    applied.Add($"visitors timeouts {game.AwayTimeouts}");
+                    break;
+                case LeagueImportField.Possession:
+                    if (game.Possession.Equals("home", StringComparison.OrdinalIgnoreCase)
+                        || game.Possession.Equals("away", StringComparison.OrdinalIgnoreCase))
+                    {
+                        engine.SetPossession(game.Possession.Equals("home", StringComparison.OrdinalIgnoreCase));
+                        applied.Add($"possession {(game.Possession.Equals("home", StringComparison.OrdinalIgnoreCase) ? "home" : "visitors")}");
+                    }
+                    break;
+                case LeagueImportField.TimeoutClock:
+                    if (game.TimeoutClockSeconds > 0)
+                    {
+                        engine.SetTimeoutClock(game.TimeoutClockSeconds);
+                        applied.Add($"timeout clock {GameEngine.FormatClock(game.TimeoutClockSeconds, ClockStyle.Padded)}");
                     }
                     break;
             }
@@ -364,8 +485,62 @@ public sealed class LeagueCloudClient : IDisposable
         PeriodLabel = Text(item, "periodLabel", "period_label", "periodName", "period_name"),
         Clock = Text(item, "clock", "gameClock", "game_clock"),
         Status = TextOr(item, "live", "status", "state"),
+        HomeLogo = Text(item, "homeLogo", "home_logo"),
+        AwayLogo = Text(item, "awayLogo", "away_logo"),
+        HomePrimaryColor = Text(item, "homePrimaryColor", "home_primary_color"),
+        HomeSecondaryColor = Text(item, "homeSecondaryColor", "home_secondary_color"),
+        AwayPrimaryColor = Text(item, "awayPrimaryColor", "away_primary_color"),
+        AwaySecondaryColor = Text(item, "awaySecondaryColor", "away_secondary_color"),
+        PlayClock = Text(item, "playClock", "play_clock"),
+        PlayClockSeconds = Number(item, "playClockSeconds", "play_clock_seconds"),
+        Down = Number(item, "down"),
+        DownLabel = Text(item, "downLabel", "down_label"),
+        Distance = Number(item, "distance", "yardsToGo", "yards_to_go"),
+        DownDistance = Text(item, "downDistance", "down_distance"),
+        HomeTimeouts = Number(item, "homeTimeouts", "home_timeouts"),
+        AwayTimeouts = Number(item, "awayTimeouts", "away_timeouts"),
+        Possession = Text(item, "possession"),
+        TimeoutClock = Text(item, "timeoutClock", "timeout_clock"),
+        TimeoutClockSeconds = Number(item, "timeoutClockSeconds", "timeout_clock_seconds"),
+        TimeoutClockRunning = Bool(item, "timeoutClockRunning", "timeout_clock_running"),
+        CustomValues = Numbers(item, "customValues", "custom_values"),
         UpdatedAt = Time(item)
     };
+
+    static bool Bool(JsonElement item, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (!TryProperty(item, name, out var value)) continue;
+            return value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.Number => value.TryGetInt32(out var number) && number != 0,
+                JsonValueKind.String => bool.TryParse(value.GetString(), out var parsed) && parsed,
+                _ => false
+            };
+        }
+        return false;
+    }
+
+    static Dictionary<string, int> Numbers(JsonElement item, params string[] names)
+    {
+        var values = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            if (!TryProperty(item, name, out var objectValue) || objectValue.ValueKind != JsonValueKind.Object) continue;
+            foreach (var property in objectValue.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out var number))
+                    values[property.Name] = number;
+                else if (property.Value.ValueKind == JsonValueKind.String
+                    && int.TryParse(property.Value.GetString(), out number))
+                    values[property.Name] = number;
+            }
+            break;
+        }
+        return values;
+    }
 
     static bool TryProperty(JsonElement element, string name, out JsonElement value)
     {

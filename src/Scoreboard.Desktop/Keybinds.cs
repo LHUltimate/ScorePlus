@@ -93,7 +93,15 @@ public static class WindowKeys
             new("replay.back", "Replay", "Replay back 2 seconds"),
             new("replay.forward", "Replay", "Replay forward 2 seconds"),
             new("replay.live", "Replay", "Jump to the live edge"),
-            new("replay.start", "Replay", "Jump to the start of the replay")
+            new("replay.start", "Replay", "Jump to the start of the replay"),
+            new("replay.frameback", "Frames", "Step one frame back"),
+            new("replay.frameforward", "Frames", "Step one frame forward"),
+            new("replay.fieldback", "Frames", "Step one field back"),
+            new("replay.fieldforward", "Frames", "Step one field forward"),
+            new("replay.prevmark", "Frames", "Jump to the previous mark"),
+            new("replay.nextmark", "Frames", "Jump to the next mark"),
+            new("replay.shuttleback", "Frames", "Shuttle back, faster with each press"),
+            new("replay.shuttleforward", "Frames", "Shuttle forward, faster with each press")
         ])
     ];
 
@@ -120,7 +128,14 @@ public static class WindowKeys
                 ("switch.next", "PageDown"), ("switch.previous", "PageUp"), ("switch.update", "Ctrl+U")),
             [LiveClips] = Bindings(
                 ("clips.takeA", "Ctrl+Enter"), ("clips.clearA", "Ctrl+Backspace"),
-                ("clips.takeB", "Ctrl+Shift+Enter"), ("clips.clearB", "Ctrl+Shift+Backspace"))
+                ("clips.takeB", "Ctrl+Shift+Enter"), ("clips.clearB", "Ctrl+Shift+Backspace")),
+            [ReplayBooth] = Bindings(
+                ("replay.playpause", "Space"), ("replay.frameback", ","), ("replay.frameforward", "."),
+                ("replay.fieldback", "Shift+,"), ("replay.fieldforward", "Shift+."),
+                ("replay.prevmark", "Ctrl+,"), ("replay.nextmark", "Ctrl+."),
+                ("replay.shuttleback", "J"), ("replay.shuttleforward", "L"),
+                ("replay.live", "W"), ("replay.start", "S"),
+                ("replay.back", "A"), ("replay.forward", "D"))
         };
         return defaults;
     }

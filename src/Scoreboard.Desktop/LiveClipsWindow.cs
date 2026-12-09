@@ -485,7 +485,9 @@ public sealed class LiveClipsWindow : Window
         markRow.Children.Add(markLabel);
         var mark = new Slider
         {
-            Minimum = 0, Maximum = 1, Value = 0, IsMoveToPointEnabled = true,
+            // A staged clip may not be open in the monitor, so its length is unknown here. A wide
+            // range still lets the operator mark a point; the take clamps it to the clip's length.
+            Minimum = 0, Maximum = 7200, Value = 0, IsMoveToPointEnabled = true,
             VerticalAlignment = VerticalAlignment.Center, MinHeight = 18,
             ToolTip = "Mark in · the take starts here"
         };
@@ -602,7 +604,7 @@ public sealed class LiveClipsWindow : Window
         _markIn[channel] = 0;
         if (_markSlider[channel] is not { } slider) return;
         _markSyncing = true;
-        slider.Maximum = Math.Max(1, player.Duration);
+        slider.Maximum = player.Duration > 0.1 ? player.Duration : 7200;
         slider.Value = 0;
         _markSyncing = false;
         if (_markLabel[channel] is { } label) label.Text = "MARK IN 0:00";
@@ -1017,7 +1019,11 @@ public sealed class LiveClipsWindow : Window
         var routed = Tagged(entry);
         // The programme plays the clip through the media session; the fill's own monitor follows
         // it silently. Playing both unmuted was the same clip heard twice, from two decoders.
-        var mark = _markIn[channel];
+        // The mark is where the take starts. Clamp it to the clip when its length is known, and
+        // keep the operator's value otherwise, so a staged clip no longer starts at 0:00.
+        var mark = player.Duration > 0.1
+            ? Math.Clamp(_markIn[channel], 0, player.Duration)
+            : Math.Max(0, _markIn[channel]);
         if (!entry.IsCamera)
         {
             if (!ReferenceEquals(player.Entry, entry)) player.Open(entry, play: false, startSeconds: mark);

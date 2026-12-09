@@ -66,9 +66,13 @@
           <Button Style="{StaticResource IconButton}" Content="☰" Click="EventLog_Click" ToolTip="Event log — open it in its own window"/>
           <Button Style="{StaticResource IconButton}" Content="▤" Click="AdLog_Click" ToolTip="Ad log — how many times each clip has played, and how long it runs"/>
           <Button Style="{StaticResource IconButton}" Content="▦" Click="GameReport_Click" ToolTip="Game report — export a printable HTML summary"/>
+          <!-- Hold this to talk to the room; the programme mix is bypassed only while it is held. -->
+          <Button x:Name="TalkbackButton" Style="{StaticResource IconButton}" Content="🎙" Click="Talkback_Click"
+                  PreviewMouseLeftButtonDown="Talkback_Down" PreviewMouseLeftButtonUp="Talkback_Up" LostMouseCapture="Talkback_Up"
+                  ToolTip="Talkback — hold to talk to the assigned speaker. Release to return to air"/>
           <Button Style="{StaticResource IconButton}" Content="🕹" Click="Hardware_Click" ToolTip="Hardware — connect a scoreboard controller and monitor its data"/>
-          <Button Style="{StaticResource IconButton}" Content="☁" Click="LeagueCloud_Click" ToolTip="League cloud — upload this game and fetch other league scores for a ticker"/>
-          <Button Style="{StaticResource IconButton}" Content="⇄" Click="Ticker_Click" ToolTip="Ticker rotation — choose games, news and score alerts"/>
+          <!-- The league cloud and ticker icons were removed from the top row. Both windows stay
+               reachable from the menu, and their click handlers still serve it. -->
           <Button Style="{StaticResource HeaderButton}" Content="Save Game" Click="Save_Click"/>
           <Button Style="{StaticResource HeaderButton}" Content="Open Game" Click="Open_Click"/>
         </StackPanel>

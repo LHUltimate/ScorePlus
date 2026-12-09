@@ -57,6 +57,8 @@
       <DockPanel Margin="0,0,0,8">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
           <Button Content="TEXT +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddText_Click"/>
+          <Button Content="TIMECODE +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddTimecode_Click"
+                  ToolTip="Add a running timecode (hours, minutes, seconds, frames) to the artwork"/>
           <Button Content="TICKER +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddTicker_Click"
                   ToolTip="Add a bottom-screen ribbon that scrolls automatically"/>
           <Button Content="LOGO +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddLogo_Click"/>
@@ -330,7 +332,7 @@
             <Button x:Name="UngroupSelectionButton" Content="Ungroup" FontSize="11" Padding="6,6" Margin="3,0,0,0"
                     Click="Ungroup_Click" ToolTip="Take the selected layers out of their groups"/>
           </UniformGrid>
-          <Button x:Name="RemoveLayerButton" Content="Remove selected" FontSize="11" Padding="6,6" Margin="0,0,0,6"
+          <Button x:Name="RemoveLayerButton" Content="Remove Selected" FontSize="11" Padding="6,6" Margin="0,0,0,6"
                   Click="Remove_Click" ToolTip="Delete the selected layers from the artwork (Delete)"/>
         </StackPanel>
         <ListBox x:Name="Layers" Background="#10151D" Foreground="White" BorderBrush="#364151"
@@ -580,6 +582,13 @@
             </ComboBox>
             <TextBlock Text="Use on any element that prints {{GAME_CLOCK}}, {{PLAY_CLOCK}} or {{STOPPAGE}}." Foreground="#93A0B2" FontSize="10"
                        TextWrapping="Wrap" Margin="10,0,10,4"/>
+          </StackPanel>
+          <StackPanel x:Name="TimecodeFormatSection">
+            <TextBlock Text="Timecode length for this element" Style="{StaticResource FieldLabel}"/>
+            <ComboBox x:Name="TimecodeFormatInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
+                      ToolTip="How long {{TIMECODE}} prints on this element: the full time of day with two finer digits, just HH:MM:SS, or just HH:MM."/>
+            <TextBlock Text="The setting travels with the element, like the quarter style. Use on any element that prints {{TIMECODE}}."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,4"/>
           </StackPanel>
           <StackPanel x:Name="TickerSection">
             <CheckBox x:Name="TickerInput" Content="Scroll as a bottom-screen ticker" FontSize="11" Margin="10,4,10,2"

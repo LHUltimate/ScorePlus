@@ -204,6 +204,13 @@ public sealed class GameState
     public double TickerDwellSeconds { get; set; } = 7;
     /// <summary>How long the fade between two ticker cards takes.</summary>
     public double TickerTransitionSeconds { get; set; } = 0.4;
+    /// <summary>Text printed between two ticker cards. Empty uses the renderer's own gap, which
+    /// is the default so a saved show keeps exactly the words it had before.</summary>
+    public string TickerSeparator { get; set; } = "";
+    /// <summary>"As written", "Upper" or "Lower": the case ticker cards are printed in.</summary>
+    public string TickerCase { get; set; } = "As written";
+    /// <summary>Show the headlines before the league games in the rotation.</summary>
+    public bool TickerNewsFirst { get; set; }
     /// <summary>True when this file carries the quick-button lists, including deliberately empty ones.</summary>
     public bool QuickButtonsSaved { get; set; }
     /// <summary>Team logo imported from the control panel. Graphics draw it, the studio never edits it.</summary>
@@ -678,7 +685,8 @@ public sealed class GameEngine
 
     /// <summary>Stores the operator's ticker rotation choices without treating them as a game edit.</summary>
     public void SetTickerSettings(IEnumerable<string>? gameIds, IEnumerable<string>? news,
-        bool autoRotate, bool scoreAlerts, double dwellSeconds, double transitionSeconds)
+        bool autoRotate, bool scoreAlerts, double dwellSeconds, double transitionSeconds,
+        string? separator = null, string? textCase = null, bool? newsFirst = null)
     {
         State.TickerGamesChosen = true;
         State.TickerGameIds = (gameIds ?? [])
@@ -697,6 +705,23 @@ public sealed class GameEngine
         State.TickerScoreAlerts = scoreAlerts;
         State.TickerDwellSeconds = Math.Clamp(double.IsFinite(dwellSeconds) ? dwellSeconds : 7, 1, 60);
         State.TickerTransitionSeconds = Math.Clamp(double.IsFinite(transitionSeconds) ? transitionSeconds : 0.4, 0, 3);
+        if (separator is not null) State.TickerSeparator = separator.Trim();
+        if (textCase is "Upper" or "Lower" or "As written") State.TickerCase = textCase;
+        if (newsFirst is { } first) State.TickerNewsFirst = first;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Sets the distance to go without changing the down. A league feed carries down and
+    /// distance as two values, so this stays a separate, undoable step.</summary>
+    public void SetYardsToGo(int yards)
+    {
+        if (State.SportId != "football") return;
+        var value = Math.Clamp(yards, 0, 99);
+        if (State.YardsToGo == value && State.FootballDownMode == FootballDownMode.Normal) return;
+        SaveUndo("Distance");
+        State.FootballDownMode = FootballDownMode.Normal;
+        State.YardsToGo = value;
+        Log("Down", $"Down {State.Down}, {State.YardsToGo} to go");
         Changed?.Invoke();
     }
 

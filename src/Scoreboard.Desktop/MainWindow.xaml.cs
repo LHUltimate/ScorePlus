@@ -55,7 +55,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly Dictionary<string, AnnotationBoard> _annotationBoards = new(StringComparer.OrdinalIgnoreCase);
     EventLogWindow? _log;
     ControlRoomWindow? _controlRoom;
-    MultiviewWindow? _multiview;
+    readonly List<MultiviewWindow> _multiviews = [];
+    bool _wallSyncHooked;
     ShowWindow? _showWindow;
     VenueWindow? _venueWindow;
     VenueControlWindow? _venueControlWindow;
@@ -1253,12 +1254,18 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// </summary>
     void ApplyOperatorRole()
     {
-        var role = _preferences.OperatorRole;
-        var control = role is "Full" or "Scorekeeper";
-        var media = role is "Full" or "Graphics";
-        var rosters = role is "Full" or "Scorekeeper";
+        var role = (_preferences.OperatorRole ?? "").Trim();
+        // An unknown or empty role used to hide every tab and leave a blank operator surface.
+        // Anything the app does not recognise is treated as the full console, and the control
+        // panel is always reachable so the score can never be locked away from the operator.
+        if (role is not ("Full" or "Scorekeeper" or "Graphics" or "Cues")) role = "Full";
+        // Every operator can reach every desk. Hiding a tab by role kept locking the scorekeeper
+        // out of the stats they need, so the tabs stay on the bar and the role only names the job.
+        var control = true;
+        var media = true;
+        var rosters = true;
         var cues = role is "Full" or "Graphics" or "Cues";
-        var data = role is "Full" or "Graphics";
+        var data = true;
         ControlTab.Visibility = control ? Visibility.Visible : Visibility.Collapsed;
         MediaTab.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
         RosterTab.Visibility = rosters ? Visibility.Visible : Visibility.Collapsed;
@@ -2003,6 +2010,28 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         foreach (var output in _outputs.Where(o => o.IsVisible)) output.UpdateLiveScoreClock(_engine.State);
     }
 
+    // Talkback: the click opens the window, and holding the top-row button talks to the room.
+    // Letting go returns the programme mix at once, so there is no state to clear on air.
+    void Talkback_Click(object sender, RoutedEventArgs e) => TalkbackWindow.Open();
+
+    void Talkback_Down(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        TalkbackWindow.Push(true);
+        TalkbackButton.CaptureMouse();
+        e.Handled = true;
+    }
+
+    void Talkback_Up(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        TalkbackButton.ReleaseMouseCapture();
+        TalkbackWindow.Push(false);
+        e.Handled = true;
+    }
+
+    // LostMouseCapture carries a plain EventArgs on some elements; a separate overload keeps the
+    // XAML binding valid without casting a mouse event that is not there.
+    void Talkback_Up(object sender, EventArgs e) => TalkbackWindow.Push(false);
+
     void GameReport_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "HTML game report (*.html)|*.html", DefaultExt = "html", FileName = $"{_engine.State.HomeAbbreviation}-{_engine.State.AwayAbbreviation}-report" };
@@ -2143,21 +2172,24 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     }
 
     /// <summary>
-    /// Opens the multiview wall from Control Room: every camera live, with the replay preview
-    /// beside it. The room owns the window, and asking again focuses the one already open.
+    /// Opens a multiview wall from Control Room: every camera live, with the replay preview
+    /// beside it. Each request opens its own wall, so an operator can keep one wall on previews
+    /// and another on cameras at the same time. The room owns every wall and closes them all.
     /// </summary>
     void OpenMultiviewWindow(Window? owner = null)
     {
-        if (_multiview is { IsVisible: true })
+        // A wall change travels to the other machines through the node state message, which
+        // carries the wall text. One subscription for every wall this room opens.
+        if (!_wallSyncHooked)
         {
-            if (_multiview.WindowState == WindowState.Minimized) _multiview.WindowState = WindowState.Normal;
-            App.ActivateQuiet(_multiview);
-            return;
+            _wallSyncHooked = true;
+            MultiviewWindow.WallChanged += _nodes.PublishWall;
         }
-        _multiview = new MultiviewWindow(_session, _preferences, _scorebug, _engine, _publishedEngine, _program, _automation, _playback)
+        var wall = new MultiviewWindow(_session, _preferences, _scorebug, _engine, _publishedEngine, _program, _automation, _playback)
             { Owner = owner ?? this };
-        _multiview.Closed += (_, _) => _multiview = null;
-        App.ShowQuiet(_multiview);
+        _multiviews.Add(wall);
+        wall.Closed += (_, _) => _multiviews.Remove(wall);
+        App.ShowQuiet(wall);
     }
 
     void Open_Click(object sender, RoutedEventArgs e)
@@ -2256,6 +2288,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         try { _preview?.Dispose(); } catch { }
         try { _session.Dispose(); } catch { }
         foreach (var panel in _controlPanels.ToArray()) try { panel.Close(); } catch { }
+        foreach (var wall in _multiviews.ToArray()) try { wall.Close(); } catch { }
+        if (_wallSyncHooked) try { MultiviewWindow.WallChanged -= _nodes.PublishWall; } catch { }
         foreach (var output in _outputs.ToArray()) try { output.Close(); } catch { }
         try { _log?.Close(); } catch { }
         _annotationBoards.Clear();

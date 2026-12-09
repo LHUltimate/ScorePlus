@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,8 +26,16 @@ public sealed class LiveBookWindow : Window
     readonly string _theme;
     readonly Action? _openGraphics;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    // 60 delivered frames a second: the picture is watched on a screen next to a 60 Hz camera mix,
+    // and 30 read as slightly soft motion. The render guard drops a tick instead of queueing when
+    // a frame is slow, so a busy machine loses frames rather than falling behind the game clock.
+    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    // Frames are still painted while the studio is idle at a sixth of the rate, so a page opened
+    // before Go live shows the picture instead of sitting on CONNECTING TO THE PROGRAMME.
+    int _idleTick;
     readonly Grid _stage = new() { Background = Brushes.Black, ClipToBounds = true };
+    // The window paints this brush of the stage, so the stage itself can stay out of the window tree.
+    System.Windows.Shapes.Rectangle? _previewFill;
     readonly TextBlock _displayBadge = new()
     {
         FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Brushes.White,
@@ -47,6 +56,7 @@ public sealed class LiveBookWindow : Window
     readonly TextBlock _pushState = new() { FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
     readonly Button _pushButton = new() { Content = "Push to provider", MinHeight = 28, Margin = new Thickness(0, 3, 0, 0) };
     readonly StreamPushService _push = new();
+    bool _ffmpegPrefetch;
     readonly UserPreferences _preferences = PreferencesStore.Load();
     readonly TextBlock _layoutInfo = new() { FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), TextWrapping = TextWrapping.Wrap };
     // A direct look at the chosen overlay, even before the camera picture arrives or while the
@@ -55,7 +65,7 @@ public sealed class LiveBookWindow : Window
     // What the audience output shows when Camera Switch has taken a camera full-frame to this
     // display. It sits above the layout in the stage, so the provider stream and its preview carry
     // the same picture as the desktop audience window.
-    readonly Image _routedCamera = new() { Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
+    readonly Image _routedCamera = new() { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
     (CameraFeed? Feed, Action<BitmapSource>? Handler) _routedFeed;
     int? _routedCameraIndex;
     readonly TextBlock _stats = new() { FontFamily = new FontFamily("Consolas"), FontSize = 10, TextWrapping = TextWrapping.Wrap };
@@ -66,6 +76,15 @@ public sealed class LiveBookWindow : Window
     readonly StackPanel _destinationPanel = new();
     readonly List<(BroadcastDestination Destination, TextBlock State, TextBlock Url)> _destinationRows = [];
     ScorebugCanvasView? _overlay;
+    // Stream Studio used its own copy of the venue state. The audience output renders a clone that
+    // follows the engine, and a paused clip's frame lives in that clone, so the studio now paints
+    // from the same kind of state instead of the raw engine.
+    GameState _displayState;
+    // Extra streams, each with its own picture. A stream entry is an ordinary stream destination,
+    // so the local headend already gives it its own URL, and its layout pin lives beside it.
+    readonly StackPanel _streamsPanel = new();
+    readonly Dictionary<string, ExtraFrame> _extraFrames = [];
+    readonly Dictionary<string, string> _streamPins = LoadStreamPins();
     bool _running;
     bool _rendering;
     long _frames;
@@ -98,11 +117,38 @@ public sealed class LiveBookWindow : Window
         public override string ToString() => Label;
     }
 
+    readonly record struct ExtraFrame(Grid Stage, ScorebugCanvasView View, string Key);
+
+    static string StreamPinsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus", "streams.json");
+
+    static Dictionary<string, string> LoadStreamPins()
+    {
+        try
+        {
+            if (!File.Exists(StreamPinsPath)) return new Dictionary<string, string>();
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(StreamPinsPath))
+                ?? new Dictionary<string, string>();
+        }
+        catch { return new Dictionary<string, string>(); }
+    }
+
+    void SaveStreamPins()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(StreamPinsPath)!);
+            File.WriteAllText(StreamPinsPath, JsonSerializer.Serialize(_streamPins));
+        }
+        catch { }
+    }
+
     public LiveBookWindow(ScorebugCatalog catalog, GameEngine engine, MediaPlayback? playback,
         MediaSession? session, VenueStore venue, string theme = "Dark", Action? openGraphics = null)
     {
         _catalog = catalog;
         _engine = engine;
+        _displayState = engine.CloneState();
         _playback = playback;
         _session = session;
         _venue = venue;
@@ -136,6 +182,7 @@ public sealed class LiveBookWindow : Window
             RefreshSources();
             RefreshLayouts();
             BindDestinations();
+            BindStreams();
             RefreshProvider();
             _tick.Start();
         };
@@ -149,6 +196,8 @@ public sealed class LiveBookWindow : Window
             foreach (var destination in _venue.State.Broadcast.Destinations.Where(item => item.Kind == BroadcastDestinationKind.Stream))
                 _headend.Unregister(destination.Id);
             _push.Dispose();
+            foreach (var extra in _extraFrames.Values) extra.View.Dispose();
+            _extraFrames.Clear();
             _overlay?.Dispose();
         };
     }
@@ -195,7 +244,16 @@ public sealed class LiveBookWindow : Window
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
         var stageFrame = new Grid { Background = Brushes.Black, ClipToBounds = true };
-        stageFrame.Children.Add(_stage);
+        // The stage is never a child of this window. It is laid out and rendered at the output
+        // raster, and the preview shows it through a brush. While it was a child, the window's own
+        // layout slot and clip moved and cut it, so a delivered frame carried the picture small in
+        // the top-left of a black canvas.
+        _previewFill = new System.Windows.Shapes.Rectangle
+        {
+            Fill = new VisualBrush(_stage) { Stretch = Stretch.Uniform },
+            Stretch = Stretch.Uniform
+        };
+        stageFrame.Children.Add(_previewFill);
         stageFrame.Children.Add(new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(0xD8, 0x05, 0x08, 0x0C)),
@@ -217,11 +275,8 @@ public sealed class LiveBookWindow : Window
             Child = stageFrame
         };
         body.Children.Add(stageCard);
-        var side = new Border
-        {
-            Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1C, 0x25)),
-            CornerRadius = new CornerRadius(9), Padding = new Thickness(12)
-        };
+        var side = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(12) };
+        side.SetResourceReference(Border.BackgroundProperty, "OperatorPanelBrush");
         Grid.SetColumn(side, 2);
         var panel = new StackPanel();
         panel.Children.Add(Section("DISPLAY / CHANNEL ASSIGNMENT"));
@@ -251,6 +306,12 @@ public sealed class LiveBookWindow : Window
         panel.Children.Add(watch);
         panel.Children.Add(Section("DESTINATIONS"));
         panel.Children.Add(_destinationPanel);
+        panel.Children.Add(Section("STREAMS · ONE PICTURE EACH"));
+        panel.Children.Add(_streamsPanel);
+        var addStream = new Button { Content = "Add stream", MinHeight = 28, Margin = new Thickness(0, 2, 0, 0) };
+        addStream.ToolTip = "Adds a second stream with its own URL and its own layout";
+        addStream.Click += (_, _) => AddStream();
+        panel.Children.Add(addStream);
         panel.Children.Add(Section("3RD-PARTY PROVIDER"));
         panel.Children.Add(_providerBox);
         panel.Children.Add(FieldLabel("INGEST URL"));
@@ -297,6 +358,19 @@ public sealed class LiveBookWindow : Window
         Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)),
         Margin = new Thickness(0, 8, 0, 4)
     };
+
+    /// <summary>
+    /// The display the stream carries. It is read from the assigned layout first, then from the
+    /// destination's display, then from the venue programme. Camera Switch routes a camera per
+    /// display, so a wrong display here is why a take never reached the studio.
+    /// </summary>
+    string CurrentDisplayId()
+    {
+        if (_catalog.FindDisplayOfLayout(CurrentLayout().Id) is { } byLayout) return byLayout.Id;
+        var destination = FirstStreamDestination();
+        if (_catalog.FindDisplay(destination.DisplayId) is { } byDestination) return byDestination.Id;
+        return _catalog.ActiveDisplay.Id;
+    }
 
     void RefreshSources()
     {
@@ -354,8 +428,19 @@ public sealed class LiveBookWindow : Window
         _serverInput.Text = stream.ServerUrl;
         _streamKeyInput.Text = stream.StreamKey;
         var ffmpeg = StreamPushService.FindFfmpeg(_preferences.FfmpegPath);
+        if (ffmpeg is null && !_ffmpegPrefetch)
+        {
+            // Install in the background as soon as the studio opens, so the first push is instant.
+            _ffmpegPrefetch = true;
+            _ = Task.Run(async () =>
+            {
+                var installed = await StreamPushService.EnsureFfmpegAsync(_preferences.FfmpegPath).ConfigureAwait(false);
+                if (installed is null) return;
+                Dispatcher.BeginInvoke(new Action(() => _pushState.Text = $"ffmpeg ready · {installed}"));
+            });
+        }
         _pushState.Text = ffmpeg is null
-            ? "ffmpeg not found · install it or Locate ffmpeg, then press Push"
+            ? "ffmpeg not installed yet · it installs itself in the background"
             : $"ffmpeg ready · {ffmpeg}";
     }
 
@@ -415,7 +500,21 @@ public sealed class LiveBookWindow : Window
             ToggleRunning();
             if (!_running) { _pushState.Text = "Start the local stream before pushing to a provider."; return; }
         }
-        if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, _preferences.FfmpegPath))
+        // The app installs ffmpeg for itself the first time a push is asked for, so an operator
+        // never has to find and install an encoder by hand.
+        var ffmpeg = StreamPushService.FindFfmpeg(_preferences.FfmpegPath);
+        if (ffmpeg is null)
+        {
+            _pushState.Text = "Installing ffmpeg (one time)…";
+            ffmpeg = StreamPushService.EnsureFfmpeg(_preferences.FfmpegPath);
+            if (ffmpeg is null)
+            {
+                _pushState.Text = "PUSH ERROR · " + (StreamPushService.InstallError ?? "ffmpeg could not be installed");
+                return;
+            }
+        }
+        _pushState.Text = $"ffmpeg ready · {ffmpeg}";
+        if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, ffmpeg))
         {
             _pushButton.Content = "Stop provider push";
             _pushState.Text = "PUSHING · " + stream.Provider + " · programme audio";
@@ -482,9 +581,11 @@ public sealed class LiveBookWindow : Window
             && _catalog.FindLayout(pinned) is { } pinnedLayout)
             return pinnedLayout;
         var stream = FirstStreamDestination();
+        // The audience window paints the display's published composite, which is every pinned layout
+        // stacked in order. Reading only the first laid-out page left the stream a page behind.
         if (!string.IsNullOrWhiteSpace(stream.DisplayId) && _catalog.FindDisplay(stream.DisplayId) is { } display)
-            return _catalog.PublishedLayoutOf(display.Id);
-        return _catalog.PublishedLayoutOf(_catalog.ActiveDisplay.Id);
+            return _catalog.PublishedCompositeOf(display.Id);
+        return _catalog.PublishedCompositeOf(_catalog.ActiveDisplay.Id);
     }
 
     void RebuildOverlay()
@@ -496,10 +597,16 @@ public sealed class LiveBookWindow : Window
             _overlay = null;
         }
         var layout = CurrentLayout();
+        // Same inputs as the audience output: the display's state, the published composite, the
+        // display id (so routing and per-display values match) and on-air video. That is what makes
+        // a paused clip show the same thumbnail here as on the audience window.
         _overlay = new ScorebugCanvasView(_catalog, _engine,
-            stateProvider: () => _engine.State,
+            stateProvider: () => _displayState,
             playback: _playback,
+            muteVideo: true,
             layoutProvider: CurrentLayout,
+            onAirVideo: true,
+            displayId: CurrentDisplayId(),
             liveValues: true,
             transparentBackdrop: true)
         {
@@ -513,6 +620,9 @@ public sealed class LiveBookWindow : Window
         // a camera.
         Panel.SetZIndex(_overlay, 10);
         _stage.Children.Add(_overlay);
+        // The routed camera belongs above the scorebug in the stage, exactly as it sits above the
+        // graphic in the audience window, so a camera take looks the same in both.
+        Panel.SetZIndex(_routedCamera, 20);
         // The large monitor is the configured display, so its own backdrop is part of the picture.
         // A transparent layout would otherwise preview on black and hide the display's colour.
         _stage.Background = StageBrush(layout.Background);
@@ -538,8 +648,7 @@ public sealed class LiveBookWindow : Window
     void ApplyRoutedCamera()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ApplyRoutedCamera); return; }
-        var displayId = _catalog.FindDisplayOfLayout(CurrentLayout().Id)?.Id;
-        var index = CameraRouting.CameraFor(displayId);
+        var index = CameraRouting.CameraFor(CurrentDisplayId());
         if (index == _routedCameraIndex) return;
         DetachRoutedCamera();
         _routedCameraIndex = index;
@@ -624,11 +733,10 @@ public sealed class LiveBookWindow : Window
         {
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x25, 0x30)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x35, 0x42)),
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(8), Margin = new Thickness(0, 0, 0, 5)
             };
+            ThemedCard(row);
             var stack = new StackPanel();
             var top = new DockPanel { LastChildFill = true };
             var enabled = new CheckBox { IsChecked = destination.Enabled, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
@@ -715,13 +823,18 @@ public sealed class LiveBookWindow : Window
         {
             RefreshDestinationStates();
             RefreshPushState();
-            if (_running)
+            if (_running || _idleTick++ % 6 == 0)
             {
                 var clock = Stopwatch.StartNew();
                 var layout = CurrentLayout();
-                var raster = FirstStreamDestination().Raster;
-                var width = raster.Width;
-                var height = raster.Height;
+                // The Display Studio already decided this display's output. Deliver that raster
+                // instead of a hard-coded 1080p, so a QHD or 4K display keeps its detail and a
+                // 720p display is never blown up into a soft 1080p frame.
+                var mainDisplayId = _catalog.FindDisplayOfLayout(layout.Id)?.Id ?? CurrentDisplayId();
+                var (width, height) = StreamFrameSize(mainDisplayId);
+                // View size, bitmap size and frame size are one number here: the stage is measured and
+                // arranged at the raster, the bitmap is made at the raster, and it is that raster that
+                // is sent, so nothing can land in a corner of a larger canvas.
                 _stage.Measure(new Size(width, height));
                 _stage.Arrange(new Rect(0, 0, width, height));
                 _stage.UpdateLayout();
@@ -735,14 +848,20 @@ public sealed class LiveBookWindow : Window
                 }
                 var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(_stage);
-                var encoder = new JpegBitmapEncoder { QualityLevel = 88 };
+                // A larger frame carries more pixels, so it needs a little more quality to stay
+                // clean without costing a small display the bandwidth.
+                var encoder = new JpegBitmapEncoder { QualityLevel = width >= 2560 ? 90 : 88 };
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 using var stream = new MemoryStream();
                 encoder.Save(stream);
                 var jpeg = stream.ToArray();
-                foreach (var destination in _venue.State.Broadcast.Destinations
-                             .Where(item => item.Enabled && item.Kind == BroadcastDestinationKind.Stream))
-                    _headend.SetFrames(destination.Id, new BroadcastRenderResult(jpeg, [], [], width, height, _renderMs));
+                // Every destination is registered, so its page can ask for a frame at any time.
+                // The stage above is the first stream. A second stream has its own picture, so it is
+                // rendered from its own layout below instead of being overwritten with this one.
+                var streams = StreamDestinations().Where(item => item.Enabled).ToList();
+                if (streams.Count > 0)
+                    _headend.SetFrames(streams[0].Id, new BroadcastRenderResult(jpeg, [], [], width, height, _renderMs));
+                RenderExtraStreams(streams.Skip(1).ToList());
                 _frames++;
                 var now = DateTime.UtcNow;
                 var interval = Math.Max(0.001, (now - _lastRender).TotalSeconds);
@@ -770,8 +889,238 @@ public sealed class LiveBookWindow : Window
         finally
         {
             if (hideOverlayForStream && _overlay is not null) _overlay.Visibility = Visibility.Visible;
+            // The preview is a brush of a stage that no longer has a layout slot of its own, so it
+            // is asked to repaint with each delivered frame.
+            _previewFill?.InvalidateVisual();
             _rendering = false;
         }
+    }
+
+    List<BroadcastDestination> StreamDestinations()
+    {
+        var settings = _venue.State.Broadcast;
+        settings.Normalize();
+        return settings.Destinations.Where(item => item.Kind == BroadcastDestinationKind.Stream).ToList();
+    }
+
+    /// <summary>Builds a row for every stream: its name, its layout, its URL and a remove button.</summary>
+    void BindStreams()
+    {
+        _streamsPanel.Children.Clear();
+        var streams = StreamDestinations();
+        foreach (var stream in streams)
+        {
+            var card = new Border
+            {
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8), Margin = new Thickness(0, 0, 0, 5)
+            };
+            ThemedCard(card);
+            var stack = new StackPanel();
+            var top = new DockPanel { LastChildFill = true };
+            if (streams.Count > 1)
+            {
+                var remove = new Button { Content = "Remove", MinHeight = 22, MinWidth = 58, Margin = new Thickness(5, 0, 0, 0) };
+                remove.Click += (_, _) => RemoveStream(stream);
+                DockPanel.SetDock(remove, Dock.Right);
+                top.Children.Add(remove);
+            }
+            top.Children.Add(new TextBlock { Text = stream.Name, FontWeight = FontWeights.Bold, FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
+            stack.Children.Add(top);
+            // A stream follows a channel, a display or one layout. The pin records which kind it is
+            // ("channel:" / "display:" / "layout:" + id), so the picture is resolved by kind and a
+            // camera route or a per-display value lands on the right display.
+            var choices = new List<LayoutChoice> { new(null, "Follow the display's published layout") };
+            choices.AddRange(_venue.State.Channels.Select(channel => new LayoutChoice(
+                "channel:" + channel.DisplayId, $"CHANNEL · {channel.Name}")));
+            choices.AddRange(_catalog.Displays.Select(display => new LayoutChoice(
+                "display:" + display.Id, $"DISPLAY · {display.Name} · published layout")));
+            choices.AddRange(_catalog.Displays.SelectMany(display => display.Layouts)
+                .Select(layout => new LayoutChoice($"layout:{layout.Id}", $"LAYOUT · {layout.Name} · {displayName(layout)}")));
+            var picker = new ComboBox { ItemsSource = choices, MinHeight = 26, Margin = new Thickness(0, 4, 0, 0) };
+            var pinned = _streamPins.GetValueOrDefault(stream.Id) ?? "";
+            picker.SelectedItem = choices.FirstOrDefault(choice => string.Equals(choice.LayoutId ?? "", pinned, StringComparison.OrdinalIgnoreCase)) ?? choices[0];
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (picker.SelectedItem is not LayoutChoice choice) return;
+                if (string.IsNullOrWhiteSpace(choice.LayoutId)) _streamPins.Remove(stream.Id);
+                else _streamPins[stream.Id] = choice.LayoutId;
+                SaveStreamPins();
+                _status.Text = $"STREAM · {stream.Name} · " + (string.IsNullOrWhiteSpace(choice.LayoutId) ? "follows the display" : choice.Label);
+                _extraFrames.Remove(stream.Id, out var stale);
+                stale.View?.Dispose();
+                Render();
+            };
+            stack.Children.Add(picker);
+            stack.Children.Add(new TextBlock
+            {
+                Text = _headend.StreamUrl(stream.Id), FontFamily = new FontFamily("Consolas"), FontSize = 9,
+                TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C)),
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            card.Child = stack;
+            _streamsPanel.Children.Add(card);
+        }
+        return;
+
+        string displayName(ScorebugLayout layout) => _catalog.FindDisplayOfLayout(layout.Id)?.Name ?? "";
+    }
+
+    void AddStream()
+    {
+        var settings = _venue.State.Broadcast;
+        settings.Normalize();
+        var count = StreamDestinations().Count + 1;
+        var stream = new BroadcastDestination
+        {
+            Name = $"Stream {count}",
+            Kind = BroadcastDestinationKind.Stream,
+            Standard = "1080p60",
+            DisplayId = CurrentDisplayId(),
+            Enabled = true
+        };
+        settings.Destinations.Add(stream);
+        _venue.Save();
+        BindDestinations();
+        BindStreams();
+        if (_headend.IsRunning)
+            _headend.Register(stream.Id, stream.Name, stream.Kind, CurrentLayout().Name, DisplayNameFor(CurrentLayout()));
+        // Paint the first frame at once. Without this a page opened on the new stream sat on
+        // CONNECTING TO THE PROGRAMME until the next live tick, and never at all while idle.
+        Render();
+        _status.Text = $"STREAM ADDED · {stream.Name} · " + _headend.PlayerUrl(stream.Id)
+            + " · choose its channel, display or layout above";
+    }
+
+    void RemoveStream(BroadcastDestination stream)
+    {
+        if (StreamDestinations().Count <= 1) return;
+        if (_extraFrames.Remove(stream.Id, out var frame)) frame.View.Dispose();
+        _streamPins.Remove(stream.Id);
+        SaveStreamPins();
+        _headend.Unregister(stream.Id);
+        _venue.State.Broadcast.Destinations.Remove(stream);
+        _venue.Save();
+        BindDestinations();
+        BindStreams();
+        _status.Text = "STREAM REMOVED · " + stream.Name;
+    }
+
+    /// <summary>
+    /// Paints every stream after the first from its own layout, at the same 1920×1080 shape as the
+    /// main stage. A cached stage is reused until its layout changes, so a second stream costs one
+    /// render a frame rather than a new visual tree.
+    /// </summary>
+    void RenderExtraStreams(List<BroadcastDestination> streams)
+    {
+        if (streams.Count == 0)
+        {
+            foreach (var stale in _extraFrames.Values) stale.View.Dispose();
+            _extraFrames.Clear();
+            return;
+        }
+        foreach (var stream in streams)
+        {
+            // One broken picture must not leave every other stream on CONNECTING, so each stream
+            // is rendered and encoded in its own guard.
+            try
+            {
+                var (layout, displayId) = ResolveStreamPicture(stream);
+                // Each stream carries the raster of the display it follows, so a stream of the 4K
+                // programme feed and a stream of a 720p ribbon do not share one size.
+                var (width, height) = StreamFrameSize(displayId);
+                var key = layout.Id + "|" + displayId + "|" + width + "x" + height;
+                if (!_extraFrames.TryGetValue(stream.Id, out var frame) || frame.Key != key)
+                {
+                    frame.View?.Dispose();
+                    _extraFrames.Remove(stream.Id);
+                    frame = BuildExtraFrame(layout, displayId, key);
+                    _extraFrames[stream.Id] = frame;
+                }
+                frame.Stage.Measure(new Size(width, height));
+                frame.Stage.Arrange(new Rect(0, 0, width, height));
+                frame.Stage.UpdateLayout();
+                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(frame.Stage);
+                var encoder = new JpegBitmapEncoder { QualityLevel = width >= 2560 ? 90 : 88 };
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var buffer = new MemoryStream();
+                encoder.Save(buffer);
+                _headend.SetFrames(stream.Id, new BroadcastRenderResult(buffer.ToArray(), [], [], width, height, _renderMs));
+            }
+            catch (Exception ex)
+            {
+                _status.Text = $"STREAM · {stream.Name} · {ex.Message}";
+            }
+        }
+    }
+
+    /// <summary>
+    /// The picture one stream carries, by the kind of thing it follows: a channel, a whole display
+    /// (its published composite) or a single layout. Older saves hold a bare layout id, so that case
+    /// is still read.
+    /// </summary>
+    (ScorebugLayout Layout, string DisplayId) ResolveStreamPicture(BroadcastDestination stream)
+    {
+        var pin = _streamPins.GetValueOrDefault(stream.Id) ?? "";
+        var split = pin.IndexOf(':');
+        var kind = split > 0 ? pin[..split] : "";
+        var id = split > 0 ? pin[(split + 1)..] : pin;
+        if (kind is "channel" or "display" && _catalog.FindDisplay(id) is { } display)
+            return (_catalog.PublishedCompositeOf(display.Id), display.Id);
+        if (kind == "layout" && _catalog.FindLayout(id) is { } pinned)
+            return (pinned, _catalog.FindDisplayOfLayout(pinned.Id)?.Id ?? CurrentDisplayId());
+        if (pin.Length > 0 && _catalog.FindLayout(pin) is { } legacy)
+            return (legacy, _catalog.FindDisplayOfLayout(legacy.Id)?.Id ?? CurrentDisplayId());
+        return (ResolveLayoutFor(stream), _catalog.FindDisplay(stream.DisplayId)?.Id ?? CurrentDisplayId());
+    }
+
+    /// <summary>
+    /// The frame size one stream carries, taken from the display's own output setting in the
+    /// Display Studio. At or below 4K the display's raster is used as it is: a 2560 × 1440 or
+    /// 3840 × 2160 display ships at its own size, and a smaller one is never upscaled. Nothing
+    /// above 4K is ever encoded, and odd sizes are made even for the encoder.
+    /// </summary>
+    (int Width, int Height) StreamFrameSize(string? displayId)
+    {
+        var display = (displayId is null ? null : _catalog.FindDisplay(displayId)) ?? _catalog.ActiveDisplay;
+        var raster = display?.Broadcast?.Raster;
+        var width = Math.Clamp(raster?.Width ?? 1920, 320, 3840);
+        var height = Math.Clamp(raster?.Height ?? 1080, 180, 2160);
+        return (width & ~1, height & ~1);
+    }
+
+    /// <summary>Paints a card with the same brushes the rest of the operator chrome uses.</summary>
+    static void ThemedCard(Border card)
+    {
+        card.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
+    }
+
+    ScorebugLayout ResolveLayoutFor(BroadcastDestination stream)
+    {
+        if (_catalog.FindDisplay(stream.DisplayId) is { } display) return _catalog.PublishedCompositeOf(display.Id);
+        return CurrentLayout();
+    }
+
+    ExtraFrame BuildExtraFrame(ScorebugLayout layout, string displayId, string key)
+    {
+        var stage = new Grid { Background = StageBrush(layout.Background), ClipToBounds = true };
+        var view = new ScorebugCanvasView(_catalog, _engine,
+            stateProvider: () => _displayState,
+            playback: _playback,
+            muteVideo: true,
+            layoutProvider: () => layout,
+            onAirVideo: true,
+            displayId: displayId,
+            liveValues: true)
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        view.ShowAllLayers();
+        stage.Children.Add(view);
+        return new ExtraFrame(stage, view, key);
     }
 
     void RefreshDestinationStates()
@@ -793,8 +1142,9 @@ public sealed class LiveBookWindow : Window
 
     void EngineChanged()
     {
-        // ScorebugCanvasView listens to the engine directly; this hook exists so the stream timer
-        // never has to reach across threads to decide when the next frame is due.
+        // Keep the studio's copy of the game in step, the same way the audience window does, so a
+        // paused clip and its frame read the same in both places.
+        _displayState = _engine.CloneState();
     }
 
     void CatalogChanged()

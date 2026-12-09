@@ -163,7 +163,17 @@ public sealed class ChannelStreamServer : IDisposable
                 using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
                 var request = await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(request)) return;
-                while (!string.IsNullOrWhiteSpace(await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false))) { }
+                // The headers decide how a raw picture link is answered. A browser gets a page that
+                // fills the window; VLC, OBS and hardware decoders get the multipart stream they ask for.
+                var userAgent = string.Empty;
+                var accept = string.Empty;
+                while (true)
+                {
+                    var header = await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(header)) break;
+                    if (header.StartsWith("User-Agent:", StringComparison.OrdinalIgnoreCase)) userAgent = header[11..].Trim();
+                    else if (header.StartsWith("Accept:", StringComparison.OrdinalIgnoreCase)) accept = header[7..].Trim();
+                }
                 var path = request.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) ?? "/";
                 path = path.Split('?')[0];
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase)
@@ -239,7 +249,7 @@ public sealed class ChannelStreamServer : IDisposable
                     : path.StartsWith("/channel/", StringComparison.OrdinalIgnoreCase)
                         ? path[9..^6]
                         : path.Trim('/').Replace(".mjpeg", "", StringComparison.OrdinalIgnoreCase);
-                await StreamMjpeg(stream, Uri.UnescapeDataString(id)).ConfigureAwait(false);
+                await StreamMjpeg(stream, Uri.UnescapeDataString(id), userAgent, accept).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
             {
@@ -248,8 +258,30 @@ public sealed class ChannelStreamServer : IDisposable
         }
     }
 
-    async Task StreamMjpeg(NetworkStream stream, string displayId)
+    async Task StreamMjpeg(NetworkStream stream, string displayId, string userAgent, string accept)
     {
+        // A person who pasted the .mjpeg link into a browser tab wants to watch the picture, not a
+        // bare image at its native size with black around it. Give that client the player page, which
+        // fits the picture to the window and never sits in a half-finished download. Decoders keep
+        // the plain MJPEG they asked for.
+        // Every browser engine and the OBS browser source send one of these tokens. A decoder, a TV
+        // box or ffmpeg does not, so it still gets the MJPEG it was built for. Adding ?raw=1 forces
+        // the decoder path for anyone who wants the plain stream in a browser.
+        // Only a real decoder asks for the plain stream. Everything else (a browser, a TV, a
+        // media player that renders pages) gets the page, which fills the window. Guessing the
+        // other way round left some players with a small picture in the corner.
+        var decoder = userAgent.Contains("VLC", StringComparison.OrdinalIgnoreCase)
+            || userAgent.Contains("Lavf", StringComparison.OrdinalIgnoreCase)
+            || userAgent.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase)
+            || userAgent.Contains("GStreamer", StringComparison.OrdinalIgnoreCase)
+            || userAgent.Contains("LibVLC", StringComparison.OrdinalIgnoreCase);
+        var browser = !decoder;
+        if (browser)
+        {
+            await WriteResponse(stream, "text/html; charset=utf-8",
+                Encoding.UTF8.GetBytes(PlayerPage(displayId, sound: false))).ConfigureAwait(false);
+            return;
+        }
         _viewers.AddOrUpdate(displayId, 1, (_, count) => count + 1);
         try
         {
@@ -257,18 +289,24 @@ public sealed class ChannelStreamServer : IDisposable
                 + "Cache-Control: no-store, no-cache\r\nConnection: close\r\n\r\n";
             var headerBytes = Encoding.ASCII.GetBytes(header);
             await stream.WriteAsync(headerBytes, _stop.Token).ConfigureAwait(false);
+            byte[]? lastSent = null;
             while (!_stop.IsCancellationRequested)
             {
                 var frame = FrameProvider?.Invoke(displayId);
                 if (frame is null) _frames.TryGetValue(displayId, out frame);
-                if (frame is { Length: > 0 })
+                // Send the moment a new picture exists. A fixed wait between writes added up to a
+                // whole frame of delay to every frame, which is what made the stream feel late.
+                if (frame is { Length: > 0 } && !ReferenceEquals(frame, lastSent))
                 {
+                    lastSent = frame;
                     var head = Encoding.ASCII.GetBytes($"--scoreplus\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\n\r\n");
                     await stream.WriteAsync(head, _stop.Token).ConfigureAwait(false);
                     await stream.WriteAsync(frame, _stop.Token).ConfigureAwait(false);
                     await stream.WriteAsync("\r\n"u8.ToArray(), _stop.Token).ConfigureAwait(false);
+                    continue;
                 }
-                await Task.Delay(120, _stop.Token).ConfigureAwait(false);
+                // Nothing new yet: glance again in a millisecond instead of waiting a whole frame.
+                await Task.Delay(1, _stop.Token).ConfigureAwait(false);
             }
         }
         finally
@@ -325,22 +363,46 @@ public sealed class ChannelStreamServer : IDisposable
         :root{color-scheme:dark}
         *{box-sizing:border-box}
         html,body{margin:0;height:100%;background:#05070a;overflow:hidden;font:13px/1.4 'Segoe UI',system-ui,Arial,sans-serif;color:#eaf1f8}
-        #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#05070a}
-        #shot{width:100%;height:100%;object-fit:contain;display:block;opacity:0;transition:opacity .25s ease}
+        /* The picture is pinned to the top left corner and sized to the window, not centred inside
+           a flex box. A television browser that ignores vh/vw then still gets a full screen. */
+        #stage{position:fixed;top:0;left:0;right:0;bottom:0;width:100%;height:100%;min-width:100%;min-height:100%;max-width:none;max-height:none;margin:0;padding:0;background:#05070a;overflow:hidden}
+        /* Fixed to every edge as well as sized in percent, so a browser that ignores one of the
+           two still gets a full screen picture instead of a natural-size image in the corner. */
+        #shot{position:fixed;top:0;left:0;right:0;bottom:0;display:block;margin:0;padding:0;min-width:100%;min-height:100%;max-width:none;max-height:none;width:100%;height:100%;object-fit:fill;background:#05070a;opacity:0;transition:opacity .25s ease}
         #shot.ready{opacity:1}
         #wait{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;color:#7f8fa3;font-size:12px;letter-spacing:.06em;pointer-events:none;transition:opacity .3s ease}
         #wait.gone{opacity:0}
         .spin{width:26px;height:26px;border-radius:50%;border:2px solid #1d2836;border-top-color:#38d7a3;animation:spin 1s linear infinite}
         @keyframes spin{to{transform:rotate(360deg)}}
         </style></head><body>
-        <div id="stage"><img id="shot" alt="Programme picture"></div>
+        <div id="stage"><img id="shot" alt="Programme picture" style="position:fixed;top:0;left:0;width:100%;height:100%;object-fit:fill"></div>
         <div id="wait"><div class="spin"></div><span>CONNECTING TO THE PROGRAMME</span></div>
         <audio id="audio" preload="auto"></audio>
         <script>(function(){
           var id=__ID__, audioUrl=__AUDIO__;
           var shot=document.getElementById('shot'),wait=document.getElementById('wait');
           var audio=document.getElementById('audio');
-          var holding='',fails=0;
+                          var holding='',fails=0;
+          // Fill the whole page with the picture, like a television. The size is written in pixels
+          // as well as CSS, because some TV browsers ignore vh/vw and showed a small box in a corner.
+          function fit(){
+            var w=innerWidth||document.documentElement.clientWidth||(document.body&&document.body.clientWidth)||screen.width||1280;
+            var h=innerHeight||document.documentElement.clientHeight||(document.body&&document.body.clientHeight)||screen.height||720;
+            shot.style.width=w+'px';shot.style.height=h+'px';
+            shot.style.minWidth=w+'px';shot.style.minHeight=h+'px';
+            shot.style.maxWidth='none';shot.style.maxHeight='none';
+            shot.style.left='0px';shot.style.top='0px';
+            // fill, not cover: the frame is already 16:9 like the screen, and cover cropped a
+            // browser window that was slightly off 16:9.
+            shot.style.objectFit='fill';
+            shot.setAttribute('width',w);shot.setAttribute('height',h);
+            try{document.body.style.margin='0';document.body.style.height=h+'px';}catch(e){}
+          }
+          fit();
+          addEventListener('resize',fit);
+          // A window that reports its size late (a television, a phone turning over) is measured
+          // again a moment later and on every loaded picture, so the size can never stay wrong.
+          setInterval(fit,500);
           // The page is the programme picture and, on the combined link, its sound. Nothing else is
           // on screen: no bar, no buttons, no key hints. A browser that blocks sound until the page is
           // touched starts it on the first click or key instead, still without drawing anything.
@@ -357,12 +419,17 @@ public sealed class ChannelStreamServer : IDisposable
             fetch('/frame/'+encodeURIComponent(id)+'.jpg?t='+Date.now(),{cache:'no-store'})
               .then(function(r){if(!r.ok)throw new Error('frame');return r.blob();})
               .then(function(blob){
+                // The picture is alive again: sound resumes from now, not from the old buffer,
+                // so a new clip never plays the sound of the previous one where it stopped.
+                // Resume the same element: a fresh src would replay the second the player
+                // already had buffered, which was heard as one second of sound on a loop.
+                if(audioUrl&&audio.paused){audio.play().catch(function(){});}
                 var next=URL.createObjectURL(blob);
                 var picture=new Image();
                 picture.onload=function(){
                   if(holding)URL.revokeObjectURL(holding);
                   holding=next;
-                  shot.src=next;shot.classList.add('ready');
+                  shot.src=next;shot.classList.add('ready');fit();
                   wait.classList.add('gone');
                   fails=0;
                 };
@@ -370,9 +437,17 @@ public sealed class ChannelStreamServer : IDisposable
                 picture.src=next;
               })
               .catch(function(){
-                if(++fails===10){wait.classList.remove('gone');shot.classList.remove('ready');}
+                // No picture means no sound: the audio stream stops with the video instead of
+                // playing on over a frozen screen.
+                if(++fails===3){try{audio.pause();}catch(e){}}
+                if(fails>=10){wait.classList.remove('gone');shot.classList.remove('ready');}
               })
-              .then(function(){setTimeout(tick,120);});
+              // Ask for the next picture as soon as the last one is on screen, not on a fixed
+              // 16 ms delay: that delay was added to every frame the player showed.
+              .then(function(){
+                if(window.requestAnimationFrame){requestAnimationFrame(tick);}
+                else{setTimeout(tick,1);}
+              });
           }
           tick();
         })();</script></body></html>

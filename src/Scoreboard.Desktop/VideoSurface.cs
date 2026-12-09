@@ -152,7 +152,7 @@ public sealed class VideoSurface : Grid
                 resume = Math.Min(resume, Math.Max(0, _player.NaturalDuration.TimeSpan.TotalSeconds - 0.1));
             try { _player.Position = TimeSpan.FromSeconds(Math.Max(0, resume)); } catch { }
             _appliedSeek = _playback?.SeekVersion ?? 0;
-            if (_playback is { IsPlaying: false } && !_playing)
+            if (!CuePlaying() && !_playing)
             {
                 // A paused cue opens on the frame at the playhead. The old code rolled the decoder
                 // for 240 ms to warm it up, which made opening the multiview look like the clip was
@@ -174,7 +174,7 @@ public sealed class VideoSurface : Grid
                 {
                     settle.Stop();
                     if (token != _freezeToken) return;
-                    if (_playback is { IsPlaying: true })
+                    if (CuePlaying())
                     {
                         try { _player.ScrubbingEnabled = false; _player.Play(); } catch { }
                         _playing = true;
@@ -464,7 +464,7 @@ public sealed class VideoSurface : Grid
                 _loadedPath = entry.Path;
                 _playing = false;
                 _appliedSeek = _playback?.SeekVersion ?? 0;
-                if (_playback is null || _playback.IsPlaying) { _player.Play(); _playing = true; }
+                if (CuePlaying()) { _player.Play(); _playing = true; }
             }
             catch
             {
@@ -484,7 +484,7 @@ public sealed class VideoSurface : Grid
         {
             _appliedSeek = _playback.SeekVersion;
             _router?.Seek(_playback.Position);
-            var resume = _playing && _playback.IsPlaying;
+            var resume = _playing && CuePlaying();
             try
             {
                 if (resume) { _player.Pause(); _playing = false; }
@@ -498,7 +498,7 @@ public sealed class VideoSurface : Grid
                     Dispatcher.BeginInvoke(() =>
                     {
                         _resumeQueued = false;
-                        if (_playback is not { IsPlaying: true }) return;
+                        if (!CuePlaying()) return;
                         try { _player.ScrubbingEnabled = false; _player.Play(); _playing = true; } catch { }
                     });
                     return;
@@ -507,7 +507,7 @@ public sealed class VideoSurface : Grid
             catch { }
         }
 
-        var desired = _playback?.IsPlaying ?? true;
+        var desired = CuePlaying();
         if (desired == _playing || _resumeQueued) return;
         try
         {
@@ -528,6 +528,17 @@ public sealed class VideoSurface : Grid
         }
         catch { }
         if (desired) _router?.Resume(); else _router?.Pause();
+    }
+
+    /// <summary>
+    /// Whether this element's own cue is rolling. Reading one flag for the whole show meant a camera
+    /// take resumed a video the operator had paused on another tag.
+    /// </summary>
+    bool CuePlaying()
+    {
+        if (_playback is null) return true;
+        var cue = _playback.ActiveFor(_item.MediaTag) ?? _playback.NowPlaying;
+        return _playback.IsPlayingFor(cue);
     }
 
     /// <summary>
@@ -576,7 +587,7 @@ public sealed class VideoSurface : Grid
             _routedPath = entry.Path;
             _routedDevice = device;
         }
-        if (_playback is { IsPlaying: false }) _router.Pause(); else _router.Resume();
+        if (!CuePlaying()) _router.Pause(); else _router.Resume();
         if (_playback is not null)
             _router.SetVolume(Math.Clamp(_playback.VolumeFor(entry) * _playback.GainFor(entry), 0, 1));
     }

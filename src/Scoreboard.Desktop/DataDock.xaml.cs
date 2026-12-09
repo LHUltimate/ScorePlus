@@ -206,12 +206,67 @@ public partial class DataDock : UserControl
                 string.Equals(option.Id, mapping.PlayerId, StringComparison.OrdinalIgnoreCase)) ?? options[0];
             playerPicker.Visibility = DataFeedLabels.TouchesPlayer(chosen) ? Visibility.Visible : Visibility.Collapsed;
         }
+        // A player-stat mapping has to say which stat: the operator ticks one or more stat names
+        // for the chosen player, and the feed value is written to each ticked stat.
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var statsPanel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        Grid.SetRow(statsPanel, 3);
+        Grid.SetColumnSpan(statsPanel, 4);
+        grid.Children.Add(statsPanel);
+        void FillStats(DataFeedTarget chosen)
+        {
+            statsPanel.Children.Clear();
+            statsPanel.Visibility = mapping.IsPlayerStat ? Visibility.Visible : Visibility.Collapsed;
+            if (!mapping.IsPlayerStat) return;
+            var home = chosen == DataFeedTarget.HomePlayerStat;
+            var roster = RosterStore.Book.Find(home ? _engine.State.HomeRosterId : _engine.State.AwayRosterId);
+            var names = (roster?.StatNames() ?? []).ToList();
+            var player = string.IsNullOrWhiteSpace(mapping.PlayerId) ? null : roster?.Find(mapping.PlayerId);
+            if (player is not null)
+                foreach (var name in player.Stats.Select(stat => stat.Name))
+                    if (!names.Contains(name, StringComparer.OrdinalIgnoreCase)) names.Insert(0, name);
+            if (names.Count == 0)
+            {
+                statsPanel.Children.Add(new TextBlock
+                {
+                    Text = "No stat names on this roster yet. Type the stat name in the box above.",
+                    FontSize = 10, Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+            statsPanel.Children.Add(new TextBlock
+            {
+                Text = "Stats to write:", FontSize = 10, Margin = new Thickness(0, 4, 8, 0),
+                Foreground = System.Windows.Media.Brushes.Gray
+            });
+            foreach (var name in names.Distinct(StringComparer.OrdinalIgnoreCase).Take(24))
+            {
+                var tick = new CheckBox
+                {
+                    Content = name, FontSize = 11, Margin = new Thickness(0, 2, 12, 0),
+                    IsChecked = mapping.Stats.Contains(name, StringComparer.OrdinalIgnoreCase)
+                };
+                var statName = name;
+                tick.Checked += (_, _) =>
+                {
+                    if (!mapping.Stats.Contains(statName, StringComparer.OrdinalIgnoreCase)) mapping.Stats.Add(statName);
+                    SaveConfig();
+                };
+                tick.Unchecked += (_, _) =>
+                {
+                    mapping.Stats.RemoveAll(candidate => string.Equals(candidate, statName, StringComparison.OrdinalIgnoreCase));
+                    SaveConfig();
+                };
+                statsPanel.Children.Add(tick);
+            }
+        }
         playerPicker.SelectionChanged += (_, _) =>
         {
             if (playerPicker.SelectedItem is PlayerChoice choice)
             {
                 mapping.PlayerId = choice.Id;
                 SaveConfig();
+                FillStats(mapping.Target);
             }
         };
 
@@ -223,12 +278,14 @@ public partial class DataDock : UserControl
                 ? Visibility.Visible : Visibility.Collapsed;
             custom.ToolTip = mapping.IsPlayerStat ? "Stat name to write on that player" : "Custom value name (text or number)";
             FillPlayers(choice.Target);
+            FillStats(choice.Target);
             SaveConfig();
         };
         custom.Visibility = mapping.Target == DataFeedTarget.CustomValue || mapping.IsPlayerStat
             ? Visibility.Visible : Visibility.Collapsed;
         custom.ToolTip = mapping.IsPlayerStat ? "Stat name to write on that player" : "Custom value name (text or number)";
         FillPlayers(mapping.Target);
+        FillStats(mapping.Target);
         row.Child = grid;
         return row;
     }

@@ -742,6 +742,8 @@ public sealed class VenueControlWindow : Window
             Button("Browse media", BrowseAudio),
             Button("Save cue", SaveAudio),
             Button("Run", () => _runtime.RunAudioCue(SelectedAudio()?.Id)),
+            Button("Stop", () => _runtime.StopAudioCue(SelectedAudio()?.Id)),
+            Button("Stop all", () => _runtime.StopAllAudio()),
             Button("Remove", RemoveAudio)));
         editor.Children.Add(new TextBlock
         {

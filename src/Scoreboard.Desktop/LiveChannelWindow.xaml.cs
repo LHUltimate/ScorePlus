@@ -17,7 +17,8 @@ public partial class LiveChannelWindow : Window
     readonly AutomationRuntime? _automation;
     readonly string _theme;
     readonly ChannelStreamServer _stream = new();
-    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    // The stream is watched by people, not by a monitor: 30 pictures a second keeps motion smooth.
+    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     readonly VenueStore _venue;
     readonly DispatcherTimer _venueWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Dictionary<int, CameraFeed> _cameraFeeds = [];
@@ -377,6 +378,12 @@ public partial class LiveChannelWindow : Window
         return (_stream.PlayerUrl(id), _stream.VideoPlayerUrl(id), _stream.AudioUrl(id));
     }
 
+    /// <summary>Folds the advertised-address strip away. It is a network setting, not part of the
+    /// everyday stream controls, so it starts hidden and opens only when asked for.</summary>
+    void NetworkToggle_Click(object sender, RoutedEventArgs e) =>
+        NetworkPanel.Visibility = NetworkPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
+
     void CopyLinks_Click(object sender, RoutedEventArgs e)
     {
         var (player, video, audio) = LinksForView();
@@ -449,7 +456,8 @@ public partial class LiveChannelWindow : Window
             if (_stream.HasFrame(display.Id) && !_stream.IsWatched(display.Id)) continue;
             var layout = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1)));
             if (layout is null) continue;
-            var frame = JpegFrame(layout, StreamWidth, StreamHeight, quality: StreamQuality);
+            var (frameWidth, frameHeight) = StreamSize(layout);
+            var frame = JpegFrame(layout, frameWidth, frameHeight, quality: StreamQuality);
             if (frame.Length > 0) _stream.UpdateFrame(display.Id, frame);
         }
         // A channel is a camera with the scorebug composited over it. Its URL is separate from the
@@ -460,7 +468,8 @@ public partial class LiveChannelWindow : Window
             var layout = ChannelLayout(channel);
             if (layout is null) continue;
             _cameraFrames.TryGetValue(Math.Clamp(channel.CameraIndex, 1, 64), out var camera);
-            var frame = JpegFrame(layout, StreamWidth, StreamHeight, camera, StreamQuality);
+            var (frameWidth, frameHeight) = StreamSize(layout);
+            var frame = JpegFrame(layout, frameWidth, frameHeight, camera, StreamQuality);
             if (frame.Length > 0) _stream.UpdateFrame(channel.Id, frame);
         }
     }
@@ -583,9 +592,31 @@ public partial class LiveChannelWindow : Window
 
     // The browser player is a programme monitor, so it carries a real HD picture instead of a
     // 480x270 thumbnail. Frames are only made for streams that are being watched.
-    const int StreamWidth = 1280;
-    const int StreamHeight = 720;
-    const int StreamQuality = 90;
+    const int StreamWidth = 1920;
+    const int StreamHeight = 1080;
+
+    /// <summary>
+    /// The size a stream frame is drawn at. It follows the layout's own shape, so a tall screen or a
+    /// wide ribbon fills its frame instead of sitting in a black band the size of a 16:9 raster.
+    /// </summary>
+    static (int Width, int Height) StreamSize(ScorebugLayout layout)
+    {
+        if (layout.Width <= 0 || layout.Height <= 0) return (StreamWidth, StreamHeight);
+        // Stream at full HD width so a browser scales the picture down instead of up: that is what
+        // makes text and logos sharp on a TV. The height follows the artwork's own shape and is
+        // capped so a very tall layout does not produce an enormous JPEG.
+        var width = StreamWidth;
+        var height = (int)Math.Round(width * (double)layout.Height / layout.Width);
+        if (height > StreamHeight)
+        {
+            height = StreamHeight;
+            width = (int)Math.Round(height * (double)layout.Width / layout.Height);
+        }
+        height = Math.Clamp((height + 1) / 2 * 2, 120, 2160);
+        width = Math.Clamp((width + 1) / 2 * 2, 320, 3840);
+        return (width, height);
+    }
+    const int StreamQuality = 92;
 
     byte[] JpegFrame(ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82)
     {

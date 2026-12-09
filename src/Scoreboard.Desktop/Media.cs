@@ -483,8 +483,31 @@ public sealed class MediaPlayback
     /// outrank a live camera; ordinary clips and several cameras can still coexist by tag.</summary>
     public bool ReplayOnAir { get; private set; }
 
-    /// <summary>False while the operator has the clip paused, so scorebug video elements freeze with it.</summary>
-    public bool IsPlaying { get; private set; }
+    // Play state is kept per cue, not for the whole show. One shared flag meant that taking a
+    // camera reported "playing" for everything, so a video the operator had paused resumed on the
+    // program preview. The audience output does not follow this flag, which is why only the preview
+    // was wrong and why Stream Studio showed different pictures.
+    readonly Dictionary<string,bool> _cuePlaying = new(StringComparer.OrdinalIgnoreCase);
+
+    static string PlayingKey(MediaEntry entry) =>
+        $"{MediaLibrary.NormalizeTag(entry.Tag)}|{entry.Path}".ToLowerInvariant();
+
+    /// <summary>True unless this cue was paused. A cue with no recorded state plays.</summary>
+    public bool IsPlayingFor(MediaEntry? entry) =>
+        entry is null || !_cuePlaying.TryGetValue(PlayingKey(entry), out var playing) || playing;
+
+    /// <summary>False while the operator has the cue paused, so scorebug video elements freeze with it.</summary>
+    public bool IsPlaying => NowPlaying is { } current && IsPlayingFor(current);
+
+    /// <summary>Records the roll state of one cue only, so a cut on another tag leaves it alone.</summary>
+    public void SetPlayingFor(MediaEntry? entry, bool playing)
+    {
+        if (entry is null) return;
+        var key = PlayingKey(entry);
+        if (_cuePlaying.TryGetValue(key, out var current) && current == playing) return;
+        _cuePlaying[key] = playing;
+        Changed?.Invoke();
+    }
 
     /// <summary>Where the cued clip has been scrubbed to, in seconds. Video elements follow it.</summary>
     public double Position { get; private set; }
@@ -616,7 +639,8 @@ public sealed class MediaPlayback
             NowPlaying = entry;
         }
         ReplayOnAir = replayOnAir;
-        IsPlaying = entry is not null;
+        // Only this cue changes state. A camera take used to set the show's flag and resumed other tags.
+        SetPlayingFor(entry, entry is not null);
         // A cue starts on its own speaker until the session says a tagged bus carries it.
         RouteDevice = string.IsNullOrWhiteSpace(entry?.AudioDevice) ? null : entry.AudioDevice;
         SpeakerGain = 1;
@@ -721,7 +745,8 @@ public sealed class MediaPlayback
         _activeFiles.RemoveAll(active => SameCue(active, entry));
         if (NowPlaying is not null && SameCue(NowPlaying, entry))
             NowPlaying = _activeFiles.LastOrDefault();
-        if (_activeFiles.Count == 0) IsPlaying = false;
+        if (_activeFiles.Count == 0 && NowPlaying is { } stopped)
+            _cuePlaying[PlayingKey(stopped)] = false;
         Changed?.Invoke();
     }
 
@@ -731,12 +756,11 @@ public sealed class MediaPlayback
         string.Equals(left.Path, right.Path, StringComparison.OrdinalIgnoreCase)
         && string.Equals(MediaLibrary.NormalizeTag(left.Tag), MediaLibrary.NormalizeTag(right.Tag), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Pauses or resumes every scorebug video element showing the cued clip.</summary>
+    /// <summary>Pauses or resumes the cue on air; other tags keep their own state.</summary>
     public void SetPlaying(bool playing)
     {
-        if (NowPlaying is null || IsPlaying == playing) return;
-        IsPlaying = playing;
-        Changed?.Invoke();
+        if (NowPlaying is null) return;
+        SetPlayingFor(NowPlaying, playing);
     }
 
     public bool Matches(MediaEntry entry, string? elementTag) => MediaLibrary.TagMatches(elementTag, entry.Tag);

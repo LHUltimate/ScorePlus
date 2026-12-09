@@ -1,9 +1,11 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -15,6 +17,13 @@ public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay
 
 /// <summary>A flattened tile for the browser multiview. It carries the saved source, not the
 /// desktop window's live controls, so a browser page can render the same wall without one open.</summary>
+/// <summary>One wall as text, for a second window or a second machine.</summary>
+public sealed class MultiviewWallMessage
+{
+    public int Columns { get; set; }
+    public List<MultiviewTileBinding> Tiles { get; set; } = [];
+}
+
 public sealed record MultiviewBrowserTile(
     string Kind, string Label, string DisplayId, string LayoutId, int CameraIndex);
 
@@ -39,6 +48,26 @@ public sealed class MultiviewTileBinding
 /// </summary>
 public sealed class MultiviewWindow : Window
 {
+    /// <summary>The last wall opened, used to make an identical second or third one.</summary>
+    static Func<MultiviewWindow>? _factory;
+
+    /// <summary>Every open wall, so a wall sent from another machine reaches all of them.</summary>
+    static readonly List<MultiviewWindow> OpenWalls = [];
+
+    /// <summary>Raised with the wall as text after any change, for a sync transport to pass on.
+    /// Nothing in this file sends it; the node service can subscribe when it is available.</summary>
+    public static event Action<string>? WallChanged;
+
+    /// <summary>Opens another multiview beside the ones already open. Each wall has its own tiles
+    /// and focus; the saved preference is shared, so a new one starts from the same wall.</summary>
+    public static MultiviewWindow? OpenAnother()
+    {
+        if (_factory is null) return null;
+        var window = _factory();
+        window.Show();
+        return window;
+    }
+
     sealed class TileConfig
     {
         public MultiviewSourceKind Kind { get; set; }
@@ -125,6 +154,8 @@ public sealed class MultiviewWindow : Window
     // The wall repaints two and a half times a second, which is plenty for pictures and far too
     // coarse for a level meter: the bars get their own faster clock so they track a voice.
     readonly DispatcherTimer _meterTick = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    // Five still seconds hide the pencil, as on a television overlay.
+    readonly DispatcherTimer _idle = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly List<TileConfig> _tiles = [];
     readonly List<ScorebugCanvasView> _canvasViews = [];
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _cameraHandlers = [];
@@ -182,6 +213,10 @@ public sealed class MultiviewWindow : Window
         _program = program;
         _automation = automation;
         _playback = playback;
+        // This is the recipe for an identical wall: another window needs no extra arguments.
+        _factory = () => new MultiviewWindow(session, preferences, catalog, engine, publishedEngine, program, automation, playback);
+        OpenWalls.Add(this);
+        Closed += (_, _) => OpenWalls.Remove(this);
 
         Title = "ScorePlus — Multiview";
         Width = 1320;
@@ -210,12 +245,15 @@ public sealed class MultiviewWindow : Window
         _tick.Start();
         _meterTick.Tick += (_, _) => UpdateMeters();
         _meterTick.Start();
+        _idle.Tick += (_, _) => HideEditButton();
+        PreviewMouseMove += (_, _) => ShowEditButton();
+        ShowEditButton();
         Closed += (_, _) => Shutdown();
         ThemeManager.Apply(this, preferences.Theme);
         ApplyPalette(preferences.Theme);
         // The window-wide theme pass runs on Loaded and paints every TextBlock; re-apply the few
         // bespoke pieces afterwards so the title and hint never wash out into the black wall.
-        Loaded += (_, _) => { ApplyPalette(preferences.Theme); Focus(); };
+        Loaded += (_, _) => { ApplyPalette(preferences.Theme); Focus(); ApplyWallInbox(); };
     }
 
     UIElement BuildChrome()
@@ -280,8 +318,17 @@ public sealed class MultiviewWindow : Window
             ToolTip = "Replace this wall with a saved ScorePlus Multiview Layout"
         };
         importLayout.Click += (_, _) => ImportLayoutFile();
+        var another = new Button
+        {
+            Content = "New window",
+            Padding = new Thickness(12, 6, 12, 6),
+            Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Open another multiview beside this one. Both share the saved wall."
+        };
+        another.Click += (_, _) => OpenAnother();
         layoutActions.Children.Add(saveLayout);
         layoutActions.Children.Add(importLayout);
+        layoutActions.Children.Add(another);
         var sizeLabel = new TextBlock
         {
             Text = "DEFAULT CELL", FontSize = 9, FontWeight = FontWeights.Bold,
@@ -337,7 +384,33 @@ public sealed class MultiviewWindow : Window
         _editButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
         _editButton.Content = "✎";
         _editButton.ToolTip = "Edit multiview tiles";
+        if (!_editing) ShowEditButton();
         RenderTiles();
+    }
+
+    /// <summary>
+    /// The pencil fades out after five still seconds so the wall reads as a clean picture, and any
+    /// mouse move brings it back. A hidden button ignores clicks, so it cannot be hit unseen.
+    /// </summary>
+    void ShowEditButton()
+    {
+        _idle.Stop();
+        _idle.Start();
+        if (_editButton.Opacity >= 0.99) return;
+        _editButton.IsHitTestVisible = true;
+        _editButton.BeginAnimation(OpacityProperty, null);
+        _editButton.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.HoldEnd });
+    }
+
+    void HideEditButton()
+    {
+        _idle.Stop();
+        if (_editing || _editButton.Opacity <= 0.01) return;
+        _editButton.IsHitTestVisible = false;
+        _editButton.BeginAnimation(OpacityProperty, null);
+        _editButton.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, TimeSpan.FromMilliseconds(600)) { FillBehavior = FillBehavior.HoldEnd });
     }
 
     void SetSoundBars(bool show)
@@ -366,16 +439,23 @@ public sealed class MultiviewWindow : Window
 
     void UpdateWallColumns()
     {
-        // An explicit size wins over the automatic best-fit grid. Two columns put one source in a
-        // quarter of the screen; four columns make it a quarter of a quarter, for a full bank.
+        // A wall fixed to two or four columns shows one source per cell when every tile is small,
+        // and a large tile still gets its 2 × 2 block. Rows are left to fit the tiles and their
+        // spans, so a large tile adds a row instead of being squashed back to one cell.
         if (!_maximized && _preferences.MultiviewColumns is 2 or 4)
         {
-            // Rows are fixed to the same count, not left to auto-fit. That is what makes a tile
-            // exactly a quarter of the screen (2 × 2) or a quarter of a quarter (4 × 4) even when
-            // the wall holds fewer sources than the grid has cells.
-            var side = _preferences.MultiviewColumns;
-            _wallTiles.Columns = side;
-            _wallTiles.Rows = side;
+            var columns = _preferences.MultiviewColumns;
+            _wallTiles.Columns = columns;
+            // A quarter wall is exactly 2 × 2 and a quarter of a quarter is 4 × 4, so the preset keeps
+            // its square shape. Only when the tiles and their spans need more room does a row get
+            // added, which lets a large 2 × 2 tile sit beside small ones instead of being squashed.
+            var cells = 0;
+            foreach (var tile in _tiles)
+            {
+                var span = Math.Min(tile.Size, columns);
+                cells += span * span;
+            }
+            _wallTiles.Rows = Math.Max(columns, (int)Math.Ceiling(cells / (double)columns));
             return;
         }
         var count = Math.Max(1, _maximized ? 1 : _tiles.Count);
@@ -426,10 +506,35 @@ public sealed class MultiviewWindow : Window
         return brush;
     }
 
-    void LoadTiles()
+    void LoadTiles() => SetTilesFrom(_preferences.MultiviewTiles ?? []);
+
+    /// <summary>
+    /// Applies the wall a controller published to this machine (the node agent writes it from the
+    /// state message). A wall that is already showing is left alone, so opening a second window
+    /// does not fight the first one.
+    /// </summary>
+    void ApplyWallInbox()
+    {
+        try
+        {
+            var path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ScorePlus", "multiview-wall.json");
+            if (!File.Exists(path)) return;
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (!document.RootElement.TryGetProperty("wall", out var wall)
+                || wall.GetString() is not { Length: > 0 } text) return;
+            if (string.Equals(text, WallJson(), StringComparison.Ordinal)) return;
+            ApplyWall(text);
+        }
+        catch { /* a damaged inbox file must not stop the wall from opening. */ }
+    }
+
+    /// <summary>Rebuilds the wall from saved bindings. Used by the preference file and by a wall
+    /// sent from another machine, so both paths produce the same tiles.</summary>
+    void SetTilesFrom(IReadOnlyList<MultiviewTileBinding> saved)
     {
         _tiles.Clear();
-        var saved = _preferences.MultiviewTiles ?? [];
         var hasReplay = false;
         foreach (var binding in saved)
         {
@@ -671,15 +776,65 @@ public sealed class MultiviewWindow : Window
 
     void SaveTiles()
     {
-        _preferences.MultiviewTiles = _tiles.Select(tile => new MultiviewTileBinding
-        {
-            Source = SourceName(tile.Kind),
-            DisplayId = tile.DisplayId,
-            CameraIndex = tile.CameraIndex,
-            LayoutId = tile.LayoutId,
-            Size = tile.Size
-        }).ToList();
+        _preferences.MultiviewTiles = Bindings();
         PreferencesStore.Save(_preferences);
+        // Tell the other machines (through whatever transport is wired) and the other walls here.
+        var wall = WallJson();
+        foreach (var other in OpenWalls.Where(other => other != this).ToArray()) other.ApplyWall(wall);
+        WallChanged?.Invoke(wall);
+    }
+
+    List<MultiviewTileBinding> Bindings() => _tiles.Select(tile => new MultiviewTileBinding
+    {
+        Source = SourceName(tile.Kind),
+        DisplayId = tile.DisplayId,
+        CameraIndex = tile.CameraIndex,
+        LayoutId = tile.LayoutId,
+        Size = tile.Size
+    }).ToList();
+
+    /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
+    public string WallJson() => JsonSerializer.Serialize(new MultiviewWallMessage
+    {
+        Columns = _preferences.MultiviewColumns,
+        Tiles = Bindings()
+    });
+
+    /// <summary>Replaces every open wall with the wall described by the text. Returns false when
+    /// the text is not a multiview wall.</summary>
+    public static bool ApplyWallJson(string json)
+    {
+        var applied = false;
+        foreach (var window in OpenWalls.ToArray()) applied |= window.ApplyWall(json);
+        return applied;
+    }
+
+    bool ApplyWall(string json)
+    {
+        MultiviewWallMessage? message;
+        try { message = JsonSerializer.Deserialize<MultiviewWallMessage>(json); }
+        catch { return false; }
+        if (message?.Tiles is not { Count: > 0 }) return false;
+        if (message.Columns is 0 or 2 or 4)
+        {
+            _preferences.MultiviewColumns = message.Columns;
+            UpdateWallColumns();
+        }
+        SetTilesFrom(message.Tiles);
+        _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
+        UpdateWallColumns();
+        RenderTiles();
+        return true;
+    }
+
+    /// <summary>A tile spans as many cells as it asks for, capped by the wall's width. A 2 × 2
+    /// tile is therefore four times the area of a 1 × 1 tile, which is the point of the size
+    /// picker. The wall makes room by growing rows instead of shrinking the tile back to one
+    /// cell, which is why the large tile used to come out the same size as a small one.</summary>
+    int AllowedSpan(TileConfig tile)
+    {
+        if (tile.Size <= 1) return 1;
+        return Math.Min(tile.Size, Math.Max(1, _wallTiles.Columns));
     }
 
     static string SourceName(MultiviewSourceKind kind) => kind switch
@@ -842,7 +997,24 @@ public sealed class MultiviewWindow : Window
 
         var body = BuildBody(tile);
         var bodyContent = new Grid();
-        bodyContent.Children.Add(body);
+        // A layout tile is measured at the design size and scaled whole into the cell. Without
+        // this the picture took the cell width, grew taller than the cell and lost its bottom
+        // half to the clip. Uniform keeps every edge of the design inside the tile.
+        if (tile.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput)
+        {
+            bodyContent.Children.Add(new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.Both,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = body
+            });
+        }
+        else
+        {
+            bodyContent.Children.Add(body);
+        }
         // The name belongs to the picture, not the editor chrome: a director can hide it while
         // editing and still see which camera or layout is under the cursor.
         if (_showLabels && !string.IsNullOrWhiteSpace(TileLabel(tile)))
@@ -905,7 +1077,9 @@ public sealed class MultiviewWindow : Window
         var border = new Border
         {
             Width = editing ? 420 : double.NaN,
-            Margin = editing ? new Thickness(6) : new Thickness(1),
+            // A wall tile touches its neighbours: any inset makes the four quarters read as
+            // four smaller pictures with black seams instead of one full screen.
+            Margin = editing ? new Thickness(6) : new Thickness(0),
             Background = editing ? _surfaceBrush : Brushes.Black,
             BorderBrush = editing ? _borderBrush : IsFocused(tile) ? Solid("#38D7A3") : Brushes.Transparent,
             // Keep the border thickness constant. Toggling it on selection shifted the picture by
@@ -915,8 +1089,8 @@ public sealed class MultiviewWindow : Window
             Child = stack,
             Tag = tile
         };
-        // A wall default of zero means one base cell; an explicit 2 makes this tile four cells.
-        SpanningUniformGrid.SetSpan(border, tile.Size == 0 ? 1 : tile.Size);
+        // A large tile spans two cells each way; the wall has already made room in its rows.
+        SpanningUniformGrid.SetSpan(border, AllowedSpan(tile));
         if (!editing)
         {
             border.MouseLeftButtonDown += (_, _) => SelectTile(tile, maximize: false);
@@ -1502,6 +1676,7 @@ public sealed class MultiviewWindow : Window
     {
         _tick.Stop();
         _meterTick.Stop();
+        _idle.Stop();
         _program.Changed -= ProgramChanged;
         foreach (var (feed, handler) in _cameraHandlers) feed.FrameReady -= handler;
         _cameraHandlers.Clear();

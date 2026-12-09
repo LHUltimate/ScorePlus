@@ -170,7 +170,7 @@ internal static class ScorebugRender
         // after the graphic was built appears immediately instead of waiting for a rebuild.
         if (item.Kind == ScorebugElementKind.Logo) return new ScorebugLogoView(item, state?.Invoke(), showVideoPlaceholder);
         if (item.Kind == ScorebugElementKind.Shape) return CreateShape(item, state?.Invoke());
-        var text = state is null ? item.Content : ScoreboardTemplates.Bind(item.Content, state(), item.PeriodFormat, item.DownCaps, item.PlayClockColon, item.GameClockLeadingZero, item.ClockDecimals, item.RecordIncludesDivision, item.PlayClockLeadingZero, item.PeriodLowercase);
+        var text = state is null ? item.Content : ScoreboardTemplates.Bind(item.Content, state(), item.PeriodFormat, item.DownCaps, item.PlayClockColon, item.GameClockLeadingZero, item.ClockDecimals, item.RecordIncludesDivision, item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
         return MakeText(item, text, state?.Invoke());
     }
 
@@ -505,7 +505,7 @@ public sealed class TickerView : Grid, IDisposable
             return;
         }
         if (_rotationActive) StopRotation();
-        var raw = game is null ? item.Content : ScoreboardTemplates.Bind(item.Content, game, item.PeriodFormat, item.DownCaps, item.PlayClockColon, item.GameClockLeadingZero, item.ClockDecimals, item.RecordIncludesDivision, item.PlayClockLeadingZero, item.PeriodLowercase);
+        var raw = game is null ? item.Content : ScoreboardTemplates.Bind(item.Content, game, item.PeriodFormat, item.DownCaps, item.PlayClockColon, item.GameClockLeadingZero, item.ClockDecimals, item.RecordIncludesDivision, item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
         raw = System.Text.RegularExpressions.Regex.Replace(raw ?? "", @"\s+", " ").Trim();
         var display = raw.Length == 0 ? " " : raw + "   \u2022   ";
         var foreground = Paint.Text(item, game);
@@ -1264,6 +1264,15 @@ public sealed class ScorebugTextBlock : TextBlock
         finally { _fittingTeamName = false; }
     }
 
+    /// <summary>True while the empty beat of a hold preset is running. Read by the smoke suite.</summary>
+    public bool HoldRunning => _holdTimer is { IsEnabled: true };
+
+    /// <summary>True while a crossing is in flight. Read by the smoke suite.</summary>
+    public bool IsAnimating => _animating;
+
+    /// <summary>The hold length the block reads from its element, or -1 when it has no style.</summary>
+    public double DebugHoldSeconds => _style?.TransitionHoldSeconds ?? -1;
+
     /// <summary>Shows a new value, crossing to it with the element's chosen animation.</summary>
     /// <param name="seconds">How long the whole crossing takes: 0 snaps, 5 is a slow dissolve.</param>
     public void UpdateText(string text, ScorebugTransition transition, double seconds = 0.2, bool force = false)
@@ -1298,6 +1307,7 @@ public sealed class ScorebugTextBlock : TextBlock
         // is why a ticking clock made a two-second blank look like it never ended.
         if (!force && _animating && _holdTimer is { IsEnabled: true })
         {
+            Console.WriteLine($"[dbg] absorb '{text}'");
             _shown = text;
             _queuedText = null;
             _holdLandingText = text;
@@ -1406,6 +1416,7 @@ public sealed class ScorebugTextBlock : TextBlock
 
     void Snap(string text)
     {
+        Console.WriteLine($"[dbg] Snap '{text}' animating={_animating} hold={HoldRunning}");
         _generation++;
         _queuedText = null;
         ClearPhase();
@@ -1595,6 +1606,7 @@ public sealed class ScorebugTextBlock : TextBlock
                 cutTimer.Stop();
                 if (ReferenceEquals(_holdTimer, cutTimer)) _holdTimer = null;
                 if (generation != _generation) return;
+                Console.WriteLine("[dbg] hold tick fired");
                 BeginAnimation(OpacityProperty, null);
                 Opacity = targetOpacity;
                 // Land whatever the newest value was while the element sat blank.
@@ -1858,6 +1870,7 @@ public sealed class ScorebugTextBlock : TextBlock
     /// </summary>
     void ClearPhase()
     {
+        Console.WriteLine("[dbg] ClearPhase");
         _countTimer?.Stop();
         _countTimer = null;
         _finishTimer?.Stop();
@@ -2477,7 +2490,7 @@ public sealed class ScorebugIconView : Grid
         // value is set again.
         if (!string.IsNullOrWhiteSpace(_item.IconToken))
         {
-            var bound = _state is null ? string.Empty : ScoreboardTemplates.Bind(_item.IconToken, _state(), _item.PeriodFormat, _item.DownCaps, _item.PlayClockColon, _item.GameClockLeadingZero, _item.ClockDecimals, _item.RecordIncludesDivision, _item.PlayClockLeadingZero, _item.PeriodLowercase);
+            var bound = _state is null ? string.Empty : ScoreboardTemplates.Bind(_item.IconToken, _state(), _item.PeriodFormat, _item.DownCaps, _item.PlayClockColon, _item.GameClockLeadingZero, _item.ClockDecimals, _item.RecordIncludesDivision, _item.PlayClockLeadingZero,_item.PeriodLowercase,_item.TimecodeFormat);
             var showing = !string.IsNullOrWhiteSpace(bound)
                 && !string.Equals(bound.Trim(), "0", StringComparison.Ordinal)
                 && !bound.Trim().Equals("false", StringComparison.OrdinalIgnoreCase)

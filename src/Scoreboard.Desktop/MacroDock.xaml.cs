@@ -32,6 +32,20 @@ public partial class MacroDock : UserControl
     readonly GameEngine _engine;
     readonly MediaSession _session;
     readonly ScorebugCatalog? _catalog;
+    string? _viewDisplayId;
+
+    /// <summary>Which display this page's monitors look at. It is the page's own choice, separate
+    /// from the console's output display, so lining up a second screen never moves the show.</summary>
+    public string? ViewDisplayId => _viewDisplayId;
+
+    public void SetViewDisplay(string? displayId)
+    {
+        _viewDisplayId = string.IsNullOrWhiteSpace(displayId) ? null : displayId;
+        QueueShowMonitors();
+    }
+
+    ScorebugDisplay? ViewDisplay() => _catalog is null ? null
+        : (_viewDisplayId is null ? null : _catalog.FindDisplay(_viewDisplayId)) ?? _catalog.ActiveDisplay;
     readonly MacroRunner _runner;
     readonly CueRunner _cues;
     readonly Action? _publishOutput;
@@ -958,7 +972,8 @@ public partial class MacroDock : UserControl
         if (!_compact || _showMonitors.Count == 0 || !IsLoaded) return;
         var bus = LiveClipsBus.Shared;
         var live = LiveThumbnail();
-        var liveLayout = _catalog is null ? "Layout" : _catalog.PublishedLayoutOf(_catalog.ActiveDisplay.Id).Name;
+        var viewed = ViewDisplay();
+        var liveLayout = viewed is null ? "Layout" : _catalog!.PublishedLayoutOf(viewed.Id).Name;
         var liveLabel = string.Equals(bus.LiveLabel, "Layout", StringComparison.OrdinalIgnoreCase)
             ? liveLayout : bus.LiveLabel;
         var preview = _previewMacroId is null ? null
@@ -983,7 +998,7 @@ public partial class MacroDock : UserControl
         if (_catalog is null) return null;
         try
         {
-            var layout = _catalog.PublishedCompositeOf(_catalog.ActiveDisplay.Id);
+            var layout = _catalog.PublishedCompositeOf((ViewDisplay() ?? _catalog.ActiveDisplay).Id);
             // Render at twice the monitor's size so the live and preview pictures stay sharp when
             // the strip is on a wide screen; a 320-wide snapshot was visibly soft.
             const int width = 640, height = 360;

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Net.Http;
 using Microsoft.Win32;
 
 namespace Scoreboard.Desktop;
@@ -14,6 +16,15 @@ public sealed class StreamPushService : IDisposable
 {
     Process? _process;
     string _lastMessage = "";
+
+    /// <summary>Where the app keeps the encoder it installs for itself.</summary>
+    public static string ToolsFolder => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus", "tools");
+    public static string InstalledPath => Path.Combine(ToolsFolder, "ffmpeg.exe");
+    const string DownloadUrl =
+        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+    // One install at a time, however many windows ask at once.
+    static readonly SemaphoreSlim _installGate = new(1, 1);
 
     public bool IsRunning => _process is { HasExited: false };
     public string LastMessage => _lastMessage;
@@ -51,6 +62,8 @@ public sealed class StreamPushService : IDisposable
         yield return Path.Combine(baseDir, "ffmpeg", "bin", "ffmpeg.exe");
         yield return Path.Combine(baseDir, "ffmpeg", "ffmpeg.exe");
         yield return Path.Combine(baseDir, "tools", "ffmpeg.exe");
+        // The copy this app installed for itself on the first push.
+        yield return InstalledPath;
 
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
@@ -86,6 +99,80 @@ public sealed class StreamPushService : IDisposable
             if (string.IsNullOrWhiteSpace(folder)) continue;
             yield return Path.Combine(folder.Trim().Trim('"'), "ffmpeg.exe");
             yield return Path.Combine(folder.Trim().Trim('"'), "ffmpeg");
+        }
+    }
+
+    /// <summary>
+    /// Returns a usable ffmpeg, and installs one when the machine has none. The app ships as a
+    /// single exe, so an encoder cannot sit beside it; the static build is fetched once into
+    /// %LOCALAPPDATA%\ScorePlus\tools and reused. A failure is not fatal: the caller still sees
+    /// null and keeps its "ffmpeg not found" message.
+    /// </summary>
+    public static async Task<string?> EnsureFfmpegAsync(string? configured = null,
+        CancellationToken token = default)
+    {
+        var found = FindFfmpeg(configured);
+        if (found is not null) return found;
+        await _installGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            // Another window may have finished the install while this one waited.
+            found = FindFfmpeg(configured);
+            if (found is not null) return found;
+            Directory.CreateDirectory(ToolsFolder);
+            var part = InstalledPath + ".part";
+            var zip = Path.Combine(ToolsFolder, "ffmpeg-download.zip");
+            using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+            using (var response = await client.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, token)
+                .ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                await using var file = File.Create(zip);
+                await source.CopyToAsync(file, token).ConfigureAwait(false);
+            }
+            using (var archive = ZipFile.OpenRead(zip))
+            {
+                var entry = archive.Entries.FirstOrDefault(item =>
+                    item.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.OrdinalIgnoreCase)
+                    || item.FullName.EndsWith("\\bin\\ffmpeg.exe", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(item.FullName, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+                if (entry is null)
+                {
+                    _installError = "The ffmpeg download did not contain ffmpeg.exe.";
+                    return null;
+                }
+                entry.ExtractToFile(part, overwrite: true);
+            }
+            // Rename only a complete file, so a half-written exe is never run.
+            File.Move(part, InstalledPath, overwrite: true);
+            try { File.Delete(zip); } catch { }
+            _installError = null;
+            return File.Exists(InstalledPath) ? InstalledPath : null;
+        }
+        catch (Exception ex)
+        {
+            _installError = "ffmpeg install failed: " + ex.Message;
+            return null;
+        }
+        finally { _installGate.Release(); }
+    }
+
+    static string? _installError;
+    public static string? InstallError => _installError;
+
+    /// <summary>Blocking form for the button click, so the push starts with the encoder present.</summary>
+    public static string? EnsureFfmpeg(string? configured = null, int seconds = 180)
+    {
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+            return EnsureFfmpegAsync(configured, cancel.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            _installError = "ffmpeg install failed: " + ex.Message;
+            return null;
         }
     }
 

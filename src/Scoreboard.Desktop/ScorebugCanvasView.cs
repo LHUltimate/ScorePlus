@@ -95,6 +95,11 @@ public sealed class ScorebugCanvasView : Grid
     readonly Dictionary<string,string> _backgrounds = [];
     readonly Dictionary<string,bool> _transparentStates = [];
     readonly Dictionary<string,string> _borders = [];
+    // The last time/date/timecode text written for each element, so a fast tick writes once a frame.
+    readonly Dictionary<string,string> _wallText = [];
+    // The last publish serial this view painted. A new take rebuilds every brush, so a material or
+    // texture changed in the studio always reaches the audience output on the next publish.
+    int _paintSerial = -1;
     // Value switch delay: what each element is currently printing, and the wait before a change
     // lands. The operator sets the delay in Preferences; 0 prints instantly.
     readonly Dictionary<string,string> _shownText = [];
@@ -152,7 +157,15 @@ public sealed class ScorebugCanvasView : Grid
         // A decimal column ticks many times a second; only the clock text follows that event.
         _engine.FractionsChanged+=UpdateFractionValues;
         _blendTimer.Tick+=(_,_)=>{_blendTimer.Stop();ApplyBlending();};
-        _wallClock.Tick+=(_,_)=>{if(UsesWallClock())UpdateValues();};
+        // A timecode prints frames, so it runs at 25 pictures a second; plain time and date text
+        // still cost one tick a second.
+        _wallClock.Tick+=(_,_)=>{
+            var wanted=UsesTimecode()?TimeSpan.FromMilliseconds(1):TimeSpan.FromSeconds(1);
+            if(_wallClock.Interval!=wanted)_wallClock.Interval=wanted;
+            // A timecode prints frames, but it must not redraw the whole graphic ten times a
+            // second: only the clock text changes, so only the clock text is written.
+            if(UsesTimecode())UpdateWallClockText();
+            else if(UsesWallClock())UpdateValues();};
         _wallClock.Start();
         _timelineClock.Tick+=(_,_)=>ApplyTimelineToVisuals();
         _layoutChain.Add(Layout.Id);
@@ -1295,7 +1308,39 @@ public sealed class ScorebugCanvasView : Grid
     bool UsesWallClock()
     {
         foreach(var item in Layout.Elements)
-            if(item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase))return true;
+            if(item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase)
+                ||item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))return true;
+        return false;
+    }
+
+    /// <summary>Writes the time, date and timecode text alone, without touching any other layer.</summary>
+    void UpdateWallClockText()
+    {
+        var state=_stateProvider();
+        var layout=Layout;
+        foreach(var item in layout.Elements)
+        {
+            if(!item.Content.Contains("{{",StringComparison.Ordinal))continue;
+            if(!item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)
+                &&!item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase)
+                &&!item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))continue;
+            if(!_visuals.TryGetValue(item.Id,out var visual))continue;
+            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,
+                item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+            // A 1 ms tick is cheap only because nothing is written when the words did not change;
+            // a timecode changes at 25 frames a second, so the other 39 ticks do no work.
+            if(_wallText.TryGetValue(item.Id,out var written)&&string.Equals(written,text,StringComparison.Ordinal))continue;
+            _wallText[item.Id]=text;
+            if(visual.Content is ScorebugTextBlock block)block.UpdateText(text,ScorebugTransition.Cut,0);
+            else ScorebugRender.ApplyToContent(visual.Content,item,state,text);
+        }
+    }
+
+    /// <summary>True when an element prints a timecode, which has to tick at the frame rate.</summary>
+    bool UsesTimecode()
+    {
+        foreach(var item in Layout.Elements)
+            if(item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))return true;
         return false;
     }
 
@@ -1354,7 +1399,7 @@ public sealed class ScorebugCanvasView : Grid
             if(!PrintsAClock(item.Content))continue;
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             if(visual.Content is not ScorebugTextBlock block)continue;
-            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase);
+            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
             block.UpdateClockText(text);
             _shownText[item.Id]=text;
         }
@@ -1576,6 +1621,11 @@ public sealed class ScorebugCanvasView : Grid
         ApplyElementLogic(state);
         ScheduleBlending();
         var layout=Layout;
+        if(layout.PublishSerial!=_paintSerial)
+        {
+            _paintSerial=layout.PublishSerial;
+            _backgrounds.Clear();_borders.Clear();_transparentStates.Clear();
+        }
         foreach(var item in layout.Elements)
         {
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
@@ -1611,7 +1661,7 @@ public sealed class ScorebugCanvasView : Grid
             }
             if(visual.Content is ScorebugTextBlock block)
             {
-                var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase);
+                var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
                 block.ApplyStyle(item,state);
                 if(replayPulse&&PrintsDownLine(item.Content))
                 {

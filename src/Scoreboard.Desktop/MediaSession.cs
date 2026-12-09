@@ -1615,11 +1615,11 @@ public sealed class MediaSession
         _pendingSeek = null;
         Selected = entry;
         Current = entry;
-        ScreenFeed.Get(entry.ScreenIndex).Start();
-        SetTransportPlaying(true);
         // A screen is a picture source like a camera: it retires a same-tag camera before taking
         // its own place, and Playback.Start retires same-tag files.
         RetireCamerasWithTag(entry.Tag);
+        // Starting a picture source must not roll a video paused on another tag: only this cue's
+        // state changes, and the transport flag follows the cue on air.
         Playback.Start(entry);
         Playback.ReportAudio(null, 1);
         StateChanged?.Invoke();
@@ -1686,9 +1686,12 @@ public sealed class MediaSession
             if (liveDevices.Contains(replaced.CameraIndex)) continue;
             try { CameraFeed.Get(replaced.CameraIndex).Stop(); } catch { }
         }
-        SetTransportPlaying(true);
+        // The transport flag belongs to the file player, which has no clip here. Going through
+        // SetTransportPlaying also moved the shared play state and resumed a video the operator had
+        // paused on another tag, which is the bug the preview showed. Only this cue is marked below.
+        _playing = true;
         Playback.Start(entry);
-        PruneClipRouters();
+        Playback.SetPlayingFor(entry, true);
         StateChanged?.Invoke();
         Status?.Invoke($"LIVE · {entry.Label} · tag {entry.Tag}");
     }

@@ -38,7 +38,7 @@ public partial class OutputWindow : Window
     Border? _annotationColorSwatch;
     TextBox? _annotationWidthBox;
     ComboBox? _annotationFadePicker;
-    Button? _penToolButton, _highlighterToolButton, _lineToolButton, _arrowToolButton, _eraserToolButton;
+    Button? _penToolButton, _highlighterToolButton, _lineToolButton, _arrowToolButton, _rectangleToolButton, _ellipseToolButton, _eraserToolButton;
     DispatcherTimer? _annotationFadeTimer;
     bool _highlighter;
     bool _eraser;
@@ -54,7 +54,7 @@ public partial class OutputWindow : Window
     Point _lastAnnotationPoint;
     const double AnnotationFadeMilliseconds = 180;
 
-    enum AnnotationToolMode { Freehand, Line, Arrow }
+    enum AnnotationToolMode { Freehand, Line, Arrow, Rectangle, Ellipse }
     public OutputWindow(GameEngine engine, ScorebugCatalog catalog,string broadcastTheme="Dark",MediaPlayback? playback=null,string? displayId=null, AutomationRuntime? automation=null, bool annotations=false, AnnotationBoard? annotationBoard=null)
     {
         InitializeComponent(); _broadcastTheme=broadcastTheme; _engine = engine; _catalog=catalog; _displayState=engine.CloneState();
@@ -250,11 +250,15 @@ public partial class OutputWindow : Window
         _highlighterToolButton = ToolbarButton("Highlighter", (_, _) => SetAnnotationTool(highlighter: true));
         _lineToolButton = ToolbarButton("Line", (_, _) => SetAnnotationShape(AnnotationToolMode.Line));
         _arrowToolButton = ToolbarButton("Arrow", (_, _) => SetAnnotationShape(AnnotationToolMode.Arrow));
+        _rectangleToolButton = ToolbarButton("Box", (_, _) => SetAnnotationShape(AnnotationToolMode.Rectangle));
+        _ellipseToolButton = ToolbarButton("Ellipse", (_, _) => SetAnnotationShape(AnnotationToolMode.Ellipse));
         _eraserToolButton = ToolbarButton("Eraser", (_, _) => SetAnnotationEraser());
         panel.Children.Add(_penToolButton);
         panel.Children.Add(_highlighterToolButton);
         panel.Children.Add(_lineToolButton);
         panel.Children.Add(_arrowToolButton);
+        panel.Children.Add(_rectangleToolButton);
+        panel.Children.Add(_ellipseToolButton);
         panel.Children.Add(_eraserToolButton);
         panel.Children.Add(ToolbarSeparator());
 
@@ -331,7 +335,9 @@ public partial class OutputWindow : Window
         panel.Children.Add(ToolbarSeparator());
         panel.Children.Add(ToolbarButton("Undo", (_, _) => UndoAnnotation()));
         panel.Children.Add(ToolbarButton("Clear", (_, _) => ClearAnnotations()));
-        panel.Children.Add(ToolbarButton("Done", (_, _) => CloseAnnotationTools()));
+        // No Done button: the draw tools close with Escape or the window's close box, which is the
+        // usual way out of a full-screen overlay and keeps the bar clear of a stray click.
+
         RefreshToolButtonSelection();
         _annotationLayer.Children.Add(bar);
         SyncAnnotationSurface();
@@ -373,6 +379,8 @@ public partial class OutputWindow : Window
         Set(_highlighterToolButton, !_eraser && _highlighter && _annotationMode == AnnotationToolMode.Freehand);
         Set(_lineToolButton, !_eraser && _annotationMode == AnnotationToolMode.Line);
         Set(_arrowToolButton, !_eraser && _annotationMode == AnnotationToolMode.Arrow);
+        Set(_rectangleToolButton, !_eraser && _annotationMode == AnnotationToolMode.Rectangle);
+        Set(_ellipseToolButton, !_eraser && _annotationMode == AnnotationToolMode.Ellipse);
         Set(_eraserToolButton, _eraser);
     }
 
@@ -411,6 +419,9 @@ public partial class OutputWindow : Window
         _drawingStroke = true;
         _ink.Strokes.Add(stroke);
         _ink.CaptureMouse();
+        // Cache the graphic while ink is under the hand: the scorebug stops redrawing on every
+        // pointer move, so the pen follows the mouse instead of lagging behind it.
+        if (_scorebugView is not null) _scorebugView.CacheMode = new BitmapCache();
         e.Handled = true;
     }
 
@@ -418,12 +429,20 @@ public partial class OutputWindow : Window
     {
         if (!_drawingStroke || _activeStroke is null || _ink is null) return;
         var point = e.GetPosition(_ink);
-        if (_annotationMode != AnnotationToolMode.Freehand)
+        // The arrow follows the hand like the pen, so a curve or a corner is allowed. Only the
+        // line, box and ellipse are two-point shapes.
+        if (_annotationMode is not (AnnotationToolMode.Freehand or AnnotationToolMode.Arrow))
         {
             // A Stroke's attached StylusPointCollection must never be emptied: WPF throws
             // "StylusPointCollection cannot be empty when attached to a stroke". The live shape
             // already starts with its anchor point, so add the moving end once and then replace it.
-            if (_activeStroke.StylusPoints.Count < 2)
+            if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse)
+            {
+                // Boxes and ellipses are drawn while the mouse moves, so the operator sees the
+                // shape they will get instead of a diagonal preview line.
+                _activeStroke.StylusPoints = ShapePoints(_annotationMode, _shapeStart, point);
+            }
+            else if (_activeStroke.StylusPoints.Count < 2)
                 _activeStroke.StylusPoints.Add(new StylusPoint(point.X, point.Y));
             else
                 _activeStroke.StylusPoints[1] = new StylusPoint(point.X, point.Y);
@@ -440,7 +459,9 @@ public partial class OutputWindow : Window
     void Ink_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_drawingStroke) return;
-        if (_annotationMode != AnnotationToolMode.Freehand && _activeStroke is not null && _ink is not null)
+        if (_annotationMode == AnnotationToolMode.Arrow)
+            FinishArrowStroke();
+        else if (_annotationMode != AnnotationToolMode.Freehand && _activeStroke is not null && _ink is not null)
             FinishShape(e.GetPosition(_ink));
         FinishLiveStroke();
         e.Handled = true;
@@ -453,6 +474,8 @@ public partial class OutputWindow : Window
         _activeStroke = null;
         if (_ink?.IsMouseCaptured == true) _ink.ReleaseMouseCapture();
         _annotationBoard.EndStroke();
+        // The pen is up: let the graphic draw live again.
+        if (_scorebugView is not null) _scorebugView.CacheMode = null;
         RestartAnnotationHold();
         // Keep the chosen tool active: the operator usually draws several lines or arrows in a row.
     }
@@ -474,6 +497,19 @@ public partial class OutputWindow : Window
             _activeStroke = null;
             return;
         }
+        if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse)
+        {
+            // A box or an ellipse is a closed stroke, so it erases, fades and travels to every
+            // audience window exactly like a drawn line.
+            if (Math.Abs(end.X - _shapeStart.X) < 3 && Math.Abs(end.Y - _shapeStart.Y) < 3)
+            {
+                _ink?.Strokes.Remove(_activeStroke);
+                _activeStroke = null;
+                return;
+            }
+            _activeStroke.StylusPoints = ShapePoints(_annotationMode, _shapeStart, end);
+            return;
+        }
         var points = new StylusPointCollection
         {
             new StylusPoint(_shapeStart.X, _shapeStart.Y),
@@ -493,6 +529,83 @@ public partial class OutputWindow : Window
             points.Add(new StylusPoint(baseX + uy * half, baseY - ux * half));
         }
         _activeStroke.StylusPoints = points;
+    }
+
+    /// <summary>
+    /// Adds the arrowhead to the end of a hand-drawn stroke. The head points along the last part of
+    /// the stroke, not along a straight line from where the drag started, so a curved or angled
+    /// arrow ends where the hand was going. The head is part of the same stroke, so it scales,
+    /// fades and travels to every audience window with the line. Set the Arrow tool, draw any
+    /// shape, and let go: the head is added at the end.
+    /// </summary>
+    void FinishArrowStroke()
+    {
+        if (_activeStroke is null || _ink is null) return;
+        var points = _activeStroke.StylusPoints;
+        if (points.Count < 2)
+        {
+            _ink.Strokes.Remove(_activeStroke);
+            _activeStroke = null;
+            return;
+        }
+        var tip = new Point(points[^1].X, points[^1].Y);
+        // Walk back along the stroke until the span is wide enough to give a stable angle. A very
+        // short flick would otherwise turn the head with one stray point.
+        var span = Math.Max(_annotationWidth * 3, 8);
+        var from = new Point(points[0].X, points[0].Y);
+        for (var step = 2; step <= points.Count; step++)
+        {
+            from = new Point(points[^(step)].X, points[^(step)].Y);
+            if ((tip - from).Length >= span) break;
+        }
+        var dx = tip.X - from.X;
+        var dy = tip.Y - from.Y;
+        var length = Math.Sqrt(dx * dx + dy * dy);
+        if (length < 2)
+        {
+            // A tap with the arrow tool leaves no invisible stroke behind.
+            _ink.Strokes.Remove(_activeStroke);
+            _activeStroke = null;
+            return;
+        }
+        var ux = dx / length;
+        var uy = dy / length;
+        var head = Math.Clamp(_annotationWidth * 4.5, 10, 48);
+        head = Math.Min(head, length * 0.65);
+        var baseX = tip.X - ux * head;
+        var baseY = tip.Y - uy * head;
+        var half = head * 0.42;
+        var finished = new StylusPointCollection();
+        foreach (var p in points) finished.Add(new StylusPoint(p.X, p.Y));
+        finished.Add(new StylusPoint(baseX - uy * half, baseY + ux * half));
+        finished.Add(new StylusPoint(tip.X, tip.Y));
+        finished.Add(new StylusPoint(baseX + uy * half, baseY - ux * half));
+        _activeStroke.StylusPoints = finished;
+    }
+
+    /// <summary>The outline of a box or an ellipse between two corners, as one closed stroke.</summary>
+    static StylusPointCollection ShapePoints(AnnotationToolMode mode, Point start, Point end)
+    {
+        var x0 = Math.Min(start.X, end.X); var x1 = Math.Max(start.X, end.X);
+        var y0 = Math.Min(start.Y, end.Y); var y1 = Math.Max(start.Y, end.Y);
+        var points = new StylusPointCollection();
+        if (mode == AnnotationToolMode.Rectangle)
+        {
+            points.Add(new StylusPoint(x0, y0));
+            points.Add(new StylusPoint(x1, y0));
+            points.Add(new StylusPoint(x1, y1));
+            points.Add(new StylusPoint(x0, y1));
+            points.Add(new StylusPoint(x0, y0));
+            return points;
+        }
+        var centreX = (x0 + x1) / 2; var centreY = (y0 + y1) / 2;
+        var radiusX = (x1 - x0) / 2; var radiusY = (y1 - y0) / 2;
+        for (var step = 0; step <= 48; step++)
+        {
+            var angle = Math.PI * 2 * step / 48;
+            points.Add(new StylusPoint(centreX + radiusX * Math.Cos(angle), centreY + radiusY * Math.Sin(angle)));
+        }
+        return points;
     }
 
     void ApplyAnnotationDrawingAttributes()

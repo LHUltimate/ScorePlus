@@ -571,6 +571,12 @@ public sealed class ScorebugElement
     /// <summary>Print the quarter's letters in lower case: 1st instead of 1ST, ot instead of OT.</summary>
     public bool PeriodLowercase { get; set; }
 
+    /// <summary>
+    /// How this element prints {{TIMECODE}}: "Full" for the time of day with two finer digits
+    /// (12:34:56:34), "Seconds" for HH:MM:SS, "Minutes" for HH:MM, or null for the full clock.
+    /// </summary>
+    public string? TimecodeFormat { get; set; }
+
     /// <summary>Print the words in this element's down line in full caps, e.g. 1st &amp; GOAL.</summary>
     public bool DownCaps { get; set; }
 
@@ -1995,6 +2001,8 @@ public sealed class ScorebugCatalog
                     if (!IsColor(item.BackgroundColor2)) item.BackgroundColor2 = "#CC101820";
                     if (string.IsNullOrWhiteSpace(item.BackgroundColor2)) item.BackgroundColor2 = "#CC101820";
                     if (item.PeriodFormat is not ("Full" or "Short" or "Number" or "Ordinal")) item.PeriodFormat = null;
+                    // Only the three clock lengths are known; anything else falls back to the full one.
+                    if (item.TimecodeFormat is not ("Full" or "Seconds" or "Minutes")) item.TimecodeFormat = null;
                     if (string.IsNullOrWhiteSpace(item.FontFamily)) item.FontFamily = "Segoe UI";
                 }
             }
