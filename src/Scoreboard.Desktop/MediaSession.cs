@@ -2090,6 +2090,20 @@ public sealed class MediaSession
         return true;
     }
 
+    /// <summary>
+    /// Takes the programme off any replay and leaves none prepared, without starting another
+    /// source. A live camera take uses this first so a replay on air, or one waiting in the preview,
+    /// cannot hold the picture or the hand-over that the live cut brings.
+    /// </summary>
+    public bool LeaveReplay()
+    {
+        if (!IsReplaying && !HasReplayPreview && !_replayOnAir) return false;
+        ResetReplaySessions();
+        StateChanged?.Invoke();
+        Status?.Invoke("REPLAY CLEARED · a live source takes the programme");
+        return true;
+    }
+
     /// <summary>Drops both replay decoders and every replay-only field. The decoders stay reusable.</summary>
     void ResetReplaySessions()
     {

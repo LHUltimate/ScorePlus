@@ -196,6 +196,31 @@ public sealed class ScoreVideoRule
     }
 }
 
+/// <summary>
+/// A celebration chosen by the points a score press added: +3 can shrink the wheel while a +6
+/// fades out, for either team. Amount is the signed change, so -3 undoes a field goal.
+/// </summary>
+public sealed class ScoreAnimationRule
+{
+    public int Amount { get; set; }
+    public MotionClip? Clip { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsEmpty => Amount == 0 || Clip is null || Clip.IsEmpty;
+
+    public ScoreAnimationRule Copy() => new()
+    {
+        Amount = Amount,
+        Clip = Clip?.Snapshot()
+    };
+
+    public void Normalize()
+    {
+        Amount = Math.Clamp(Amount, -999, 999);
+        Clip?.Normalize();
+    }
+}
+
 public enum ScorebugShape { Rectangle, Circle, Triangle, Parallelogram, Line }
 
 /// <summary>Where an element's colour comes from: a fixed colour, or one of the team palette slots.</summary>
@@ -258,7 +283,8 @@ public sealed class ElementLogicRule
     public ElementLogicAction Enter { get; set; } = ElementLogicAction.Pulse;
     public ElementLogicAction Exit { get; set; } = ElementLogicAction.None;
 
-    public bool Matches(GameState state) => Conditions.Count > 0 && Conditions.All(condition => condition.Matches(state));
+    public bool Matches(GameState state, ScorebugLayout? layout = null) =>
+        Conditions.Count > 0 && Conditions.All(condition => condition.Matches(state, layout));
 
     public ElementLogicRule Copy() => new()
     {
@@ -951,9 +977,30 @@ public sealed class ScorebugLayout
     /// </summary>
     public List<ScoreVideoRule> ScoreVideos { get; set; } = [];
 
+    /// <summary>
+    /// The motion each score value plays, keyed by the signed points added. A value with no entry
+    /// falls back to the fixed touchdown and field-goal clips, so old layouts keep their look.
+    /// </summary>
+    public List<ScoreAnimationRule> ScoreAnimations { get; set; } = [];
+
+    /// <summary>The animation saved for this exact signed score change, or null.</summary>
+    public MotionClip? ScoreAnimationForAmount(int amount) =>
+        ScoreAnimations?.FirstOrDefault(rule => rule.Amount == amount && rule.Clip is not null
+            && !rule.Clip.IsEmpty)?.Clip;
+
     /// <summary>The clip assigned to one exact signed score change, or null when none is set.</summary>
     public ScoreVideo? ScoreVideoForAmount(int amount) =>
         ScoreVideos?.FirstOrDefault(rule => rule.Amount == amount)?.Video;
+
+    /// <summary>Replaces any saved animation for one score value, or removes it when the clip is empty.</summary>
+    public void SetScoreAnimation(int amount, MotionClip? clip)
+    {
+        ScoreAnimations ??= [];
+        ScoreAnimations.RemoveAll(rule => rule.Amount == amount);
+        if (clip is null || clip.IsEmpty) return;
+        ScoreAnimations.Add(new ScoreAnimationRule { Amount = amount, Clip = clip });
+        ScoreAnimations = ScoreAnimations.OrderBy(rule => rule.Amount).ToList();
+    }
 
     /// <summary>
     /// A video file played as this layout's hand-over, instead of the preset or a motion clip. It
@@ -1238,7 +1285,16 @@ public sealed class ScorebugDisplay
 public sealed class VideoTransition
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>The label every transition list shows. It is separate from <see cref="Tag"/>.</summary>
     public string Name { get; set; } = "Video transition";
+
+    /// <summary>
+    /// The output tag this hand-over belongs to, so a list can group it. Empty means it follows its
+    /// own name, which is how entries made before tags existed keep working.
+    /// </summary>
+    public string Tag { get; set; } = "";
+
     public string Path { get; set; } = "";
 
     /// <summary>Where in the file the hand-over starts, in seconds.</summary>
@@ -1263,7 +1319,7 @@ public sealed class VideoTransition
 
     public VideoTransition Copy() => new()
     {
-        Id = Id, Name = Name, Path = Path, MarkInSeconds = MarkInSeconds,
+        Id = Id, Name = Name, Tag = Tag, Path = Path, MarkInSeconds = MarkInSeconds,
         CutSeconds = CutSeconds, LengthSeconds = LengthSeconds,
         ChromaKeyColor = ChromaKeyColor, ChromaKeyTolerance = ChromaKeyTolerance,
         ChromaKeys = (ChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
@@ -1273,6 +1329,8 @@ public sealed class VideoTransition
     {
         Name = string.IsNullOrWhiteSpace(Name) ? "Video transition" : Name.Trim();
         if (Name.Length > 60) Name = Name[..60];
+        Tag = (Tag ?? "").Trim();
+        if (Tag.Length > 40) Tag = Tag[..40];
         Path = (Path ?? "").Trim();
         MarkInSeconds = Math.Clamp(double.IsFinite(MarkInSeconds) ? MarkInSeconds : 0, 0, 3600);
         CutSeconds = Math.Clamp(double.IsFinite(CutSeconds) ? CutSeconds : 0, 0, 30);
@@ -1506,6 +1564,7 @@ public sealed class ScorebugCatalog
             TouchdownVideo = first.TouchdownVideo,
             FieldGoalVideo = first.FieldGoalVideo,
             ScoreVideos = first.ScoreVideos,
+            ScoreAnimations = first.ScoreAnimations,
             TransitionVideoPath = first.TransitionVideoPath,
             TransitionVideoStartSeconds = first.TransitionVideoStartSeconds,
             TransitionVideoChromaKeyColor = first.TransitionVideoChromaKeyColor,
@@ -1874,6 +1933,12 @@ public sealed class ScorebugCatalog
                 layout.TouchdownVideo = NormalizeScoreVideo(layout.TouchdownVideo);
                 layout.FieldGoalVideo = NormalizeScoreVideo(layout.FieldGoalVideo);
                 layout.ScoreVideos = NormalizeScoreVideoRules(layout.ScoreVideos);
+                layout.ScoreAnimations = (layout.ScoreAnimations ?? [])
+                    .Where(rule => rule is not null).Take(64).ToList();
+                foreach (var rule in layout.ScoreAnimations) rule.Normalize();
+                layout.ScoreAnimations = layout.ScoreAnimations
+                    .GroupBy(rule => rule.Amount).Select(group => group.Last())
+                    .OrderBy(rule => rule.Amount).ToList();
                 layout.TransitionVideoChromaKeys = ChromaKeySpec.NormalizeAll(
                     layout.TransitionVideoChromaKeys, layout.TransitionVideoChromaKeyColor,
                     layout.TransitionVideoChromaKeyTolerance);
@@ -1967,6 +2032,9 @@ public sealed class ScorebugCatalog
                     item.VideoCropBottom = Math.Clamp(double.IsFinite(item.VideoCropBottom) ? item.VideoCropBottom : 0, 0, 0.49);
                     item.TickerSpeed = Math.Clamp(double.IsFinite(item.TickerSpeed) ? item.TickerSpeed : 80, 10, 600);
                     if (item.Ticker && item.Kind != ScorebugElementKind.Text) item.Ticker = false;
+                    // A kind this build does not know, such as one written by a later build, becomes
+                    // plain text instead of an element nothing can select or draw.
+                    if (!Enum.IsDefined(item.Kind)) item.Kind = ScorebugElementKind.Text;
                     if (item.VideoCropLeft + item.VideoCropRight > 0.9)
                         item.VideoCropRight = Math.Max(0, 0.9 - item.VideoCropLeft);
                     if (item.VideoCropTop + item.VideoCropBottom > 0.9)
@@ -2848,6 +2916,20 @@ public sealed class ScorebugCatalog
             stored.Normalize();
             layout.ScoreVideos.Add(new ScoreVideoRule { Amount = amount, Video = stored });
             layout.ScoreVideos = layout.ScoreVideos.OrderBy(rule => rule.Amount).ToList();
+        });
+    }
+
+    /// <summary>
+    /// Sets the motion one score value plays, or clears it when the clip is empty. The value is the
+    /// signed change, so +3 and -3 are separate entries and either team can score with them.
+    /// </summary>
+    public void ApplyScoreAnimationToLayout(int amount, MotionClip? clip)
+    {
+        if (amount == 0) return;
+        Update(layout =>
+        {
+            var stored = clip is null || clip.IsEmpty ? null : clip.Snapshot();
+            layout.SetScoreAnimation(amount, stored);
         });
     }
 

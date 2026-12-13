@@ -76,9 +76,8 @@ public partial class ScorebugEditorWindow : Window
     // artwork they were drawn from, so a thumbnail is only re-rendered when that artwork changed.
     readonly Dictionary<string,(string Signature,ImageSource Image)> _layoutThumbs = [];
     bool _displayLoading;
-    bool _scoreVideoLoading;
-    string _scoreVideoSignature="";
-    readonly Dictionary<int,(TextBlock Caption,Button KeyButton,Button ClearKey,TextBox Tolerance)> _scoreVideoRowParts=[];
+    bool _scoreAnimationLoading;
+    string _scoreAnimationSignature="";
     bool _linkLoading;
     // The transitions and celebrations bar is parked in a separate window while it is open.
     Window? _motionWindow;
@@ -798,94 +797,114 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>
-    /// Fills the score-video rows for this layout. Each row is one exact signed score change, so a
-    /// +6 touchdown and a -6 correction can play different clips. Rows are only rebuilt when the
-    /// value, file or key changes; typing a tolerance updates the existing row instead of taking
-    /// focus away from its field.
+    /// Fills the score-animation rows for this layout. Each row is one exact signed score change,
+    /// so +3 can shrink the wheel while +6 fades out, and the same row serves either team.
     /// </summary>
-    void SyncScoreVideos()
+    void SyncScoreAnimations()
     {
-        if(ScoreVideoRows is null)return;
+        if(ScoreAnimationRows is null)return;
         var layout=_catalog.Layout;
-        var rules=(layout.ScoreVideos??[]).Where(rule=>!rule.IsEmpty).ToArray();
+        var rules=(layout.ScoreAnimations??[]).Where(rule=>!rule.IsEmpty).ToArray();
         var signature=layout.Id+"|"+string.Join(";",rules.Select(rule=>
-            $"{rule.Amount}:{rule.Video.Path}:{rule.Video.ChromaKeyColor}"));
-        _scoreVideoLoading=true;
+            $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}"));
+        _scoreAnimationLoading=true;
         try
         {
-            if(!string.Equals(signature,_scoreVideoSignature))
+            if(!string.Equals(signature,_scoreAnimationSignature))
             {
-                _scoreVideoSignature=signature;
-                ScoreVideoRows.Children.Clear();
-                _scoreVideoRowParts.Clear();
-                foreach(var rule in rules)AddScoreVideoRow(rule);
+                _scoreAnimationSignature=signature;
+                ScoreAnimationRows.Children.Clear();
+                foreach(var rule in rules)AddScoreAnimationRow(rule);
             }
-            else
-            {
-                foreach(var rule in rules)
-                    if(_scoreVideoRowParts.TryGetValue(rule.Amount,out var parts))
-                        UpdateScoreVideoRow(rule,parts);
-            }
-            ScoreVideoEmptyText.Visibility=_showHints&&rules.Length==0?Visibility.Visible:Visibility.Collapsed;
-            ScoreVideoHintText.Text=rules.Length==0
-                ? "One clip for each score change; key the background so the scorebug shows through."
-                : "These clips play for the exact score change, whichever team scores.";
+            ScoreAnimationEmptyText.Visibility=_showHints&&rules.Length==0?Visibility.Visible:Visibility.Collapsed;
+            ScoreAnimationHintText.Text=rules.Length==0
+                ? "The motion each score change plays: +3 can shrink the wheel while +6 fades in."
+                : "These motions play for the exact score change, whichever team scores.";
         }
-        finally { _scoreVideoLoading=false; }
+        finally { _scoreAnimationLoading=false; }
     }
 
-    void AddScoreVideoRow(ScoreVideoRule rule)
+    void AddScoreAnimationRow(ScoreAnimationRule rule)
     {
         var amount=rule.Amount;
+        // The row and its label read the window's theme brushes, so the box follows the theme
+        // instead of keeping one hard-coded navy shade in every theme.
         var row=new Border
         {
-            Background=new SolidColorBrush(Color.FromRgb(0x11,0x16,0x1F)),
-            BorderBrush=new SolidColorBrush(Color.FromRgb(0x28,0x32,0x3F)),
             BorderThickness=new Thickness(1),
             CornerRadius=new CornerRadius(6),
             Padding=new Thickness(8,5,8,5),
             Margin=new Thickness(0,0,0,5)
         };
+        row.SetResourceReference(Border.BackgroundProperty,"OperatorSurfaceBrush");
+        row.SetResourceReference(Border.BorderBrushProperty,"OperatorBorderBrush");
         var line=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
-        var label=new TextBlock
+        var amountLabel=new TextBlock
         {
             Text=FormatScoreAmount(amount),Width=42,FontSize=12,FontWeight=FontWeights.Bold,
-            Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center
+            VerticalAlignment=VerticalAlignment.Center
         };
-        line.Children.Add(label);
-        var caption=new TextBlock
+        amountLabel.SetResourceReference(TextBlock.ForegroundProperty,"OperatorTextBrush");
+        line.Children.Add(amountLabel);
+        var picker=new ComboBox
         {
-            Width=260,FontSize=10,Foreground=new SolidColorBrush(Color.FromRgb(0x93,0xA0,0xB2)),
-            TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center,
-            ToolTip=rule.Video.Path
+            Width=280,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,6,0),Tag=amount,
+            ToolTip="The motion this score change plays"
         };
-        line.Children.Add(caption);
-        line.Children.Add(SmallScoreVideoButton("Video…",amount,ScoreVideoEdit_Click,
-            "Choose the clip for this score value"));
-        var keyButton=SmallScoreVideoButton("Key…",amount,ScoreVideoKey_Click,
-            "Choose the green or blue backdrop to remove from this score video");
-        line.Children.Add(keyButton);
-        var clearKey=SmallScoreVideoButton("Clear key",amount,ScoreVideoKeyClear_Click,
-            "Leave this clip's colours untouched");
-        line.Children.Add(clearKey);
-        line.Children.Add(new TextBlock
-        {
-            Text="Tol",FontSize=10,Foreground=new SolidColorBrush(Color.FromRgb(0x5C,0x6B,0x7E)),
-            VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,3,0)
-        });
-        var tolerance=new TextBox
-        {
-            Width=42,FontSize=10,Padding=new Thickness(4,2,4,2),Tag=amount,
-            ToolTip="How different a pixel may be from the key colour and still disappear (0–1)"
-        };
-        tolerance.TextChanged+=ScoreVideoTolerance_Changed;
-        line.Children.Add(tolerance);
-        line.Children.Add(SmallScoreVideoButton("Remove",amount,ScoreVideoRemove_Click,
-            "Remove this score video"));
+        var choices=ScoreAnimationChoices().ToArray();
+        picker.ItemsSource=choices;
+        picker.SelectedItem=choices.FirstOrDefault(choice=>choice.Clip is not null
+            && (string.Equals(choice.Clip.Id,rule.Clip?.Id,StringComparison.OrdinalIgnoreCase)
+                || string.Equals(choice.Clip.Name,rule.Clip?.Name,StringComparison.OrdinalIgnoreCase)));
+        picker.SelectionChanged+=ScoreAnimationChoice_Changed;
+        line.Children.Add(picker);
+        line.Children.Add(SmallScoreVideoButton("Remove",amount,ScoreAnimationRemove_Click,
+            "Remove this score animation"));
         row.Child=line;
-        ScoreVideoRows.Children.Add(row);
-        _scoreVideoRowParts[amount]=(caption,keyButton,clearKey,tolerance);
-        UpdateScoreVideoRow(rule,_scoreVideoRowParts[amount]);
+        ScoreAnimationRows.Children.Add(row);
+    }
+
+    /// <summary>The motions a score value can play, then the show's saved animations by name.</summary>
+    IEnumerable<ScoreAnimationChoice> ScoreAnimationChoices()
+    {
+        yield return new ScoreAnimationChoice("None",null);
+        // Score changes roll a wheel, fade or slide a value. Ambient loops such as Bob and Sway
+        // belong on a layer's own animation, so they are not offered here.
+        foreach(var name in MotionClip.ScoreAnimationPresets)
+            yield return new ScoreAnimationChoice($"Score · {name}",MotionClip.ScoreAnimationPreset(name));
+        foreach(var clip in _catalog.Animations)
+            yield return new ScoreAnimationChoice($"Saved · {clip.Name}",clip.Snapshot());
+    }
+
+    void ScoreAnimationAdd_Click(object sender,RoutedEventArgs e)
+    {
+        var raw=TextPromptWindow.Ask(this,"Score animation","Score change (for example +3, +6 or -3)","+3");
+        if(raw is null)return;
+        if(!int.TryParse(raw.Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out var amount)||amount==0)
+        {
+            ScoreAnimationHintText.Text="Enter a whole score change such as +6 or -3.";
+            return;
+        }
+        // A new row starts on a ready-made score motion, so the value does something before a pick
+        // is made.
+        _catalog.ApplyScoreAnimationToLayout(amount,MotionClip.ScoreAnimationPreset("Pop"));
+        SyncScoreAnimations();
+    }
+
+    void ScoreAnimationChoice_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_loading||_scoreAnimationLoading)return;
+        if(sender is not ComboBox{Tag:int amount} picker)return;
+        if(picker.SelectedItem is not ScoreAnimationChoice choice)return;
+        _catalog.ApplyScoreAnimationToLayout(amount,choice.Clip);
+        SyncScoreAnimations();
+    }
+
+    void ScoreAnimationRemove_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not FrameworkElement{Tag:int amount})return;
+        _catalog.ApplyScoreAnimationToLayout(amount,null);
+        SyncScoreAnimations();
     }
 
     Button SmallScoreVideoButton(string text,int amount,RoutedEventHandler handler,string tip)
@@ -899,109 +918,11 @@ public partial class ScorebugEditorWindow : Window
         return button;
     }
 
-    void UpdateScoreVideoRow(ScoreVideoRule rule,(TextBlock Caption,Button KeyButton,Button ClearKey,TextBox Tolerance) parts)
-    {
-        var hasKey=!string.IsNullOrWhiteSpace(rule.Video.ChromaKeyColor);
-        var name=System.IO.Path.GetFileName(rule.Video.Path);
-        parts.Caption.Text=hasKey?$"{name}  ·  key {rule.Video.ChromaKeyColor}":name;
-        parts.Caption.ToolTip=rule.Video.Path;
-        parts.ClearKey.Visibility=hasKey?Visibility.Visible:Visibility.Collapsed;
-        if(!parts.Tolerance.IsKeyboardFocusWithin)
-        {
-            var tolerance=rule.Video.ChromaKeyTolerance.ToString("0.00",CultureInfo.InvariantCulture);
-            if(parts.Tolerance.Text!=tolerance)parts.Tolerance.Text=tolerance;
-        }
-    }
-
     static string FormatScoreAmount(int amount)=>amount>0?$"+{amount}":amount.ToString();
-
-    void ScoreVideoAdd_Click(object sender,RoutedEventArgs e)
-    {
-        var raw=TextPromptWindow.Ask(this,"Score video","Score change (for example +6, -6, +3 or -2)","+6");
-        if(raw is null)return;
-        if(!int.TryParse(raw.Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out var amount)||amount==0)
-        {
-            ScoreVideoHintText.Text="Enter a whole score change such as +6 or -3.";
-            return;
-        }
-        var current=_catalog.Layout.ScoreVideoForAmount(amount);
-        var dialog=new OpenFileDialog
-        {
-            Title=$"Choose a video for {FormatScoreAmount(amount)}",
-            Filter="Video (*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm)|*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm|All files (*.*)|*.*"
-        };
-        if(dialog.ShowDialog(this)!=true)return;
-        ApplyScoreVideo(amount,new ScoreVideo
-        {
-            Path=dialog.FileName,
-            ChromaKeyColor=current?.ChromaKeyColor??"",
-            ChromaKeyTolerance=current?.ChromaKeyTolerance??0.16
-        });
-    }
-
-    void ScoreVideoEdit_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is not FrameworkElement{Tag:int amount})return;
-        var current=_catalog.Layout.ScoreVideoForAmount(amount);
-        if(current is null)return;
-        var dialog=new OpenFileDialog
-        {
-            Title=$"Choose a video for {FormatScoreAmount(amount)}",
-            Filter="Video (*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm)|*.mp4;*.wmv;*.avi;*.mov;*.mkv;*.webm|All files (*.*)|*.*"
-        };
-        if(dialog.ShowDialog(this)!=true)return;
-        var copy=current.Copy();
-        copy.Path=dialog.FileName;
-        ApplyScoreVideo(amount,copy);
-    }
-
-    void ScoreVideoKey_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is not FrameworkElement{Tag:int amount})return;
-        var current=_catalog.Layout.ScoreVideoForAmount(amount);
-        if(current is null)return;
-        var chosen=ColorPickerWindow.Pick(this,string.IsNullOrWhiteSpace(current.ChromaKeyColor)?"#FF00B140":current.ChromaKeyColor);
-        if(chosen is null)return;
-        var copy=current.Copy();
-        copy.ChromaKeyColor=chosen;
-        ApplyScoreVideo(amount,copy);
-    }
-
-    void ScoreVideoKeyClear_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is not FrameworkElement{Tag:int amount})return;
-        var current=_catalog.Layout.ScoreVideoForAmount(amount);
-        if(current is null)return;
-        var copy=current.Copy();
-        copy.ChromaKeyColor="";
-        ApplyScoreVideo(amount,copy);
-    }
-
-    void ScoreVideoRemove_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is FrameworkElement{Tag:int amount})ApplyScoreVideo(amount,null);
-    }
-
-    void ApplyScoreVideo(int amount,ScoreVideo? video)
-    {
-        _catalog.ApplyScoreVideoToLayout(amount,video);
-        SyncScoreVideos();
-    }
-
-    void ScoreVideoTolerance_Changed(object sender,TextChangedEventArgs e)
-    {
-        if(_loading||_scoreVideoLoading)return;
-        if(sender is not TextBox{Tag:int amount} box)return;
-        if(!double.TryParse(box.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out var tolerance))return;
-        var current=_catalog.Layout.ScoreVideoForAmount(amount);
-        if(current is null)return;
-        var copy=current.Copy();
-        copy.ChromaKeyTolerance=Math.Clamp(tolerance,0,1);
-        _catalog.ApplyScoreVideoToLayout(amount,copy);
-    }
 
     /// <summary>Where the value sits inside its box, offered beside the text content.</summary>
         sealed record AlignOption(ScorebugTextAlign Align, string Label) { public override string ToString() => Label; }
+    sealed record ScoreAnimationChoice(string Label, MotionClip? Clip) { public override string ToString() => Label; }
     sealed record LogicFieldChoice(AutomationField Field, string Label) { public override string ToString() => Label; }
     sealed record LogicOperatorChoice(AutomationOperator Operator, string Label) { public override string ToString() => Label; }
     sealed record LogicActionChoice(ElementLogicAction Action, string Label) { public override string ToString() => Label; }
@@ -1201,6 +1122,8 @@ public partial class ScorebugEditorWindow : Window
     Slider? _effectAmount;
     TextBlock? _effectReadout;
     bool _effectSync;
+    // A glow layer's own light: colour and strength, edited here instead of in a text panel.
+
 
     ScorebugElement? Selected => _selectedId is null ? null : _catalog.Layout.Elements.FirstOrDefault(x=>x.Id==_selectedId);
 
@@ -1301,7 +1224,7 @@ public partial class ScorebugEditorWindow : Window
         RefreshEffectPanel();
         SyncLayoutPicker();
         SyncDisplayPicker();
-        SyncScoreVideos();
+        SyncScoreAnimations();
         RefreshStates();
         SyncLinkPicker();
         var previousVideos=new Dictionary<string,VideoSurface>(_videoSurfaces);
@@ -4895,14 +4818,14 @@ public partial class ScorebugEditorWindow : Window
     {
         _showHints=show;
         var visibility=show?Visibility.Visible:Visibility.Collapsed;
-        // The score-video row and its Add button are working controls, not tips; only the
-        // explanatory line and the empty-state sentence follow this preference.
-        ScoreVideoEmptyText.Visibility=show&&ScoreVideoRows.Children.Count==0?Visibility.Visible:Visibility.Collapsed;
+        // The score-animation rows are working controls, not tips; only their explanatory line
+        // and the empty-state sentence follow this preference.
+        ScoreAnimationEmptyText.Visibility=show&&ScoreAnimationRows.Children.Count==0?Visibility.Visible:Visibility.Collapsed;
         FrameworkElement[] tips=
         [
             HeaderHint,DisplayHintText,TransitionCaption,LinkTipText,LayersHintText,
             CanvasBackgroundHintText,PlayerDataHintText,LogoHintText,VideoTagHintText,VideoCropHintText,ChromaKeyHintText,AudioHintText,
-            CanvasFitTipText,ResizeTipText,AllValuesHintText,ScoreVideoHintText
+            CanvasFitTipText,ResizeTipText,AllValuesHintText,ScoreAnimationHintText
         ];
         foreach(var tip in tips)if(tip is not null)tip.Visibility=visibility;
     }

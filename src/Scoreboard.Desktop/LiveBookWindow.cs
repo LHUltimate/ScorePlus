@@ -26,14 +26,26 @@ public sealed class LiveBookWindow : Window
     readonly string _theme;
     readonly Action? _openGraphics;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    // 60 delivered frames a second: the picture is watched on a screen next to a 60 Hz camera mix,
-    // and 30 read as slightly soft motion. The render guard drops a tick instead of queueing when
-    // a frame is slow, so a busy machine loses frames rather than falling behind the game clock.
-    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    // The render timer follows the picture. While it is live or being pushed it runs at 60 Hz, so
+    // the delivered stream can reach 60 frames a second; idle it runs at 30 Hz. Encoding happens off
+    // this thread, so the dispatcher only rasterises the stage. The render guard still drops a tick
+    // instead of queueing when a frame is slow.
+    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    // The live picture is paced by the compositor instead of by a timer. A DispatcherTimer that asks
+    // for 16 ms drifts to 30 frames a second on a busy machine, because each late tick is delayed
+    // behind whatever the window is doing; the render loop now runs on the frame clock, which is
+    // what the delivered stream was missing.
+    long _lastVsyncTicks;
+    // The delivered width is trimmed when the machine cannot rasterise the picture at the frame
+    // rate the operator wants. A softer sixty frames a second reads far better than a sharp
+    // thirty-five, and the shape never changes: only the number of pixels in the wire picture.
+    int _wireWidth = 1920;
     // Frames are still painted while the studio is idle at a sixth of the rate, so a page opened
     // before Go live shows the picture instead of sitting on CONNECTING TO THE PROGRAMME.
     int _idleTick;
     readonly Grid _stage = new() { Background = Brushes.Black, ClipToBounds = true };
+    // The delivered picture is rendered into this one target, frame after frame.
+    readonly FrameSurface _mainFrame = new();
     // The window paints this brush of the stage, so the stage itself can stay out of the window tree.
     System.Windows.Shapes.Rectangle? _previewFill;
     readonly TextBlock _displayBadge = new()
@@ -56,6 +68,16 @@ public sealed class LiveBookWindow : Window
     readonly TextBlock _pushState = new() { FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
     readonly Button _pushButton = new() { Content = "Push to provider", MinHeight = 28, Margin = new Thickness(0, 3, 0, 0) };
     readonly StreamPushService _push = new();
+    // True while the picture must run at full rate: either the local stream is on air or a provider
+    // push is sending it.
+    bool Live => _running || _push.IsRunning;
+    void SyncRenderRate() => _tick.Interval = TimeSpan.FromMilliseconds(Live ? 16 : 33);
+    // One encoder task per stream at a time. A newer picture replaces an old one instead of queueing
+    // behind it, so a slow encode costs a frame, not a growing delay.
+    readonly object _encodeGate = new();
+    readonly HashSet<string> _encoding = new(StringComparer.OrdinalIgnoreCase);
+    long _encodeDropped;
+    bool _lastLive;
     bool _ffmpegPrefetch;
     readonly UserPreferences _preferences = PreferencesStore.Load();
     readonly TextBlock _layoutInfo = new() { FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)), TextWrapping = TextWrapping.Wrap };
@@ -117,7 +139,32 @@ public sealed class LiveBookWindow : Window
         public override string ToString() => Label;
     }
 
-    readonly record struct ExtraFrame(Grid Stage, ScorebugCanvasView View, string Key);
+    readonly record struct ExtraFrame(Grid Stage, ScorebugCanvasView View, string Key, FrameSurface Surface);
+
+    /// <summary>
+    /// One render target, reused for every frame of one picture. Building a 1920 × 1080 or 4K
+    /// <see cref="RenderTargetBitmap"/> for every frame meant allocating and clearing the whole
+    /// target 30–60 times a second; the target is now rebuilt only when the raster changes.
+    /// </summary>
+    sealed class FrameSurface
+    {
+        RenderTargetBitmap? _bitmap;
+        int _width, _height;
+
+        public RenderTargetBitmap Take(int width, int height)
+        {
+            if (_bitmap is null || _width != width || _height != height)
+            {
+                _bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                _width = width;
+                _height = height;
+            }
+            // Without this the previous picture would show through every transparent part of the
+            // stage when it is rendered into the same target again.
+            _bitmap.Clear();
+            return _bitmap;
+        }
+    }
 
     static string StreamPinsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus", "streams.json");
@@ -177,6 +224,17 @@ public sealed class LiveBookWindow : Window
         _engine.Changed += EngineChanged;
         _catalog.Changed += CatalogChanged;
         _tick.Tick += (_, _) => Render();
+        CompositionTarget.Rendering += OnVsync;
+        // A running push is not a property of this window. Closing the studio while it sends must
+        // not drop the stream, so the window hides and keeps rendering; the same button brings it
+        // back with the push already running.
+        Closing += (_, e) =>
+        {
+            if (!_push.IsRunning) return;
+            e.Cancel = true;
+            Hide();
+            _status.Text = "STREAM KEPT RUNNING · the provider push continues while Stream Studio is hidden. Open Stream Studio again to bring it back.";
+        };
         Loaded += (_, _) =>
         {
             RefreshSources();
@@ -189,6 +247,7 @@ public sealed class LiveBookWindow : Window
         Closed += (_, _) =>
         {
             _tick.Stop();
+            CompositionTarget.Rendering -= OnVsync;
             CameraRouting.Changed -= ApplyRoutedCamera;
             DetachRoutedCamera();
             _engine.Changed -= EngineChanged;
@@ -814,16 +873,36 @@ public sealed class LiveBookWindow : Window
         _streamUrl.Text = _headend.StreamUrl(FirstStreamDestination().Id);
     }
 
+    /// <summary>
+    /// Renders one delivered frame per display refresh while the picture is live or being pushed.
+    /// The floor of 12 ms keeps a 144 Hz monitor from flooding the encoder, and the render guard in
+    /// <see cref="Render"/> drops a beat instead of queueing when a frame is slow.
+    /// </summary>
+    void OnVsync(object? sender, EventArgs e)
+    {
+        if (!Live) return;
+        var now = Stopwatch.GetTimestamp();
+        if (_lastVsyncTicks != 0)
+        {
+            var elapsedMs = (now - _lastVsyncTicks) * 1000.0 / Stopwatch.Frequency;
+            if (elapsedMs < 12) return;
+        }
+        _lastVsyncTicks = now;
+        Render();
+    }
+
     void Render()
     {
         if (_rendering) return;
         _rendering = true;
+        // The frame rate follows the picture: 60 Hz live or pushing, 30 Hz idle.
+        if (Live != _lastLive) { _lastLive = Live; SyncRenderRate(); }
         var hideOverlayForStream = false;
         try
         {
             RefreshDestinationStates();
             RefreshPushState();
-            if (_running || _idleTick++ % 6 == 0)
+            if (Live || _idleTick++ % 6 == 0)
             {
                 var clock = Stopwatch.StartNew();
                 var layout = CurrentLayout();
@@ -846,21 +925,16 @@ public sealed class LiveBookWindow : Window
                     hideOverlayForStream = true;
                     _stage.UpdateLayout();
                 }
-                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                // One render target for the life of this raster: making a new one per frame at 4K
+                // allocated and cleared a 33 MB surface every frame, which alone could cost more
+                // than the encode.
+                var bitmap = _mainFrame.Take(width, height);
                 bitmap.Render(_stage);
-                // A larger frame carries more pixels, so it needs a little more quality to stay
-                // clean without costing a small display the bandwidth.
-                var encoder = new JpegBitmapEncoder { QualityLevel = width >= 2560 ? 90 : 88 };
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var stream = new MemoryStream();
-                encoder.Save(stream);
-                var jpeg = stream.ToArray();
                 // Every destination is registered, so its page can ask for a frame at any time.
                 // The stage above is the first stream. A second stream has its own picture, so it is
                 // rendered from its own layout below instead of being overwritten with this one.
                 var streams = StreamDestinations().Where(item => item.Enabled).ToList();
-                if (streams.Count > 0)
-                    _headend.SetFrames(streams[0].Id, new BroadcastRenderResult(jpeg, [], [], width, height, _renderMs));
+                if (streams.Count > 0) PublishFrame(streams[0].Id, bitmap, width, height);
                 RenderExtraStreams(streams.Skip(1).ToList());
                 _frames++;
                 var now = DateTime.UtcNow;
@@ -869,8 +943,14 @@ public sealed class LiveBookWindow : Window
                 _lastRender = now;
                 _renderMs = Math.Round(clock.Elapsed.TotalMilliseconds, 1);
                 _headend.NoteRender(_renderMs);
+                // Keep the frame inside a fifty-a-second budget by trimming the wire width, and give
+                // the detail back as soon as the render is comfortably fast again. The step and the
+                // two thresholds stop it flapping between sizes while the picture is on air.
+                var budget = 1000.0 / 50;
+                if (_renderMs > budget && _wireWidth > 960) _wireWidth = Math.Max(960, _wireWidth - 160);
+                else if (_renderMs < budget * 0.55 && _wireWidth < 1920) _wireWidth = Math.Min(1920, _wireWidth + 160);
                 _stats.Text = $"{width}×{height} · {_renderMs:0.0} ms render\n"
-                    + $"{_frames} display frames · {_dropped} dropped\n"
+                    + $"{_frames} display frames · {_dropped} dropped · {_encodeDropped} encode skips\n"
                     + $"display {_catalog.FindDisplayOfLayout(CurrentLayout().Id)?.Name ?? _catalog.ActiveDisplay.Name}\n"
                     + $"genlock {_venue.State.Broadcast.GenlockSource}\n"
                     + $"frame interval {interval * 1000:0} ms";
@@ -893,6 +973,58 @@ public sealed class LiveBookWindow : Window
             // is asked to repaint with each delivered frame.
             _previewFill?.InvalidateVisual();
             _rendering = false;
+        }
+    }
+
+    /// <summary>
+    /// Hands one freshly rendered picture to a stream. The pixels are copied off the render target
+    /// on this thread and the JPEG is encoded on a worker, so the dispatcher is free to draw the
+    /// next frame while the previous one is encoded. That overlap is what lets the delivered stream
+    /// run faster than one frame per encode.
+    /// </summary>
+    void PublishFrame(string id, RenderTargetBitmap source, int width, int height)
+    {
+        if (width < 2 || height < 2) return;
+        // Claim the stream first: a frame that arrives while the previous one is still encoding is
+        // dropped, which costs one frame instead of copying 8 MB for nothing.
+        lock (_encodeGate)
+        {
+            if (!_encoding.Add(id)) { _encodeDropped++; return; }
+        }
+        var stride = width * 4;
+        // One pooled buffer per frame, returned only when its encode finishes, so 60 frames a second
+        // does not hand the garbage collector hundreds of megabytes a minute.
+        var pixels = System.Buffers.ArrayPool<byte>.Shared.Rent(stride * height);
+        try
+        {
+            source.CopyPixels(pixels, stride, 0);
+            var picture = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+            picture.Freeze();
+            Task.Run(() =>
+            {
+                try
+                {
+                    // 80 keeps text and logos clean at full HD and cuts the frame size by about a
+                    // third against 88, so the wire picture (and the provider's decoder) keeps up
+                    // with sixty frames a second. The wire picture is capped at 1920 wide.
+                    var encoder = new JpegBitmapEncoder { QualityLevel = 80 };
+                    encoder.Frames.Add(BitmapFrame.Create(picture));
+                    using var buffer = new MemoryStream();
+                    encoder.Save(buffer);
+                    _headend.SetFrames(id, new BroadcastRenderResult(buffer.ToArray(), [], [], width, height, _renderMs));
+                }
+                catch { }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(pixels);
+                    lock (_encodeGate) _encoding.Remove(id);
+                }
+            });
+        }
+        catch
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(pixels);
+            lock (_encodeGate) _encoding.Remove(id);
         }
     }
 
@@ -1040,13 +1172,9 @@ public sealed class LiveBookWindow : Window
                 frame.Stage.Measure(new Size(width, height));
                 frame.Stage.Arrange(new Rect(0, 0, width, height));
                 frame.Stage.UpdateLayout();
-                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                var bitmap = frame.Surface.Take(width, height);
                 bitmap.Render(frame.Stage);
-                var encoder = new JpegBitmapEncoder { QualityLevel = width >= 2560 ? 90 : 88 };
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var buffer = new MemoryStream();
-                encoder.Save(buffer);
-                _headend.SetFrames(stream.Id, new BroadcastRenderResult(buffer.ToArray(), [], [], width, height, _renderMs));
+                PublishFrame(stream.Id, bitmap, width, height);
             }
             catch (Exception ex)
             {
@@ -1076,17 +1204,40 @@ public sealed class LiveBookWindow : Window
     }
 
     /// <summary>
-    /// The frame size one stream carries, taken from the display's own output setting in the
-    /// Display Studio. At or below 4K the display's raster is used as it is: a 2560 × 1440 or
-    /// 3840 × 2160 display ships at its own size, and a smaller one is never upscaled. Nothing
-    /// above 4K is ever encoded, and odd sizes are made even for the encoder.
+    /// The frame size one stream carries. The width is capped at 1920 and the height follows the
+    /// display's own ratio, so the picture keeps its exact shape. A 4K display used to be rendered
+    /// and JPEG-encoded at 3840 × 2160 thirty times a second on the UI thread — about 50 ms of work
+    /// per frame — for a picture the provider then scaled back to 1920 anyway. A smaller display is
+    /// never upscaled, and odd sizes are made even for the encoder.
     /// </summary>
     (int Width, int Height) StreamFrameSize(string? displayId)
     {
-        var display = (displayId is null ? null : _catalog.FindDisplay(displayId)) ?? _catalog.ActiveDisplay;
+        if (displayId is null)
+        {
+            var fallback = _catalog.ActiveDisplay?.Broadcast?.Raster;
+            var fallbackWidth = Math.Clamp(fallback?.Width ?? 1920, 320, 3840);
+            var fallbackHeight = Math.Clamp(fallback?.Height ?? 1080, 180, 2160);
+            return Capped(fallbackWidth, fallbackHeight);
+        }
+        var display = _catalog.FindDisplay(displayId) ?? _catalog.ActiveDisplay;
         var raster = display?.Broadcast?.Raster;
-        var width = Math.Clamp(raster?.Width ?? 1920, 320, 3840);
-        var height = Math.Clamp(raster?.Height ?? 1080, 180, 2160);
+        return Capped(Math.Clamp(raster?.Width ?? 1920, 320, 3840),
+            Math.Clamp(raster?.Height ?? 1080, 180, 2160));
+    }
+
+    /// <summary>
+    /// Caps the wire picture at the rate budget's width, never above 1920, keeping the raster's own
+    /// ratio. The wire width only shrinks when the machine could not rasterise at the frame rate, so
+    /// a still, simple layout keeps every pixel and a heavy one stays smooth.
+    /// </summary>
+    (int Width, int Height) Capped(int width, int height)
+    {
+        var limit = Math.Clamp(_wireWidth, 960, 1920);
+        if (width > limit)
+        {
+            height = (int)Math.Round(limit * (double)height / width);
+            width = limit;
+        }
         return (width & ~1, height & ~1);
     }
 
@@ -1120,7 +1271,7 @@ public sealed class LiveBookWindow : Window
         };
         view.ShowAllLayers();
         stage.Children.Add(view);
-        return new ExtraFrame(stage, view, key);
+        return new ExtraFrame(stage, view, key, new FrameSurface());
     }
 
     void RefreshDestinationStates()

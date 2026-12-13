@@ -1198,7 +1198,9 @@ public partial class ContentStudioWindow : Window
             .Select(clip => new TransitionChoice(LayoutTransition.Fade, $"Custom · {clip.Name}", clip)));
         options.AddRange(_catalog.VideoTransitions
             .Where(video => video is not null && !string.IsNullOrWhiteSpace(video.Path))
-            .Select(video => new TransitionChoice(LayoutTransition.Fade, $"Video · {video.Name}", null, video)));
+            .Select(video => new TransitionChoice(LayoutTransition.Fade,
+                string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
+                null, video)));
         return options;
     }
     sealed record LayoutChoice(string Display, string Id, string Name) { public override string ToString() => $"{Display} · {Name}"; }

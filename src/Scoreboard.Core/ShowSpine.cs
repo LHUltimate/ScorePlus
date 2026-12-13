@@ -168,17 +168,18 @@ public static class TriggerEvaluator
     /// </summary>
     public readonly record struct Result(bool HasWait, bool Trigger, bool WaitMet);
 
-    public static Result Evaluate(AutomationRule? rule, GameState? state)
+    public static Result Evaluate(AutomationRule? rule, GameState? state, ScorebugLayout? layout = null)
     {
         if (rule is null || state is null) return new Result(false, false, false);
         var hasWait = rule.Conditions?.Any(condition => condition.WaitUntil) == true;
-        var trigger = rule.Enabled && rule.Matches(state);
-        var waitMet = hasWait && rule.MatchesWait(state);
+        var trigger = rule.Enabled && rule.Matches(state, layout);
+        var waitMet = hasWait && rule.MatchesWait(state, layout);
         return new Result(hasWait, trigger, waitMet);
     }
 
     /// <summary>True when this rule is matching right now.</summary>
-    public static bool Matches(AutomationRule? rule, GameState? state) => Evaluate(rule, state).Trigger;
+    public static bool Matches(AutomationRule? rule, GameState? state, ScorebugLayout? layout = null) =>
+        Evaluate(rule, state, layout).Trigger;
 
     /// <summary>The ids of every rule that is matching right now, in list order.</summary>
     public static IReadOnlyList<string> Active(IEnumerable<AutomationRule>? rules, GameState? state) =>

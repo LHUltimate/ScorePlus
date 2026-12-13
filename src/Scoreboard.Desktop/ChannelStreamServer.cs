@@ -200,20 +200,56 @@ public sealed class ChannelStreamServer : IDisposable
                     await WriteResponse(stream, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(PlayerPage(videoId, sound: false))).ConfigureAwait(false);
                     return;
                 }
+                if (path.StartsWith("/frame/", StringComparison.OrdinalIgnoreCase)
+                    && path.EndsWith(".mjpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The player page holds one connection here: the browser decodes the multipart
+                    // pictures as they arrive, so no picture waits for a request to finish. Asking
+                    // for one picture at a time was the ceiling on the rate a browser could show.
+                    await StreamMjpegRaw(stream, FrameIdOf(path)).ConfigureAwait(false);
+                    return;
+                }
                 if (path.StartsWith("/frame/", StringComparison.OrdinalIgnoreCase))
                 {
-                    var raw = path["/frame/".Length..];
-                    var frameId = Uri.UnescapeDataString(raw.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ? raw[..^4] : raw);
-                    _frameRequests[frameId] = DateTime.UtcNow;
-                    var frame = FrameProvider?.Invoke(frameId);
-                    if (frame is null) _frames.TryGetValue(frameId, out frame);
-                    if (frame is not { Length: > 0 })
+                    // The player page asks for the next picture as soon as the last one is on
+                    // screen. Answering at once sent the same stored JPEG up to sixty times a
+                    // second over WiFi: many hundred kilobytes each, standing in the way of the
+                    // next real frame. The request is now held until a newer picture exists (one
+                    // second at most), so every response carries one new frame.
+                    var frameId = FrameIdOf(path);
+                    byte[]? lastSent = null;
+                    while (!_stop.IsCancellationRequested)
                     {
-                        await WriteResponse(stream, "text/plain; charset=utf-8",
-                            Encoding.UTF8.GetBytes($"No frame for {frameId}."), "404 Not Found").ConfigureAwait(false);
-                        return;
+                        _frameRequests[frameId] = DateTime.UtcNow;
+                        var frame = LatestFrame(frameId);
+                        var waited = 0;
+                        while (frame is not null && ReferenceEquals(frame, lastSent) && waited < 1000
+                               && !_stop.IsCancellationRequested)
+                        {
+                            await Task.Delay(8, _stop.Token).ConfigureAwait(false);
+                            waited += 8;
+                            frame = LatestFrame(frameId);
+                        }
+                        if (frame is not { Length: > 0 })
+                        {
+                            await WriteResponse(stream, "text/plain; charset=utf-8",
+                                Encoding.UTF8.GetBytes($"No frame for {frameId}."), "404 Not Found").ConfigureAwait(false);
+                            return;
+                        }
+                        lastSent = frame;
+                        await WriteResponse(stream, "image/jpeg", frame, keepAlive: true).ConfigureAwait(false);
+                        // The next still on this connection: read its request line and headers.
+                        var next = await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(next)) return;
+                        while (true)
+                        {
+                            var header = await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false);
+                            if (string.IsNullOrWhiteSpace(header)) break;
+                        }
+                        var nextPath = (next.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) ?? "/").Split('?')[0];
+                        if (!nextPath.StartsWith("/frame/", StringComparison.OrdinalIgnoreCase)) return;
+                        frameId = FrameIdOf(nextPath);
                     }
-                    await WriteResponse(stream, "image/jpeg", frame).ConfigureAwait(false);
                     return;
                 }
                 if (path.StartsWith("/fill/", StringComparison.OrdinalIgnoreCase)
@@ -282,6 +318,13 @@ public sealed class ChannelStreamServer : IDisposable
                 Encoding.UTF8.GetBytes(PlayerPage(displayId, sound: false))).ConfigureAwait(false);
             return;
         }
+        await StreamMjpegRaw(stream, displayId).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends the multipart pictures for any stream id, whichever client asked. The player
+    /// page keeps one of these open so the browser never waits for a picture to arrive.</summary>
+    async Task StreamMjpegRaw(NetworkStream stream, string displayId)
+    {
         _viewers.AddOrUpdate(displayId, 1, (_, count) => count + 1);
         try
         {
@@ -292,8 +335,7 @@ public sealed class ChannelStreamServer : IDisposable
             byte[]? lastSent = null;
             while (!_stop.IsCancellationRequested)
             {
-                var frame = FrameProvider?.Invoke(displayId);
-                if (frame is null) _frames.TryGetValue(displayId, out frame);
+                var frame = LatestFrame(displayId);
                 // Send the moment a new picture exists. A fixed wait between writes added up to a
                 // whole frame of delay to every frame, which is what made the stream feel late.
                 if (frame is { Length: > 0 } && !ReferenceEquals(frame, lastSent))
@@ -415,6 +457,9 @@ public sealed class ChannelStreamServer : IDisposable
           ['click','touchstart','keydown'].forEach(function(event){
             document.addEventListener(event,startSound,{passive:true});
           });
+          // The page asks for the next picture as soon as it has this one. Holding a multipart
+          // connection in an img element showed a single still picture, so the player keeps the
+          // one-picture-at-a-time loop that a browser draws on every device.
           function tick(){
             fetch('/frame/'+encodeURIComponent(id)+'.jpg?t='+Date.now(),{cache:'no-store'})
               .then(function(r){if(!r.ok)throw new Error('frame');return r.blob();})
@@ -442,12 +487,9 @@ public sealed class ChannelStreamServer : IDisposable
                 if(++fails===3){try{audio.pause();}catch(e){}}
                 if(fails>=10){wait.classList.remove('gone');shot.classList.remove('ready');}
               })
-              // Ask for the next picture as soon as the last one is on screen, not on a fixed
-              // 16 ms delay: that delay was added to every frame the player showed.
-              .then(function(){
-                if(window.requestAnimationFrame){requestAnimationFrame(tick);}
-                else{setTimeout(tick,1);}
-              });
+              // The next picture is asked for at once, not on the next screen refresh: that wait
+              // was added to every frame the player showed.
+              .then(function(){setTimeout(tick,0);});
           }
           tick();
         })();</script></body></html>
@@ -490,10 +532,31 @@ public sealed class ChannelStreamServer : IDisposable
         </main></body></html>
         """;
 
-    static async Task WriteResponse(NetworkStream stream, string contentType, byte[] body, string status = "200 OK")
+    /// <summary>
+    /// The newest picture for an id. The stored frame is used first: it is written once per
+    /// delivered frame by the renderer, so reading it costs nothing. Only a server with no stored
+    /// frame asks its provider, which draws a picture and is far too costly to call in a poll loop.
+    /// </summary>
+    byte[]? LatestFrame(string id)
+    {
+        if (_frames.TryGetValue(id, out var stored) && stored.Length > 0) return stored;
+        return FrameProvider?.Invoke(id);
+    }
+
+    static string FrameIdOf(string path)
+    {
+        var raw = path["/frame/".Length..];
+        var id = raw.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ? raw[..^4]
+            : raw.EndsWith(".mjpeg", StringComparison.OrdinalIgnoreCase) ? raw[..^6]
+            : raw;
+        return Uri.UnescapeDataString(id);
+    }
+
+    static async Task WriteResponse(NetworkStream stream, string contentType, byte[] body, string status = "200 OK",
+        bool keepAlive = false)
     {
         var header = $"HTTP/1.1 {status}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\n"
-            + "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+            + $"Cache-Control: no-store\r\nConnection: {(keepAlive ? "keep-alive" : "close")}\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(header)).ConfigureAwait(false);
         await stream.WriteAsync(body).ConfigureAwait(false);
     }

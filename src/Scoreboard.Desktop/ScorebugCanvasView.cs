@@ -59,6 +59,13 @@ public sealed class ScorebugCanvasView : Grid
     // the scorebug together. The flag distinguishes that transform from the layout hand-over.
     bool _scoreCanvasAnimated;
     readonly List<(ScorebugElement Item, FrameworkElement Host)> _scoreAnimated = [];
+    // The layers whose printed value changed on the current paint pass. A score motion is aimed at
+    // these, so a plain key never fades every plate in the layout.
+    readonly HashSet<string> _valueChanged = new(StringComparer.OrdinalIgnoreCase);
+    // The layers a score motion owns this moment. The paint must leave their opacity and transform
+    // alone: it used to snap the host back to its design level on the next clock tick, so a score
+    // motion lasted one frame and the layer looked like it played its ordinary transition.
+    readonly HashSet<string> _scoreAnimatedIds = new(StringComparer.OrdinalIgnoreCase);
     // The last scoring action this view has already celebrated.
     long _lastScoreSequence;
     // The hand-over video is drawn through a video brush so its chroma shader reaches the frames.
@@ -1620,18 +1627,27 @@ public sealed class ScorebugCanvasView : Grid
         _seenAnimationPulse=state.AnimationPulse;
         ApplyElementLogic(state);
         ScheduleBlending();
+        // A rule saved for this exact score change owns the layers it prints: the number lands
+        // plainly and the rule's motion plays, instead of the layer's own transition running where
+        // the motion should be and looking like "the default".
+        var scoreRule=state.LastScoreSequence>_lastScoreSequence&&state.LastScoreAmount!=0
+            ?Layout.ScoreAnimationForAmount(state.LastScoreAmount):null;
         var layout=Layout;
         if(layout.PublishSerial!=_paintSerial)
         {
             _paintSerial=layout.PublishSerial;
             _backgrounds.Clear();_borders.Clear();_transparentStates.Clear();
         }
+        // Which layers this pass really changed, so a score motion is aimed at the score that was
+        // printed and not at every plate in the layout.
+        _valueChanged.Clear();
         foreach(var item in layout.Elements)
         {
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             var visibility=item.Visible?Visibility.Visible:Visibility.Collapsed;
             if(visual.Host.Visibility!=visibility)visual.Host.Visibility=visibility;
-            if(item.Animation!=ScorebugAnimation.Pulse&&item.MotionAnimation is not { UseOnValueChange:false }&&Math.Abs(visual.Host.Opacity-item.Opacity)>0.0001)visual.Host.Opacity=item.Opacity;
+            var scoreOwned=_scoreAnimatedIds.Contains(item.Id);
+            if(!scoreOwned&&item.Animation!=ScorebugAnimation.Pulse&&item.MotionAnimation is not { UseOnValueChange:false }&&Math.Abs(visual.Host.Opacity-item.Opacity)>0.0001)visual.Host.Opacity=item.Opacity;
             if(visual.Host is Border hostBorder)
             {
                 // Only touch the brush when the design or the palette changed; rebuilding brushes
@@ -1671,7 +1687,7 @@ public sealed class ScorebugCanvasView : Grid
                     block.Replay(text,item.Transition,item.TransitionSeconds);
                     _shownText[item.Id]=text;
                 }
-                else ShowValue(item,block,text);
+                else ShowValue(item,block,text,scoreRule is not null&&IsScoreContent(item.Content));
             }
             else if(visual.Content is ScorebugIconView icon)
             {
@@ -1686,7 +1702,7 @@ public sealed class ScorebugCanvasView : Grid
             {
                 ScorebugRender.ApplyToContent(visual.Content,item,state);
             }
-            ApplyAnimation(item,visual.Host);
+            if(!scoreOwned)ApplyAnimation(item,visual.Host);
         }
         TryPlayScoreAnimation(state);
     }
@@ -1792,27 +1808,20 @@ public sealed class ScorebugCanvasView : Grid
         // SetScore deliberately leaves the amount at zero (it is a correction, not a score press).
         if(state.LastScoreAmount==0)return;
         var amount=state.LastScoreAmount;
-        var mapped=Layout.ScoreVideoForAmount(amount);
-        if(mapped is not null&&TryPlayScoreVideo(mapped,$"{(amount>0?"+":"")}{amount}"))return;
-        // Compatibility with layouts saved before the per-value video list. These fixed clips only
-        // ever described positive football scores, so they must not claim a correction or another
-        // sport's score.
-        ScoreVideo? video=null;
-        MotionClip? clip=null;
-        if(string.Equals(state.SportId,"football",StringComparison.OrdinalIgnoreCase)&&amount>0)
+        // A score change plays a motion, never a video. A layout's own score animations answer
+        // every value; the fixed football celebrations remain as an animation fallback for older
+        // layouts that were saved before per-value rules existed.
+        // A per-value rule is a layer motion: the score that changed moves, nothing else. The old
+        // football celebrations were authored as whole-graphic takes, so they still play on the
+        // canvas.
+        var fromRule=false;
+        MotionClip? clip=Layout.ScoreAnimationForAmount(amount);
+        if(clip is not null)fromRule=true;
+        if(clip is null&&string.Equals(state.SportId,"football",StringComparison.OrdinalIgnoreCase)&&amount>0)
         {
-            if(amount is 6 or 7 or 8)
-            {
-                video=Layout.TouchdownVideo;
-                clip=Layout.TouchdownAnimation;
-            }
-            else if(amount==3)
-            {
-                video=Layout.FieldGoalVideo;
-                clip=Layout.FieldGoalAnimation;
-            }
+            if(amount is 6 or 7 or 8) clip=Layout.TouchdownAnimation;
+            else if(amount==3) clip=Layout.FieldGoalAnimation;
         }
-        if(video is not null&&TryPlayScoreVideo(video,$"{(amount>0?"+":"")}{amount}"))return;
         if(clip is null||clip.IsEmpty)return;
         // A score event has its own name, so it uses the clip's normal take. Triggered takes remain
         // available for per-value flourishes, but they cannot accidentally replace the event clip.
@@ -1824,7 +1833,11 @@ public sealed class ScorebugCanvasView : Grid
         var speed=clip.SpeedForScore(amount,phase.Seconds);
         ClearScoreAnimation();
         var steps=new List<(string Id,Action Play,Action? Hold)>();
-        var canvasPhase=ScoreCanvasPhase(phase);
+        // A preset clip carries plain keys with no piece id. They belong on the layer whose value
+        // changed, never on the canvas: the canvas-scoped keys are the ones that faded the whole
+        // layout out and back in.
+        var targets=ScoreTargets();
+        var canvasPhase=fromRule?null:ScoreCanvasPhase(phase);
         if(canvasPhase is not null)
         {
             _scoreCanvasAnimated=true;
@@ -1833,15 +1846,19 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var item in Layout.Elements)
         {
             if(!item.Visible||!_visuals.TryGetValue(item.Id,out var visual))continue;
-            var itemPhase=ScoreItemPhase(phase,item.Id);
+            var itemPhase=ScoreItemPhase(phase,item.Id,includePlain:targets.Contains(item.Id));
             if(itemPhase is null)continue;
             // The celebration takes over the host and can cancel a value transition before its
             // completion callback runs. Land the newest value now so the block is not left stuck
             // mid-transition, which used to stop every later score from printing.
             if(visual.Content is ScorebugTextBlock settling)settling.Settle();
             var host=visual.Host;var id=item.Id;var opacity=Math.Clamp(item.Opacity,0,1);
+            // A score clip's pixel keys were authored on a full frame. The layer is smaller, so the
+            // same 24px wheel reads as a twitch on it; scale the motion to the layer's own height.
+            var space=Math.Clamp(Math.Max(item.Height,item.Width*0.5)/64,1,6);
             _scoreAnimated.Add((item,host));
-            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,speed:speed,pieceId:id),()=>MotionPlayback.HoldAt(host,itemPhase,opacity,id)));
+            _scoreAnimatedIds.Add(id);
+            steps.Add((id,()=>MotionPlayback.PlayPhase(host,itemPhase,opacity,speed:speed,pieceId:id,space:space),()=>MotionPlayback.HoldAt(host,itemPhase,opacity,id,space:space)));
         }
         Canvas? overlay=null;
         var pieces=clip.PiecesForTrigger(state.LastScoreAmount,state.LastScoreHome);
@@ -1894,10 +1911,11 @@ public sealed class ScorebugCanvasView : Grid
     /// descendant content, plus keys authored for that piece. Whole-graphic motion is deliberately
     /// absent because it already runs on the canvas.
     /// </summary>
-    static MotionPhase? ScoreItemPhase(MotionPhase phase,string pieceId)
+    static MotionPhase? ScoreItemPhase(MotionPhase phase,string pieceId,bool includePlain=false)
     {
         var tracks=phase.Tracks
             .Where(track=>string.Equals(track.PieceId,pieceId,StringComparison.OrdinalIgnoreCase)
+                ||(includePlain&&string.IsNullOrWhiteSpace(track.PieceId))
                 ||(string.IsNullOrWhiteSpace(track.PieceId)&&IsItemContent(track.Target)))
             .ToList();
         var colors=phase.Colors
@@ -1917,6 +1935,34 @@ public sealed class ScorebugCanvasView : Grid
     static bool IsItemContent(MotionTarget target)=>target is
         MotionTarget.TextOpacity or MotionTarget.BackgroundOpacity or MotionTarget.BorderOpacity
         or MotionTarget.FontSize or MotionTarget.BorderThickness;
+
+    /// <summary>
+    /// The layers a score motion runs on: the score that was just printed. If the painted values do
+    /// not name a score, every visible score layer is used, and only after that the layers that
+    /// changed at all.
+    /// </summary>
+    HashSet<string> ScoreTargets()
+    {
+        var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var id in _valueChanged)
+        {
+            var element=Layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
+            if(element is not null&&IsScoreContent(element.Content))ids.Add(id);
+        }
+        if(ids.Count==0)
+            foreach(var element in Layout.Elements.Where(item=>item.Visible&&IsScoreContent(item.Content)))
+                ids.Add(element.Id);
+        if(ids.Count==0)
+            foreach(var id in _valueChanged)ids.Add(id);
+        return ids;
+    }
+
+    static bool IsScoreContent(string? content)
+    {
+        var text=content??"";
+        return text.Contains("{{HOME_SCORE}}",StringComparison.OrdinalIgnoreCase)
+            ||text.Contains("{{AWAY_SCORE}}",StringComparison.OrdinalIgnoreCase);
+    }
 
     void ClearScoreAnimation()
     {
@@ -1965,6 +2011,7 @@ public sealed class ScorebugCanvasView : Grid
             if(!_disposed)ApplyAnimation(item,host);
         }
         _scoreAnimated.Clear();
+        _scoreAnimatedIds.Clear();
     }
 
     /// <summary>
@@ -1972,13 +2019,20 @@ public sealed class ScorebugCanvasView : Grid
     /// values replace the queued one, so the graphic always lands on the newest value in one step
     /// rather than replaying a burst of stale numbers.
     /// </summary>
-    void ShowValue(ScorebugElement item,ScorebugTextBlock block,string text)
+    void ShowValue(ScorebugElement item,ScorebugTextBlock block,string text,bool plain=false)
     {
+        // Recorded before any switch delay: the score that is about to print is the layer a score
+        // motion belongs on, even when the number itself arrives a moment later.
+        if(!string.Equals(text,_shownText.GetValueOrDefault(item.Id,""),StringComparison.Ordinal))
+            _valueChanged.Add(item.Id);
         var delay=DisplayTiming.ValueSwitchDelay;
         if(_flushDelay||delay<=0||!double.IsFinite(delay))
         {
             CancelPending(item.Id);
-            block.UpdateText(text,item.Transition,item.TransitionSeconds);
+            // A score rule prints the number with no transition of its own. The rule's motion is
+            // the animation for this change, so the two never run on top of each other.
+            if(plain)block.UpdateText(text,ScorebugTransition.Cut,0);
+            else block.UpdateText(text,item.Transition,item.TransitionSeconds);
             _shownText[item.Id]=text;
             return;
         }
@@ -1995,7 +2049,8 @@ public sealed class ScorebugCanvasView : Grid
             timer.Stop();
             var latest=_pendingText.TryGetValue(item.Id,out var queued)?queued.Target:text;
             _pendingText.Remove(item.Id);
-            block.UpdateText(latest,item.Transition,item.TransitionSeconds);
+            if(plain)block.UpdateText(latest,ScorebugTransition.Cut,0);
+            else block.UpdateText(latest,item.Transition,item.TransitionSeconds);
             _shownText[item.Id]=latest;
         };
         _pendingText[item.Id]=(text,timer);

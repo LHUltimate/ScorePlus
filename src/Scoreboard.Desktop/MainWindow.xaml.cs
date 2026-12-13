@@ -750,6 +750,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             case AutomationActionKind.MediaOffAir:
                 runner.RunMediaStep(action.Value, onAir: false);
                 break;
+            case AutomationActionKind.PlayMedia:
+                runner.RunConditionalMedia(action.Value, action.MediaTag, action.MediaStartSeconds,
+                    action.MediaChromaColor, action.MediaChromaTolerance);
+                break;
         }
     }
 

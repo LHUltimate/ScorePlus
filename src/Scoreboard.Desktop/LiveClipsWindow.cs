@@ -167,6 +167,22 @@ public sealed class LiveClipsWindow : Window
             _status.Text = "PROGRAMME · returned to the published layout";
         };
         actions.Children.Add(returnLive);
+        // CLEAR takes the replay off the audience output and starts nothing in its place, so the
+        // published layout is what the audience sees.
+        var clear = new Button
+        {
+            Content = "CLEAR", MinHeight = 32, MinWidth = 84, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Clear the replay from the audience output and leave the published layout on screen"
+        };
+        clear.Click += (_, _) =>
+        {
+            _session?.LeaveReplay();
+            _onAirFill = -1;
+            _onAir.Text = "PROGRAMME · layout";
+            LiveClipsBus.Shared.SetLive("Layout", null);
+            _status.Text = "PROGRAMME · replay cleared, published layout on screen";
+        };
+        actions.Children.Add(clear);
         var close = new Button { Content = "Close", MinHeight = 32, MinWidth = 68 };
         close.Click += (_, _) => Close();
         actions.Children.Add(close);

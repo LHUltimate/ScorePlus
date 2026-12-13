@@ -101,14 +101,14 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="LayerChip" TargetType="Button">
-      <Setter Property="FontSize" Value="9"/>
-      <Setter Property="MinHeight" Value="26"/>
-      <Setter Property="Padding" Value="7,2"/>
-      <Setter Property="Margin" Value="0,0,4,4"/>
-      <Setter Property="Background" Value="#1D2A38"/>
-      <Setter Property="Foreground" Value="#D2E1EE"/>
-      <Setter Property="BorderBrush" Value="#3D5064"/>
+        <!-- A layer chip is a button, so it takes the theme's own surface, border and label brushes.
+         It used to set a navy background, which stayed navy in every theme. -->
+    <Style x:Key="LayerChip" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="FontSize" Value="9"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="Padding" Value="7,2"/>
+      <Setter Property="Margin" Value="0,0,4,4"/>
     </Style>
   </Window.Resources>
 
@@ -126,8 +126,10 @@
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
         <Button Content="Stream Studio" Style="{StaticResource ToolButton}" Click="LiveBook_Click"
                 ToolTip="Open the stream compositor with destinations and provider output"/>
-        <Button Content="Camera Switch" Style="{StaticResource ToolButton}" Click="CameraSwitch_Click"
-                ToolTip="Open the camera-only switcher with Fill A and Fill B previews"/>
+                <Button Content="Camera Switch" Style="{StaticResource ToolButton}" Click="CameraSwitch_Click"
+                ToolTip="Open the camera-only switcher with Fill A and Fill B previews"/>
+        <Button Content="Replay Switch" Style="{StaticResource ToolButton}" Click="ReplaySwitch_Click"
+                ToolTip="Open the replay-only switcher: Fill A and Fill B, cut from the booth's marks"/>
         <Button Content="+ Display" Style="{StaticResource ToolButton}" Click="AddDisplay_Click"
                 ToolTip="Add another program display and select it for preview"/>
         <Button Content="Update Output" Style="{StaticResource ToolButton}" Click="UpdateOutput_Click"

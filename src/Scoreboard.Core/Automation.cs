@@ -56,7 +56,13 @@ public enum AutomationField
     GameEnded,
     RecordSettled,
     /// <summary>Who has the ball, as the word Home or Away.</summary>
-    PossessionSide
+    PossessionSide,
+    /// <summary>
+    /// Whether one object of the layout is switched on: the same on/off the Live Switch chips
+    /// set. The object is named in <see cref="AutomationCondition.Key"/> — an element id, or a
+    /// layer group id, which reads as on while any member is visible.
+    /// </summary>
+    ObjectVisible
 }
 
 public enum AutomationOperator
@@ -97,7 +103,22 @@ public enum AutomationActionKind
     /// 2 hundredths. The change is live only while the rule matches, so a decimal can appear for
     /// the last minute of a period and leave again on its own.
     /// </summary>
-    SetClockDecimals
+    SetClockDecimals,
+    /// <summary>
+    /// Moves every object of one layer group by the same amount. <see cref="AutomationAction.Value"/>
+    /// names the group; an empty value moves every object in the layout.
+    /// </summary>
+    MoveObjects,
+    /// <summary>Turns text bold (Number 1) or back to normal (Number 0) while the rule matches.</summary>
+    SetBold,
+    /// <summary>Turns text italic (Number 1) or upright (Number 0) while the rule matches.</summary>
+    SetItalic,
+    /// <summary>
+    /// Plays one media clip on air from a mark-in point, with an optional chroma key, as a score
+    /// celebration or a stinger. <see cref="AutomationAction.Value"/> is the clip's path, so an old
+    /// rule that never used it reads as an empty path and does nothing.
+    /// </summary>
+    PlayMedia
 }
 
 /// <summary>When an action runs in a rule whose conditions include a wait-until step.</summary>
@@ -123,9 +144,9 @@ public sealed class AutomationCondition
     /// <summary>Hold this condition until the matched rule reaches its wait step.</summary>
     public bool WaitUntil { get; set; }
 
-    public bool Matches(GameState state)
+    public bool Matches(GameState state, ScorebugLayout? layout = null)
     {
-        var number = AutomationRules.ReadNumber(this, state);
+        var number = AutomationRules.ReadNumber(this, state, layout);
         var text = AutomationRules.ReadText(this, state);
         return Operator switch
         {
@@ -183,6 +204,21 @@ public sealed class AutomationAction
     /// <summary>The second number: y for MoveBy/MoveTo, height for Resize.</summary>
     public double Number2 { get; set; }
 
+    /// <summary>Where a Play Media action starts inside the clip, in seconds. Zero is the start.</summary>
+    public double MediaStartSeconds { get; set; }
+
+    /// <summary>
+    /// The output tag a Play Media action sends the clip to. Blank uses the clip's own tag, so the
+    /// clip lands in the box it belongs to.
+    /// </summary>
+    public string MediaTag { get; set; } = "";
+
+    /// <summary>The colour a Play Media action removes from the clip, or blank for no key.</summary>
+    public string MediaChromaColor { get; set; } = "";
+
+    /// <summary>How far a pixel may be from the key colour and still disappear, 0–1.</summary>
+    public double MediaChromaTolerance { get; set; } = 0.16;
+
     public AutomationAction Copy() => new()
     {
         Kind = Kind,
@@ -192,7 +228,11 @@ public sealed class AutomationAction
         Value = Value,
         ColorSource = ColorSource,
         Number = Number,
-        Number2 = Number2
+        Number2 = Number2,
+        MediaStartSeconds = MediaStartSeconds,
+        MediaTag = MediaTag,
+        MediaChromaColor = MediaChromaColor,
+        MediaChromaTolerance = MediaChromaTolerance
     };
 }
 
@@ -250,18 +290,18 @@ public sealed class AutomationRule
     public List<AutomationAction> Actions { get; set; } = [];
 
     /// <summary>True when the rule's trigger conditions match. Wait-until conditions are ignored here.</summary>
-    public bool Matches(GameState state) => MatchesPhase(state, waitUntil: false);
+    public bool Matches(GameState state, ScorebugLayout? layout = null) => MatchesPhase(state, waitUntil: false, layout);
 
     /// <summary>True when every configured wait-until condition matches, or there are none.</summary>
-    public bool MatchesWait(GameState state) => MatchesPhase(state, waitUntil: true);
+    public bool MatchesWait(GameState state, ScorebugLayout? layout = null) => MatchesPhase(state, waitUntil: true, layout);
 
-    bool MatchesPhase(GameState state, bool waitUntil)
+    bool MatchesPhase(GameState state, bool waitUntil, ScorebugLayout? layout)
     {
         var selected = (Conditions ?? []).Where(condition => condition.WaitUntil == waitUntil).ToArray();
         if (selected.Length == 0) return true;
         return MatchAny
-            ? selected.Any(condition => condition.Matches(state))
-            : selected.All(condition => condition.Matches(state));
+            ? selected.Any(condition => condition.Matches(state, layout))
+            : selected.All(condition => condition.Matches(state, layout));
     }
 
     public AutomationRule Copy() =>
@@ -321,7 +361,8 @@ public static class AutomationRules
         (AutomationField.PenaltyType, "Flag Type"),
         (AutomationField.PenaltyHome, "Flag Is On Home Team"),
         (AutomationField.GameEnded, "Game Ended"),
-        (AutomationField.RecordSettled, "Result Recorded")
+        (AutomationField.RecordSettled, "Result Recorded"),
+        (AutomationField.ObjectVisible, "Object Is On (Live Switch)")
     ];
 
     public static readonly (AutomationOperator Operator, string Label)[] Operators =
@@ -370,8 +411,16 @@ public static class AutomationRules
         (AutomationActionKind.RunMacro, "Run Macro"),
         (AutomationActionKind.MediaOnAir, "Media On Air"),
         (AutomationActionKind.MediaOffAir, "Media Off Air"),
-        (AutomationActionKind.SetClockDecimals, "Clock Decimals")
+        (AutomationActionKind.SetClockDecimals, "Clock Decimals"),
+        (AutomationActionKind.MoveObjects, "Move Objects"),
+        (AutomationActionKind.SetBold, "Bold"),
+        (AutomationActionKind.SetItalic, "Italic"),
+        (AutomationActionKind.PlayMedia, "Play Media · mark in · chroma")
     ];
+
+    /// <summary>Actions that change nothing but dynamic text styling on the target element.</summary>
+    public static bool IsStyleAction(AutomationActionKind kind) => kind is
+        AutomationActionKind.SetBold or AutomationActionKind.SetItalic;
 
     /// <summary>The values a data condition offers as a list instead of free text.</summary>
     public static IReadOnlyList<string> ValueChoices(AutomationField field) => field switch
@@ -384,7 +433,7 @@ public static class AutomationRules
     /// <summary>Actions that change the show itself rather than one element's artwork.</summary>
     public static bool IsCommandAction(AutomationActionKind kind) => kind is
         AutomationActionKind.RunMacro or AutomationActionKind.MediaOnAir
-        or AutomationActionKind.MediaOffAir
+        or AutomationActionKind.MediaOffAir or AutomationActionKind.PlayMedia
         or AutomationActionKind.SwitchLayout;
 
     /// <summary>True for fields whose value is a game clock, so the editor can show MM:SS.</summary>
@@ -466,7 +515,8 @@ public static class AutomationRules
         or AutomationField.StoppageRunning or AutomationField.ShotClockRunning
         or AutomationField.TimeoutClockRunning or AutomationField.BallOnHomeSide
         or AutomationField.DownPending or AutomationField.PenaltyActive
-        or AutomationField.PenaltyHome or AutomationField.GameEnded or AutomationField.RecordSettled;
+        or         AutomationField.PenaltyHome or AutomationField.GameEnded or AutomationField.RecordSettled
+        or AutomationField.ObjectVisible;
 
     public static bool IsTextField(AutomationField field) =>
         field is AutomationField.Sport or AutomationField.PenaltyType or AutomationField.PossessionSide;
@@ -498,6 +548,7 @@ public static class AutomationRules
         AutomationField.TimeoutClockRunning => "True while the timeout clock is running.",
         AutomationField.GameEnded => "True after End Game or the final whistle.",
         AutomationField.RecordSettled => "True once the result has been added to the records.",
+        AutomationField.ObjectVisible => "True while the chosen object is switched on in Live Switch.",
         _ => "True while this condition is running."
     };
 
@@ -513,8 +564,12 @@ public static class AutomationRules
             or AutomationOperator.IsTrue or AutomationOperator.IsFalse)).ToArray();
     }
 
-    public static double ReadNumber(AutomationCondition condition, GameState state) => condition.Field switch
+    public static double ReadNumber(AutomationCondition condition, GameState state,
+        ScorebugLayout? layout = null) => condition.Field switch
     {
+        // An object's on/off lives in the layout, not in the game, so it is read from the layout
+        // the rule belongs to. Without a layout the answer is off, never a stale yes.
+        AutomationField.ObjectVisible => ObjectVisible(condition.Key, layout) ? 1 : 0,
         AutomationField.PlayClock => state.PlayClockSeconds,
         AutomationField.GameClock => state.ClockSeconds,
         AutomationField.ShotClock => state.ShotClockSeconds,
@@ -564,6 +619,38 @@ public static class AutomationRules
         AutomationField.RecordSettled => state.RecordSettled ? 1 : 0,
         _ => 0
     };
+
+    /// <summary>
+    /// True while the named object is switched on. The name is an element id, a layer group id, or
+    /// an element or group name, so a rule written in the editor reads the way the board does.
+    /// </summary>
+    public static bool ObjectVisible(string? key, ScorebugLayout? layout)
+    {
+        var name = (key ?? "").Trim();
+        if (layout is null || name.Length == 0) return false;
+        var element = layout.Elements.FirstOrDefault(item =>
+            string.Equals(item.Id, name, StringComparison.OrdinalIgnoreCase));
+        if (element is not null) return element.Visible;
+        var group = layout.Groups().FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, name, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (group.Id is { Length: > 0 })
+            return layout.Elements.Any(item => item.InGroup(group.Id) && item.Visible);
+        var byName = layout.Elements.Where(item =>
+            string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+        return byName.Count > 0 && byName.Any(item => item.Visible);
+    }
+
+    /// <summary>The objects a condition or a move action can name, for the editor's list.</summary>
+    public static IReadOnlyList<(string Id, string Name)> ObjectChoices(ScorebugLayout? layout)
+    {
+        if (layout is null) return [];
+        var choices = new List<(string Id, string Name)>();
+        choices.AddRange(layout.Groups().Select(group => (group.Id, group.Name)));
+        foreach (var element in layout.Elements)
+            if (element.AllGroups.Count == 0) choices.Add((element.Id, element.Name));
+        return choices;
+    }
 
     public static string ReadText(AutomationCondition condition, GameState state) => condition.Field switch
     {
@@ -620,11 +707,22 @@ public static class AutomationRules
                     or AutomationActionKind.SetBorderColor) && action.ColorSource == ScorebugColorSource.Custom
                     && string.IsNullOrWhiteSpace(action.Value))
                     action.Value = "#FFFF3B30";
+                // A move-objects action names a layer, so a colour left over from another kind must
+                // go; empty already means the whole board.
+                if (action.Kind == AutomationActionKind.MoveObjects && !IsNamedLayer(action.Value))
+                    action.Value = "";
             }
             normalized.Add(rule);
         }
         return normalized;
     }
+
+    /// <summary>
+    /// True when a move-objects action names a layer. A value that is empty, or still a colour from
+    /// a previous kind, is not a name and means the whole board.
+    /// </summary>
+    public static bool IsNamedLayer(string? value) => !string.IsNullOrWhiteSpace(value)
+        && !value.TrimStart().StartsWith('#');
 
     /// <summary>The colour an action paints, resolving a team palette slot against the current game.</summary>
     public static string ResolveColor(AutomationAction action, GameState? state) =>
@@ -658,6 +756,10 @@ public static class AutomationRules
             AutomationActionKind.MediaOffAir => $"take {(string.IsNullOrWhiteSpace(action.Value) ? "media" : System.IO.Path.GetFileName(action.Value))} off air",
             AutomationActionKind.SetClockDecimals =>
                 $"{target} clock decimals → {Math.Clamp((int)Math.Round(action.Number), 0, 2)}",
+            AutomationActionKind.MoveObjects =>
+                $"move {(!IsNamedLayer(action.Value) ? "every object" : action.Value.Trim())} → {action.Number:0.#}, {action.Number2:0.#}",
+            AutomationActionKind.SetBold => $"{target} bold → {(action.Number >= 0.5 ? "on" : "off")}",
+            AutomationActionKind.SetItalic => $"{target} italic → {(action.Number >= 0.5 ? "on" : "off")}",
             _ => action.Kind.ToString()
         };
     }

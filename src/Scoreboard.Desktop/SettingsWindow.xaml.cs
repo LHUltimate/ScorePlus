@@ -37,6 +37,9 @@ public partial class SettingsWindow : Window
         DownPreviewInput.IsChecked = _draft.NextDownPreview;
         NewSeriesInput.IsChecked = _draft.NewSeriesLive;
         ReplaySecondsInput.Text = Math.Clamp(_draft.ReplaySeconds, 10, 900).ToString(CultureInfo.InvariantCulture);
+        ReplayAutoUpdateInput.IsChecked = _draft.ReplaySwitchAutoUpdate;
+        ReplayUpdateSecondsInput.Text = Math.Clamp(_draft.ReplaySwitchUpdateSeconds, 1, 60).ToString(CultureInfo.InvariantCulture);
+        ReplayUpdateSecondsInput.IsEnabled = _draft.ReplaySwitchAutoUpdate;
         GameClockHornInput.IsChecked = _draft.HornOnGameClockZero;
         PlayClockHornInput.IsChecked = _draft.HornOnPlayClockZero;
         DelayInput.Text = _draft.ValueSwitchDelay.ToString("0.##", CultureInfo.CurrentCulture);
@@ -364,6 +367,21 @@ public partial class SettingsWindow : Window
             _draft.ReplaySeconds = Math.Clamp(seconds, 10, 900);
     }
 
+    void ReplayAutoUpdate_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading || ReplayAutoUpdateInput is null) return;
+        _draft.ReplaySwitchAutoUpdate = ReplayAutoUpdateInput.IsChecked == true;
+        if (ReplayUpdateSecondsInput is not null)
+            ReplayUpdateSecondsInput.IsEnabled = _draft.ReplaySwitchAutoUpdate;
+    }
+
+    void ReplayUpdateSeconds_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_loading || ReplayUpdateSecondsInput is null) return;
+        if (int.TryParse(ReplayUpdateSecondsInput.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
+            _draft.ReplaySwitchUpdateSeconds = Math.Clamp(seconds, 1, 60);
+    }
+
     void Autosave_Changed(object sender, TextChangedEventArgs e)
     {
         if (_loading || AutosaveMinutesInput is null) return;
@@ -449,6 +467,8 @@ public partial class SettingsWindow : Window
         _original.AutosaveMinutes = Math.Max(0, _draft.AutosaveMinutes);
         _original.ReplaySeconds = Math.Clamp(_draft.ReplaySeconds, 10, 900);
         CameraFeed.ReplayWindowSeconds = _original.ReplaySeconds;
+        _original.ReplaySwitchAutoUpdate = _draft.ReplaySwitchAutoUpdate;
+        _original.ReplaySwitchUpdateSeconds = Math.Clamp(_draft.ReplaySwitchUpdateSeconds, 1, 60);
         _original.AutoUpdateRecord = _draft.AutoUpdateRecord;
         _original.TieRule = _draft.TieRule;
         _original.TieAllowPeriod = Math.Clamp(_draft.TieAllowPeriod, 1, 99);

@@ -201,6 +201,16 @@ public sealed class UserPreferences
     public List<string> ReplayBoothHidden { get; set; } = [];
 
     /// <summary>
+    /// Off by default: the Replay Switch fills keep the footage they were given until REFRESH is
+    /// pressed. On, the window reads the cameras again by itself, so new footage arrives without a
+    /// keypress.
+    /// </summary>
+    public bool ReplaySwitchAutoUpdate { get; set; }
+
+    /// <summary>Seconds between the Replay Switch's own updates when they are on. Zero is never.</summary>
+    public int ReplaySwitchUpdateSeconds { get; set; } = 5;
+
+    /// <summary>
     /// When on, a player stat edit publishes to the graphic at once. Off (the shipped default) keeps
     /// the edit staged until Update Output, so a number is never changed in front of the audience by
     /// a stray keystroke.
@@ -318,6 +328,8 @@ public sealed class UserPreferences
         ReplayBoothColumns = ReplayBoothColumns,
         ReplayBoothOrder = [.. ReplayBoothOrder],
         ReplayBoothHidden = [.. ReplayBoothHidden],
+        ReplaySwitchAutoUpdate = ReplaySwitchAutoUpdate,
+        ReplaySwitchUpdateSeconds = ReplaySwitchUpdateSeconds,
         RosterStatsLive = RosterStatsLive,
         MediaMasterVolume = MediaMasterVolume,
         MultiviewCameraSoundBars = MultiviewCameraSoundBars,
@@ -464,6 +476,10 @@ public static class PreferencesStore
                 StringComparer.OrdinalIgnoreCase);
         preferences.FfmpegPath ??= string.Empty;
         preferences.ReplayBoothColumns = Math.Clamp(preferences.ReplayBoothColumns, 0, 6);
+        // The Replay Switch updates itself only when asked, and never faster than one second or
+        // slower than a minute: a hand-edited file must not freeze the window or hammer the disk.
+        if (preferences.ReplaySwitchUpdateSeconds <= 0) preferences.ReplaySwitchUpdateSeconds = 5;
+        preferences.ReplaySwitchUpdateSeconds = Math.Clamp(preferences.ReplaySwitchUpdateSeconds, 1, 60);
         // Only the wall sizes the UI offers are legal: automatic, quarter screen, or a quarter of
         // a quarter. A hand-edited file cannot ask for a grid the window cannot draw.
         preferences.MultiviewColumns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;

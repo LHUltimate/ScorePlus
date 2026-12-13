@@ -53,6 +53,7 @@ public partial class LiveSwitchWindow : Window
     TextBlock? _masterMeterText;
     LiveBookWindow? _liveBookWindow;
     CameraSwitchWindow? _cameraSwitchWindow;
+    ReplaySwitchWindow? _replaySwitchWindow;
     GraphicsOutputWindow? _graphicsWindow;
 
     sealed record DisplayChoice(string Id, string Label) { public override string ToString() => Label; }
@@ -559,6 +560,9 @@ public partial class LiveSwitchWindow : Window
     void LiveBook_Click(object sender, RoutedEventArgs e)
     {
         if (_liveBookWindow is { IsVisible: true }) { App.ActivateQuiet(_liveBookWindow); return; }
+        // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
+        // stream.
+        if (_liveBookWindow is { } kept) { kept.Show(); kept.Activate(); return; }
         _liveBookWindow = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue, "Dark", OpenGraphicsWindow) { Owner = this };
         _liveBookWindow.Closed += (_, _) => _liveBookWindow = null;
         App.ShowQuiet(_liveBookWindow);
@@ -572,6 +576,17 @@ public partial class LiveSwitchWindow : Window
         _cameraSwitchWindow.Closed += (_, _) => _cameraSwitchWindow = null;
         App.ShowQuiet(_cameraSwitchWindow);
         StatusText.Text = "CAMERA SWITCH opened · camera-only Fill A / Fill B with take";
+    }
+
+    void ReplaySwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_replaySwitchWindow is { IsVisible: true }) { App.ActivateQuiet(_replaySwitchWindow); return; }
+        // The booth is handed over, not created here: it is already recording every camera, and a
+        // second controller would cut from a buffer the desk never sees.
+        _replaySwitchWindow = new ReplaySwitchWindow(_session, _playback, _booth, _catalog) { Owner = this };
+        _replaySwitchWindow.Closed += (_, _) => _replaySwitchWindow = null;
+        App.ShowQuiet(_replaySwitchWindow);
+        StatusText.Text = "REPLAY SWITCH opened · replay-only Fill A / Fill B, cut from the marked range";
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();
@@ -795,7 +810,9 @@ public partial class LiveSwitchWindow : Window
         GroupPanel.Children.Clear();
         StatePanel.Children.Clear();
         RefreshPartMotions(layout);
-        foreach (var element in Enumerable.Reverse(layout.Elements).Take(14))
+        // Every layer of this layout gets a chip. The list used to stop at fourteen, so a layout with
+        // more layers looked as if it had lost them, and its own on/off marks could not be reached.
+        foreach (var element in Enumerable.Reverse(layout.Elements))
         {
             var item = element;
             var button = new Button
@@ -833,7 +850,7 @@ public partial class LiveSwitchWindow : Window
             LayerPanel.Children.Add(button);
         }
         // Display Studio groups behave as layers: one chip shows or hides the whole group.
-        foreach (var (groupId, name) in layout.Groups().Take(12))
+        foreach (var (groupId, name) in layout.Groups())
         {
             var id = groupId;
             var members = layout.Elements.Where(element => element.InGroup(id)).ToList();
@@ -1225,8 +1242,10 @@ public partial class LiveSwitchWindow : Window
         {
             if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
             if (!seen.Add($"video:{video.Id}")) continue;
+            // The entry's tag is its own field, so the list can say which output it belongs to.
             choices.Add(new TransitionChoice(LayoutTransition.Fade,
-                $"Video · {video.Name}", null, video));
+                string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
+                null, video));
         }
         var signature = string.Join("|", choices.Select(choice => choice.Label));
         if (signature == _transitionSignature && TransitionBox.Items.Count == choices.Count) return;

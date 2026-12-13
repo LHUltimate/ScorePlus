@@ -55,7 +55,9 @@
          tallest one instead of each cell clipping its own description and status strip. -->
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Padding="0,0,8,0">
-    <UniformGrid Columns="5" Rows="3" VerticalAlignment="Top">
+    <!-- Columns only: the room grows a row for each new card instead of hiding the cards past
+         the fifteenth in a fixed three-row grid. -->
+    <UniformGrid Columns="5" VerticalAlignment="Top">
       <Button x:Name="DisplayStudioCard" Style="{StaticResource HubCard}" Click="DisplayStudio_Click">
         <Grid>
           <Grid.RowDefinitions>
@@ -315,6 +317,28 @@
                        Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
             <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
               <TextBlock x:Name="CameraSwitchStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
+
+      <Button x:Name="ReplaySwitchCard" Style="{StaticResource HubCard}" Click="ReplaySwitch_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#E9863B" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="12" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="REPLAY SWITCH" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="Replays only, Fill A / Fill B" Foreground="#FFD0A3" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Cut a replay from the booth's marks into a fill, then take it for the tag that fill is set to."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="ReplaySwitchStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
             </Border>
           </StackPanel>
         </Grid>

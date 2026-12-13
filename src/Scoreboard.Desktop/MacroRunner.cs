@@ -228,6 +228,99 @@ public sealed class MacroRunner
     public bool RunMediaStep(string path, bool onAir) =>
         onAir ? PlayVideo(path, restartClip: false) : TakeOffAir(path);
 
+    // The chroma a conditional's own media take put on the boxes showing it, so the saved design
+    // can go back to its own key when the clip leaves the air.
+    readonly Dictionary<string, List<(string LayoutId, string ElementId, string Colour, double Tolerance, List<ChromaKeySpec> Keys)>>
+        _conditionalKeys = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Plays one clip from a layout conditional: from the rule's mark in, on the rule's tag, with the
+    /// rule's chroma key. The key goes on the video boxes that show that tag and comes off again when
+    /// the clip leaves the air, so the design itself is never rewritten.
+    /// </summary>
+    public bool RunConditionalMedia(string path, string? tag, double startSeconds, string? chromaColour, double chromaTolerance)
+    {
+        var entry = FindMedia(path);
+        if (entry is null) return false;
+        RestoreConditionalKeys(path);
+        var keyed = ApplyConditionalChroma(path, entry, tag, chromaColour, chromaTolerance);
+        _session.Play(entry, string.IsNullOrWhiteSpace(tag) ? null : tag,
+            Math.Max(0, double.IsFinite(startSeconds) ? startSeconds : 0));
+        if (keyed) RestoreWhenOffAir(entry, path);
+        return true;
+    }
+
+    /// <summary>Puts the rule's key on every video box that shows the clip's tag.</summary>
+    bool ApplyConditionalChroma(string path, MediaEntry entry, string? tag, string? chromaColour, double chromaTolerance)
+    {
+        if (_catalog is null) return false;
+        var colour = (chromaColour ?? "").Trim();
+        if (!ChromaKeySpec.IsUsableColor(colour)) return false;
+        var wanted = MediaLibrary.NormalizeTag(string.IsNullOrWhiteSpace(tag) ? entry.Tag : tag);
+        var tolerance = Math.Clamp(double.IsFinite(chromaTolerance) ? chromaTolerance : 0.16, 0.01, 1);
+        var saved = new List<(string, string, string, double, List<ChromaKeySpec>)>();
+        foreach (var display in _catalog.Displays.ToList())
+        {
+            foreach (var layout in display.Layouts.ToList())
+            {
+                var layoutId = layout.Id;
+                var hasTarget = layout.Elements.Any(element => element.Kind == ScorebugElementKind.Video
+                    && string.Equals(MediaLibrary.NormalizeTag(element.MediaTag), wanted, StringComparison.OrdinalIgnoreCase));
+                if (!hasTarget) continue;
+                _catalog.UpdateLayout(layoutId, edit =>
+                {
+                    foreach (var element in edit.Elements)
+                    {
+                        if (element.Kind != ScorebugElementKind.Video) continue;
+                        if (!string.Equals(MediaLibrary.NormalizeTag(element.MediaTag), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+                        saved.Add((layoutId, element.Id, element.ChromaKeyColor, element.ChromaKeyTolerance,
+                            (element.ChromaKeys ?? []).Select(key => key.Copy()).ToList()));
+                        element.ChromaKeyColor = colour;
+                        element.ChromaKeyTolerance = tolerance;
+                        element.ChromaKeys = [new ChromaKeySpec { Color = colour, Tolerance = tolerance }];
+                    }
+                });
+            }
+        }
+        if (saved.Count == 0) return false;
+        _conditionalKeys[path] = saved;
+        return true;
+    }
+
+    /// <summary>Puts each box's own chroma back.</summary>
+    void RestoreConditionalKeys(string path)
+    {
+        if (_catalog is null || !_conditionalKeys.Remove(path, out var saved)) return;
+        foreach (var group in saved.GroupBy(item => item.LayoutId, StringComparer.OrdinalIgnoreCase))
+        {
+            var layoutId = group.Key;
+            _catalog.UpdateLayout(layoutId, edit =>
+            {
+                foreach (var (_, elementId, colour, tolerance, keys) in group)
+                {
+                    var element = edit.Elements.FirstOrDefault(item =>
+                        string.Equals(item.Id, elementId, StringComparison.OrdinalIgnoreCase));
+                    if (element is null) continue;
+                    element.ChromaKeyColor = colour;
+                    element.ChromaKeyTolerance = tolerance;
+                    element.ChromaKeys = (keys ?? []).Select(key => key.Copy()).ToList();
+                }
+            });
+        }
+    }
+
+    /// <summary>Takes the rule's key off again as soon as the clip is no longer on air.</summary>
+    void RestoreWhenOffAir(MediaEntry entry, string path)
+    {
+        void Handler()
+        {
+            if (_session.IsOnAir(entry)) return;
+            _session.StateChanged -= Handler;
+            RestoreConditionalKeys(path);
+        }
+        _session.StateChanged += Handler;
+    }
+
     /// <summary>The library item a step names, importing a file the library has not seen yet.</summary>
     MediaEntry? FindMedia(string? path)
     {

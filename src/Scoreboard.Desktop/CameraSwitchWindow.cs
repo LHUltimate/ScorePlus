@@ -68,6 +68,7 @@ public sealed class CameraSwitchWindow : Window
         public override string ToString() => Label;
     }
 
+    const string OwnSwitch = "Camera's own switch";
     sealed record TileState(MediaEntry Entry, Border ABadge, Border BBadge, Button RouteButton);
     sealed record SlotChoice(string Path, string Label) { public override string ToString() => Label; }
 
@@ -102,16 +103,7 @@ public sealed class CameraSwitchWindow : Window
         var header = new DockPanel { Margin = new Thickness(2, 0, 2, 10), LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
-        returnLive.Click += (_, _) =>
-        {
-            _session?.ReturnToLive();
-            CameraRouting.Clear();
-            _onAirFill = -1;
-            _onAir.Text = "PROGRAMME · layout returned";
-            LiveClipsBus.Shared.SetLive("Layout", null);
-            _status.Text = "Returned the programme to the published layout.";
-            RefreshFillChrome();
-        };
+        returnLive.Click += (_, _) => ReturnToLive();
         var clear = new Button { Content = "CLEAR TARGET", MinHeight = 32, MinWidth = 110 };
         clear.Click += (_, _) => Clear(_target);
         actions.Children.Add(returnLive);
@@ -146,6 +138,8 @@ public sealed class CameraSwitchWindow : Window
         root.Children.Add(footer);
         Content = root;
         ThemeManager.SetSkipTheme(this, true);
+        // Every fill action is on the keyboard too, and each one can be rebound in Settings · Keybinds.
+        WindowKeybinds.Attach(this, WindowKeys.CameraSwitch, RunShortcut);
 
         _onAir.Text = "PROGRAMME · layout";
         _session?.StateChanged += SessionChanged;
@@ -366,6 +360,55 @@ public sealed class CameraSwitchWindow : Window
         card.Child = stack;
         card.MouseLeftButtonDown += (_, _) => SelectTarget(fill);
         return (card, target, take);
+    }
+
+    /// <summary>
+    /// Runs one Camera Switch shortcut. The list matches the buttons: fills, takes, cuts, clear and
+    /// return to live, plus stepping through the wall.
+    /// </summary>
+    bool RunShortcut(string action)
+    {
+        switch (action)
+        {
+            case "cswitch.targetA": SelectTarget(0); return true;
+            case "cswitch.targetB": SelectTarget(1); return true;
+            case "cswitch.takeA": Take(0); return true;
+            case "cswitch.cutA": Take(0, cut: true); return true;
+            case "cswitch.takeB": Take(1); return true;
+            case "cswitch.cutB": Take(1, cut: true); return true;
+            case "cswitch.clearA": Clear(0); return true;
+            case "cswitch.clearB": Clear(1); return true;
+            case "cswitch.nextcamera": StepCamera(1); return true;
+            case "cswitch.previouscamera": StepCamera(-1); return true;
+            case "cswitch.live": ReturnToLive(); return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>Loads the next or previous camera on the wall into the target fill.</summary>
+    void StepCamera(int delta)
+    {
+        if (_cameraOrder.Count == 0)
+        {
+            _status.Text = "No cameras on the wall yet. Connect a camera and press REFRESH.";
+            return;
+        }
+        var entry = _target == 0 ? _entryA : _entryB;
+        var current = entry is null ? -1 : _cameraOrder.FindIndex(camera => SamePath(camera, entry.Path));
+        var next = current < 0 ? 0 : (current + delta + _cameraOrder.Count) % _cameraOrder.Count;
+        Load(_cameraOrder[next], _target);
+    }
+
+    /// <summary>Puts the published layout back and releases every camera route.</summary>
+    void ReturnToLive()
+    {
+        _session?.ReturnToLive();
+        CameraRouting.Clear();
+        _onAirFill = -1;
+        _onAir.Text = "PROGRAMME · layout returned";
+        LiveClipsBus.Shared.SetLive("Layout", null);
+        _status.Text = "Returned the programme to the published layout.";
+        RefreshFillChrome();
     }
 
     void SelectTarget(int fill)
@@ -779,13 +822,16 @@ public sealed class CameraSwitchWindow : Window
         }
         var route = RouteFor(entry);
         var routed = Tagged(entry);
-        _session?.Play(routed);
+        // A camera take wins over a replay, on air or waiting in the preview: the replay is cleared
+        // before the camera is cued, so the programme is the live camera at the live edge again.
+        _session?.LeaveReplay();
+        var chosen = cut ? null : _transitionBox.SelectedItem as CameraTransition;
+        _session?.Play(Arrival(routed, chosen));
         RouteTake(entry, route);
         _onAirFill = fill;
         _onAir.Text = $"ON AIR · FILL {(fill == 0 ? "A" : "B")} · {entry.Label} · tag {routed.Tag}";
         var frame = (fill == 0 ? _aFeed.Feed : _bFeed.Feed)?.LastFrame;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", frame);
-        var chosen = cut ? null : _transitionBox.SelectedItem as CameraTransition;
         if (chosen?.Clip is { IsEmpty: false } clip) PlayCameraTransition(clip);
         else if (chosen?.Video is { } video) PlayCameraTransition(video);
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag}"
@@ -794,6 +840,35 @@ public sealed class CameraSwitchWindow : Window
         RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTag();
+    }
+
+    /// <summary>
+    /// The camera entry carrying this take's hand-over, so the programme surface animates the cut
+    /// with the transition picked here. A plain Dissolve used to do nothing because only clip
+    /// overlays were played. "Camera's own switch" keeps whatever the camera stores.
+    /// </summary>
+    MediaEntry Arrival(MediaEntry entry, CameraTransition? choice)
+    {
+        if (choice is null)
+            return entry with { Transition = "Cut", TransitionSeconds = 0 };
+        if (string.Equals(choice.Label, OwnSwitch, StringComparison.Ordinal)) return entry;
+        var seconds = choice.Clip is { IsEmpty: false } clip
+            ? (clip.TotalSeconds > 0 ? clip.TotalSeconds : 0.5)
+            : choice.Video is { } video
+                ? (video.LengthSeconds > 0 ? video.LengthSeconds : video.CutSeconds > 0 ? video.CutSeconds : 0.5)
+                : MediaLibrary.DefaultTransitionSeconds;
+        var name = choice.Kind switch
+        {
+            LayoutTransition.Cut => "Cut",
+            LayoutTransition.SlideLeft or LayoutTransition.SlideRight or LayoutTransition.SlideUp or LayoutTransition.SlideDown => "Slide",
+            LayoutTransition.Zoom => "Zoom",
+            _ => "Fade"
+        };
+        return entry with
+        {
+            Transition = MediaLibrary.NormalizeTransition(name),
+            TransitionSeconds = MediaLibrary.NormalizeTransitionSeconds(seconds)
+        };
     }
 
     /// <summary>
@@ -811,6 +886,7 @@ public sealed class CameraSwitchWindow : Window
     {
         var options = new List<CameraTransition>
         {
+            new(OwnSwitch, LayoutTransition.Cut),
             new("Cut", LayoutTransition.Cut),
             new("Dissolve", LayoutTransition.Fade)
         };
@@ -834,7 +910,8 @@ public sealed class CameraSwitchWindow : Window
             {
                 if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
                 if (!seen.Add($"video:{video.Id}")) continue;
-                options.Add(new CameraTransition($"Video · {video.Name}",
+                options.Add(new CameraTransition(
+                    string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
                     LayoutTransition.Fade, null, video));
             }
         }

@@ -1,0 +1,1090 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Markup;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Scoreboard.Core;
+
+namespace Scoreboard.Desktop;
+
+/// <summary>
+/// The replay-only Live Switch. It follows the camera switch's grammar — a wall of sources, two
+/// fills, a target and a take panel — but every source is an angle from the replay booth's rolling
+/// recordings. The operator picks a camera, rewinds it to the moment to show, then takes it: the
+/// replay arrives on the transition that fill carries, so a replay can dissolve while a live camera
+/// cuts.
+/// </summary>
+public sealed class ReplaySwitchWindow : Window
+{
+    readonly MediaSession? _session;
+    readonly ReplayBoothController? _booth;
+    readonly ScorebugCatalog? _catalog;
+    // The settings page writes a new file, so this copy is reloaded each time the window comes back
+    // to the front: the update choice applies without reopening the window.
+    UserPreferences _preferences;
+
+    readonly WrapPanel _wall = new() { Margin = new Thickness(0, 4, 0, 0) };
+    readonly TextBlock _wallCount = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+    readonly TextBlock _status = new() { FontSize = 11, Foreground = Solid("#B8C4D4"), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
+    readonly TextBlock _targetLabel = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB") };
+    readonly List<Fill> _fills = [];
+    readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _wallHandlers = [];
+    string _wallSignature = "\u0000";
+    int _target;
+    int _onAirFill = -1;
+    // Dragging a rewind bar seeks the booth's shared playhead, which reopens its feeds. A short
+    // settle timer keeps one drag to one seek instead of one seek per pixel.
+    readonly DispatcherTimer _rewindPreview = new() { Interval = TimeSpan.FromMilliseconds(140) };
+    Fill? _rewinding;
+    // The desk watches a recording that is still being written, so the depth, the seconds back and
+    // the pictures must keep moving without the operator touching anything. One timer paints the
+    // fills and the depth labels ten times a second, the same rate the booth's own monitor runs.
+    readonly DispatcherTimer _live = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    readonly List<(int Index, TextBlock Depth)> _tileDepths = [];
+    // When the timed update is on, this is when the cameras were last read.
+    DateTime _autoUpdateAt;
+    bool _disposed;
+
+    /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
+    sealed class Fill
+    {
+        public required string Name { get; init; }
+        public required int Index { get; init; }
+        public required Border Card { get; init; }
+        public required Border Badge { get; init; }
+        public required TextBlock CameraName { get; init; }
+        public required Image Preview { get; init; }
+        public required Slider Rewind { get; init; }
+        public required TextBlock RewindText { get; init; }
+        public required TextBlock RewindValue { get; init; }
+        public required Button Play { get; init; }
+        public required Slider Scrub { get; init; }
+        public required TextBlock TransportText { get; init; }
+        public required ComboBox Transition { get; init; }
+        public required ComboBox TagBox { get; init; }
+        public required Button Take { get; init; }
+        public required TextBlock State { get; init; }
+        public int CameraIndex { get; set; } = -1;
+        public string CameraLabel { get; set; } = "";
+        public double RewindSeconds { get; set; }
+        public string Tag { get; set; } = ReplaySelection.DefaultTag;
+        public string TransitionKey { get; set; } = "Cut";
+        // The fill's own decoder: it shows this angle at this rewind point, so the fill shows the
+        // replay itself instead of a still of the live camera. Two fills hold two moments.
+        public ReplayFeed? Feed { get; set; }
+        // A fill never rolls on its own: the operator presses play, or takes it. Adding a camera
+        // starts on a held frame.
+        public bool Playing { get; set; }
+
+        public bool Ready => CameraIndex >= 0;
+    }
+
+    sealed record TransitionChoice(string Key, string Label) { public override string ToString() => Label; }
+
+    /// <summary>
+    /// The rewind bar's own look: a rounded dark track, a filled part in the accent, and a round
+    /// handle. The stock slider drew a system grey groove that read as a disabled control beside
+    /// the flat panels of this window.
+    /// </summary>
+    static Style? _sliderStyle;
+    static Style ReplaySliderStyle()
+    {
+        if (_sliderStyle is not null) return _sliderStyle;
+        const string xaml = """
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Slider">
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="Slider">
+                    <Grid Margin="2,0">
+                      <Border Height="8" CornerRadius="4" Background="#1E2430" VerticalAlignment="Center"/>
+                      <Track x:Name="PART_Track">
+                        <Track.DecreaseRepeatButton>
+                          <RepeatButton Command="Slider.DecreaseLarge" Focusable="False" IsTabStop="False">
+                            <RepeatButton.Template>
+                              <ControlTemplate TargetType="RepeatButton">
+                                <Border Height="8" CornerRadius="4" Background="#8DEBCB" VerticalAlignment="Center"/>
+                              </ControlTemplate>
+                            </RepeatButton.Template>
+                          </RepeatButton>
+                        </Track.DecreaseRepeatButton>
+                        <Track.IncreaseRepeatButton>
+                          <RepeatButton Command="Slider.IncreaseLarge" Focusable="False" IsTabStop="False">
+                            <RepeatButton.Template>
+                              <ControlTemplate TargetType="RepeatButton">
+                                <Border Height="8" Background="Transparent" VerticalAlignment="Center"/>
+                              </ControlTemplate>
+                            </RepeatButton.Template>
+                          </RepeatButton>
+                        </Track.IncreaseRepeatButton>
+                        <Track.Thumb>
+                          <Thumb Width="16" Height="16" Cursor="Hand">
+                            <Thumb.Template>
+                              <ControlTemplate TargetType="Thumb">
+                                <Ellipse Width="16" Height="16" Fill="#050505" Stroke="#8DEBCB" StrokeThickness="2"/>
+                              </ControlTemplate>
+                            </Thumb.Template>
+                          </Thumb>
+                        </Track.Thumb>
+                      </Track>
+                    </Grid>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+            """;
+        try { _sliderStyle = XamlReader.Parse(xaml) as Style; }
+        catch { _sliderStyle = null; }
+        // A template that will not parse must not stop the desk opening: the stock look is a poor
+        // slider, not a broken window.
+        return _sliderStyle ?? new Style(typeof(Slider));
+    }
+
+    static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+
+    public ReplaySwitchWindow(MediaSession? session, MediaPlayback? playback,
+        ReplayBoothController? booth = null, ScorebugCatalog? catalog = null, UserPreferences? preferences = null)
+    {
+        _session = session;
+        _booth = booth;
+        _catalog = catalog;
+        _preferences = preferences ?? PreferencesStore.Load();
+        Title = "ScorePlus — Replay Switch";
+        Width = 1360;
+        Height = 900;
+        MinWidth = 1060;
+        MinHeight = 680;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        // The same neutral black as the camera switch, so the two desks read as one workspace.
+        Background = Solid("#050505");
+        Foreground = Solid("#F4F7FB");
+        FontFamily = new FontFamily("Segoe UI");
+        WindowOwnerGuard.Attach(this);
+
+        var root = new Grid { Margin = new Thickness(14), Background = Solid("#050505") };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(BuildHeader());
+
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition());
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        body.Children.Add(BuildStage());
+        var side = BuildSwitchPanel();
+        Grid.SetColumn(side, 1);
+        body.Children.Add(side);
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+
+        var footer = new DockPanel { Margin = new Thickness(2, 8, 2, 0), LastChildFill = true };
+        footer.Children.Add(_status);
+        Grid.SetRow(footer, 2);
+        root.Children.Add(footer);
+        Content = root;
+        ThemeManager.SetSkipTheme(this, true);
+        // The whole window is on the keyboard: fills, takes, rewind, refresh and return to live are
+        // all bindable in Settings · Keybinds.
+        WindowKeybinds.Attach(this, WindowKeys.ReplaySwitch, RunShortcut);
+        Activated += (_, _) => _preferences = PreferencesStore.Load();
+
+        Loaded += (_, _) =>
+        {
+            Background = Solid("#050505");
+            RefreshWall();
+            RefreshFills();
+            SelectTarget(0);
+        };
+        Closed += (_, _) =>
+        {
+            _disposed = true;
+            DetachWall();
+            foreach (var fill in _fills) ClosePreview(fill);
+            _rewindPreview.Stop();
+            _live.Stop();
+            if (_catalog is not null) _catalog.Changed -= CatalogChanged;
+        };
+        _live.Tick += (_, _) => LiveTick();
+        _live.Start();
+        _autoUpdateAt = DateTime.UtcNow;
+        _rewindPreview.Tick += (_, _) =>
+        {
+            _rewindPreview.Stop();
+            ShowRewound(_rewinding);
+        };
+        if (_catalog is not null) _catalog.Changed += CatalogChanged;
+        RefreshWall();
+        RefreshFills();
+        SelectTarget(0);
+    }
+
+    public int WallTileCount => _wall.Children.Count;
+    public IReadOnlyList<string> CameraLabels => _fills.Select(fill => fill.CameraLabel).ToArray();
+
+    UIElement BuildHeader()
+    {
+        var header = new DockPanel { Margin = new Thickness(2, 0, 2, 10), LastChildFill = true };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var clear = new Button
+        {
+            Content = "CLEAR", MinHeight = 32, MinWidth = 84, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Take the replay off the audience output: the published layout stays on screen and no source starts"
+        };
+        clear.Click += (_, _) => ClearReplay();
+        actions.Children.Add(clear);
+        var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
+        returnLive.Click += (_, _) => ReturnToLive();
+        actions.Children.Add(returnLive);
+        DockPanel.SetDock(actions, Dock.Right);
+        header.Children.Add(actions);
+        var titles = new StackPanel();
+        titles.Children.Add(new TextBlock { Text = "REPLAY SWITCH", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB") });
+        titles.Children.Add(new TextBlock
+        {
+            Text = "Every replay camera on one wall · pick a camera into a fill · rewind it to the moment · TAKE it on that fill's own transition",
+            FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
+        });
+        header.Children.Add(titles);
+        Grid.SetRow(header, 0);
+        return header;
+    }
+
+    UIElement BuildStage()
+    {
+        // A grid, not a stack: a stack let the camera wall take every pixel it wanted, which pushed
+        // the two fills out of the window once several cameras were listed. The wall now scrolls in
+        // its own row and the fills always keep their place.
+        var stack = new Grid { Margin = new Thickness(0, 0, 10, 0) };
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 130 });
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var head = new DockPanel { LastChildFill = false };
+        head.Children.Add(Section("REPLAY CAMERAS"));
+        DockPanel.SetDock(_wallCount, Dock.Right);
+        head.Children.Add(_wallCount);
+        var nav = new StackPanel { Orientation = Orientation.Horizontal };
+        var refresh = new Button { Content = "REFRESH", MinHeight = 26, MinWidth = 80, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(6, 0, 0, 0), FontSize = 10 };
+        refresh.Click += (_, _) =>
+        {
+            _booth?.RefreshCameras();
+            _wallSignature = "\u0000";
+            RefreshWall();
+            RefreshFootage();
+        };
+        DockPanel.SetDock(nav, Dock.Right);
+        nav.Children.Add(refresh);
+        head.Children.Add(nav);
+        stack.Children.Add(head);
+        var hint = new TextBlock
+        {
+            Text = "Click a camera to load it into the target fill · double-click to load and take it",
+            FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 2)
+        };
+        Grid.SetRow(hint, 1);
+        stack.Children.Add(hint);
+
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        scroll.Content = _wall;
+        Grid.SetRow(scroll, 2);
+        stack.Children.Add(scroll);
+
+        var monitors = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        monitors.ColumnDefinitions.Add(new ColumnDefinition());
+        monitors.ColumnDefinitions.Add(new ColumnDefinition());
+        var a = BuildFillCard("FILL A", 0);
+        var b = BuildFillCard("FILL B", 1);
+        a.Card.Margin = new Thickness(0, 0, 5, 0);
+        b.Card.Margin = new Thickness(5, 0, 0, 0);
+        Grid.SetColumn(a.Card, 0);
+        Grid.SetColumn(b.Card, 1);
+        monitors.Children.Add(a.Card);
+        monitors.Children.Add(b.Card);
+        Grid.SetRow(monitors, 3);
+        stack.Children.Add(monitors);
+        return stack;
+    }
+
+    Fill BuildFillCard(string title, int index)
+    {
+        var card = new Border
+        {
+            Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7), Padding = new Thickness(8)
+        };
+        var stack = new StackPanel();
+        var head = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) };
+        var name = new TextBlock { Text = title, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB") };
+        var badge = new Border
+        {
+            Background = Solid("#18211C"), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1),
+            Child = new TextBlock { Text = "TARGET", FontSize = 8, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB") },
+            Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Right
+        };
+        DockPanel.SetDock(badge, Dock.Right);
+        head.Children.Add(badge);
+        head.Children.Add(name);
+        stack.Children.Add(head);
+
+        var camera = new TextBlock
+        {
+            Text = "NO CAMERA", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#3E4C5C"),
+            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 4)
+        };
+        stack.Children.Add(camera);
+
+        // The picture of the chosen angle at its rewind point, rolling: the operator confirms the
+        // source and the action before rewinding it and taking it.
+        var preview = new Image { Stretch = Stretch.Uniform, Height = 168, Margin = new Thickness(0, 0, 0, 4) };
+        var frame = new Border { Background = Solid("#0B0B0B"), CornerRadius = new CornerRadius(4), Child = preview };
+        stack.Children.Add(frame);
+
+        // A rewind is a tape position, so it reads left to right: live at the right, further back at
+        // the left, with the value in its own pill under the bar.
+        var rewindHead = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 6, 0, 2) };
+        rewindHead.Children.Add(new TextBlock { Text = "REWIND START", FontSize = 9, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center });
+        var rewindValue = new Border
+        {
+            Background = Solid("#15251F"), CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 1),
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var rewindValueText = new TextBlock { Text = "6.0s back", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB") };
+        rewindValue.Child = rewindValueText;
+        DockPanel.SetDock(rewindValue, Dock.Right);
+        rewindHead.Children.Add(rewindValue);
+        stack.Children.Add(rewindHead);
+
+        var rewind = new Slider
+        {
+            Minimum = 0, Maximum = 60, Value = 6, Height = 26, Margin = new Thickness(0, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center, IsMoveToPointEnabled = true,
+            Style = ReplaySliderStyle(), ToolTip = "Drag left for an earlier moment, right for one closer to live"
+        };
+        stack.Children.Add(rewind);
+        var scale = new DockPanel { LastChildFill = false, Margin = new Thickness(2, 0, 2, 0) };
+        scale.Children.Add(new TextBlock { Text = "live", FontSize = 8, Foreground = Solid("#5C6B7E"), HorizontalAlignment = HorizontalAlignment.Right });
+        var scaleBack = new TextBlock { Text = "further back", FontSize = 8, Foreground = Solid("#5C6B7E") };
+        DockPanel.SetDock(scaleBack, Dock.Left);
+        scale.Children.Add(scaleBack);
+        stack.Children.Add(scale);
+        var rewindText = new TextBlock { Text = "starts 6.0s back", FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 0, 0, 4) };
+        stack.Children.Add(rewindText);
+
+        // The fill's own transport: press play to open this angle as a replay and roll it, press it
+        // again to stop on a frame, and drag the position bar to any moment of the recording.
+        var transport = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 2, 0, 2) };
+        var play = new Button
+        {
+            Content = "▶", MinWidth = 36, MinHeight = 28, FontSize = 11, FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 6, 0), ToolTip = "Play or pause this fill's replay"
+        };
+        DockPanel.SetDock(play, Dock.Left);
+        transport.Children.Add(play);
+        var scrub = new Slider
+        {
+            Minimum = 0, Maximum = 60, Value = 60, Height = 24, VerticalAlignment = VerticalAlignment.Center,
+            IsMoveToPointEnabled = true, Style = ReplaySliderStyle(),
+            ToolTip = "Drag the replay: left is further back, right is the live edge"
+        };
+        transport.Children.Add(scrub);
+        stack.Children.Add(transport);
+        var transportText = new TextBlock
+        {
+            Text = "Press ▶ to load this fill's replay, then scrub it", FontSize = 9, Foreground = Solid("#5C6B7E"),
+            Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        stack.Children.Add(transportText);
+
+        var transition = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), Tag = index, ToolTip = "The hand-over this fill arrives on" };
+        transition.ItemsSource = new[]
+        {
+            new TransitionChoice("Cut", "Cut"),
+            new TransitionChoice("Fade", "Dissolve"),
+            new TransitionChoice("Slide", "Slide"),
+            new TransitionChoice("Zoom", "Zoom"),
+            new TransitionChoice("Camera", "Follow the camera's switch")
+        };
+        transition.SelectedIndex = 0;
+        stack.Children.Add(transition);
+
+        var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The tag this replay goes out on" };
+        stack.Children.Add(tag);
+
+        var buttons = new Grid();
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        var take = new Button { Content = "TAKE", MinHeight = 34, FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 3, 0) };
+        var cut = new Button { Content = "CUT", MinHeight = 34, FontSize = 10, Margin = new Thickness(3, 0, 0, 0) };
+        Grid.SetColumn(cut, 1);
+        buttons.Children.Add(take);
+        buttons.Children.Add(cut);
+        stack.Children.Add(buttons);
+
+        var state = new TextBlock { Text = "Pick a camera from the wall", FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+        stack.Children.Add(state);
+        card.Child = stack;
+
+        var fill = new Fill
+        {
+            Name = index == 0 ? "A" : "B", Index = index, Card = card, Badge = badge, CameraName = camera, Preview = preview,
+            Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
+            Play = play, Scrub = scrub, TransportText = transportText,
+            Transition = transition, TagBox = tag, Take = take, State = state
+        };
+        _fills.Add(fill);
+
+        card.MouseLeftButtonDown += (_, _) => SelectTarget(index);
+        rewind.ValueChanged += (_, _) =>
+        {
+            if (_syncingFills) return;
+            fill.RewindSeconds = Math.Clamp(rewind.Value, 0, rewind.Maximum);
+            rewindValueText.Text = $"{fill.RewindSeconds:0.0}s back";
+            rewindText.Text = RewindLabel(fill);
+            // The fill's picture follows the bar, so the operator sees the moment they are taking.
+            _rewinding = fill;
+            _rewindPreview.Stop();
+            _rewindPreview.Start();
+        };
+        transition.SelectionChanged += (_, _) =>
+        {
+            if (transition.SelectedItem is TransitionChoice choice) fill.TransitionKey = choice.Key;
+        };
+        tag.SelectionChanged += (_, _) =>
+        {
+            if (tag.SelectedItem is MediaTagChoice choice)
+            {
+                fill.Tag = string.IsNullOrWhiteSpace(choice.Tag) ? ReplaySelection.DefaultTag : choice.Tag;
+                RefreshFills();
+            }
+        };
+        play.Click += (_, _) => ToggleTransport(fill);
+        scrub.ValueChanged += (_, _) =>
+        {
+            if (_syncingFills) return;
+            ScrubTransport(fill, scrub.Value);
+        };
+        take.Click += (_, _) => Take(index);
+        cut.Click += (_, _) => Take(index, cut: true);
+        return fill;
+    }
+
+    UIElement BuildSwitchPanel()
+    {
+        var card = new Border
+        {
+            Background = Solid("#0B0B0B"), BorderBrush = Solid("#222222"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(12)
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(Section("REPLAY SWITCH"));
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Rewind holds the chosen angle back from the live edge. A take starts that replay there and brings it in on the fill's hand-over.",
+            FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+        stack.Children.Add(_onAir);
+
+        stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
+        stack.Children.Add(Section("TARGET FILL"));
+        stack.Children.Add(_targetLabel);
+        var targetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var targetA = new Button { Content = "FILL A", MinHeight = 30, MinWidth = 92, Margin = new Thickness(0, 0, 6, 0) };
+        var targetB = new Button { Content = "FILL B", MinHeight = 30, MinWidth = 92 };
+        targetA.Click += (_, _) => SelectTarget(0);
+        targetB.Click += (_, _) => SelectTarget(1);
+        targetRow.Children.Add(targetA);
+        targetRow.Children.Add(targetB);
+        stack.Children.Add(targetRow);
+
+        stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
+        stack.Children.Add(Section("REWIND"));
+        var jog = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var step in new[] { -5.0, -1.0, -0.5, 0.5, 1.0, 5.0 })
+        {
+            var value = step;
+            var button = new Button
+            {
+                Content = value > 0 ? $"+{value:0.#}s" : $"{value:0.#}s", MinHeight = 28, MinWidth = 52,
+                Margin = new Thickness(0, 0, 4, 4), FontSize = 10,
+                ToolTip = value < 0 ? "Rewind further back from live" : "Move the start closer to live"
+            };
+            button.Click += (_, _) => Jog(value);
+            jog.Children.Add(button);
+        }
+        stack.Children.Add(jog);
+        stack.Children.Add(new TextBlock
+        {
+            Text = "RETURN TO LIVE takes the replay off air and puts the published layout back.",
+            FontSize = 10, Foreground = Solid("#7C8A9C"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0)
+        });
+        stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
+        stack.Children.Add(Section("QUICK GUIDE"));
+        stack.Children.Add(new TextBlock
+        {
+            Text = "1 · Click a camera from the wall.\n2 · Drag its rewind bar to the moment.\n"
+                + "3 · Pick its hand-over and tag.\n4 · TAKE sends that fill to programme.\n"
+                + "Every action here has a key: Settings · Keybinds · Replay Switch.",
+            FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, LineHeight = 18
+        });
+        card.Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return card;
+    }
+
+    static TextBlock Section(string text)
+    {
+        var block = new TextBlock { Text = text, FontSize = 10, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) };
+        block.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        return block;
+    }
+
+    void SelectTarget(int index)
+    {
+        _target = index == 0 ? 0 : 1;
+        for (var step = 0; step < _fills.Count; step++)
+            _fills[step].Badge.Visibility = step == _target ? Visibility.Visible : Visibility.Collapsed;
+        _targetLabel.Text = $"Cameras load into FILL {(_target == 0 ? "A" : "B")}.";
+        RefreshFills();
+    }
+
+    /// <summary>
+    /// The camera list: every angle the booth records, or every capture device when the booth is not
+    /// open. Rebuilding only happens when the list itself changes, so the live pictures keep their
+    /// handlers instead of re-opening a camera on each refresh.
+    /// </summary>
+    void RefreshWall()
+    {
+        var cameras = Cameras();
+        var signature = string.Join("|", cameras.Select(camera => $"{camera.Index}:{camera.Label}"));
+        if (signature == _wallSignature) return;
+        _wallSignature = signature;
+        DetachWall();
+        _wall.Children.Clear();
+        WallCountLabel(cameras.Count);
+        if (cameras.Count == 0)
+        {
+            _wall.Children.Add(new TextBlock
+            {
+                Text = (_booth is null ? "The replay booth is not open. " : "")
+                    + "No replay cameras found. Connect a camera and press REFRESH.",
+                FontSize = 11, Foreground = Solid("#8A98AA"), Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+        foreach (var camera in cameras) _wall.Children.Add(CameraTile(camera));
+    }
+
+    void WallCountLabel(int count) => _wallCount.Text = $"{count} CAMERA{(count == 1 ? "" : "S")}";
+
+    /// <summary>One wall tile: the live picture, the angle's name and the depth it can rewind.</summary>
+    UIElement CameraTile(ReplayBoothCamera camera)
+    {
+        var card = new Border
+        {
+            Width = 236, Height = 168, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(6),
+            Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
+            Cursor = System.Windows.Input.Cursors.Hand, Tag = camera.Index
+        };
+        var stack = new StackPanel();
+        var picture = new Image { Stretch = Stretch.Uniform, Height = 110 };
+        var frame = new Border { Background = Solid("#080808"), Height = 110, Child = picture, CornerRadius = new CornerRadius(4, 4, 0, 0) };
+        stack.Children.Add(frame);
+        stack.Children.Add(new TextBlock
+        {
+            Text = camera.Label, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB"),
+            Margin = new Thickness(6, 4, 6, 0), TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var depth = _booth?.CameraDepth(camera.Index) ?? 0;
+        var depthText = new TextBlock
+        {
+            Text = depth > 0.5 ? $"{depth:0}s rewindable" : "recording now",
+            FontSize = 9, Foreground = depth > 0.5 ? Solid("#8DEBCB") : Solid("#8C9AAC"), Margin = new Thickness(6, 0, 6, 4)
+        };
+        stack.Children.Add(depthText);
+        _tileDepths.Add((camera.Index, depthText));
+        card.Child = stack;
+
+        var feed = CameraFeed.Get(camera.Index);
+        if (feed.LastFrame is { } latest) picture.Source = latest;
+        Action<BitmapSource> handler = bitmap =>
+        {
+            if (Dispatcher.CheckAccess()) picture.Source = bitmap;
+            else Dispatcher.BeginInvoke(() => picture.Source = bitmap);
+        };
+        feed.FrameReady += handler;
+        _wallHandlers.Add((feed, handler));
+
+        // One click loads the angle; a second click on the same tile loads and takes it, which is
+        // the camera switch's grammar on a surface that has no double-click event of its own.
+        card.MouseLeftButtonDown += (_, e) =>
+        {
+            Load(camera);
+            if (e.ClickCount >= 2) Take(_target);
+        };
+        card.MouseRightButtonUp += (_, _) => { Load(camera); Take(_target, cut: true); };
+        return card;
+    }
+
+    void DetachWall()
+    {
+        foreach (var (feed, handler) in _wallHandlers) feed.FrameReady -= handler;
+        _wallHandlers.Clear();
+        _tileDepths.Clear();
+    }
+
+    /// <summary>The angles the desk can replay: the booth's own list, else the session's cameras.</summary>
+    IReadOnlyList<ReplayBoothCamera> Cameras()
+    {
+        if (_booth is not null)
+        {
+            var all = _booth.AllCameras;
+            if (all.Count > 0) return all;
+            if (_booth.Cameras.Count > 0) return _booth.Cameras;
+        }
+        return (_session?.CameraDevices() ?? [])
+            .Select(device => new ReplayBoothCamera(device.Index, device.Label))
+            .ToArray();
+    }
+
+    /// <summary>Loads one camera into the target fill and points the booth at the same angle.</summary>
+    void Load(ReplayBoothCamera camera) => PickCamera(camera.Index, camera.Label);
+
+    /// <summary>
+    /// Loads one camera index into the target fill. The wall calls this with the tile's own angle,
+    /// and a smoke test calls it without a mouse, so both use exactly the same path.
+    /// </summary>
+    public void PickCamera(int cameraIndex, string label = "")
+    {
+        var camera = new ReplayBoothCamera(cameraIndex, string.IsNullOrWhiteSpace(label) ? CameraFeed.CameraName(cameraIndex) : label);
+        var fill = _fills[_target];
+        ClosePreview(fill);
+        // A camera loaded here is held, not rolled: the operator presses play when they want it
+        // moving, and the take is what sends it to air.
+        fill.Playing = false;
+        fill.CameraIndex = camera.Index;
+        fill.CameraLabel = camera.Label;
+        fill.RewindSeconds = Math.Min(fill.RewindSeconds, Math.Max(1, Depth(camera.Index)));
+        // The fill's picture is painted by its own decoder, so it shows the replay at the moment
+        // being taken rather than only the live camera behind it.
+        if (CameraFeed.Get(camera.Index).LastFrame is { } latest) fill.Preview.Source = latest;
+        _booth?.SelectCamera(camera.Index);
+        var depth = Math.Max(1, Depth(camera.Index));
+        fill.Rewind.Maximum = depth;
+        fill.RewindSeconds = Math.Clamp(fill.RewindSeconds <= 0 ? Math.Min(6, depth) : fill.RewindSeconds, 0, depth);
+        RefreshFills();
+        _status.Text = $"FILL {fill.Name} · {camera.Label} · rewind up to {depth:0}s · TAKE to go to air.";
+        ShowRewound(fill);
+    }
+
+    /// <summary>
+    /// Shows the chosen angle rolling from the fill's rewind point. The fill has its own decoder, so
+    /// the picture is the replay itself and not a still of the live camera, and the booth's own
+    /// playhead is left where its operator put it.
+    /// </summary>
+    void ShowRewound(Fill? fill)
+    {
+        if (fill is null || !fill.Ready) return;
+        if (OpenPreview(fill, fill.RewindSeconds, fill.Playing)) return;
+        // Without a finished recording there is no tape to watch, so the live camera is the honest
+        // picture.
+        if (CameraFeed.Get(fill.CameraIndex).LastFrame is { } live) fill.Preview.Source = live;
+    }
+
+    /// <summary>
+    /// Opens one fill's decoder at a moment back from its angle's live edge. Each fill decodes its
+    /// own picture, so two fills can hold two different moments of two different cameras.
+    /// </summary>
+    bool OpenPreview(Fill fill, double secondsBack, bool playing)
+    {
+        if (_disposed) return false;
+        var clip = _booth?.ClipAt(fill.CameraIndex, secondsBack);
+        if (clip is null) { ClosePreview(fill); fill.Playing = playing; return false; }
+        fill.Feed ??= CreatePreviewFeed(fill);
+        fill.Playing = playing;
+        fill.Feed.Open(clip.Value.Path, clip.Value.Offset, playing);
+        return true;
+    }
+
+    ReplayFeed CreatePreviewFeed(Fill fill)
+    {
+        var feed = new ReplayFeed(Dispatcher);
+        feed.FrameReady += picture =>
+        {
+            if (!_disposed) fill.Preview.Source = picture;
+        };
+        // The preview loops: it reaches the live edge of its angle and starts again from the fill's
+        // own moment, so the operator always sees the action rolling while they decide. A clip that
+        // ends at once (the point it opens on is the last frame) would reopen in a tight loop, so a
+        // restart is allowed once a second at most.
+        var lastLoop = DateTime.MinValue;
+        feed.Ended += () =>
+        {
+            if (_disposed) return;
+            if ((DateTime.UtcNow - lastLoop).TotalSeconds < 1) return;
+            lastLoop = DateTime.UtcNow;
+            // A roll loops back to the fill's own moment. A held fill stays held.
+            OpenPreview(fill, fill.RewindSeconds, fill.Playing && _session is { IsPlaying: true });
+        };
+        return feed;
+    }
+
+    void ClosePreview(Fill fill)
+    {
+        fill.Feed?.Dispose();
+        fill.Feed = null;
+    }
+
+    /// <summary>
+    /// Keeps the desk live: depth labels, rewind limits, the seconds-back readout and the pictures
+    /// all follow the recording as it grows.
+    /// </summary>
+    void LiveTick()
+    {
+        if (_disposed) return;
+        // New footage arrives only when the operator asks for it. The timed update is a setting and
+        // ships off, so the fills keep the footage they were given until REFRESH is pressed.
+        if (_preferences.ReplaySwitchAutoUpdate)
+        {
+            var seconds = Math.Clamp(_preferences.ReplaySwitchUpdateSeconds, 1, 60);
+            if ((DateTime.UtcNow - _autoUpdateAt).TotalSeconds >= seconds) RefreshFootage(reopen: false);
+        }
+        if (_session is null || !_session.IsReplaying) _transportFill = -1;
+        foreach (var (index, text) in _tileDepths)
+        {
+            var depth = _booth?.CameraDepth(index) ?? 0;
+            var next = depth > 0.5 ? $"{depth:0}s rewindable" : "recording now";
+            if (!string.Equals(text.Text, next, StringComparison.Ordinal))
+            {
+                text.Text = next;
+                text.Foreground = depth > 0.5 ? Solid("#8DEBCB") : Solid("#8C9AAC");
+            }
+        }
+
+        foreach (var fill in _fills)
+        {
+            if (!fill.Ready) continue;
+            var depth = Depth(fill.CameraIndex);
+            if (depth > 0.5 && Math.Abs(fill.Rewind.Maximum - depth) > 0.25)
+            {
+                fill.Rewind.Maximum = depth;
+                if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+                fill.RewindSeconds = Math.Min(fill.RewindSeconds, depth);
+            }
+            var label = RewindLabel(fill);
+            if (!string.Equals(fill.RewindText.Text, label, StringComparison.Ordinal)) fill.RewindText.Text = label;
+            var value = $"{fill.RewindSeconds:0.0}s back";
+            if (!string.Equals(fill.RewindValue.Text, value, StringComparison.Ordinal)) fill.RewindValue.Text = value;
+
+            // The transport follows the replay it opened, so a roll, a stop or a drag shows up here
+            // as the tape moves, without the operator refreshing anything.
+            fill.Play.IsEnabled = _session is not null;
+            fill.Scrub.IsEnabled = _session is not null;
+            if (_session is { IsReplaying: true } replaying && _transportFill == fill.Index)
+            {
+                var tape = Math.Max(0.1, replaying.ReplayDepth);
+                var back = Math.Max(0, replaying.ReplayBack);
+                if (Math.Abs(fill.Scrub.Maximum - tape) > 0.25) fill.Scrub.Maximum = tape;
+                if (!fill.Scrub.IsMouseCaptureWithin)
+                {
+                    _syncingFills = true;
+                    try { fill.Scrub.Value = Math.Clamp(tape - back, 0, tape); }
+                    finally { _syncingFills = false; }
+                }
+                fill.Play.Content = replaying.IsPlaying ? "❚❚" : "▶";
+                var transport = $"{(replaying.ReplayOnAir ? "ON AIR" : "PREVIEW")} · {back:0.0}s back · {tape:0}s recorded";
+                if (!string.Equals(fill.TransportText.Text, transport, StringComparison.Ordinal)) fill.TransportText.Text = transport;
+            }
+            else
+            {
+                fill.Play.Content = "▶";
+                const string idle = "Press ▶ to load this fill's replay, then scrub it";
+                if (!string.Equals(fill.TransportText.Text, idle, StringComparison.Ordinal)) fill.TransportText.Text = idle;
+            }
+            // A missing frame never clears the picture: the fill's decoder can be between segments,
+            // and an empty image reads as the fill being emptied. The live camera covers that gap.
+            if (fill.Feed?.Frame is { } picture)
+            {
+                if (!ReferenceEquals(picture, fill.Preview.Source)) fill.Preview.Source = picture;
+            }
+            else if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
+            {
+                fill.Preview.Source = live;
+            }
+        }
+    }
+
+    /// <summary>
+    /// REFRESH: read every camera's recordings again, then put each fill back on its own rewind
+    /// point, so the footage recorded since the last read is in the fills and in their sliders.
+    /// </summary>
+    void RefreshFootage(bool reopen = true)
+    {
+        if (_session is null && _booth is null)
+        {
+            _status.Text = "Nothing to refresh: the replay booth is not open.";
+            return;
+        }
+        _autoUpdateAt = DateTime.UtcNow;
+        _booth?.RefreshPreviewClips();
+        var live = 0;
+        foreach (var fill in _fills)
+        {
+            if (!fill.Ready) continue;
+            var depth = Math.Max(1, Depth(fill.CameraIndex));
+            fill.Rewind.Maximum = depth;
+            if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+            fill.RewindSeconds = Math.Clamp(fill.RewindSeconds, 0, depth);
+            // Reopening the fill's decoder is what brings the new footage in: the same seconds back
+            // now resolves to the newer recording, and the picture rolls from there. A timed update
+            // leaves the running picture alone and only lengthens the tape it will roll next.
+            if (reopen) ShowRewound(fill);
+            if (fill.Feed is not null) live++;
+        }
+        RefreshFills();
+        if (!reopen) return;
+        _status.Text = live > 0
+            ? $"Refreshed · {live} fill{(live == 1 ? "" : "s")} now rolling the newest footage."
+            : "Camera list refreshed from the capture devices. Pick a camera to load its replay.";
+    }
+
+    double Depth(int cameraIndex) =>
+        cameraIndex < 0 ? 0 : _booth?.CameraWindow(cameraIndex) ?? CameraFeed.ReplayWindowSeconds;
+
+    void Jog(double seconds)
+    {
+        var fill = _fills[_target];
+        if (!fill.Ready) { _status.Text = "Pick a camera first: click one on the wall."; return; }
+        fill.RewindSeconds = Math.Clamp(fill.RewindSeconds - seconds, 0, fill.Rewind.Maximum);
+        _syncingFills = true;
+        try { fill.Rewind.Value = fill.RewindSeconds; }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        // The picture follows the new start, so a jog shows the moment it moved to.
+        ShowRewound(fill);
+        _status.Text = $"FILL {fill.Name} · {RewindLabel(fill)}";
+    }
+
+    bool _syncingFills;
+
+    string RewindLabel(Fill fill)
+    {
+        // The start point is what the operator set; the window is how far back this angle reaches
+        // now, so the readout keeps moving while the recording is still being written.
+        var depth = Math.Max(0, Depth(fill.CameraIndex));
+        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {TransitionLabel(fill.TransitionKey)} · tag {fill.Tag}";
+    }
+
+    static string TransitionLabel(string key) => key switch
+    {
+        "Fade" => "a dissolve",
+        "Slide" => "a slide",
+        "Zoom" => "a zoom",
+        "Camera" => "the camera's own switch",
+        _ => "a cut"
+    };
+
+    void RefreshFills()
+    {
+        foreach (var fill in _fills)
+        {
+            fill.CameraName.Text = fill.Ready ? fill.CameraLabel : "NO CAMERA";
+            fill.CameraName.Foreground = fill.Ready ? Solid("#F4F7FB") : Solid("#3E4C5C");
+            fill.Take.IsEnabled = fill.Ready && _session is not null;
+            fill.State.Text = !fill.Ready
+                ? (_booth is null ? "Replay booth is not open" : "Pick a camera from the wall")
+                : _onAirFill == fill.Index ? $"ON AIR · tag {fill.Tag}" : $"READY · tag {fill.Tag}";
+            fill.Card.BorderBrush = _onAirFill == fill.Index ? Solid("#FF9B9B")
+                : _target == fill.Index ? Solid("#8DEBCB") : Solid("#2A2A2A");
+            fill.Card.BorderThickness = new Thickness(_onAirFill == fill.Index || _target == fill.Index ? 2 : 1);
+            fill.RewindText.Text = RewindLabel(fill);
+            fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+            RefreshTagBox(fill);
+        }
+    }
+
+    /// <summary>
+    /// The tag list, from the same builder the camera switch uses. It is filled once per fill so the
+    /// operator's own choice is never reset by a refresh.
+    /// </summary>
+    void RefreshTagBox(Fill fill)
+    {
+        if (fill.TagBox.Items.Count > 0) return;
+        var choices = MediaTagPicker.Build(_session, $"Default · {fill.Tag}");
+        fill.TagBox.ItemsSource = choices;
+        fill.TagBox.SelectedItem = choices.FirstOrDefault(choice =>
+            string.Equals(choice.Tag, fill.Tag, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Takes one fill to air. The session's replay source is the chosen camera, the replay is rewound
+    /// to the fill's moment, and it opens on the fill's own hand-over, so two fills can arrive
+    /// differently from the same wall.
+    /// </summary>
+    void Take(int index, bool cut = false)
+    {
+        var fill = _fills.ElementAtOrDefault(index);
+        if (fill is null) return;
+        if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return; }
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no camera. Click one on the wall first."; return; }
+
+        var entry = CameraEntry(fill.CameraIndex, fill.CameraLabel);
+        var key = cut ? "Cut" : fill.TransitionKey;
+        _session.SetReplayTag(fill.Tag);
+        // The green camera is what Replay will use, so the take can come from an angle that is not on
+        // air. Selecting it only previews it; the audience sees nothing until the replay starts.
+        _session.Select(entry);
+        _preferences.ReplaySwitchTransition = key;
+        _preferences.ReplaySwitchTransitionSeconds = Math.Clamp(_preferences.ReplaySwitchTransitionSeconds <= 0 ? 0.45 : _preferences.ReplaySwitchTransitionSeconds, 0, 5);
+        try { PreferencesStore.Save(_preferences); } catch { }
+
+        if (!_session.BeginReplay())
+        {
+            _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
+            return;
+        }
+        // BeginReplay opens on the newest frame; the rewind bar is what the operator set, so seek
+        // there before going to air. A take at zero is the live edge, which is a freeze frame.
+        if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+        _session.PlayReplay();
+        // A take arrives rolling: the fill's pause button is how the operator freezes a frame.
+        if (!_session.IsPlaying) _session.TogglePlayPause();
+        // The fill keeps showing the take rolling from the moment that went to air.
+        OpenPreview(fill, fill.RewindSeconds, playing: true);
+        _transportFill = index;
+        _onAirFill = index;
+        _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · tag {fill.Tag}";
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {fill.CameraLabel} is replaying {fill.RewindSeconds:0.0}s back · "
+            + $"{TransitionLabel(key)} · tag {fill.Tag}.";
+        RefreshFills();
+    }
+
+    int _transportFill = -1;
+
+    /// <summary>
+    /// Opens one fill's camera as a replay in the preview, so its transport has something to roll.
+    /// Nothing goes to air here: PLAY and the position bar only check the replay; TAKE sends it.
+    /// </summary>
+    bool EnsureTransport(Fill fill)
+    {
+        if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return false; }
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no camera. Click one on the wall first."; return false; }
+        if (_transportFill == fill.Index && _session.IsReplaying) return true;
+        _session.SetReplayTag(fill.Tag);
+        _session.Select(CameraEntry(fill.CameraIndex, fill.CameraLabel));
+        if (!_session.BeginReplay())
+        {
+            _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
+            return false;
+        }
+        if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+        _transportFill = fill.Index;
+        return true;
+    }
+
+    /// <summary>PLAY/STOP for one fill: it resumes the replay where it was stopped and freezes it again.</summary>
+    void ToggleTransport(Fill fill)
+    {
+        if (!EnsureTransport(fill) || _session is null) return;
+        _session.TogglePlayPause();
+        // The fill's own picture follows the button, so ▶ and ❚❚ visibly roll and stop the footage
+        // as well as the replay that TAKE sends.
+        OpenPreview(fill, Math.Max(0, _session.ReplayBack), _session.IsPlaying);
+        _status.Text = _session.IsPlaying
+            ? $"FILL {fill.Name} · replay rolling · {Math.Max(0, _session.ReplayBack):0.0}s back."
+            : $"FILL {fill.Name} · replay stopped on a frame · {Math.Max(0, _session.ReplayBack):0.0}s back.";
+        RefreshFills();
+    }
+
+    /// <summary>The position bar: left is further back, right is the live edge.</summary>
+    void ScrubTransport(Fill fill, double position)
+    {
+        if (!EnsureTransport(fill) || _session is null) return;
+        var depth = Math.Max(0.1, _session.ReplayDepth);
+        var back = Math.Clamp(depth - position, 0, depth);
+        _session.SeekReplay(back);
+        OpenPreview(fill, back, _session.IsPlaying);
+    }
+
+    /// <summary>The library entry for one camera index, so the take carries that camera's settings.</summary>
+    MediaEntry CameraEntry(int index, string label) =>
+        _session?.Library.FirstOrDefault(entry => entry.IsCamera && entry.CameraIndex == index)
+        ?? new MediaEntry(MediaLibrary.CameraPath(index), "Camera", Name: label, CameraDevice: index);
+
+    /// <summary>
+    /// Runs one Replay Switch shortcut. Every action in this window is on this list and every one of
+    /// them can be rebound in Settings · Keybinds.
+    /// </summary>
+    bool RunShortcut(string action)
+    {
+        switch (action)
+        {
+            case "rswitch.targetA": SelectTarget(0); return true;
+            case "rswitch.targetB": SelectTarget(1); return true;
+            case "rswitch.takeA": Take(0); return true;
+            case "rswitch.cutA": Take(0, cut: true); return true;
+            case "rswitch.takeB": Take(1); return true;
+            case "rswitch.cutB": Take(1, cut: true); return true;
+            case "rswitch.nextcamera": LoadNextCamera(1); return true;
+            case "rswitch.previouscamera": LoadNextCamera(-1); return true;
+            case "rswitch.playpause": ToggleTransport(_fills[_target]); return true;
+            case "rswitch.rewindback": Jog(1); return true;
+            case "rswitch.rewindforward": Jog(-1); return true;
+            case "rswitch.refresh": RefreshFootage(); return true;
+            case "rswitch.clear": ClearReplay(); return true;
+            case "rswitch.live": ReturnToLive(); return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>Steps the wall and loads the next angle into the target fill.</summary>
+    void LoadNextCamera(int delta)
+    {
+        var cameras = Cameras();
+        if (cameras.Count == 0) { _status.Text = "No replay cameras found. Connect a camera and press REFRESH."; return; }
+        var current = -1;
+        for (var index = 0; index < cameras.Count; index++)
+            if (cameras[index].Index == _fills[_target].CameraIndex) { current = index; break; }
+        var next = current < 0 ? 0 : (current + delta + cameras.Count) % cameras.Count;
+        Load(cameras[next]);
+    }
+
+    /// <summary>
+    /// CLEAR: takes the replay off the audience output and starts nothing in its place, so the
+    /// published layout is what the audience sees. RETURN TO LIVE keeps the camera; this does not.
+    /// </summary>
+    void ClearReplay()
+    {
+        if (_session is null)
+        {
+            _status.Text = "No media session; this window needs the main show window.";
+            return;
+        }
+        _session.LeaveReplay();
+        foreach (var fill in _fills) fill.Playing = false;
+        _onAirFill = -1;
+        _transportFill = -1;
+        _onAir.Text = "PROGRAMME · layout";
+        _status.Text = "Replay cleared · the audience output is back on the published layout.";
+        RefreshFills();
+    }
+
+    void ReturnToLive()
+    {
+        _session?.ReturnToLive();
+        _onAirFill = -1;
+        _onAir.Text = "PROGRAMME · layout";
+        _status.Text = "Returned the programme to the published layout.";
+        RefreshFills();
+    }
+
+    void CatalogChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
+        _wallSignature = "\u0000";
+        RefreshWall();
+    }
+}

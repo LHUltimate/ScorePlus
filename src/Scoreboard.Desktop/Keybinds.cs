@@ -31,6 +31,8 @@ public static class WindowKeys
     public const string LiveClips = "live-clips";
     public const string Multiview = "multiview";
     public const string ReplayBooth = "replay-booth";
+    public const string ReplaySwitch = "replay-switch";
+    public const string CameraSwitch = "camera-switch";
 
     public static IReadOnlyList<WindowKeyScope> All { get; } = Build();
 
@@ -102,6 +104,37 @@ public static class WindowKeys
             new("replay.nextmark", "Frames", "Jump to the next mark"),
             new("replay.shuttleback", "Frames", "Shuttle back, faster with each press"),
             new("replay.shuttleforward", "Frames", "Shuttle forward, faster with each press")
+        ]),
+        new(ReplaySwitch, "Replay Switch",
+        [
+            new("rswitch.targetA", "Fills", "Make FILL A the target"),
+            new("rswitch.targetB", "Fills", "Make FILL B the target"),
+            new("rswitch.takeA", "Fills", "Take FILL A to air"),
+            new("rswitch.cutA", "Fills", "Cut FILL A to air"),
+            new("rswitch.takeB", "Fills", "Take FILL B to air"),
+            new("rswitch.cutB", "Fills", "Cut FILL B to air"),
+            new("rswitch.nextcamera", "Cameras", "Load the next camera into the target fill"),
+            new("rswitch.previouscamera", "Cameras", "Load the previous camera into the target fill"),
+            new("rswitch.playpause", "Replay", "Play / pause the target fill's replay"),
+            new("rswitch.rewindback", "Replay", "Move the rewind start 1 second further back"),
+            new("rswitch.rewindforward", "Replay", "Move the rewind start 1 second closer to live"),
+            new("rswitch.refresh", "Replay", "Read the cameras again (REFRESH)"),
+            new("rswitch.clear", "Replay", "Clear the replay off the audience output"),
+            new("rswitch.live", "Replay", "Return the programme to the live layout")
+        ]),
+        new(CameraSwitch, "Camera Switch",
+        [
+            new("cswitch.targetA", "Fills", "Make FILL A the target"),
+            new("cswitch.targetB", "Fills", "Make FILL B the target"),
+            new("cswitch.takeA", "Fills", "Take FILL A to programme"),
+            new("cswitch.cutA", "Fills", "Cut FILL A to programme"),
+            new("cswitch.takeB", "Fills", "Take FILL B to programme"),
+            new("cswitch.cutB", "Fills", "Cut FILL B to programme"),
+            new("cswitch.clearA", "Fills", "Clear FILL A"),
+            new("cswitch.clearB", "Fills", "Clear FILL B"),
+            new("cswitch.nextcamera", "Cameras", "Load the next camera into the target fill"),
+            new("cswitch.previouscamera", "Cameras", "Load the previous camera into the target fill"),
+            new("cswitch.live", "Programme", "Return the programme to the live layout")
         ])
     ];
 
@@ -135,7 +168,22 @@ public static class WindowKeys
                 ("replay.prevmark", "Ctrl+,"), ("replay.nextmark", "Ctrl+."),
                 ("replay.shuttleback", "J"), ("replay.shuttleforward", "L"),
                 ("replay.live", "W"), ("replay.start", "S"),
-                ("replay.back", "A"), ("replay.forward", "D"))
+                ("replay.back", "A"), ("replay.forward", "D")),
+            [ReplaySwitch] = Bindings(
+                ("rswitch.targetA", "1"), ("rswitch.targetB", "2"),
+                ("rswitch.takeA", "Ctrl+Enter"), ("rswitch.cutA", "Ctrl+Space"),
+                ("rswitch.takeB", "Ctrl+Shift+Enter"), ("rswitch.cutB", "Ctrl+Shift+Space"),
+                ("rswitch.nextcamera", "PageDown"), ("rswitch.previouscamera", "PageUp"),
+                ("rswitch.playpause", "Space"),
+                ("rswitch.rewindback", "Left"), ("rswitch.rewindforward", "Right"),
+                ("rswitch.refresh", "F5"), ("rswitch.clear", "Ctrl+Backspace"), ("rswitch.live", "W")),
+            [CameraSwitch] = Bindings(
+                ("cswitch.targetA", "1"), ("cswitch.targetB", "2"),
+                ("cswitch.takeA", "Ctrl+Enter"), ("cswitch.cutA", "Ctrl+Space"),
+                ("cswitch.takeB", "Ctrl+Shift+Enter"), ("cswitch.cutB", "Ctrl+Shift+Space"),
+                ("cswitch.clearA", "Ctrl+Backspace"), ("cswitch.clearB", "Ctrl+Shift+Backspace"),
+                ("cswitch.nextcamera", "PageDown"), ("cswitch.previouscamera", "PageUp"),
+                ("cswitch.live", "W"))
         };
         return defaults;
     }

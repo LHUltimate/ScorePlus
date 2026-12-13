@@ -2672,4 +2672,57 @@ try
 }
 finally { try { if (File.Exists(videoTransitionPath)) File.Delete(videoTransitionPath); } catch { } }
 
+// One motion for each signed score change: +3 and +6 can play different animations.
+var scoreAnimationPath = Path.Combine(Path.GetTempPath(), $"score-animation-{Guid.NewGuid():N}.json");
+try
+{
+    var animationCatalog = new ScorebugCatalog(scoreAnimationPath);
+    animationCatalog.ApplyScoreAnimationToLayout(3, MotionClip.AnimationPreset("Pulse"));
+    var reopened = new ScorebugCatalog(scoreAnimationPath);
+    Check(reopened.Layout.ScoreAnimationForAmount(3) is not null
+        && reopened.Layout.ScoreAnimationForAmount(6) is null,
+        "a +3 score animation is saved while +6 stays untouched");
+    Check(reopened.Layout.ScoreAnimationForAmount(-3) is null,
+        "a correction has its own entry instead of reusing the scoring animation");
+    reopened.ApplyScoreAnimationToLayout(3, null);
+    Check(reopened.Layout.ScoreAnimationForAmount(3) is null,
+        "removing a score animation leaves that value with no motion");
+}
+finally { try { if (File.Exists(scoreAnimationPath)) File.Delete(scoreAnimationPath); } catch { } }
+
+// A rule can ask whether a Live Switch object is on, and move a whole layer at once.
+var objectLayout = new ScorebugLayout { Name = "Layers" };
+var plate = new ScorebugElement { Name = "Plate", Visible = true, GroupId = "g1" };
+var caption = new ScorebugElement { Name = "Caption", Visible = false, GroupId = "g1" };
+var loose = new ScorebugElement { Name = "Loose note", Visible = true };
+objectLayout.Elements.Add(plate);
+objectLayout.Elements.Add(caption);
+objectLayout.Elements.Add(loose);
+var objectCondition = new AutomationCondition
+{
+    Field = AutomationField.ObjectVisible, Operator = AutomationOperator.IsTrue, Key = "g1"
+};
+Check(objectCondition.Matches(engine.State, objectLayout),
+    "a layer counts as on while any of its objects is visible");
+objectCondition.Key = "Plate";
+Check(objectCondition.Matches(engine.State, objectLayout),
+    "an object named by its own name reads the same as its id");
+plate.Visible = false;
+objectCondition.Key = "g1";
+Check(!objectCondition.Matches(engine.State, objectLayout),
+    "a layer with every object hidden reads as off");
+Check(new AutomationCondition
+        {
+            Field = AutomationField.ObjectVisible, Operator = AutomationOperator.IsTrue, Key = "Loose note"
+        }.Matches(engine.State, objectLayout),
+    "a stand-alone object is offered to rules as well as layers");
+Check(AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.MoveObjects
+        && AutomationRules.Describe(new AutomationAction { Kind = AutomationActionKind.MoveObjects }).Contains("every object")),
+    "the rule editor offers a move-objects action for a whole layer or the whole board");
+Check(AutomationRules.IsStyleAction(AutomationActionKind.SetBold)
+        && AutomationRules.IsStyleAction(AutomationActionKind.SetItalic)
+        && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetBold)
+        && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetItalic),
+    "rules can turn text bold and italic and back again");
+
 Stage8Tests.Run();

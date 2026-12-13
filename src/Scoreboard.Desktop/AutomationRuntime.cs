@@ -152,9 +152,15 @@ public sealed class AutomationRuntime : IDisposable
             foreach (var display in _catalog.Displays)
             {
                 var patches = new Dictionary<string, VisualPatch>(StringComparer.OrdinalIgnoreCase);
+                // The layout on air is where an object's on/off lives, so a rule that asks about a
+                // Live Switch object reads the same board the audience sees.
+                var publishedLayout = display.Layouts.ElementAtOrDefault(display.PublishedIndex);
                 foreach (var rule in display.Automations ?? [])
                 {
                     if (!rule.Enabled) continue;
+                    var ruleLayout = display.Layouts.FirstOrDefault(layout =>
+                            string.Equals(layout.Id, rule.LayoutId, StringComparison.OrdinalIgnoreCase))
+                        ?? publishedLayout;
                     var key = Key(display.Id, rule.Id);
                     var state = rule.BypassOutputUpdate ? liveState : publishedState;
                     // A scheduled rule triggers on its clock as well as on its conditions, so
@@ -163,7 +169,7 @@ public sealed class AutomationRuntime : IDisposable
                     if (scheduled) _fired[$"{key}|{AutomationRules.NormalizeTime(rule.AtTime)}"] = DateTime.Now;
                     // One evaluator behind every rule, so the triggers page, the editor's test
                     // button and the running show cannot disagree about a condition.
-                    var evaluated = TriggerEvaluator.Evaluate(rule, state);
+                    var evaluated = TriggerEvaluator.Evaluate(rule, state, ruleLayout);
                     var trigger = scheduled || evaluated.Trigger;
                     // A rule with no wait-until conditions never enters a wait step, so it keeps the
                     // flat trigger/action behaviour it had before wait steps existed.
@@ -236,7 +242,7 @@ public sealed class AutomationRuntime : IDisposable
                         }
                     }
                     flows[key] = nextFlow;
-                    ApplyPatches(rule, patches, onMatch, afterWait, elseBranch, state);
+                    ApplyPatches(rule, patches, onMatch, afterWait, elseBranch, state, ruleLayout);
                     if (enterOnMatch || enterAfterWait || enterElse)
                     {
                         CollectSwitches(rule, display.Id, switchTargets, enterOnMatch, enterAfterWait, enterElse);
@@ -294,7 +300,7 @@ public sealed class AutomationRuntime : IDisposable
     /// that satisfies the wait while ending the trigger still leaves the after-wait result on top.
     /// </summary>
     static void ApplyPatches(AutomationRule rule, Dictionary<string, VisualPatch> patches,
-        bool onMatch, bool afterWait, bool elseBranch, GameState state)
+        bool onMatch, bool afterWait, bool elseBranch, GameState state, ScorebugLayout? layout)
     {
         foreach (var phase in new[]
                  {
@@ -313,11 +319,42 @@ public sealed class AutomationRuntime : IDisposable
             {
                 // Layout, macro, media and clock actions belong to the show, not to an element.
                 if (action.Phase != phase || AutomationRules.IsCommandAction(action.Kind)) continue;
+                // One press moves a whole layer, so this action expands into a patch per object.
+                if (action.Kind == AutomationActionKind.MoveObjects)
+                {
+                    ApplyMoveObjects(action, layout, patches, state);
+                    continue;
+                }
                 if (string.IsNullOrWhiteSpace(action.ElementId)) continue;
                 if (!patches.TryGetValue(action.ElementId, out var patch))
                     patches[action.ElementId] = patch = new VisualPatch();
                 patch.Apply(action, state);
             }
+        }
+    }
+
+    /// <summary>
+    /// Moves every object of the named layer by the same amount. The name is a group id or the
+    /// layer's name, and an empty name moves the whole board.
+    /// </summary>
+    static void ApplyMoveObjects(AutomationAction action, ScorebugLayout? layout,
+        Dictionary<string, VisualPatch> patches, GameState state)
+    {
+        if (layout is null) return;
+        var name = (action.Value ?? "").Trim();
+        IEnumerable<ScorebugElement> targets = layout.Elements;
+        if (name.Length > 0)
+        {
+            var groupId = layout.Groups().FirstOrDefault(group =>
+                string.Equals(group.Id, name, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(group.Name, name, StringComparison.OrdinalIgnoreCase)).Id ?? name;
+            targets = layout.Elements.Where(element => element.InGroup(groupId));
+        }
+        foreach (var element in targets)
+        {
+            if (!patches.TryGetValue(element.Id, out var patch))
+                patches[element.Id] = patch = new VisualPatch();
+            patch.Apply(action, state);
         }
     }
 
@@ -419,6 +456,8 @@ public sealed class AutomationRuntime : IDisposable
         public double? Width { get; set; }
         public double? Height { get; set; }
         public bool? Visible { get; set; }
+        public bool? Bold { get; set; }
+        public bool? Italic { get; set; }
         public int? ClockDecimals { get; set; }
 
         public void AppendSignature(StringBuilder text)
@@ -427,7 +466,7 @@ public sealed class AutomationRuntime : IDisposable
                 .Append('|').Append(Content).Append('|').Append(Opacity).Append('|').Append(X)
                 .Append('|').Append(Y).Append('|').Append(DeltaX).Append('|').Append(DeltaY)
                 .Append('|').Append(Width).Append('|').Append(Height).Append('|').Append(Visible)
-                .Append('|').Append(ClockDecimals);
+                .Append('|').Append(Bold).Append('|').Append(Italic).Append('|').Append(ClockDecimals);
         }
 
         public void Apply(AutomationAction action, GameState state)
@@ -450,6 +489,9 @@ public sealed class AutomationRuntime : IDisposable
                     Opacity = Math.Clamp(number, 0, 1);
                     break;
                 case AutomationActionKind.MoveBy:
+                // One move action sits on each object it reaches, so it moves that object the same
+                    // way a hand-placed Move By does.
+                case AutomationActionKind.MoveObjects:
                     DeltaX = (DeltaX ?? 0) + number;
                     DeltaY = (DeltaY ?? 0) + number2;
                     break;
@@ -472,6 +514,12 @@ public sealed class AutomationRuntime : IDisposable
                     break;
                 case AutomationActionKind.SetClockDecimals:
                     ClockDecimals = GameEngine.ClampDecimals((int)Math.Round(number));
+                    break;
+                case AutomationActionKind.SetBold:
+                    Bold = number >= 0.5;
+                    break;
+                case AutomationActionKind.SetItalic:
+                    Italic = number >= 0.5;
                     break;
             }
         }
@@ -508,6 +556,8 @@ public sealed class AutomationRuntime : IDisposable
             if (Width is { } width) element.Width = width;
             if (Height is { } height) element.Height = height;
             if (Visible is { } visible) element.Visible = visible;
+            if (Bold is { } bold) element.Bold = bold;
+            if (Italic is { } italic) element.Italic = italic;
             // A stale rule may still point at a score or a down. A decimal column belongs only to a
             // timing clock, so never let a whole-number element pretend to carry one.
             if (ClockDecimals is { } decimals && AutomationRules.HasClockToken(element.Content)) element.ClockDecimals = decimals;

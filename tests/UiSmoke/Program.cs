@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -431,7 +431,7 @@ internal static class Program
                 stopMotion.Invoke(null, [colourPlate]);
                 if (colourPlate.Background is not LinearGradientBrush)
                     throw new Exception("FAIL: stopping a colour key did not restore the plate's gradient");
-                playPhase.Invoke(null, [colourPlate, colourPhase, 1.0, null, 1.0, false, false, null]);
+                playPhase.Invoke(null, [colourPlate, colourPhase, 1.0, null, 1.0, false, false, null, 1.0]);
                 Pump(TimeSpan.FromMilliseconds(180));
                 if (colourText.Foreground is not SolidColorBrush playedText || playedText.Color.R < 90 || playedText.Color.G > 60)
                     throw new Exception($"FAIL: a played colour key did not animate the text ({colourText.Foreground})");
@@ -4172,15 +4172,15 @@ internal static class Program
                 tipStudio.UpdateLayout();
                 var headerHint = (TextBlock)tipStudio.FindName("HeaderHint")!;
                 var transitionHint = (TextBlock)tipStudio.FindName("TransitionCaption")!;
-                var scoreVideoEmpty = (TextBlock)tipStudio.FindName("ScoreVideoEmptyText")!;
+                var scoreAnimationEmpty = (TextBlock)tipStudio.FindName("ScoreAnimationEmptyText")!;
                 if (headerHint.Visibility != Visibility.Collapsed || transitionHint.Visibility != Visibility.Collapsed
-                    || scoreVideoEmpty.Visibility != Visibility.Collapsed)
+                    || scoreAnimationEmpty.Visibility != Visibility.Collapsed)
                     throw new Exception("FAIL: the studio showed its tips while heading tips are off");
-                // Turning tips on is what brings the score-video empty-state sentence back.
+                // Turning tips on is what brings the score-animation empty-state sentence back.
                 typeof(ScorebugEditorWindow).GetMethod("ApplyTipVisibility", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .Invoke(tipStudio, [true]);
-                if (scoreVideoEmpty.Visibility != Visibility.Visible)
-                    throw new Exception("FAIL: the score-video hint stayed hidden while heading tips are on");
+                if (scoreAnimationEmpty.Visibility != Visibility.Visible)
+                    throw new Exception("FAIL: the score-animation hint stayed hidden while heading tips are on");
                 tipStudio.Close();
                 Console.WriteLine("PASS: the studio's tips follow the heading-tips preference");
             }
@@ -5821,36 +5821,32 @@ internal static class Program
                     throw new Exception($"FAIL: picking a transition did not save it on this layout ({layoutMain.Scorebug.Layouts[1].Transition})");
                 if (layoutMain.Scorebug.Layouts[0].Transition == LayoutTransition.SlideLeft)
                     throw new Exception("FAIL: the transition was written onto the display's other layout");
-                // Each layout owns video celebrations keyed by the exact signed score change.
-                var scoreVideoPanel = layoutStudio.FindName("ScoreVideoPanel") as DockPanel;
-                var scoreVideoRows = layoutStudio.FindName("ScoreVideoRows") as StackPanel;
-                if (scoreVideoPanel is null || scoreVideoRows is null || scoreVideoPanel.Visibility != Visibility.Visible)
-                    throw new Exception("FAIL: the score-video controls are missing or hidden in the studio");
-                layoutMain.Scorebug.ApplyScoreVideoToLayout(6, new ScoreVideo
-                {
-                    Path = @"C:\clips\touchdown.mp4", ChromaKeyColor = "#FF00B140", ChromaKeyTolerance = 0.21
-                });
-                layoutMain.Scorebug.ApplyScoreVideoToLayout(-6, new ScoreVideo
-                {
-                    Path = @"C:\clips\touchdown-undo.mp4", ChromaKeyColor = "#FF2020FF", ChromaKeyTolerance = 0.17
-                });
+                // Each layout owns a value-change motion for the exact signed score change. Score
+                // videos are gone: a clip is fired from a layout conditional's Play Media action.
+                var scoreAnimationPanel = layoutStudio.FindName("ScoreAnimationPanel") as DockPanel;
+                var scoreAnimationRows = layoutStudio.FindName("ScoreAnimationRows") as StackPanel;
+                if (scoreAnimationPanel is null || scoreAnimationRows is null || scoreAnimationPanel.Visibility != Visibility.Visible)
+                    throw new Exception("FAIL: the score-animation controls are missing or hidden in the studio");
+                if (layoutStudio.FindName("ScoreVideoPanel") is not null)
+                    throw new Exception("FAIL: the studio still shows the removed score-video controls");
+                layoutMain.Scorebug.ApplyScoreAnimationToLayout(6, MotionClip.ScoreAnimationPreset("Wheel up"));
+                layoutMain.Scorebug.ApplyScoreAnimationToLayout(-6, MotionClip.ScoreAnimationPreset("Fade"));
                 layoutStudio.UpdateLayout();
-                if (scoreVideoRows.Children.Count != 2
-                    || !FindAll<TextBlock>(scoreVideoRows).Any(text => text.Text == "+6")
-                    || !FindAll<TextBlock>(scoreVideoRows).Any(text => text.Text == "-6"))
-                    throw new Exception("FAIL: signed score changes did not create score-video rows");
-                if (layoutMain.Scorebug.Layouts[1].ScoreVideos.Count != 2
-                    || layoutMain.Scorebug.Layouts[0].ScoreVideos.Count != 0)
-                    throw new Exception("FAIL: a score video leaked onto the display's other layout");
+                if (scoreAnimationRows.Children.Count != 2
+                    || !FindAll<TextBlock>(scoreAnimationRows).Any(text => text.Text == "+6")
+                    || !FindAll<TextBlock>(scoreAnimationRows).Any(text => text.Text == "-6"))
+                    throw new Exception("FAIL: signed score changes did not create score-animation rows");
+                if (layoutMain.Scorebug.Layouts[1].ScoreAnimations.Count != 2
+                    || layoutMain.Scorebug.Layouts[0].ScoreAnimations.Count != 0)
+                    throw new Exception("FAIL: a score animation leaked onto the display's other layout");
                 var motionsButton = FindAll<Button>(layoutStudio).First(button =>
                     string.Equals(button.Content?.ToString(), "Motions…", StringComparison.Ordinal));
                 motionsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(150));
                 var motionWindow = Application.Current.Windows.OfType<Window>()
                     .FirstOrDefault(window => window.Title == "Transitions & score celebrations");
-                if (motionWindow is null
-                    || !FindAll<TextBlock>(motionWindow).Any(text => text.Text == "SCORE VIDEOS"))
-                    throw new Exception("FAIL: the Motions window does not show the score-video controls");
+                if (motionWindow is null)
+                    throw new Exception("FAIL: the Motions window did not open from the studio");
                 motionWindow.Close();
                 layoutMain.Scorebug.SelectLayout(0);
                 layoutStudio.UpdateLayout();
@@ -6481,6 +6477,61 @@ internal static class Program
                 Console.WriteLine("PASS: touchdown (including seven-point) and field-goal clips animate the whole graphic and settle");
             }
             finally { if (File.Exists(scoreEventPath)) File.Delete(scoreEventPath); }
+
+            // ---------- a saved score rule moves the score layer itself, never the layout ----------
+            var scoreRulePath = Path.Combine(Path.GetTempPath(), $"smoke-score-rule-{Guid.NewGuid():N}.json");
+            try
+            {
+                var scoreRuleCatalog = new ScorebugCatalog(scoreRulePath);
+                var scoreRuleEngine = new GameEngine();
+                scoreRuleEngine.NewGame("basketball");
+                scoreRuleCatalog.Update(layout =>
+                {
+                    layout.Elements.Clear();
+                    layout.Width = 1920;
+                    layout.Height = 1080;
+                    layout.Elements.Add(new ScorebugElement
+                    {
+                        Name = "Home score", Content = "{{HOME_SCORE}}", X = 120, Y = 120, Width = 300,
+                        Height = 160, FontSize = 80, Transition = ScorebugTransition.Fade, TransitionSeconds = 0.3
+                    });
+                });
+                // A rule for +3 is what a layout saved from the studio carries: the value moves on
+                // its own layer, and the layer's fade must not run under it as "the default".
+                scoreRuleCatalog.ApplyScoreAnimationToLayout(3, MotionClip.ScoreAnimationPreset("Slide left"));
+                var scoreRuleView = new ScorebugCanvasView(scoreRuleCatalog, scoreRuleEngine,
+                    stateProvider: () => scoreRuleEngine.State, layoutProvider: () => scoreRuleCatalog.Layout);
+                var scoreRuleWindow = new TestWindow
+                {
+                    Width = 960, Height = 540, Content = scoreRuleView, WindowStyle = WindowStyle.None,
+                    ShowInTaskbar = false, Left = -20000, Top = -20000
+                };
+                ShowForSmoke(scoreRuleWindow);
+                scoreRuleWindow.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(200));
+                var scoreRuleCanvas = (Canvas)(typeof(ScorebugCanvasView)
+                    .GetField("_canvas", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(scoreRuleView)
+                    ?? throw new Exception("FAIL: the score-rule probe could not find the graphic canvas"));
+                scoreRuleEngine.Score(true, 3);
+                var moved = 0.0;
+                for (var step = 0; step < 24; step++)
+                {
+                    Pump(TimeSpan.FromMilliseconds(25));
+                    foreach (var border in FindAll<Border>(scoreRuleView))
+                        if (border.RenderTransform is TransformGroup group)
+                            foreach (var translate in group.Children.OfType<TranslateTransform>())
+                                moved = Math.Max(moved, Math.Abs(translate.X));
+                }
+                if (!FindAll<TextBlock>(scoreRuleView).Any(text => text.Text == "3"))
+                    throw new Exception("FAIL: a saved score rule stopped the new value from printing");
+                if (moved < 20)
+                    throw new Exception($"FAIL: a saved score rule did not move its score layer (largest shift {moved:0.0})");
+                if (scoreRuleCanvas.RenderTransform is TransformGroup || scoreRuleCanvas.Opacity < 0.95)
+                    throw new Exception("FAIL: a saved score rule moved or faded the whole layout");
+                scoreRuleWindow.Close();
+                Console.WriteLine("PASS: a saved score rule moves the score layer itself and leaves the layout still");
+            }
+            finally { if (File.Exists(scoreRulePath)) File.Delete(scoreRulePath); }
 
             // ---------- a whole-graphic colour key paints the backdrop, never every item plate ----------
             var colourEventPath = Path.Combine(Path.GetTempPath(), $"smoke-score-colour-{Guid.NewGuid():N}.json");
@@ -8071,6 +8122,33 @@ internal static class Program
             });
             // Two pages worth of slots prove the wall pages like Live Switch.
             routePrefs.CameraSlots = Enumerable.Repeat(string.Empty, 16).ToList();
+            // Replay Switch shows every angle, loads one into a fill and keeps it there: the fill
+            // used to empty itself on the next live tick, which is the bug this check holds down.
+            var replaySwitch = new ReplaySwitchWindow(routeSession, routeSession.Playback, null, smokeCatalog, routePrefs);
+            ShowForSmoke(replaySwitch);
+            replaySwitch.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(150));
+            if (replaySwitch.WallTileCount == 0)
+                throw new Exception("FAIL: Replay Switch has no camera tiles on its wall");
+            var replaySliders = FindAll<Slider>(replaySwitch).ToList();
+            if (replaySliders.Count < 2 || replaySliders.Any(slider => slider.Template is null || slider.ActualHeight < 6))
+                throw new Exception($"FAIL: Replay Switch has {replaySliders.Count} rewind bars and one is not drawn");
+            replaySwitch.PickCamera(0, "Smoke camera");
+            Pump(TimeSpan.FromMilliseconds(400));
+            if (!replaySwitch.CameraLabels[0].StartsWith("Smoke camera", StringComparison.Ordinal))
+                throw new Exception($"FAIL: Replay Switch did not keep the camera in fill A (reads '{replaySwitch.CameraLabels[0]}')");
+            // Every fill carries its own transport: a play button, a pause state and a position bar.
+            if (FindAll<Button>(replaySwitch).Count(button => (button.Content as string) == "▶") < 2)
+                throw new Exception("FAIL: Replay Switch does not give each fill a play button");
+            if (replaySliders.Count < 4)
+                throw new Exception($"FAIL: Replay Switch has {replaySliders.Count} bars; each fill needs a rewind bar and a replay bar");
+            // A camera take must drop a replay that is on air, or the camera switch could not win.
+            routeSession.LeaveReplay();
+            if (routeSession.IsReplaying || routeSession.ReplayOnAir)
+                throw new Exception("FAIL: the replay survived a live take");
+            replaySwitch.Close();
+            Pump(TimeSpan.FromMilliseconds(80));
+
             var cameraSwitch = new CameraSwitchWindow(routeSession, routeSession.Playback, smokeCatalog, routeVenue, routePrefs);
             ShowForSmoke(cameraSwitch);
             cameraSwitch.UpdateLayout();
@@ -8477,7 +8555,7 @@ internal static class Program
             // Every card is one size, so none of them clip into the next.
             var hubCards = FindAll<Button>(controlRoom)
                 .Where(button => button.Name.EndsWith("Card", StringComparison.Ordinal)).ToList();
-            if (hubCards.Count != 16)
+            if (hubCards.Count != 17)
                 throw new Exception($"FAIL: the Control Room lost cards ({hubCards.Count} found)");
             var cardWidth = hubCards[0].ActualWidth;
             var cardHeight = hubCards[0].ActualHeight;

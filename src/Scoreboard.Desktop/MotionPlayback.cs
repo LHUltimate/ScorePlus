@@ -57,17 +57,20 @@ internal static class MotionPlayback
     /// Runs one phase from its first keyframe to its last. The host's own opacity is treated as a
     /// ceiling, so a clip that fades to 0 hides a half-transparent element rather than brightening it.
     /// </summary>
-    public static void PlayPhase(FrameworkElement host, MotionPhase? phase, double baseOpacity, Action? done = null, double speed = 1, bool repeat = false, bool pingPong = false, string? pieceId = null)
-        => PlayPhaseCore(host, phase, baseOpacity, done, speed, repeat, pingPong, pieceId, includeDescendants: true);
+    public static void PlayPhase(FrameworkElement host, MotionPhase? phase, double baseOpacity, Action? done = null, double speed = 1, bool repeat = false, bool pingPong = false, string? pieceId = null, double space = 1)
+        => PlayPhaseCore(host, phase, baseOpacity, done, speed, repeat, pingPong, pieceId, space, includeDescendants: true);
 
     /// <summary>
     /// Plays whole-graphic motion on the layout canvas without walking into the items. Colour
     /// and content keys still travel through <see cref="PlayPhase"/> on each item.
     /// </summary>
     internal static void PlayPhaseRootOnly(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null, double speed = 1)
-        => PlayPhaseCore(host, phase, baseOpacity, null, speed, false, false, pieceId, includeDescendants: false);
+        => PlayPhaseCore(host, phase, baseOpacity, null, speed, false, false, pieceId, 1, includeDescendants: false);
 
-    static void PlayPhaseCore(FrameworkElement host, MotionPhase? phase, double baseOpacity, Action? done, double speed, bool repeat, bool pingPong, string? pieceId, bool includeDescendants)
+    // space multiplies the pixel keys (X, Y, blur, width, height). A clip authored for a 1080 tall
+    // canvas reads as a few pixels on a small tile, so a caller that plays it on a layer passes the
+    // layer's own scale and the same motion is visible there.
+    static void PlayPhaseCore(FrameworkElement host, MotionPhase? phase, double baseOpacity, Action? done, double speed, bool repeat, bool pingPong, string? pieceId, double space, bool includeDescendants)
     {
         if (phase is null || !phase.Enabled || phase.Seconds <= 0.001 || phase.IsEmpty)
         {
@@ -126,10 +129,10 @@ internal static class MotionPlayback
             switch (track.Target)
             {
                 case MotionTarget.X:
-                    AnimateTransform(translate, TranslateTransform.XProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(translate, TranslateTransform.XProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
                     break;
                 case MotionTarget.Y:
-                    AnimateTransform(translate, TranslateTransform.YProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(translate, TranslateTransform.YProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
                     break;
                 case MotionTarget.Scale:
                     AnimateTransform(scale, ScaleTransform.ScaleXProperty, track, seconds, repeatBehaviour, pingPong, 1);
@@ -154,10 +157,10 @@ internal static class MotionPlayback
                     AnimateBlur(host, track, seconds, repeatBehaviour, pingPong);
                     break;
                 case MotionTarget.Width:
-                    AnimateElement(host, FrameworkElement.WidthProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateElement(host, FrameworkElement.WidthProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
                     break;
                 case MotionTarget.Height:
-                    AnimateElement(host, FrameworkElement.HeightProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateElement(host, FrameworkElement.HeightProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
                     break;
                 case MotionTarget.TextOpacity:
                     foreach (var text in ScopedDescendants(host, includeDescendants).OfType<TextBlock>())
@@ -255,7 +258,7 @@ internal static class MotionPlayback
     /// item that waited at rest instead sat there at its finished pose, so every item on the
     /// timeline still appeared and disappeared on the same beat however far its row was dragged.
     /// </summary>
-    public static void HoldAt(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null)
+    public static void HoldAt(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null, double space = 1)
     {
         if (phase is null) return;
         var tracks = phase.TracksFor(pieceId);
@@ -281,8 +284,8 @@ internal static class MotionPlayback
             if (track.ValueAt(0) is not { } value) continue;
             switch (track.Target)
             {
-                case MotionTarget.X: translate.X = value; break;
-                case MotionTarget.Y: translate.Y = value; break;
+                case MotionTarget.X: translate.X = value * space; break;
+                case MotionTarget.Y: translate.Y = value * space; break;
                 case MotionTarget.Scale: scale.ScaleX = value; scale.ScaleY = value; break;
                 case MotionTarget.ScaleX: scale.ScaleX = value; break;
                 case MotionTarget.ScaleY: scale.ScaleY = value; break;
@@ -400,9 +403,9 @@ internal static class MotionPlayback
         host.Effect = null;
     }
 
-    static void AnimateTransform(Animatable transform, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback)
+    static void AnimateTransform(Animatable transform, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1)
     {
-        var animation = BuildDouble(track, seconds, 0, fallback, 1);
+        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier);
         animation.RepeatBehavior = repeat;
         animation.AutoReverse = pingPong;
         transform.BeginAnimation(property, animation);
@@ -418,9 +421,9 @@ internal static class MotionPlayback
         blur.BeginAnimation(BlurEffect.RadiusProperty, animation);
     }
 
-    static void AnimateElement(IAnimatable element, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback)
+    static void AnimateElement(IAnimatable element, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1)
     {
-        var animation = BuildDouble(track, seconds, 0, fallback, 1);
+        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier);
         animation.RepeatBehavior = repeat;
         animation.AutoReverse = pingPong;
         element.BeginAnimation(property, animation);
@@ -465,7 +468,7 @@ internal static class MotionPlayback
     /// curve belongs to the key rather than to the whole clip. Opacity is multiplied by the host's
     /// own level so the element never becomes brighter than it was designed to be.
     /// </summary>
-    static DoubleAnimationUsingKeyFrames BuildDouble(MotionTrack? track, double seconds, double defaultValue, double fallback, double ceiling)
+    static DoubleAnimationUsingKeyFrames BuildDouble(MotionTrack? track, double seconds, double defaultValue, double fallback, double ceiling, double multiplier = 1)
     {
         var animation = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
         var keys = track?.Keys.OrderBy(key => key.Time).ToList() ?? [];
@@ -475,7 +478,7 @@ internal static class MotionPlayback
             animation.KeyFrames.Add(new LinearDoubleKeyFrame(fallback, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds))));
             return animation;
         }
-        double Limit(double value) => Math.Clamp(value, -100000, 100000) * (ceiling == 1 && defaultValue == 0 ? 1 : 1);
+        double Limit(double value) => Math.Clamp(value * multiplier, -100000, 100000);
         if (keys[0].Time > 0.0001)
             animation.KeyFrames.Add(new LinearDoubleKeyFrame(Limit(keys[0].Value), KeyTime.FromTimeSpan(TimeSpan.Zero)));
         foreach (var key in keys)

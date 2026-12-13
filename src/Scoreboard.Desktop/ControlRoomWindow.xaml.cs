@@ -37,6 +37,7 @@ public partial class ControlRoomWindow : Window
     LiveBookWindow? _liveBook;
     GraphicsOutputWindow? _graphics;
     CameraSwitchWindow? _cameraSwitch;
+    ReplaySwitchWindow? _replaySwitch;
     MotionMakerWindow? _animationMaker;
     MotionMakerWindow? _transitionMaker;
     OperationsWindow? _operationsWindow;
@@ -91,6 +92,7 @@ public partial class ControlRoomWindow : Window
             _liveBook?.Close();
             _graphics?.Close();
             _cameraSwitch?.Close();
+            _replaySwitch?.Close();
             _animationMaker?.Close();
             _transitionMaker?.Close();
             _operationsWindow?.Close();
@@ -139,6 +141,7 @@ public partial class ControlRoomWindow : Window
         StudioStatus.Text = stream is null ? "no stream destination"
             : $"{stream.Provider} · {(stream.DisplayId.Length > 0 ? _catalog.FindDisplay(stream.DisplayId)?.Name ?? "assigned display" : "venue programme")}";
         CameraSwitchStatus.Text = $"{cameras} cameras · Fill A / Fill B";
+        ReplaySwitchStatus.Text = _booth is null ? "replay booth not open" : $"Fill A / Fill B · tag per fill";
         MultiviewStatus.Text = $"{cameras} cameras · preview, audience, replay";
         AnimationStatus.Text = $"{_catalog.Animations.Count} saved animation{(_catalog.Animations.Count == 1 ? "" : "s")}";
         TransitionStatus.Text = $"{_catalog.Transitions.Count} saved transition{(_catalog.Transitions.Count == 1 ? "" : "s")}";
@@ -220,6 +223,9 @@ public partial class ControlRoomWindow : Window
     void LiveBook_Click(object sender, RoutedEventArgs e)
     {
         if (_liveBook is { IsVisible: true }) { App.ActivateQuiet(_liveBook); return; }
+        // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
+        // stream.
+        if (_liveBook is { } kept) { kept.Show(); kept.Activate(); return; }
         _liveBook = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue.Store, _theme, OpenGraphicsWindow) { Owner = this };
         _liveBook.Closed += (_, _) => { _liveBook = null; Refresh(); };
         App.ShowQuiet(_liveBook);
@@ -233,6 +239,15 @@ public partial class ControlRoomWindow : Window
         _cameraSwitch.Closed += (_, _) => { _cameraSwitch = null; Refresh(); };
         App.ShowQuiet(_cameraSwitch);
         StatusText.Text = "CAMERA SWITCH opened · camera-only Fill A / Fill B";
+    }
+
+    void ReplaySwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_replaySwitch is { IsVisible: true }) { App.ActivateQuiet(_replaySwitch); return; }
+        _replaySwitch = new ReplaySwitchWindow(_session, _playback, _booth, _catalog) { Owner = this };
+        _replaySwitch.Closed += (_, _) => { _replaySwitch = null; Refresh(); };
+        App.ShowQuiet(_replaySwitch);
+        StatusText.Text = "REPLAY SWITCH opened · replay-only Fill A / Fill B";
     }
 
     void Multiview_Click(object sender, RoutedEventArgs e)

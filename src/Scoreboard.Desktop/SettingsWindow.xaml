@@ -71,6 +71,19 @@
         </DockPanel>
         <TextBlock Text="How much of each camera's recording the Replay Booth can reach. Two minutes is the default; use 10 to 900 seconds. The change applies immediately to the booth and its browser page."
                    TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,4,6,8"/>
+        <TextBlock Text="Replay Switch updates" Foreground="#93A0B2" FontSize="11" Margin="4,6,0,2"/>
+        <CheckBox x:Name="ReplayAutoUpdateInput" Content="Replay Switch collects new footage by itself" Checked="ReplayAutoUpdate_Changed" Unchecked="ReplayAutoUpdate_Changed"/>
+        <TextBlock Text="Off by default: the two fills keep the footage they were given until REFRESH is pressed. On, the Replay Switch reads the cameras again by itself, so footage recorded since the last read arrives without a keypress."
+                   TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,2,6,8"/>
+        <DockPanel Margin="4,0,4,0">
+          <TextBlock DockPanel.Dock="Right" Text="seconds between updates · 1 to 60" Foreground="#93A0B2" FontSize="11"
+                     VerticalAlignment="Center" Margin="8,0,0,0"/>
+          <TextBox x:Name="ReplayUpdateSecondsInput" Width="92" MinHeight="32" Padding="8,4"
+                   TextChanged="ReplayUpdateSeconds_Changed"
+                   ToolTip="How often the Replay Switch reads the cameras again when its own updates are on. 1 to 60 seconds."/>
+        </DockPanel>
+        <TextBlock Text="Five seconds is the default. A shorter time brings new footage in sooner and keeps the recordings short; a longer time leaves the picture alone for longer."
+                   TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,4,6,8"/>
         <Separator/>
         <TextBlock Text="CLOCK HORNS" Foreground="#93A0B2" FontSize="11" Margin="4,14,0,2"/>
         <CheckBox x:Name="GameClockHornInput" Content="Sound the horn when the game clock reaches zero" Checked="ClockHorn_Changed" Unchecked="ClockHorn_Changed"/>

@@ -18,7 +18,7 @@ public partial class LiveChannelWindow : Window
     readonly string _theme;
     readonly ChannelStreamServer _stream = new();
     // The stream is watched by people, not by a monitor: 30 pictures a second keeps motion smooth.
-    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     readonly VenueStore _venue;
     readonly DispatcherTimer _venueWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Dictionary<int, CameraFeed> _cameraFeeds = [];
@@ -31,6 +31,25 @@ public partial class LiveChannelWindow : Window
     string _venueSignature = "";
     ScorebugCanvasView? _channelView;
     bool _refreshing;
+    // One render surface per stream, rebuilt only when its layout or raster changes. A picture used
+    // to build a whole ScorebugCanvasView for every frame, thirty times a second per stream, which
+    // cost more than the JPEG encode and held the UI thread.
+    readonly Dictionary<string, StreamSurface> _surfaces = [];
+    readonly Dictionary<string, DateTime> _lastFrameAt = [];
+    // At most one encode per tick: a full HD render is not free, and queueing several in one 33 ms
+    // tick blocked the dispatcher and made every stream fall behind.
+    // One picture per sixty a second: the headend and the players carry sixty, so the in-app encoder
+    // must make sixty too or it is the slowest part of the chain.
+    const double FrameIntervalSeconds = 1.0 / 60;
+
+    sealed class StreamSurface
+    {
+        public string Key = "";
+        public Grid Stage = null!;
+        public ScorebugCanvasView View = null!;
+        public Image? Camera;
+        public RenderTargetBitmap Bitmap = null!;
+    }
 
     sealed record EventRow(string Time, string Text);
     static readonly (string Background, string Border, string Foreground)[] TileColours =
@@ -77,6 +96,8 @@ public partial class LiveChannelWindow : Window
             _streamTimer.Stop();
             _venueWatch.Stop();
             StopCameras();
+            foreach (var surface in _surfaces.Values) surface.View.Dispose();
+            _surfaces.Clear();
             _stream.Dispose();
             DisposeView();
         };
@@ -449,29 +470,49 @@ public partial class LiveChannelWindow : Window
     {
         if (!_stream.IsRunning) return;
         EnsureCameras();
+        // One picture per tick, given to whichever watched stream has waited longest. One stream on a
+        // quiet machine gets its 60 frames a second; several watched at once share the same
+        // encoder time instead of blocking the window and falling behind the game.
+        string? bestId = null;
+        ScorebugLayout? bestLayout = null;
+        BitmapSource? bestCamera = null;
+        var bestWidth = 0;
+        var bestHeight = 0;
+        var bestAge = 0.0;
+        var now = DateTime.UtcNow;
+        void Consider(string id, ScorebugLayout layout, BitmapSource? camera)
+        {
+            // A frame is a real render, so only a stream somebody is watching is redrawn. The first
+            // frame after Start stream is always made, which keeps the health rows honest.
+            if (_stream.HasFrame(id) && !_stream.IsWatched(id)) return;
+            var age = (now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds;
+            if (age < FrameIntervalSeconds || age <= bestAge) return;
+            var (width, height) = StreamSize(layout);
+            bestAge = age;
+            bestId = id;
+            bestLayout = layout;
+            bestCamera = camera;
+            bestWidth = width;
+            bestHeight = height;
+        }
         foreach (var display in _catalog.Displays)
         {
-            // A 720p frame is a real render, so only a stream somebody is watching is redrawn. The
-            // first frame after Start stream is always made, which keeps the health rows honest.
-            if (_stream.HasFrame(display.Id) && !_stream.IsWatched(display.Id)) continue;
             var layout = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1)));
-            if (layout is null) continue;
-            var (frameWidth, frameHeight) = StreamSize(layout);
-            var frame = JpegFrame(layout, frameWidth, frameHeight, quality: StreamQuality);
-            if (frame.Length > 0) _stream.UpdateFrame(display.Id, frame);
+            if (layout is not null) Consider(display.Id, layout, null);
         }
         // A channel is a camera with the scorebug composited over it. Its URL is separate from the
         // clean display feed, so an operator can send either the graphic alone or the full channel.
         foreach (var channel in _venue.State.Channels.Where(channel => channel.Enabled))
         {
-            if (_stream.HasFrame(channel.Id) && !_stream.IsWatched(channel.Id)) continue;
             var layout = ChannelLayout(channel);
             if (layout is null) continue;
             _cameraFrames.TryGetValue(Math.Clamp(channel.CameraIndex, 1, 64), out var camera);
-            var (frameWidth, frameHeight) = StreamSize(layout);
-            var frame = JpegFrame(layout, frameWidth, frameHeight, camera, StreamQuality);
-            if (frame.Length > 0) _stream.UpdateFrame(channel.Id, frame);
+            Consider(channel.Id, layout, camera);
         }
+        if (bestId is null || bestLayout is null) return;
+        _lastFrameAt[bestId] = now;
+        var frame = StreamJpegFrame(bestId, bestLayout, bestWidth, bestHeight, bestCamera, StreamQuality);
+        if (frame.Length > 0) _stream.UpdateFrame(bestId, frame);
     }
 
     ScorebugLayout? ChannelLayout(VenueChannel channel)
@@ -618,40 +659,63 @@ public partial class LiveChannelWindow : Window
     }
     const int StreamQuality = 92;
 
-    byte[] JpegFrame(ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82)
+    /// <summary>
+    /// The five-argument form: one frame drawn with the shared surface. It keeps the original
+    /// signature so callers (and the smoke test) that ask for a single composed frame still work.
+    /// </summary>
+    byte[] JpegFrame(ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82) =>
+        StreamJpegFrame($"frame|{layout.Id}", layout, width, height, camera, quality);
+
+    /// <summary>One stream's frame, drawn into that stream's own cached surface.</summary>
+    byte[] StreamJpegFrame(string id, ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82)
     {
         try
         {
-            var root = new Grid
+            var key = $"{layout.Id}|{width}x{height}|{(camera is not null ? "camera" : "clean")}";
+            if (!_surfaces.TryGetValue(id, out var surface) || surface.Key != key)
             {
-                Width = width, Height = height, Background = Brushes.Black, ClipToBounds = true
-            };
-            if (camera is not null)
-            {
-                var picture = new Image { Source = camera, Stretch = Stretch.UniformToFill };
-                RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
-                root.Children.Add(picture);
+                surface?.View.Dispose();
+                surface = BuildSurface(layout, width, height, camera is not null, key);
+                _surfaces[id] = surface;
             }
-            var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
-                playback: null, layoutProvider: () => layout, fillBox: camera is not null,
-                transparentBackdrop: camera is not null)
-            {
-                Width = width, Height = height
-            };
-            root.Children.Add(view);
-            root.Measure(new Size(width, height));
-            root.Arrange(new Rect(0, 0, width, height));
-            root.UpdateLayout();
-            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(root);
+            if (surface.Camera is { } picture && camera is not null && !ReferenceEquals(picture.Source, camera))
+                picture.Source = camera;
+            surface.Stage.Measure(new Size(width, height));
+            surface.Stage.Arrange(new Rect(0, 0, width, height));
+            surface.Stage.UpdateLayout();
+            surface.Bitmap.Clear();
+            surface.Bitmap.Render(surface.Stage);
             var encoder = new JpegBitmapEncoder { QualityLevel = quality };
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            encoder.Frames.Add(BitmapFrame.Create(surface.Bitmap));
             using var output = new MemoryStream();
             encoder.Save(output);
-            view.Dispose();
             return output.ToArray();
         }
         catch { return []; }
+    }
+
+    /// <summary>Builds one stream's visual tree once: the same layout and size repaint into it.</summary>
+    StreamSurface BuildSurface(ScorebugLayout layout, int width, int height, bool fill, string key)
+    {
+        var stage = new Grid { Width = width, Height = height, Background = Brushes.Black, ClipToBounds = true };
+        Image? picture = null;
+        if (fill)
+        {
+            picture = new Image { Stretch = Stretch.UniformToFill };
+            RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+            stage.Children.Add(picture);
+        }
+        var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
+            playback: null, layoutProvider: () => layout, fillBox: fill, transparentBackdrop: fill)
+        {
+            Width = width, Height = height
+        };
+        stage.Children.Add(view);
+        return new StreamSurface
+        {
+            Key = key, Stage = stage, View = view, Camera = picture,
+            Bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32)
+        };
     }
 
     void BuildActions(ScorebugDisplay display, VenueChannel? channel)

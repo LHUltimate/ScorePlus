@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -10,10 +11,13 @@ using Scoreboard.Core;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// Makes a video hand-over from a clip in the media library. The operator picks the file, scrubs to
-/// the mark in the take should start on, sets the beat the incoming layout cuts in underneath the
-/// clip and paints out a chroma backdrop. The finished entry is saved in the show's transition
-/// library, so every live surface lists it by name and every connected node receives the file.
+/// Makes a video hand-over from a clip in the media library. The operator names it, gives it an
+/// output tag, picks the file, scrubs to the mark in the take should start on, sets the beat the
+/// incoming layout cuts in underneath the clip and paints out a chroma backdrop. The finished entry
+/// is saved in the show's transition library, so every live surface lists it by name.
+///
+/// Every surface colour comes from the theme brushes, so the window follows the operator theme
+/// like the rest of the workspace instead of keeping a navy palette of its own.
 /// </summary>
 public sealed class VideoTransitionWindow : Window
 {
@@ -23,10 +27,15 @@ public sealed class VideoTransitionWindow : Window
     readonly MediaPlayer _probe = new() { IsMuted = true, ScrubbingEnabled = true };
 
     readonly TextBox _name = Field();
+    readonly ComboBox _tag = new()
+    {
+        MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
+        ToolTip = "The output tag this hand-over belongs to. Follows the name when left on Default."
+    };
     readonly TextBox _path = Field();
     readonly Slider _markIn = new() { Minimum = 0, Maximum = 60, Value = 0, TickFrequency = 0.5, IsSnapToTickEnabled = false, Margin = new Thickness(0, 4, 0, 0) };
-    readonly TextBlock _markLabel = new() { FontFamily = new FontFamily("Consolas"), FontSize = 13, Foreground = Solid("#FFD166"), VerticalAlignment = VerticalAlignment.Center };
-    readonly TextBlock _length = new() { FontSize = 10, Foreground = Solid("#93A0B2"), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock _markLabel = new() { FontFamily = new FontFamily("Consolas"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock _length = new() { FontSize = 10, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBox _cut = Field();
     readonly StackPanel _keys = new();
     double _duration;
@@ -42,13 +51,14 @@ public sealed class VideoTransitionWindow : Window
 
         Title = _isNew ? "ScorePlus — New video transition" : "ScorePlus — Video transition";
         Width = 780;
-        Height = 660;
+        Height = 700;
         MinWidth = 660;
-        MinHeight = 560;
+        MinHeight = 580;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = Solid("#0C0E11");
-        Foreground = Solid("#F4F7FB");
         FontFamily = new FontFamily("Segoe UI");
+        // The window follows the theme brushes, so it is not a navy island inside a themed app.
+        SetResourceReference(BackgroundProperty, "OperatorPanelBrush");
+        SetResourceReference(ForegroundProperty, "OperatorTextBrush");
 
         var root = new DockPanel { Margin = new Thickness(16) };
         var footer = new StackPanel
@@ -70,11 +80,15 @@ public sealed class VideoTransitionWindow : Window
         root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
 
         body.Children.Add(Heading("VIDEO TRANSITION"));
-        body.Children.Add(Caption("A clip played full-frame as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed colour becomes transparent."));
+        body.Children.Add(Caption("A clip played full-frame as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed colour becomes transparent. Saving adds it to every transition list."));
 
-        body.Children.Add(Label("Name"));
+        body.Children.Add(Label("Name — the label the lists show"));
         _name.Text = _draft.Name;
+        _name.ToolTip = "How this hand-over is listed in Live Switch, Camera Switch and Content Studio";
         body.Children.Add(_name);
+
+        body.Children.Add(Label("Tag — the output it belongs to"));
+        body.Children.Add(_tag);
 
         body.Children.Add(Label("Clip"));
         var fileRow = new DockPanel { LastChildFill = true };
@@ -92,7 +106,10 @@ public sealed class VideoTransitionWindow : Window
         DockPanel.SetDock(_markLabel, Dock.Left);
         _markLabel.Text = Stamp(_draft.MarkInSeconds);
         _markLabel.Margin = new Thickness(0, 0, 10, 0);
+        _markLabel.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
         markRow.Children.Add(_markLabel);
+        _length.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        _length.Opacity = 0.7;
         markRow.Children.Add(_length);
         markRow.Children.Add(_markIn);
         body.Children.Add(markRow);
@@ -112,6 +129,8 @@ public sealed class VideoTransitionWindow : Window
         Content = root;
         Loaded += (_, _) =>
         {
+            MediaTagPicker.Fill(_tag, null, "Default · follows the name",
+                string.IsNullOrWhiteSpace(_draft.Tag) ? null : _draft.Tag);
             LoadDuration(_draft.Path);
             _markIn.Value = Math.Clamp(_draft.MarkInSeconds, 0, Math.Max(1, _duration));
             foreach (var key in _draft.ChromaKeys) AddKeyRow(key);
@@ -210,6 +229,10 @@ public sealed class VideoTransitionWindow : Window
             if (key.IsKeyed) keys.Add(key);
         }
         _draft.Name = string.IsNullOrWhiteSpace(_name.Text) ? Path.GetFileNameWithoutExtension(path) : _name.Text.Trim();
+        // The tag is its own field: a blank choice means the entry follows its name.
+        _draft.Tag = _tag.SelectedItem is MediaTagChoice choice && choice.Tag is { Length: > 0 }
+            ? MediaLibrary.NormalizeTag(choice.Tag)
+            : "";
         _draft.Path = path;
         _draft.MarkInSeconds = _markIn.Value;
         _draft.CutSeconds = double.TryParse(_cut.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var cut)
@@ -237,41 +260,56 @@ public sealed class VideoTransitionWindow : Window
     static string Stamp(double seconds) =>
         $"{(int)seconds / 60:0}:{(int)Math.Abs(seconds) % 60:00}.{(int)(Math.Abs(seconds) * 10) % 10}";
 
-    static TextBox Field() => new()
+    static TextBox Field()
     {
-        MinHeight = 30, Padding = new Thickness(7, 4, 7, 4), Margin = new Thickness(0, 0, 0, 8),
-        Background = Solid("#14161A"), Foreground = Solid("#F4F7FB"), BorderBrush = Solid("#2A2D33"),
-        CaretBrush = Solid("#F4F7FB"), FontSize = 12
-    };
+        var box = new TextBox
+        {
+            MinHeight = 30, Padding = new Thickness(7, 4, 7, 4), Margin = new Thickness(0, 0, 0, 8), FontSize = 12
+        };
+        box.SetResourceReference(BackgroundProperty, "OperatorInputBrush");
+        box.SetResourceReference(ForegroundProperty, "OperatorTextBrush");
+        box.SetResourceReference(BorderBrushProperty, "OperatorBorderBrush");
+        box.SetResourceReference(TextBoxBase.CaretBrushProperty, "OperatorTextBrush");
+        return box;
+    }
 
-    static TextBlock Heading(string text) => new()
+    static TextBlock Heading(string text)
     {
-        Text = text, FontSize = 18, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4)
-    };
+        var block = new TextBlock { Text = text, FontSize = 18, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4) };
+        block.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        return block;
+    }
 
-    static TextBlock Caption(string text) => new()
+    static TextBlock Caption(string text)
     {
-        Text = text, FontSize = 11, Foreground = Solid("#93A0B2"), TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(0, 0, 0, 10)
-    };
+        var block = new TextBlock
+        {
+            Text = text, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
+        };
+        block.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        block.Opacity = 0.75;
+        return block;
+    }
 
-    static TextBlock Label(string text) => new()
+    static TextBlock Label(string text)
     {
-        Text = text, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#93A0B2"),
-        Margin = new Thickness(0, 6, 0, 2)
-    };
+        var block = new TextBlock { Text = text, FontSize = 10, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 6, 0, 2) };
+        block.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        block.Opacity = 0.85;
+        return block;
+    }
 
     static Button Action(string text, RoutedEventHandler click)
     {
         var button = new Button
         {
             Content = text, MinHeight = 32, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(6, 0, 0, 0),
-            Background = Solid("#1E262F"), Foreground = Solid("#F4F7FB"), BorderBrush = Solid("#3A4552"),
             FontSize = 11, FontWeight = FontWeights.SemiBold, Cursor = Cursors.Hand
         };
+        button.SetResourceReference(BackgroundProperty, "OperatorSurfaceBrush");
+        button.SetResourceReference(ForegroundProperty, "OperatorTextBrush");
+        button.SetResourceReference(BorderBrushProperty, "OperatorBorderBrush");
         button.Click += click;
         return button;
     }
-
-    static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
 }

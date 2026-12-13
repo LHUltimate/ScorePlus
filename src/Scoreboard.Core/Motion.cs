@@ -499,6 +499,12 @@ public sealed class MotionClip
     /// </summary>
     public List<ScoreSpeedRule> ScoreSpeeds { get; set; } = [];
 
+    /// <summary>
+    /// The piece id a key carries when it is meant for the whole graphic. A value change never uses
+    /// it, so a score motion animates its own layer instead of fading the entire layout to black.
+    /// </summary>
+    public const string CanvasPieceId = "*canvas*";
+
     /// <summary>The start offset for an item: an explicit start first, else its slot in the order.</summary>
     public double StartFor(string? id, int order)
     {
@@ -797,6 +803,77 @@ public sealed class MotionClip
         "Bob", "Sway", "Pulse", "Spin", "Breathe", "Shimmer",
         "Ticker roll", "Slide in", "Pop in", "Color cycle"
     ];
+
+    /// <summary>
+    /// The motions a score change can play. These are value takes, not ambient loops: the wheel
+    /// rolls up, the number fades or slides in, and the mark settles. An ambient loop such as Bob
+    /// or Sway belongs to a layer's own animation, so it is not offered here.
+    /// </summary>
+    public static IReadOnlyList<string> ScoreAnimationPresets =>
+    [
+        "Wheel up", "Wheel down", "Fade", "Pop", "Slide left", "Slide right",
+        "Zoom in", "Zoom out", "Shrink wheel", "Flip", "Bounce", "Flash"
+    ];
+
+    public static MotionClip ScoreAnimationPreset(string name)
+    {
+        var clip = NewAnimation(name);
+        clip.Loop = false;
+        var phase = clip.Phases[0];
+        switch (name)
+        {
+            case "Wheel down":
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, -24), (0.5, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                break;
+            case "Fade":
+                phase.Seconds = 0.6;
+                phase.Tracks = [new MotionTrack(MotionTarget.Opacity, (0, 0), (0.3, 1)), new MotionTrack(MotionTarget.Scale, (0, 1.02), (0.6, 1))];
+                break;
+            case "Pop":
+                phase.Seconds = 0.4;
+                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.82), (0.26, 1.06), (0.4, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                break;
+            case "Slide left":
+                phase.Seconds = 0.45;
+                phase.Tracks = [new MotionTrack(MotionTarget.X, (0, 44), (0.45, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.2, 1))];
+                break;
+            case "Slide right":
+                phase.Seconds = 0.45;
+                phase.Tracks = [new MotionTrack(MotionTarget.X, (0, -44), (0.45, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.2, 1))];
+                break;
+            case "Zoom in":
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.62), (0.5, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.22, 1))];
+                break;
+            case "Zoom out":
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 1.38), (0.5, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0.2), (0.3, 1))];
+                break;
+            case "Shrink wheel":
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.5), (0.32, 1)), new MotionTrack(MotionTarget.Y, (0, 12), (0.32, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.14, 1))];
+                break;
+            case "Flip":
+                phase.Seconds = 0.45;
+                phase.Tracks = [new MotionTrack(MotionTarget.ScaleY, (0, 0.02), (0.45, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                break;
+            case "Bounce":
+                phase.Seconds = 0.68;
+                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.18, -16), (0.36, 0), (0.52, -7), (0.68, 0))];
+                break;
+            case "Flash":
+                phase.Seconds = 0.42;
+                phase.Tracks = [new MotionTrack(MotionTarget.Opacity, (0, 1), (0.1, 0.3), (0.42, 1)), new MotionTrack(MotionTarget.Scale, (0, 1), (0.12, 1.1), (0.42, 1))];
+                break;
+            default: // Wheel up
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 24), (0.5, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                break;
+        }
+        clip.Normalize();
+        return clip;
+    }
 
     public static MotionClip TransitionPreset(string name)
     {

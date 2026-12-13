@@ -194,16 +194,28 @@ public sealed class StreamPushService : IDisposable
             return false;
         }
         var target = serverUrl.Trim().TrimEnd('/') + "/" + streamKey.Trim().TrimStart('/');
+        // A live push must not build a backlog. The old line asked for a 1024-frame input queue and
+        // paced an already real-time MJPEG with -re, so a slow encoder grew a queue measured in
+        // seconds, and every later frame waited behind it. A short queue drops a frame instead of
+        // delaying the whole stream, and the MJPEG is read at the rate its frames arrive.
         var audioInput = string.IsNullOrWhiteSpace(localAudioUrl)
             ? "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000 "
-            : $"-thread_queue_size 512 -f wav -i \"{localAudioUrl}\" ";
+            : $"-thread_queue_size 64 -f wav -i \"{localAudioUrl}\" ";
         // Map one video and one audio stream explicitly. The audio comes from the same programme
         // tap as Live Channel, so the provider hears the clips, cameras and venue mix, not silence.
-        var args = $"-hide_banner -nostdin -loglevel warning -thread_queue_size 1024 -re -f mjpeg -i \"{localStreamUrl}\" "
+        // The picture keeps its own aspect ratio: the width is capped at 1920, never upscaled, so a
+        // 4K display is sent at a size x264 keeps up with in real time and a 720p canvas costs what
+        // it should. The bitrate cap stops a busy scene from making the encoder the slowest part of
+        // the chain.
+        // The input is declared at 60 frames a second and the output follows it, so the provider
+        // receives the frame rate the studio renders instead of being capped at 30. Keyframes are
+        // twice as far apart, which keeps the rate up at the same bitrate.
+        var args = $"-hide_banner -nostdin -loglevel warning -fflags nobuffer -thread_queue_size 64 -f mjpeg -framerate 60 -i \"{localStreamUrl}\" "
             + audioInput
-            + "-map 0:v:0 -map 1:a:0 -c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -r 30 -g 60 "
-            + "-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" "
-            + "-c:a aac -b:a 128k -ar 48000 -max_muxing_queue_size 1024 -shortest -f flv \""
+            + "-map 0:v:0 -map 1:a:0 -c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -r 60 -g 120 "
+            + "-b:v 6M -maxrate 6M -bufsize 3M "
+            + "-vf \"scale=w='min(1920,iw)':h=-2:flags=bilinear\" "
+            + "-c:a aac -b:a 128k -ar 48000 -max_muxing_queue_size 256 -flush_packets 1 -shortest -f flv \""
             + target.Replace("\"", "") + "\"";
         try
         {

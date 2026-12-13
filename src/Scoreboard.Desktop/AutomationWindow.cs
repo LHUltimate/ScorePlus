@@ -732,7 +732,51 @@ public sealed class AutomationWindow : Window
         };
         panel.Children.Add(op);
 
-        if (AutomationRules.IsTextField(condition.Field))
+        if (condition.Field == AutomationField.ObjectVisible)
+        {
+            // An object's on/off belongs to a layout, not to the game, so this condition asks
+            // which object of the edited layout to watch instead of showing a number box.
+            var layout = LayoutFor(_selected, _catalog.FindDisplay(_displayId));
+            var objects = AutomationRules.ObjectChoices(layout);
+            var choices = objects.Select(option => new ObjectChoice(option.Id, option.Name)).ToArray();
+            panel.Children.Add(FieldLabel("Object to watch"));
+            if (choices.Length == 0)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "This layout has no layers or objects yet. Put objects in a group in the studio, or add one, then pick it here.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+                });
+            }
+            else
+            {
+                var picker = new ComboBox
+                {
+                    ItemsSource = choices,
+                    DisplayMemberPath = "Label",
+                    // A rule saved with a name instead of an id still finds its object.
+                    SelectedItem = choices.FirstOrDefault(choice =>
+                        string.Equals(choice.Id, condition.Key, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(choice.Label, condition.Key, StringComparison.OrdinalIgnoreCase)),
+                    FontSize = 11, MinHeight = 28,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                picker.SelectionChanged += (_, _) =>
+                {
+                    if (_building || picker.SelectedItem is not ObjectChoice choice) return;
+                    condition.Key = choice.Id;
+                    Persist();
+                };
+                panel.Children.Add(picker);
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "Reads the same on/off the Live Switch chips set: on while any object of the layer is showing.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+            }
+        }
+        else if (AutomationRules.IsTextField(condition.Field))
         {
             panel.Children.Add(FieldLabel("Value"));
             var text = Box(condition.Text, 11);
@@ -863,6 +907,22 @@ public sealed class AutomationWindow : Window
             if (choice.Kind == AutomationActionKind.SwitchLayout
                 && string.IsNullOrWhiteSpace(action.LayoutId))
                 action.LayoutId = _catalog.FindDisplay(_displayId)?.Layouts.FirstOrDefault()?.Id ?? "";
+            // A group move names a layer in Value; a colour or a text left over from the last
+            // kind would read as a layer that does not exist, so clear it to "whole layout".
+            if (choice.Kind == AutomationActionKind.MoveObjects)
+            {
+                var layers = AutomationRules.ObjectChoices(LayoutFor(_selected, _catalog.FindDisplay(_displayId)));
+                if (!layers.Any(option => string.Equals(option.Id, action.Value, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(option.Name, action.Value, StringComparison.OrdinalIgnoreCase)))
+                    action.Value = "";
+                if (action.Number == 0 && action.Number2 == 0) action.Number = 40;
+            }
+            if (AutomationRules.IsStyleAction(choice.Kind))
+            {
+                // A style action reads Number as on or off, and picking it means "make it bold"
+                // rather than "leave it exactly as it is".
+                action.Number = 1;
+            }
             if (choice.Kind == AutomationActionKind.SetClockDecimals)
             {
                 // Decimals only exist on a clock, so never leave the action pointing at a score
@@ -1010,6 +1070,127 @@ public sealed class AutomationWindow : Window
                 });
             }
         }
+        else if (action.Kind == AutomationActionKind.PlayMedia)
+        {
+            // A celebration or stinger fired by the rule itself: one clip, from a mark in, on a tag,
+            // with a chroma key. It needs no layout video element of its own.
+            var library = (PreferencesStore.Load().Media ?? [])
+                .Where(item => !string.IsNullOrWhiteSpace(item.Path) && !item.IsCamera
+                    && !item.IsMicrophone && !item.IsSpeaker)
+                .ToArray();
+            panel.Children.Add(FieldLabel("Clip to play"));
+            if (library.Length == 0)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "The media library has no clips. Add one in the Media tab first.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+                });
+            }
+            else
+            {
+                var labels = library.Select(item => $"{item.Label} · {item.Tag}").ToArray();
+                var picker = new ComboBox
+                {
+                    ItemsSource = labels, FontSize = 11, MinHeight = 28,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                var current = Array.FindIndex(library, item =>
+                    string.Equals(item.Path, action.Value, StringComparison.OrdinalIgnoreCase));
+                picker.SelectedIndex = current < 0 ? 0 : current;
+                if (current < 0) action.Value = library[0].Path;
+                picker.SelectionChanged += (_, _) =>
+                {
+                    if (_building || picker.SelectedIndex < 0 || picker.SelectedIndex >= library.Length) return;
+                    action.Value = library[picker.SelectedIndex].Path;
+                    Persist();
+                };
+                panel.Children.Add(picker);
+            }
+
+            panel.Children.Add(FieldLabel("Start at (mark in)"));
+            var markIn = new TextBox
+            {
+                Text = AutomationRules.FormatClockValue(action.MediaStartSeconds), FontSize = 11, MinHeight = 28,
+                Margin = new Thickness(0, 0, 0, 5),
+                ToolTip = "MM:SS, or a number of seconds. 00:00 starts at the head of the clip."
+            };
+            markIn.LostFocus += (_, _) =>
+            {
+                if (!AutomationRules.TryParseClockValue(markIn.Text, out var seconds))
+                {
+                    markIn.Text = AutomationRules.FormatClockValue(action.MediaStartSeconds);
+                    return;
+                }
+                action.MediaStartSeconds = Math.Clamp(seconds, 0, 3600);
+                markIn.Text = AutomationRules.FormatClockValue(action.MediaStartSeconds);
+                Persist();
+            };
+            panel.Children.Add(markIn);
+
+            panel.Children.Add(FieldLabel("Output tag (blank uses the clip's own)"));
+            var tagBox = new TextBox
+            {
+                Text = action.MediaTag, FontSize = 11, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5),
+                ToolTip = "The scorebug video box that shows this clip"
+            };
+            tagBox.LostFocus += (_, _) =>
+            {
+                action.MediaTag = (tagBox.Text ?? "").Trim();
+                Persist();
+            };
+            panel.Children.Add(tagBox);
+
+            panel.Children.Add(FieldLabel("Chroma key colour"));
+            var colourRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 5) };
+            var clearKey = new Button
+            {
+                Content = "No key", FontSize = 9, Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(5, 0, 0, 0)
+            };
+            DockPanel.SetDock(clearKey, Dock.Right);
+            clearKey.Click += (_, _) =>
+            {
+                action.MediaChromaColor = "";
+                Persist();
+                RefreshGraph();
+            };
+            colourRow.Children.Add(clearKey);
+            var colourBox = new TextBox
+            {
+                Text = action.MediaChromaColor, FontSize = 11, MinHeight = 28,
+                ToolTip = "For example #00B140. Leave it blank for no key."
+            };
+            colourBox.LostFocus += (_, _) =>
+            {
+                action.MediaChromaColor = (colourBox.Text ?? "").Trim();
+                Persist();
+            };
+            colourRow.Children.Add(colourBox);
+            panel.Children.Add(colourRow);
+
+            panel.Children.Add(FieldLabel("Tolerance"));
+            var toleranceBox = new TextBox
+            {
+                Text = action.MediaChromaTolerance.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture),
+                FontSize = 11, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5),
+                ToolTip = "0 removes only the exact colour; raise it if coloured edges remain"
+            };
+            toleranceBox.LostFocus += (_, _) =>
+            {
+                if (double.TryParse(toleranceBox.Text, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.CurrentCulture, out var tolerance))
+                    action.MediaChromaTolerance = Math.Clamp(tolerance, 0.01, 1);
+                toleranceBox.Text = action.MediaChromaTolerance.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
+                Persist();
+            };
+            panel.Children.Add(toleranceBox);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Plays the clip on the programme output from the mark in. The key is put on the boxes showing that tag while it plays and taken off again when it leaves the air.",
+                Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+            });
+        }
         else if (action.Kind == AutomationActionKind.SetClockDecimals)
         {
             // The decimal column belongs to the element, so the rule points at the element that
@@ -1084,6 +1265,43 @@ public sealed class AutomationWindow : Window
             {
                 Text = "Set it to tenths with a condition that the game clock is below 60 and the decimal appears by itself for the last minute.",
                 Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else if (action.Kind == AutomationActionKind.MoveObjects)
+        {
+            // One press moves a whole layer: a plate and its labels travel together, which is what
+            // the operator draws in the studio and expects from a condition.
+            var layout = LayoutFor(_selected, display);
+            var objects = AutomationRules.ObjectChoices(layout);
+            var choices = new List<ObjectChoice> { new("", "Whole layout · every object") };
+            choices.AddRange(objects.Select(option => new ObjectChoice(option.Id, option.Name)));
+            var picker = new ComboBox
+            {
+                ItemsSource = choices,
+                DisplayMemberPath = "Label",
+                SelectedItem = choices.FirstOrDefault(choice =>
+                    string.Equals(choice.Id, action.Value, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(choice.Label, action.Value, StringComparison.OrdinalIgnoreCase)) ?? choices[0],
+                FontSize = 11, MinHeight = 28,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (_building || picker.SelectedItem is not ObjectChoice choice) return;
+                action.Value = choice.Id;
+                Persist();
+            };
+            panel.Children.Add(FieldLabel("Objects to move"));
+            panel.Children.Add(picker);
+            panel.Children.Add(FieldLabel("X"));
+            panel.Children.Add(NumberBox(action.Number, value => { action.Number = value; Persist(); }));
+            panel.Children.Add(FieldLabel("Y"));
+            panel.Children.Add(NumberBox(action.Number2, value => { action.Number2 = value; Persist(); }));
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Moves every object of the layer by the same amount while the rule matches, and puts them back when it stops.",
+                Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
             });
         }
         else
@@ -1204,6 +1422,26 @@ public sealed class AutomationWindow : Window
                 panel.Children.Add(FieldLabel("Y"));
                 panel.Children.Add(NumberBox(action.Number2, value => { action.Number2 = value; Persist(); }));
             }
+            else if (AutomationRules.IsStyleAction(action.Kind))
+            {
+                // Bold and italic are read as on or off while the rule matches; the designed
+                // style returns by itself when the condition stops matching.
+                var states = new[] { "On", "Off" };
+                var style = new ComboBox
+                {
+                    ItemsSource = states, FontSize = 11, MinHeight = 28,
+                    SelectedIndex = action.Number >= 0.5 ? 0 : 1,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                style.SelectionChanged += (_, _) =>
+                {
+                    if (_building || style.SelectedIndex < 0) return;
+                    action.Number = style.SelectedIndex == 0 ? 1 : 0;
+                    Persist();
+                };
+                panel.Children.Add(FieldLabel(action.Kind == AutomationActionKind.SetBold ? "Bold" : "Italic"));
+                panel.Children.Add(style);
+            }
             else if (action.Kind == AutomationActionKind.Resize)
             {
                 panel.Children.Add(FieldLabel("Width"));
@@ -1263,6 +1501,22 @@ public sealed class AutomationWindow : Window
             if (element is not null) return element.Name;
         }
         return "element";
+    }
+
+    /// <summary>
+    /// The layout a rule belongs to. A layout rule names its own layout; anything else falls back
+    /// to the layout on air, which is where a live-switch object's state is kept.
+    /// </summary>
+    static ScorebugLayout? LayoutFor(AutomationRule? rule, ScorebugDisplay? display)
+    {
+        if (display is null) return null;
+        if (!string.IsNullOrWhiteSpace(rule?.LayoutId))
+        {
+            var named = display.Layouts.FirstOrDefault(layout =>
+                string.Equals(layout.Id, rule.LayoutId, StringComparison.OrdinalIgnoreCase));
+            if (named is not null) return named;
+        }
+        return display.Layouts.ElementAtOrDefault(display.PublishedIndex) ?? display.Layouts.FirstOrDefault();
     }
 
     static ElementChoice[] ElementChoices(ScorebugDisplay? display)
@@ -1416,6 +1670,7 @@ public sealed class AutomationWindow : Window
     sealed record OperatorChoice(AutomationOperator Operator, string Label) { public override string ToString() => Label; }
     sealed record ActionChoice(AutomationActionKind Kind, string Label) { public override string ToString() => Label; }
     sealed record ElementChoice(string LayoutId, string ElementId, string Label) { public override string ToString() => Label; }
+    sealed record ObjectChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record LayoutChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record PhaseChoice(AutomationActionPhase Phase, string Label) { public override string ToString() => Label; }
     sealed record ColorSourceChoice(ScorebugColorSource Source, string Label) { public override string ToString() => Label; }

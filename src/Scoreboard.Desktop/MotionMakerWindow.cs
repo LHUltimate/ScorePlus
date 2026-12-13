@@ -352,6 +352,10 @@ public sealed class MotionMakerWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        // Creating a video hand-over is its own short job, so it sits first in the bar rather than at
+        // the end of the timeline: one press opens the small window and the saved clip joins every
+        // transition list in the app.
+        if (_kind == MotionKind.Transition) actions.Children.Add(ActionButton("＋ New video transition", NewVideoTransition));
         actions.Children.Add(ActionButton("How it works", ShowHelp));
         actions.Children.Add(ActionButton("Save clip", SaveToLibrary));
         actions.Children.Add(ActionButton("Import " + Extension(), Import));
@@ -909,6 +913,7 @@ public sealed class MotionMakerWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+        if (_kind == MotionKind.Transition) actions.Children.Add(ActionButton("＋ New video transition", NewVideoTransition));
         actions.Children.Add(ActionButton("Quick start", QuickStart));
         actions.Children.Add(ActionButton("How to use", ShowHelp));
         actions.Children.Add(ActionButton("Save clip", SaveToLibrary));
@@ -1221,6 +1226,7 @@ public sealed class MotionMakerWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var fileRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        if (_kind == MotionKind.Transition) fileRow.Children.Add(ActionButton("＋ New video transition", NewVideoTransition));
         fileRow.Children.Add(ActionButton("Save clip", SaveToLibrary));
         fileRow.Children.Add(ActionButton("Import " + Extension(), Import));
         fileRow.Children.Add(ActionButton("Export " + Extension(), Export));
@@ -1818,6 +1824,25 @@ public sealed class MotionMakerWindow : Window
     }
 
     string Extension() => "." + MotionFiles.Extension(_kind);
+
+    /// <summary>
+    /// Opens the small video hand-over maker: it asks for a tag (the name shown in every list) and a
+    /// clip, then saves the entry into the show's transition library with its chroma keys. The
+    /// catalog's own change event refreshes the saved-clip list here, and the Live Switch, Camera
+    /// Switch, Live Clips and Display Studio pickers read the same list, so the new clip appears in
+    /// all of them without a restart.
+    /// </summary>
+    void NewVideoTransition()
+    {
+        if (_kind != MotionKind.Transition) return;
+        StopPlayback();
+        if (VideoTransitionWindow.Create(this, _catalog))
+        {
+            RefreshLibrary();
+            BuildStage();
+            _status.Text = "Video transition saved. Pick it in any transition list: Live Switch, Camera Switch, Live Clips and Display Studio.";
+        }
+    }
 
     void WireEasyControls()
     {
