@@ -297,7 +297,7 @@ public partial class ScorebugEditorWindow : Window
         var window=new Window
         {
             Owner=this,
-            Title="Transitions & score celebrations",
+            Title="Layout settings — transitions, score motions, sounds",
             Width=1160,
             Height=520,
             MinWidth=780,
@@ -663,6 +663,10 @@ public partial class ScorebugEditorWindow : Window
             finally { _applyingState = false; }
             Render();
             RefreshStates();
+            // A state can carry its own sound: choosing it previews the look and plays the cue, so
+            // the operator hears it before the Take goes to air.
+            CueSounds.Play(SelectedLayoutState?.SoundPath);
+            SyncScoreSettings();
             StateHintText.Text = $"  {label} previewed in the studio · press Take to put it on air · Update saves the canvas into it.";
         };
         return button;
@@ -756,6 +760,8 @@ public partial class ScorebugEditorWindow : Window
         _stateSignature = "";
         RefreshStates();
         Render();
+        CueSounds.Play(SelectedLayoutState?.SoundPath);
+        SyncScoreSettings();
         var name = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
             ? "Main" : SelectedLayoutState?.Name ?? "the state";
         StateHintText.Text = $"  {name} is on air. Click another state to preview it, then Take to switch.";
@@ -822,6 +828,7 @@ public partial class ScorebugEditorWindow : Window
                 : "These motions play for the exact score change, whichever team scores.";
         }
         finally { _scoreAnimationLoading=false; }
+        SyncScoreSettings();
     }
 
     void AddScoreAnimationRow(ScoreAnimationRule rule)
@@ -920,6 +927,265 @@ public partial class ScorebugEditorWindow : Window
 
     static string FormatScoreAmount(int amount)=>amount>0?$"+{amount}":amount.ToString();
 
+    // ---------- default score motion, sound cues and state-to-state hand-overs ----------
+
+    bool _defaultScoreLoading;
+    string _defaultChoiceLabels="";
+
+    /// <summary>
+    /// Fills the default score motion, the three sound pickers and the saved state hand-overs. It
+    /// runs whenever the rows are rebuilt or the studio selection changes, so a new saved clip or
+    /// state appears here without reopening the window.
+    /// </summary>
+    void SyncScoreSettings()
+    {
+        if(DefaultScoreAnimationBox is null||StateTransitionRows is null)return;
+        var layout=_catalog.Layout;
+        SyncDefaultScoreAnimation(layout);
+        SyncSoundCues(layout);
+        SyncStateTransitions(layout);
+    }
+
+    void SyncDefaultScoreAnimation(ScorebugLayout layout)
+    {
+        if(DefaultScoreAnimationBox is null)return;
+        _defaultScoreLoading=true;
+        try
+        {
+            var choices=ScoreAnimationChoices().ToList();
+            var labels=string.Join("|",choices.Select(choice=>choice.Label));
+            if(!string.Equals(labels,_defaultChoiceLabels))
+            {
+                _defaultChoiceLabels=labels;
+                DefaultScoreAnimationBox.ItemsSource=choices;
+            }
+            var current=layout.DefaultScoreAnimation;
+            DefaultScoreAnimationBox.SelectedItem=current is null
+                ?choices[0]
+                :choices.FirstOrDefault(choice=>choice.Clip is not null
+                    &&string.Equals(choice.Clip.Name,current.Name,StringComparison.OrdinalIgnoreCase))??choices[0];
+            if(DefaultScoreAnimationHintText is not null)
+                DefaultScoreAnimationHintText.Text=current is null
+                    ?"Any score change with no row of its own prints with no motion."
+                    :$"Any score change with no row of its own plays {current.Name}.";
+        }
+        finally{_defaultScoreLoading=false;}
+    }
+
+    void DefaultScoreAnimation_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_loading||_defaultScoreLoading)return;
+        if(DefaultScoreAnimationBox.SelectedItem is not ScoreAnimationChoice choice)return;
+        _catalog.Update(layout=>layout.DefaultScoreAnimation=choice.Clip is null||choice.Clip.IsEmpty
+            ?null:choice.Clip.Snapshot());
+        if(DefaultScoreAnimationHintText is not null)
+            DefaultScoreAnimationHintText.Text=choice.Clip is null
+                ?"Any score change with no row of its own prints with no motion."
+                :$"Any score change with no row of its own plays {choice.Label}.";
+    }
+
+    static string SoundLabel(string? path)=>
+        string.IsNullOrWhiteSpace(path)?"none":System.IO.Path.GetFileName(path.Trim());
+
+    void SyncSoundCues(ScorebugLayout layout)
+    {
+        if(SwitchSoundText is null)return;
+        SwitchSoundText.Text=SoundLabel(layout.SwitchSoundPath);
+        SwitchSoundText.ToolTip=layout.SwitchSoundPath;
+        SwitchSoundClearButton.IsEnabled=!string.IsNullOrWhiteSpace(layout.SwitchSoundPath);
+        var state=SelectedLayoutState;
+        StateSoundText.Text=SoundLabel(state?.SoundPath);
+        StateSoundText.ToolTip=state?.SoundPath;
+        StateSoundButton.IsEnabled=state is not null;
+        StateSoundClearButton.IsEnabled=state is not null&&!string.IsNullOrWhiteSpace(state.SoundPath);
+        var element=Selected;
+        LayerSoundText.Text=SoundLabel(element?.LayerOffSoundPath);
+        LayerSoundText.ToolTip=element?.LayerOffSoundPath;
+        LayerSoundButton.IsEnabled=element is not null;
+        LayerSoundClearButton.IsEnabled=element is not null&&!string.IsNullOrWhiteSpace(element.LayerOffSoundPath);
+    }
+
+    string? PickSoundFile(string title)
+    {
+        var dialog=new Microsoft.Win32.OpenFileDialog
+        {
+            Title=title,
+            Filter="Sound (*.wav;*.mp3;*.wma;*.m4a;*.aac)|*.wav;*.mp3;*.wma;*.m4a;*.aac|All files (*.*)|*.*"
+        };
+        return dialog.ShowDialog(this)==true?dialog.FileName:null;
+    }
+
+    void SwitchSound_Click(object sender,RoutedEventArgs e)
+    {
+        var path=PickSoundFile("Choose the sound for this layout going on air");
+        if(path is null)return;
+        _catalog.Update(layout=>layout.SwitchSoundPath=path);
+        CueSounds.Play(path);
+        SyncScoreSettings();
+    }
+
+    void SwitchSoundClear_Click(object sender,RoutedEventArgs e)
+    {
+        _catalog.Update(layout=>layout.SwitchSoundPath="");
+        SyncScoreSettings();
+    }
+
+    void StateSound_Click(object sender,RoutedEventArgs e)
+    {
+        var state=SelectedLayoutState;
+        if(state is null)return;
+        var path=PickSoundFile($"Choose the sound for {state.Name}");
+        if(path is null)return;
+        var id=state.Id;
+        _catalog.Update(layout=>
+        {
+            var target=layout.StateFor(id);
+            if(target is not null)target.SoundPath=path;
+        });
+        CueSounds.Play(path);
+        SyncScoreSettings();
+    }
+
+    void StateSoundClear_Click(object sender,RoutedEventArgs e)
+    {
+        var state=SelectedLayoutState;
+        if(state is null)return;
+        var id=state.Id;
+        _catalog.Update(layout=>
+        {
+            var target=layout.StateFor(id);
+            if(target is not null)target.SoundPath="";
+        });
+        SyncScoreSettings();
+    }
+
+    void LayerSound_Click(object sender,RoutedEventArgs e)
+    {
+        var element=Selected;
+        if(element is null)return;
+        var path=PickSoundFile($"Choose the sound for {element.Name} switching off");
+        if(path is null)return;
+        var id=element.Id;
+        _catalog.Update(layout=>
+        {
+            var target=layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
+            if(target is not null)target.LayerOffSoundPath=path;
+        });
+        CueSounds.Play(path);
+        SyncScoreSettings();
+    }
+
+    void LayerSoundClear_Click(object sender,RoutedEventArgs e)
+    {
+        var element=Selected;
+        if(element is null)return;
+        var id=element.Id;
+        _catalog.Update(layout=>
+        {
+            var target=layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
+            if(target is not null)target.LayerOffSoundPath="";
+        });
+        SyncScoreSettings();
+    }
+
+    sealed record StatePick(string Id,string Label){public override string ToString()=>Label;}
+    sealed record StatePair(string From,string To);
+
+    static string StateNameOf(ScorebugLayout layout,string? id)=>
+        string.Equals(id,ScorebugLayout.MainStateId,StringComparison.OrdinalIgnoreCase)
+            ?"Main"
+            :layout.StateFor(id)?.Name??"removed state";
+
+    List<StatePick> StatePicks()
+    {
+        var layout=_catalog.Layout;
+        var picks=new List<StatePick>{new(ScorebugLayout.MainStateId,"Main")};
+        foreach(var state in layout.States) picks.Add(new StatePick(state.Id,state.Name));
+        return picks;
+    }
+
+    void SyncStateTransitions(ScorebugLayout layout)
+    {
+        if(StateFromBox is null||StateToBox is null||StateTransitionRows is null)return;
+        var picks=StatePicks();
+        var from=(StateFromBox.SelectedItem as StatePick)?.Id;
+        var to=(StateToBox.SelectedItem as StatePick)?.Id;
+        StateFromBox.ItemsSource=picks;
+        StateToBox.ItemsSource=picks.ToList();
+        StateFromBox.SelectedItem=picks.FirstOrDefault(pick=>string.Equals(pick.Id,from,StringComparison.OrdinalIgnoreCase))??picks[0];
+        StateToBox.SelectedItem=picks.FirstOrDefault(pick=>string.Equals(pick.Id,to,StringComparison.OrdinalIgnoreCase))
+            ??picks[Math.Min(1,picks.Count-1)];
+        var rules=layout.StateTransitions??[];
+        StateTransitionRows.Children.Clear();
+        foreach(var rule in rules)
+        {
+            var pair=new StatePair(rule.FromStateId,rule.ToStateId);
+            var row=new DockPanel{Margin=new Thickness(0,0,0,3)};
+            var remove=new Button{Content="Remove",FontSize=10,Padding=new Thickness(8,2,8,2),Margin=new Thickness(6,0,0,0),Tag=pair,
+                ToolTip="Remove this state hand-over"};
+            remove.Click+=StateTransitionRemove_Click;
+            DockPanel.SetDock(remove,Dock.Right);
+            row.Children.Add(remove);
+            var build=new Button{Content="Design…",FontSize=10,Padding=new Thickness(8,2,8,2),Margin=new Thickness(6,0,0,0),Tag=pair,
+                ToolTip="Open this pair's clip in the Transition Builder"};
+            build.Click+=StateTransitionBuild_Click;
+            DockPanel.SetDock(build,Dock.Right);
+            row.Children.Add(build);
+            row.Children.Add(new TextBlock
+            {
+                Text=$"{StateNameOf(layout,rule.FromStateId)}  →  {StateNameOf(layout,rule.ToStateId)}   ·   {rule.Clip?.Name??"no clip"}",
+                FontSize=10,Foreground=new SolidColorBrush(Color.FromRgb(0x93,0xA0,0xB2)),
+                VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis
+            });
+            StateTransitionRows.Children.Add(row);
+        }
+        if(StateTransitionEmptyText is not null)
+            StateTransitionEmptyText.Visibility=rules.Count==0&&_showHints?Visibility.Visible:Visibility.Collapsed;
+    }
+
+    void StateTransitionAdd_Click(object sender,RoutedEventArgs e)
+    {
+        if(StateFromBox.SelectedItem is not StatePick from||StateToBox.SelectedItem is not StatePick to)return;
+        if(string.Equals(from.Id,to.Id,StringComparison.OrdinalIgnoreCase))
+        {
+            StateTransitionHintText.Text="Pick two different states — a state cannot transition to itself.";
+            return;
+        }
+        _catalog.Update(layout=>layout.SetStateTransition(from.Id,to.Id,MotionClip.TransitionPreset("Dissolve")));
+        StateTransitionHintText.Text=$"Saved {from.Label} → {to.Label}. Design its clip or pick a saved one.";
+        SyncScoreSettings();
+    }
+
+    void StateTransitionRemove_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not FrameworkElement{Tag:StatePair pair})return;
+        _catalog.Update(layout=>layout.SetStateTransition(pair.From,pair.To,null));
+        StateTransitionHintText.Text="Removed. The state's own hand-over is used again for that change.";
+        SyncScoreSettings();
+    }
+
+    void StateTransitionBuild_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not FrameworkElement{Tag:StatePair pair})return;
+        var layout=_catalog.Layout;
+        var existing=layout.StateTransitionFor(pair.From,pair.To);
+        var known=_catalog.Transitions.Select(clip=>clip.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var maker=new MotionMakerWindow(MotionKind.Transition,_catalog,_engine,PreferencesStore.Load().Theme,
+            existing?.Snapshot(),layout.Id){Owner=this};
+        maker.ShowDialog();
+        // The maker saves into the library. An edit keeps its id; a brand new clip is the one that
+        // did not exist before the window opened.
+        MotionClip? made=existing is null
+            ?null
+            :_catalog.Transitions.FirstOrDefault(clip=>string.Equals(clip.Id,existing.Id,StringComparison.OrdinalIgnoreCase));
+        made??=_catalog.Transitions.LastOrDefault(clip=>!known.Contains(clip.Id));
+        if(made is null)return;
+        _catalog.Update(edit=>edit.SetStateTransition(pair.From,pair.To,made));
+        var current=_catalog.Layout;
+        StateTransitionHintText.Text=$"Saved · {made.Name} joins {StateNameOf(current,pair.From)} → {StateNameOf(current,pair.To)}.";
+        SyncScoreSettings();
+    }
+
     /// <summary>Where the value sits inside its box, offered beside the text content.</summary>
         sealed record AlignOption(ScorebugTextAlign Align, string Label) { public override string ToString() => Label; }
     sealed record ScoreAnimationChoice(string Label, MotionClip? Clip) { public override string ToString() => Label; }
@@ -1008,7 +1274,7 @@ public partial class ScorebugEditorWindow : Window
         RefreshBlendPanel();
         BuildEffectPanel();
         RefreshEffectPanel();
-        Layers.SelectionChanged += (_, _) => { RefreshLogicPanel(); RefreshBlendPanel(); RefreshEffectPanel(); };
+        Layers.SelectionChanged += (_, _) => { RefreshLogicPanel(); RefreshBlendPanel(); RefreshEffectPanel(); SyncScoreSettings(); };
         // Saved clips are offered beside the presets by RefreshMotionLists.
         // Built-in arrivals plus the show's named transitions, by RefreshLayoutTransitionChoices.
         ShapeInput.ItemsSource=Enum.GetValues<ScorebugShape>();

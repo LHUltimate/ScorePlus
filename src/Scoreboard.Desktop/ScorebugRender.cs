@@ -1178,7 +1178,11 @@ public sealed class ScorebugTextBlock : TextBlock
         FontStyle = item.Italic ? FontStyles.Italic : FontStyles.Normal;
         // A gradient or a textured paint fills the letters themselves.
         Foreground = Paint.Text(item, state);
-        Opacity = Math.Clamp(item.TextOpacity, 0, 1);
+        // The empty beat of a hold crossing is drawn by setting this block's opacity to zero. A
+        // repaint while that beat is running used to put the design opacity back, so a three-second
+        // wait showed the new value after one clock tick. Only write the design level when nothing
+        // is being animated, and let the animation own the value while it runs.
+        if (!_animating) Opacity = Math.Clamp(item.TextOpacity, 0, 1);
         var decorations = new TextDecorationCollection();
         if (item.Underline) decorations.Add(System.Windows.TextDecorations.Underline[0]);
         if (item.StrikeThrough) decorations.Add(System.Windows.TextDecorations.Strikethrough[0]);
@@ -1307,7 +1311,6 @@ public sealed class ScorebugTextBlock : TextBlock
         // is why a ticking clock made a two-second blank look like it never ended.
         if (!force && _animating && _holdTimer is { IsEnabled: true })
         {
-            Console.WriteLine($"[dbg] absorb '{text}'");
             _shown = text;
             _queuedText = null;
             _holdLandingText = text;
@@ -1416,7 +1419,6 @@ public sealed class ScorebugTextBlock : TextBlock
 
     void Snap(string text)
     {
-        Console.WriteLine($"[dbg] Snap '{text}' animating={_animating} hold={HoldRunning}");
         _generation++;
         _queuedText = null;
         ClearPhase();
@@ -1606,7 +1608,6 @@ public sealed class ScorebugTextBlock : TextBlock
                 cutTimer.Stop();
                 if (ReferenceEquals(_holdTimer, cutTimer)) _holdTimer = null;
                 if (generation != _generation) return;
-                Console.WriteLine("[dbg] hold tick fired");
                 BeginAnimation(OpacityProperty, null);
                 Opacity = targetOpacity;
                 // Land whatever the newest value was while the element sat blank.
@@ -1870,7 +1871,6 @@ public sealed class ScorebugTextBlock : TextBlock
     /// </summary>
     void ClearPhase()
     {
-        Console.WriteLine("[dbg] ClearPhase");
         _countTimer?.Stop();
         _countTimer = null;
         _finishTimer?.Stop();

@@ -5840,13 +5840,13 @@ internal static class Program
                     || layoutMain.Scorebug.Layouts[0].ScoreAnimations.Count != 0)
                     throw new Exception("FAIL: a score animation leaked onto the display's other layout");
                 var motionsButton = FindAll<Button>(layoutStudio).First(button =>
-                    string.Equals(button.Content?.ToString(), "Motions…", StringComparison.Ordinal));
+                    string.Equals(button.Content?.ToString(), "Layout Settings…", StringComparison.Ordinal));
                 motionsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(150));
                 var motionWindow = Application.Current.Windows.OfType<Window>()
-                    .FirstOrDefault(window => window.Title == "Transitions & score celebrations");
+                    .FirstOrDefault(window => window.Title == "Layout settings — transitions, score motions, sounds");
                 if (motionWindow is null)
-                    throw new Exception("FAIL: the Motions window did not open from the studio");
+                    throw new Exception("FAIL: the Layout Settings window did not open from the studio");
                 motionWindow.Close();
                 layoutMain.Scorebug.SelectLayout(0);
                 layoutStudio.UpdateLayout();
@@ -6343,11 +6343,43 @@ internal static class Program
                     if (!cutLanded || cutBlock.Text != "17")
                         throw new Exception($"FAIL: the cut hold landed at '{cutBlock.Text}' with opacity {cutBlock.Opacity:0.00}");
                     cutHost.Close();
+                    // A repaint while the beat is running must not put the value back. The paint pass
+                    // calls ApplyStyle on every clock tick, and writing the design opacity there
+                    // ended a three-second hold after one tick — the operator's report exactly.
+                    var repaintHolder = new ScorebugElement
+                    {
+                        Transition = ScorebugTransition.HoldCut, TransitionSeconds = 0.2, TransitionHoldSeconds = 3, FontSize = 40
+                    };
+                    var repaintBlock = new ScorebugTextBlock(repaintHolder);
+                    var repaintHost = new TestWindow { Width = 360, Height = 160, Content = repaintBlock };
+                    ShowForSmoke(repaintHost);
+                    repaintHost.UpdateLayout();
+                    repaintBlock.UpdateText("10", ScorebugTransition.Cut);
+                    repaintBlock.UpdateText("17", ScorebugTransition.HoldCut, 0.2);
+                    Pump(TimeSpan.FromMilliseconds(400));
+                    repaintBlock.ApplyStyle(repaintHolder, null);
+                    Pump(TimeSpan.FromMilliseconds(600));
+                    if (repaintBlock.Opacity > 0.05)
+                        throw new Exception("FAIL: a repaint ended the hold early (opacity " + repaintBlock.Opacity.ToString("0.00") + ")");
+                    // One second into a three-second beat the element must still be blank.
+                    if (!repaintBlock.HoldRunning)
+                        throw new Exception("FAIL: the three-second hold stopped after a repaint");
+                    var repaintLanded = false;
+                    for (var step = 0; step < 80 && !repaintLanded; step++)
+                    {
+                        Pump(TimeSpan.FromMilliseconds(50));
+                        repaintLanded = repaintBlock.Opacity > 0.95;
+                    }
+                    if (!repaintLanded || repaintBlock.Text != "17")
+                        throw new Exception("FAIL: the three-second hold never landed at '17' (" + repaintBlock.Text + ")");
+                    repaintHost.Close();
                     // A value that arrives during the empty beat becomes the one that lands. It must
                     // not restart the beat, or a ticking clock never lets the element come back.
+                    // The beat is thirty seconds long so this check cannot be beaten by a slow
+                    // machine: the beat is ended by hand, not by the timer.
                     var tickHolder = new ScorebugElement
                     {
-                        Transition = ScorebugTransition.HoldCut, TransitionSeconds = 0.2, TransitionHoldSeconds = 2, FontSize = 40
+                        Transition = ScorebugTransition.HoldCut, TransitionSeconds = 0.2, TransitionHoldSeconds = 30, FontSize = 40
                     };
                     var tickBlock = new ScorebugTextBlock(tickHolder);
                     var tickHost = new TestWindow { Width = 360, Height = 160, Content = tickBlock };
@@ -6355,21 +6387,20 @@ internal static class Program
                     tickHost.UpdateLayout();
                     tickBlock.UpdateText("10", ScorebugTransition.Cut);
                     tickBlock.UpdateText("17", ScorebugTransition.HoldCut, 0.2);
-                    Console.WriteLine($"    [diag] after IN hold={tickBlock.HoldRunning} animating={tickBlock.IsAnimating} holdSeconds={tickBlock.DebugHoldSeconds} opacity={tickBlock.Opacity:0.000}");
-                    Pump(TimeSpan.FromMilliseconds(900));
-                    Console.WriteLine($"    [diag] at 900 hold={tickBlock.HoldRunning} animating={tickBlock.IsAnimating} opacity={tickBlock.Opacity:0.000} text='{tickBlock.Text}'");
+                    Pump(TimeSpan.FromMilliseconds(120));
+                    if (!tickBlock.HoldRunning || tickBlock.Opacity > 0.05)
+                        throw new Exception($"FAIL: the thirty-second hold did not start (running {tickBlock.HoldRunning}, opacity {tickBlock.Opacity:0.00})");
                     tickBlock.UpdateText("18", ScorebugTransition.HoldCut, 0.2);
-                    Pump(TimeSpan.FromMilliseconds(700));
-                    Console.WriteLine($"    [diag] hold={tickBlock.HoldRunning} opacity={tickBlock.Opacity:0.000} text='{tickBlock.Text}' animating={tickBlock.IsAnimating}");
-                    if (tickBlock.Opacity > 0.05)
+                    Pump(TimeSpan.FromMilliseconds(120));
+                    if (tickBlock.Opacity > 0.05 || !tickBlock.HoldRunning)
                         throw new Exception($"FAIL: a value arriving during the hold restarted the empty beat (hold running {tickBlock.HoldRunning}, opacity {tickBlock.Opacity:0.00}, text '{tickBlock.Text}')");
-                    var tickLanded = false;
-                    for (var step = 0; step < 40 && !tickLanded; step++)
-                    {
-                        Pump(TimeSpan.FromMilliseconds(50));
-                        tickLanded = tickBlock.Opacity > 0.95;
-                    }
-                    if (!tickLanded || tickBlock.Text != "18")
+                    if (!string.Equals(tickBlock.Text, "18", StringComparison.Ordinal))
+                        throw new Exception($"FAIL: the value that arrived during the hold was not the one prepared to land ('{tickBlock.Text}')");
+                    // Settle is internal to the view (the canvas calls it when a celebration ends),
+                    // so the check ends the long beat the same way the graphic does.
+                    (typeof(ScorebugTextBlock).GetMethod("Settle", BindingFlags.Instance | BindingFlags.NonPublic)
+                        ?? throw new Exception("FAIL: the value block has no Settle")).Invoke(tickBlock, null);
+                    if (tickBlock.Opacity < 0.95 || tickBlock.Text != "18")
                         throw new Exception($"FAIL: the held element landed at '{tickBlock.Text}' with opacity {tickBlock.Opacity:0.00}");
                     tickHost.Close();
                     var fadeHolder = new ScorebugElement
@@ -6499,6 +6530,11 @@ internal static class Program
                 // A rule for +3 is what a layout saved from the studio carries: the value moves on
                 // its own layer, and the layer's fade must not run under it as "the default".
                 scoreRuleCatalog.ApplyScoreAnimationToLayout(3, MotionClip.ScoreAnimationPreset("Slide left"));
+                // A value with its own rule must play that rule, and one without a rule must play the
+                // layout default. +2 and +1 below prove the button that was pressed decides the look.
+                scoreRuleCatalog.ApplyScoreAnimationToLayout(2, MotionClip.ScoreAnimationPreset("Pop"));
+                scoreRuleCatalog.Update(layout => layout.DefaultScoreAnimation = MotionClip.ScoreAnimationPreset("Fade"));
+                scoreRuleCatalog.Layout.DefaultScoreAnimation = MotionClip.ScoreAnimationPreset("Fade");
                 var scoreRuleView = new ScorebugCanvasView(scoreRuleCatalog, scoreRuleEngine,
                     stateProvider: () => scoreRuleEngine.State, layoutProvider: () => scoreRuleCatalog.Layout);
                 var scoreRuleWindow = new TestWindow
@@ -6528,6 +6564,17 @@ internal static class Program
                     throw new Exception($"FAIL: a saved score rule did not move its score layer (largest shift {moved:0.0})");
                 if (scoreRuleCanvas.RenderTransform is TransformGroup || scoreRuleCanvas.Opacity < 0.95)
                     throw new Exception("FAIL: a saved score rule moved or faded the whole layout");
+                if (scoreRuleView.LastScoreMotionName != "Slide left")
+                    throw new Exception("FAIL: a +3 score played '" + scoreRuleView.LastScoreMotionName + "' instead of its own rule");
+                // The button decides the look: +2 has its own rule, +1 has none and takes the default.
+                scoreRuleEngine.Score(true, 2);
+                Pump(TimeSpan.FromMilliseconds(250));
+                if (scoreRuleView.LastScoreMotionName != "Pop")
+                    throw new Exception("FAIL: a +2 score played '" + scoreRuleView.LastScoreMotionName + "' instead of its own rule");
+                scoreRuleEngine.Score(true, 1);
+                Pump(TimeSpan.FromMilliseconds(250));
+                if (scoreRuleView.LastScoreMotionName != "Fade")
+                    throw new Exception("FAIL: a +1 score played '" + scoreRuleView.LastScoreMotionName + "' instead of the layout default");
                 scoreRuleWindow.Close();
                 Console.WriteLine("PASS: a saved score rule moves the score layer itself and leaves the layout still");
             }
@@ -8141,11 +8188,27 @@ internal static class Program
             if (FindAll<Button>(replaySwitch).Count(button => (button.Content as string) == "▶") < 2)
                 throw new Exception("FAIL: Replay Switch does not give each fill a play button");
             if (replaySliders.Count < 4)
-                throw new Exception($"FAIL: Replay Switch has {replaySliders.Count} bars; each fill needs a rewind bar and a replay bar");
+                throw new Exception($"FAIL: Replay Switch has {replaySliders.Count} bars; each fill needs a start bar and a speed bar");
+            // Each fill has one start bar and one speed bar. A second position bar is gone: the
+            // start bar decides where the replay begins and the lower bar decides how fast it plays.
+            var speedBars = replaySliders.Where(slider => Math.Abs(slider.Minimum - 0.1) < 0.001 && Math.Abs(slider.Maximum - 2) < 0.001).ToList();
+            if (speedBars.Count < 2)
+                throw new Exception($"FAIL: Replay Switch has {speedBars.Count} speed bars; each fill needs one");
+            // The hand-over a fill picks must reach the session that builds the replay cue. Saving the
+            // window's own preferences did not, so CUT dissolved and a chosen dissolve cut.
+            routeSession.SetReplaySwitch("Fade", 0.45);
+            if (routeSession.ReplaySwitchTransition != "Fade")
+                throw new Exception($"FAIL: a replay dissolve did not reach the session ('{routeSession.ReplaySwitchTransition}')");
+            routeSession.SetReplaySwitch("Cut", 0.45);
+            if (routeSession.ReplaySwitchTransition != "Cut")
+                throw new Exception($"FAIL: a replay cut did not reach the session ('{routeSession.ReplaySwitchTransition}')");
             // A camera take must drop a replay that is on air, or the camera switch could not win.
             routeSession.LeaveReplay();
             if (routeSession.IsReplaying || routeSession.ReplayOnAir)
                 throw new Exception("FAIL: the replay survived a live take");
+            // CLEAR must take the replay cue off the programme too, not only drop the decoders.
+            if (routeSession.Playback.NowPlaying is { ReplayCue: > 0 })
+                throw new Exception("FAIL: CLEAR left the replay on the audience output");
             replaySwitch.Close();
             Pump(TimeSpan.FromMilliseconds(80));
 
@@ -8397,6 +8460,60 @@ internal static class Program
                 using var page = client.Send(pageRequest, HttpCompletionOption.ResponseHeadersRead);
                 if (!page.IsSuccessStatusCode || page.Content.Headers.ContentType?.MediaType != "text/html")
                     throw new Exception($"FAIL: a browser got the raw stream instead of the player page ({page.StatusCode}, {page.Content.Headers.ContentType?.MediaType})");
+                // Close both before the frame check below: an MJPEG response that nobody reads keeps
+                // its server connection busy, and the frame check wants a clean one.
+                response.Dispose();
+                page.Dispose();
+            }
+            // The delivered picture must be a moving HD picture, not one still and not a soft one.
+            // Two frames are read across a real value change, and the JPEG itself is decoded so the
+            // check sees pixels rather than trusting a byte count.
+            using (var frameClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) })
+            {
+                var displayAt = liveBook.StreamUrl.IndexOf("/display/", StringComparison.Ordinal);
+                var streamBase = liveBook.StreamUrl[..displayAt];
+                var streamId = Uri.UnescapeDataString(liveBook.StreamUrl[(displayAt + 9)..]
+                    .Replace(".mjpeg", "", StringComparison.OrdinalIgnoreCase));
+                var frameUrl = streamBase + "/frame/" + Uri.EscapeDataString(streamId) + ".jpg";
+                // The request runs off the UI thread while the dispatcher keeps pumping: the studio
+                // makes its picture on this thread, so a blocking wait would stop the stream dead.
+                byte[] ReadFrame()
+                {
+                    var task = Task.Run(() =>
+                    {
+                        using var response = frameClient.GetAsync(frameUrl).GetAwaiter().GetResult();
+                        if ((int)response.StatusCode == 204) return [];
+                        response.EnsureSuccessStatusCode();
+                        return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                    });
+                    var deadline = DateTime.UtcNow.AddSeconds(6);
+                    while (!task.IsCompleted && DateTime.UtcNow < deadline) Pump(TimeSpan.FromMilliseconds(20));
+                    if (!task.IsCompleted)
+                        throw new Exception("FAIL: the Stream Studio frame endpoint did not answer in six seconds");
+                    return task.GetAwaiter().GetResult();
+                }
+                (int Width, byte[] Bytes) Decode(byte[] jpeg)
+                {
+                    using var memory = new MemoryStream(jpeg);
+                    var decoder = new JpegBitmapDecoder(memory, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                    return (decoder.Frames[0].PixelWidth, jpeg);
+                }
+                Pump(TimeSpan.FromMilliseconds(350));
+                var firstBytes = ReadFrame();
+                if (firstBytes.Length == 0)
+                    throw new Exception("FAIL: the Stream Studio frame endpoint answered no picture");
+                var (firstWidth, first) = Decode(firstBytes);
+                if (firstWidth < 1280)
+                    throw new Exception($"FAIL: the delivered stream is only {firstWidth}px wide");
+                var homeBefore = smokeEngine.State.HomeScore;
+                smokeEngine.SetScore(true, homeBefore + 2);
+                Pump(TimeSpan.FromMilliseconds(450));
+                var secondBytes = ReadFrame();
+                var (_, second) = Decode(secondBytes);
+                smokeEngine.SetScore(true, homeBefore);
+                if (second.SequenceEqual(first))
+                    throw new Exception($"FAIL: the stream did not change after a score ({first.Length} bytes both times)");
+                Console.WriteLine($"PASS: the delivered stream is a {firstWidth}px moving picture, not a still");
             }
             liveBook.Close();
             try { File.Delete(liveBookFile); } catch { }
@@ -8637,8 +8754,15 @@ internal static class Program
                     ?? throw new Exception("FAIL: the group layer disappeared after taking a state");
                 groupChip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(150));
+                // A layer chip stages the change like a state chip; TAKE publishes it.
+                if (stateLayout.Elements[0].Visible)
+                    throw new Exception("FAIL: choosing a group layer changed the programme before TAKE");
+                var layerTake = FindAll<Button>(stateSwitch).FirstOrDefault(button => (button.Content as string) == "TAKE")
+                    ?? throw new Exception("FAIL: Live Switch has no TAKE button for a staged layer");
+                layerTake.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(180));
                 if (!stateLayout.Elements[0].Visible || !stateLayout.Elements[1].Visible)
-                    throw new Exception("FAIL: the group layer did not turn every member on");
+                    throw new Exception("FAIL: taking a group layer did not turn every member on");
                 // A part does not snap: the switcher lists the template hand-overs and every saved
                 // clip, stores the choice on the layout, and publishes the chip through it.
                 var partOffBox = (ComboBox)stateSwitch.FindName("PartOffBox")!;
@@ -8665,6 +8789,9 @@ internal static class Program
                     throw new Exception("FAIL: choosing a part motion did not reach the layout");
                 var partSerial = stateLayout.PublishSerial;
                 groupPanel.Children.OfType<Button>().First(button => (button.Content as string) == "Stat panel")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(180));
+                FindAll<Button>(stateSwitch).First(button => (button.Content as string) == "TAKE")
                     .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(180));
                 if (stateLayout.PublishSerial != partSerial + 1

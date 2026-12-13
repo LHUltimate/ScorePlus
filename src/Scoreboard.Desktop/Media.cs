@@ -671,6 +671,22 @@ public sealed class MediaPlayback
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// Takes the on-air replay off the programme and starts nothing in its place, so the published
+    /// layout shows again. CLEAR used this to promise exactly that, but it only dropped the decoders:
+    /// the replay cue stayed on air and the audience kept its last frame.
+    /// </summary>
+    public void ClearOnAir()
+    {
+        _staged = null;
+        ReplayOnAir = false;
+        NowPlaying = null;
+        _previewEntry = null;
+        _activeFiles.RemoveAll(entry => entry.ReplayCue > 0);
+        Position = 0;
+        Changed?.Invoke();
+    }
+
     /// <summary>Drops the preview cue without disturbing what is on air.</summary>
     public void CancelStage()
     {

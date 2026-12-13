@@ -180,16 +180,21 @@ public partial class LiveSwitchWindow : Window
                 _previewStateLayoutId = "";
             }
             var staged = _previewStateId is null ? null : preview.StateFor(_previewStateId);
-            var previewLook = staged is null
-                ? preview
-                : _catalog.CopyLayoutWithState(preview.Id, _previewStateId) ?? preview;
+            if (!string.Equals(_previewLayerLayoutId, preview.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _previewLayers.Clear();
+                _previewLayerLayoutId = "";
+            }
+            // A layer chip stages a visibility change in the same preview monitor as a state chip.
+            // The copy draws the look on air with the staged layers, so nothing publishes early.
+            var previewLook = StagedLook(preview, staged);
 
             DisplayBox.ItemsSource = _catalog.Displays.Select((item, index) => new DisplayChoice(item.Id, $"{index + 1} · {item.Name}")).ToArray();
             DisplayBox.SelectedItem = DisplayBox.Items.OfType<DisplayChoice>().FirstOrDefault(choice => choice.Id == display.Id);
             MultiviewDisplayName.Text = $"   {display.Name}";
             ProgramLabel.Text = $"PROGRAM · {program.Name}";
             PreviewLabel.Text = staged is null
-                ? $"PREVIEW · {preview.Name}"
+                ? _previewLayers.Count == 0 ? $"PREVIEW · {preview.Name}" : $"PREVIEW · {preview.Name} · {_previewLayers.Count} layer change{(_previewLayers.Count == 1 ? "" : "s")}"
                 : $"PREVIEW · {preview.Name} · {staged.Name}";
 
             RefreshTransitions();
@@ -207,6 +212,8 @@ public partial class LiveSwitchWindow : Window
             RefreshGameData();
             SwitchStatus.Text = staged is not null
                 ? $"Previewing {staged.Name}. TAKE puts it on air."
+                : _previewLayers.Count > 0
+                    ? $"{_previewLayers.Count} layer change{(_previewLayers.Count == 1 ? "" : "s")} in preview. TAKE puts them on air."
                 : publishedIndex == _previewIndex
                     ? $"{program.Name} is on air. Choose another source to preview."
                     : $"Next: {preview.Name}";
@@ -802,6 +809,27 @@ public partial class LiveSwitchWindow : Window
     // A state chosen here is staged in the preview, not applied, until TAKE publishes it.
     string? _previewStateId;
     string _previewStateLayoutId = "";
+    // Layer chips are previewed the same way as state chips: the new visibility is held here and
+    // TAKE is what puts it on the programme.
+    readonly Dictionary<string, bool> _previewLayers = new(StringComparer.OrdinalIgnoreCase);
+    string _previewLayerLayoutId = "";
+
+    /// <summary>
+    /// The picture the preview monitor draws: the look on air, with the staged state and the staged
+    /// layers applied to a detached copy. The design and the programme stay untouched.
+    /// </summary>
+    ScorebugLayout StagedLook(ScorebugLayout preview, LayoutState? staged)
+    {
+        if (staged is null && _previewLayers.Count == 0) return preview;
+        var copy = _catalog.CopyLayoutWithState(preview.Id, staged?.Id ?? preview.ActiveStateId) ?? preview;
+        foreach (var change in _previewLayers)
+        {
+            var element = copy.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase));
+            if (element is not null) element.Visible = change.Value;
+        }
+        return copy;
+    }
 
     void BuildLayers(ScorebugLayout layout)
     {
@@ -815,36 +843,25 @@ public partial class LiveSwitchWindow : Window
         foreach (var element in Enumerable.Reverse(layout.Elements))
         {
             var item = element;
+            var stagedNow = PendingVisibility(layout.Id, item.Id);
+            var shown = stagedNow ?? item.Visible;
             var button = new Button
             {
-                Content = item.Name, Opacity = item.Visible ? 1 : 0.45,
-                ToolTip = item.Visible ? $"{item.Name} is visible · click to hide" : $"{item.Name} is hidden · click to show"
+                Content = stagedNow is null ? item.Name : $"PVW · {item.Name}", Opacity = shown ? 1 : 0.45,
+                ToolTip = stagedNow is null
+                    ? item.Visible ? $"{item.Name} is visible · click to preview hiding it" : $"{item.Name} is hidden · click to preview showing it"
+                    : $"{item.Name} is staged {(shown ? "on" : "off")} · TAKE puts it on air · click to change it again"
             };
             button.SetResourceReference(StyleProperty, "LayerChip");
             button.Click += (_, _) =>
             {
                 var id = item.Id;
-                // Read the live layer, not the chip's remembered look: another surface may have
-                // changed it since the chips were built, and the click must act on what is on air.
-                var hide = _catalog.FindLayout(layout.Id)?.Elements
+                // A chip stages the change in the preview monitor. TAKE is what publishes it, so a
+                // layer never leaves the programme on a stray click.
+                var live = _catalog.FindLayout(layout.Id)?.Elements
                     .FirstOrDefault(candidate => candidate.Id == id)?.Visible ?? true;
-                _previewStateId = null;
-                _previewStateLayoutId = "";
-                // The layer leaves or arrives through the part motion, not with a snap, and the
-                // display publishes again so every output sees the same take.
-                if (!_catalog.PublishPartChange(layout.Id, hide, edit =>
-                    {
-                        var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
-                        if (target is not null) target.Visible = !hide;
-                    }))
-                {
-                    _catalog.UpdateLayout(layout.Id, edit =>
-                    {
-                        var target = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
-                        if (target is not null) target.Visible = !hide;
-                    });
-                }
-                StatusText.Text = $"LAYER · {item.Name} {(hide ? "off" : "on")} · {PartMotionLabel(hide)}";
+                StageLayer(layout.Id, id, !Effective(layout.Id, id, live));
+                StatusText.Text = $"LAYER · {item.Name} {(Effective(layout.Id, id, live) ? "on" : "off")} in preview · press TAKE to put it on air · {PartMotionLabel(!Effective(layout.Id, id, live))}";
                 Refresh();
             };
             LayerPanel.Children.Add(button);
@@ -866,23 +883,15 @@ public partial class LiveSwitchWindow : Window
             button.SetResourceReference(StyleProperty, "LayerChip");
             button.Click += (_, _) =>
             {
-                _previewStateId = null;
-                _previewStateLayoutId = "";
-                // Same rule as a layer: the group's current state, not the state it had when the
-                // chip was drawn.
+                // Same rule as one layer: the whole group is staged in the preview monitor.
                 var live = _catalog.FindLayout(layout.Id);
                 var liveMembers = live?.Elements.Where(element => element.InGroup(id)).ToList() ?? [];
                 var groupOn = liveMembers.Count > 0 && liveMembers.All(element => element.Visible);
-                // One chip, one take: the whole group leaves or arrives on the part motion.
-                if (!_catalog.PublishPartChange(layout.Id, groupOn, edit =>
-                    {
-                        foreach (var member in edit.Elements.Where(element => element.InGroup(id)))
-                            member.Visible = !groupOn;
-                    }))
-                {
-                    _catalog.SetGroupVisible(layout.Id, id, !groupOn);
-                }
-                StatusText.Text = $"GROUP · {name} {(groupOn ? "off" : "on")} · {PartMotionLabel(groupOn)}";
+                var stagedGroupOn = liveMembers.Count > 0 && liveMembers.All(element =>
+                    Effective(layout.Id, element.Id, element.Visible));
+                var next = !stagedGroupOn;
+                foreach (var member in liveMembers) StageLayer(layout.Id, member.Id, next);
+                StatusText.Text = $"GROUP · {name} {(next ? "on" : "off")} in preview · press TAKE to put it on air · {PartMotionLabel(stagedGroupOn && !next)}";
                 Refresh();
             };
             GroupPanel.Children.Add(button);
@@ -1069,6 +1078,8 @@ public partial class LiveSwitchWindow : Window
             // matching the way every other source is previewed before it is taken.
             _previewStateId = id;
             _previewStateLayoutId = layout.Id;
+            // Choosing a state plays its cue, so the operator hears it before the take goes to air.
+            CueSounds.Play(layout.StateFor(id)?.SoundPath);
             StatusText.Text = $"STATE · {label} in preview · press TAKE to put it on air · {transition} {seconds:0.##}s";
             Refresh();
         };
@@ -1278,6 +1289,67 @@ public partial class LiveSwitchWindow : Window
         // Half-typed values are ignored; the button reads the field when it fires.
     }
 
+    /// <summary>Stages one layer's new visibility in the preview monitor.</summary>
+    void StageLayer(string layoutId, string elementId, bool visible)
+    {
+        _previewStateId = null;
+        _previewStateLayoutId = "";
+        if (!string.Equals(_previewLayerLayoutId, layoutId, StringComparison.OrdinalIgnoreCase))
+        {
+            _previewLayers.Clear();
+            _previewLayerLayoutId = layoutId;
+        }
+        _previewLayers[elementId] = visible;
+    }
+
+    /// <summary>The visibility a layer is staged to have, or null when it was not touched.</summary>
+    bool? PendingVisibility(string layoutId, string elementId) =>
+        string.Equals(_previewLayerLayoutId, layoutId, StringComparison.OrdinalIgnoreCase)
+        && _previewLayers.TryGetValue(elementId, out var staged) ? staged : null;
+
+    /// <summary>What the preview monitor shows for one layer: staged value first.</summary>
+    bool Effective(string layoutId, string elementId, bool stored) =>
+        PendingVisibility(layoutId, elementId) ?? stored;
+
+    /// <summary>
+    /// Publishes every staged layer of this layout as one take, through the part motion, and plays
+    /// the layer's own sound when it leaves. True when at least one layer changed.
+    /// </summary>
+    bool ApplyPreviewLayers(ScorebugLayout layout)
+    {
+        if (_previewLayers.Count == 0
+            || !string.Equals(_previewLayerLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase)) return false;
+        var changes = _previewLayers.ToArray();
+        _previewLayers.Clear();
+        _previewLayerLayoutId = "";
+        var applied = false;
+        foreach (var change in changes)
+        {
+            var target = layout.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase));
+            if (target is null || target.Visible == change.Value) continue;
+            var leaving = target.Visible;
+            var wanted = change.Value;
+            var id = change.Key;
+            if (!_catalog.PublishPartChange(layout.Id, leaving, edit =>
+                {
+                    var item = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
+                    if (item is not null) item.Visible = wanted;
+                }))
+            {
+                _catalog.UpdateLayout(layout.Id, edit =>
+                {
+                    var item = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
+                    if (item is not null) item.Visible = wanted;
+                });
+            }
+            // The sound belongs to the layer leaving the board, not to it coming back.
+            if (!wanted) CueSounds.Play(target.LayerOffSoundPath);
+            applied = true;
+        }
+        return applied;
+    }
+
     /// <summary>This window's own keys: take, cut, step the preview and update output.</summary>
     bool RunWindowShortcut(string action)
     {
@@ -1299,20 +1371,32 @@ public partial class LiveSwitchWindow : Window
 
     void Take(int index)
     {
+        var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
+        var layout = index >= 0 && index < display.Layouts.Count ? display.Layouts[index] : null;
+        // Staged layers are published first, so a state take that follows still wins.
+        var layersTaken = layout is not null && ApplyPreviewLayers(layout);
         // A staged state is applied for real here, with its own saved hand-over, and published.
         if (_previewStateId is { } stateId)
         {
-            var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
-            var layout = index >= 0 && index < display.Layouts.Count ? display.Layouts[index] : null;
+            var sound = layout?.StateFor(stateId)?.SoundPath;
             _previewStateId = null;
             _previewStateLayoutId = "";
             if (layout is not null && _catalog.ApplyLayoutState(layout.Id, stateId))
             {
                 _previewIndex = index;
+                // The state's hand-over clip and its sound both belong to this take.
+                CueSounds.Play(sound);
                 StatusText.Text = $"TAKEN · {display.Name} · {layout.Name} · state on air";
                 Refresh();
                 return;
             }
+        }
+        if (layersTaken)
+        {
+            _previewIndex = index;
+            StatusText.Text = $"TAKEN · {display.Name} · {layout?.Name} · layer change on air";
+            Refresh();
+            return;
         }
         Publish(index, cut: false);
     }
@@ -1321,6 +1405,8 @@ public partial class LiveSwitchWindow : Window
     {
         _previewStateId = null;
         _previewStateLayoutId = "";
+        _previewLayers.Clear();
+        _previewLayerLayoutId = "";
         var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
         if (index < 0 || index >= display.Layouts.Count) return;
         var transition = cut
@@ -1340,6 +1426,8 @@ public partial class LiveSwitchWindow : Window
             TransitionVideo = transition.Video, ClearTransitionVideo = transition.Video is null
         };
         if (!_catalog.PublishStoryboardScene(scene)) return;
+        // The layout can carry the sound of its own arrival.
+        CueSounds.Play(display.Layouts[index].SwitchSoundPath);
         _previewIndex = index;
         SwitchStatus.Text = $"{display.Layouts[index].Name} is on air ({transition.Label}{(cut ? "" : $" · {seconds:0.##}s")}).";
         StatusText.Text = $"TAKEN · {display.Name} · {display.Layouts[index].Name}";

@@ -10,8 +10,10 @@ using Size = OpenCvSharp.Size;
 
 namespace Scoreboard.Desktop;
 
-/// <summary>One recorded camera clip on disk. Replay scrubs across a rolling list of these.</summary>
-public sealed record CameraSegment(string Path, DateTimeOffset StartedAt, double Seconds)
+/// <summary>One recorded camera clip on disk. Replay scrubs across a rolling list of these. Fps is
+/// the rate the clip was actually written at, so a slow replay plays every recorded frame instead
+/// of stretching a short clip.</summary>
+public sealed record CameraSegment(string Path, DateTimeOffset StartedAt, double Seconds, double Fps = 15)
 {
     public DateTimeOffset EndsAt => StartedAt.AddSeconds(Seconds);
 }
@@ -34,10 +36,12 @@ public sealed class CameraFeed : IDisposable, ILiveSource
     // scorebug elements showing the camera should share the one feed.
     static readonly Dictionary<int, CameraFeed> Feeds = [];
 
-    // The capture device's own default resolution is used on purpose: forcing 720p on a webcam
-    // that only delivers 5 fps at that size makes the scorebug look frozen. The rate also matches
-    // the recorder, so an instant replay plays back at real speed rather than fast-forward.
-    const double FramesPerSecond = 15;
+    // The capture device's own default resolution and its own frame rate are used on purpose:
+    // forcing a size on a webcam that cannot do it makes the scorebug look frozen. The capture loop
+    // never sleeps for a target rate, so every frame the camera delivers is shown and recorded; the
+    // rate is measured from the frames that arrive and written into the clip, so a replay plays at
+    // real speed and a slow replay has the camera's own frames to work with.
+    const double FallbackFramesPerSecond = 15;
     static readonly TimeSpan SegmentLength = TimeSpan.FromSeconds(120);
 
     /// <summary>The replay window in Preferences defaults to two minutes.</summary>
@@ -59,6 +63,10 @@ public sealed class CameraFeed : IDisposable, ILiveSource
     bool _recordingFailed;
     // Clips that have been closed and can be read back. Newest last. A replay scrubs across these.
     readonly List<CameraSegment> _segments = [];
+    // The rate the current clip is written at. It follows the frames the device really delivers, and
+    // a clip is closed when the measured rate moves far enough to matter, so every clip on disk
+    // plays back at the speed it was recorded.
+    double _recordFps = FallbackFramesPerSecond;
 
     CameraFeed(int index, Dispatcher dispatcher)
     {
@@ -141,7 +149,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         _segmentPath = null;
         // A clip shorter than half a second is not a replay; a finished one joins the buffer.
         if (path is not null && seconds >= 0.5 && File.Exists(path))
-            _segments.Add(new CameraSegment(path, new DateTimeOffset(_segmentStarted, TimeSpan.Zero), seconds));
+            _segments.Add(new CameraSegment(path, new DateTimeOffset(_segmentStarted, TimeSpan.Zero), seconds, _recordFps));
         PruneSegments();
     }
 
@@ -172,7 +180,9 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                 using var capture = new VideoCapture(segment.Path);
                 if (!capture.IsOpened()) continue;
                 using var frame = new Mat();
-                var fps = Math.Max(1, (int)Math.Round(FramesPerSecond));
+                // Each clip carries the rate it was written at. Using one fixed rate made a camera
+                // recorded at 30 fps play its export at half speed.
+                var fps = Math.Max(1, (int)Math.Round(segment.Fps > 1 ? segment.Fps : FallbackFramesPerSecond));
                 var startOffset = Math.Max(0, (from - segment.StartedAt).TotalSeconds);
                 var endOffset = Math.Min(segment.Seconds, (to - segment.StartedAt).TotalSeconds);
                 var firstFrame = (int)Math.Round(startOffset * fps);
@@ -184,7 +194,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                     if (!capture.Read(frame) || frame.Empty()) break;
                     if (writer is null)
                     {
-                        writer = new VideoWriter(outputPath, FourCC.MJPG, FramesPerSecond,
+                        writer = new VideoWriter(outputPath, FourCC.MJPG, segment.Fps > 1 ? segment.Fps : FallbackFramesPerSecond,
                             new Size(Math.Max(2, frame.Width), Math.Max(2, frame.Height)));
                         if (!writer.IsOpened()) { error = "The clip file could not be written."; return false; }
                     }
@@ -331,20 +341,39 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                 return;
             }
             using var frame = new Mat();
-            var interval = (int)(1000 / FramesPerSecond);
+            // The device paces this loop: Read blocks until it has the next frame. There is no sleep
+            // and no target rate, so a 60 fps camera is captured and recorded at 60 fps instead of
+            // being cut to 15 and then looking choppy when a replay slows it down.
+            var measured = capture.Fps;
+            if (!double.IsFinite(measured) || measured < 1 || measured > 240) measured = FallbackFramesPerSecond;
+            _recordFps = measured;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var frames = 0;
             while (_wanted)
             {
-                var started = Environment.TickCount64;
                 if (!capture.Read(frame) || frame.Empty())
                 {
-                    Thread.Sleep(60);
+                    Thread.Sleep(20);
                     continue;
+                }
+                frames++;
+                // A second of real frames sets the rate. When it drifts away from the rate the clip
+                // is being written at, the clip is closed so the next one carries the true rate.
+                if (clock.Elapsed.TotalSeconds >= 1)
+                {
+                    measured = frames / clock.Elapsed.TotalSeconds;
+                    clock.Restart();
+                    frames = 0;
+                    if (measured >= 1 && Math.Abs(measured - _recordFps) > 2.5)
+                    {
+                        // Close the clip at the rate it was written at, then let the next clip use
+                        // the newly measured rate.
+                        lock (_gate) CloseWriter();
+                        _recordFps = measured;
+                    }
                 }
                 RecordFrame(frame);
                 PublishFrame(frame);
-                var spent = (int)(Environment.TickCount64 - started);
-                var wait = interval - spent;
-                if (wait > 0) Thread.Sleep(wait);
             }
         }
         catch (Exception ex)
@@ -387,7 +416,8 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                     Directory.CreateDirectory(folder);
                     PruneFolder(folder);
                     var path = Path.Combine(folder, $"camera-{DateTime.Now:yyyyMMdd-HHmmss}.avi");
-                    var writer = new VideoWriter(path, FourCC.MJPG, FramesPerSecond,
+                    var writer = new VideoWriter(path, FourCC.MJPG,
+                        _recordFps > 1 ? _recordFps : FallbackFramesPerSecond,
                         new Size(Math.Max(2, frame.Width), Math.Max(2, frame.Height)));
                     if (!writer.IsOpened())
                     {

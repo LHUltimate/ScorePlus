@@ -344,6 +344,25 @@ public sealed class MediaSession
     public double ReplaySwitchTransitionSeconds =>
         MediaLibrary.NormalizeTransitionSeconds(_preferences.ReplaySwitchTransitionSeconds);
 
+    /// <summary>
+    /// Sets the hand-over the next replay arrives on. A desk window keeps its own copy of the
+    /// preferences, so saving that copy never reached this session: a fill set to a dissolve still
+    /// cut, and CUT still dissolved. The window must call this instead.
+    /// </summary>
+    public void SetReplaySwitch(string? transition, double seconds)
+    {
+        var normalized = string.Equals((transition ?? "").Trim(), "Camera", StringComparison.OrdinalIgnoreCase)
+            ? "Camera"
+            : MediaLibrary.NormalizeTransition(transition);
+        var clamped = MediaLibrary.NormalizeTransitionSeconds(seconds);
+        if (string.Equals(_preferences.ReplaySwitchTransition, normalized, StringComparison.OrdinalIgnoreCase)
+            && Math.Abs(_preferences.ReplaySwitchTransitionSeconds - clamped) < 0.0005) return;
+        _preferences.ReplaySwitchTransition = normalized;
+        _preferences.ReplaySwitchTransitionSeconds = clamped;
+        try { PreferencesStore.Save(_preferences); } catch { }
+        StateChanged?.Invoke();
+    }
+
     public string ReplayTag => MediaLibrary.NormalizeTag(_preferences.ReplayTag);
 
     /// <summary>Changes the replay tag and moves the cue that is already open onto it.</summary>
@@ -2127,6 +2146,9 @@ public sealed class MediaSession
         _previewReplayCamera = null;
         Playback.AttachPreviewReplay(_replay);
         Playback.CancelStage();
+        // The replay cue must also leave the programme itself. Dropping only the decoders left the
+        // audience on the replay's last frame, which is why CLEAR looked dead.
+        Playback.ClearOnAir();
         _replay.Close();
         if (preview is not null)
         {

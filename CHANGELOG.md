@@ -5,19 +5,57 @@ working tree for the version below.
 
 ## b1.3
 
+### Layout settings, score motions and sounds
+
+- The studio's Motions… button is now Layout Settings…, and its window holds the transition, the
+  score motions, the sounds and the state hand-overs in one place.
+- A score change with no row of its own plays the layout's default score animation, so a +2 or a
+  correction still animates on a layout that only designs +3 and +6.
+- Sound effects: a sound for the layout going on air, a sound for a chosen or taken state, and a
+  sound for a layer switching off. A missing file stays silent.
+- State hand-overs are saved per state pair  (for example Main → State 2 or State 1 → State 4), and several pairs can share one clip. A pair
+  is designed in the Transition Builder.
+- Live Switch previews a layer change like a state change: the chip stages it and TAKE publishes it
+  through the part motion, so a stray click no longer takes a layer off the programme.
+- Sound files travel with the show in the node package.
+
+### Stream
+
+- The channel player asks for the next picture on one kept-alive connection, and the headend answers
+  only with a picture that is newer than the last one. A viewer never draws the same picture again.
+- A channel stream surface now follows every game value, not only the clocks. It used to keep the
+  picture it was built with, which read as a still image after a score or a state change.
+- Stream Studio never sends a picture below 720p, and JPEG quality is 92. It used to shrink the
+  wire picture to 960px when a frame was slow, which looked blocky on a television.
+- Stream Studio and Live Channel render at 30 and 20 pictures a second instead of 60. A full-HD
+  rasterise of every frame on the dispatcher was what made the audience view and the program
+  preview stutter while a stream was live.
+
 ### Replay Switch (new desk)
 
 - Added a replay-only switch window: a wall of every replay camera, two fills, a target fill, and a
   take panel.
 - A fill holds a camera, its own rewind start, its own hand-over and its own tag.
 - Each fill decodes its own picture, so two fills can hold two different moments of two cameras.
-- Each fill has a play/pause button and a position bar for its replay.
+- Each fill has one start bar (where the replay begins) and one speed bar (how fast it plays).
+  The separate position bar is gone: the start bar is the only place control.
 - TAKE sends a fill to air on its own transition; CUT sends it with a hard cut.
+- A take no longer starts the replay by itself. It goes to air on the frame it holds, and ▶ rolls it
+  from the start point at the speed the bar shows.
 - Picking a camera loads a held frame instead of starting the replay on its own.
 - REFRESH reads the cameras again and puts both fills back on their rewind point.
 - Added CLEAR, which takes the replay off the audience output and leaves the published layout on
   screen. Live Clips gained the same button.
 - Added a preference for timed updates: off by default, with 1 to 60 seconds between reads.
+
+### Cameras and animations
+
+- A camera is captured and recorded at the rate the device delivers, not a fixed 15 fps. Each clip
+  carries the rate it was written at, so a replay plays at real speed and slow motion has every
+  frame the camera gave.
+- A hold crossing keeps its own empty beat. A repaint during the beat wrote the design opacity back,
+  so a three-second wait ended after one clock tick.
+- The debug console lines left in the value crossing and the clear phase are gone.
 
 ### Replay
 
@@ -25,7 +63,7 @@ working tree for the version below.
   booth.
 - A camera take now overrides a replay, on air or waiting, and returns the programme to the live
   camera with its own hand-over.
-- A replay take arrives rolling, not frozen.
+- A replay take arrives on the frame it holds. The Replay Switch's ▶ starts and stops it.
 - The Replay Switch keeps its own decoder, so the booth's playhead is not moved by the other desk.
 
 ### Switching and cameras

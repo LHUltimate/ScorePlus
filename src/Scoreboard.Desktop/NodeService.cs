@@ -555,6 +555,12 @@ public sealed class NodeService : IDisposable
             foreach (var layout in display.Layouts)
             {
                 if (!string.IsNullOrWhiteSpace(layout.TransitionVideoPath)) yield return layout.TransitionVideoPath;
+                // A take can carry a sound, so a node plays the same cue as the show machine.
+                if (!string.IsNullOrWhiteSpace(layout.SwitchSoundPath)) yield return layout.SwitchSoundPath;
+                foreach (var state in (layout.States ?? []).Append(layout.MainState))
+                    if (state is not null && !string.IsNullOrWhiteSpace(state.SoundPath)) yield return state.SoundPath;
+                foreach (var element in layout.Elements ?? [])
+                    if (!string.IsNullOrWhiteSpace(element.LayerOffSoundPath)) yield return element.LayerOffSoundPath;
                 if (!string.IsNullOrWhiteSpace(layout.TouchdownVideo?.Path)) yield return layout.TouchdownVideo.Path;
                 if (!string.IsNullOrWhiteSpace(layout.FieldGoalVideo?.Path)) yield return layout.FieldGoalVideo.Path;
                 foreach (var video in layout.ScoreVideos ?? [])

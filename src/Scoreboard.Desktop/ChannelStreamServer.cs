@@ -25,6 +25,11 @@ public sealed class ChannelStreamServer : IDisposable
     // When a browser last asked for a still. The Live Channel page renders 720p frames only while
     // somebody is actually watching, so an idle headend costs no CPU on the show machine.
     readonly ConcurrentDictionary<string, DateTime> _frameRequests = new(StringComparer.OrdinalIgnoreCase);
+    // A number that grows with every delivered picture. A player waits for it to change instead of
+    // comparing arrays: a producer that reuses one buffer still marks a new picture this way.
+    readonly ConcurrentDictionary<string, long> _frameStamps = new(StringComparer.OrdinalIgnoreCase);
+    long _nextStamp;
+    readonly ConcurrentDictionary<string, DateTime> _askedAt = new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource _stop = new();
     TcpListener? _listener;
     Task? _accept;
@@ -35,6 +40,11 @@ public sealed class ChannelStreamServer : IDisposable
     public string? Error { get; private set; }
     public Func<IReadOnlyList<ChannelHealth>>? HealthProvider { get; set; }
     public Func<string, byte[]?>? FrameProvider { get; set; }
+    /// <summary>
+    /// Called when a player is waiting for a newer picture of this id. The window that draws the
+    /// stream uses it to render on the spot, so a viewer never waits for a watch flag or a timer.
+    /// </summary>
+    public Action<string>? FrameWanted { get; set; }
     /// <summary>Supplies one still PNG for the fill or key plane. The bool is true for key.</summary>
     public Func<string, bool, byte[]?>? PngProvider { get; set; }
 
@@ -87,13 +97,17 @@ public sealed class ChannelStreamServer : IDisposable
         _frames.Clear();
         _viewers.Clear();
         _frameRequests.Clear();
+        _frameStamps.Clear();
+        _askedAt.Clear();
         _listener = null;
         _accept = null;
     }
 
     public void UpdateFrame(string displayId, byte[] jpeg)
     {
-        if (jpeg.Length > 0) _frames[displayId] = jpeg;
+        if (jpeg.Length == 0) return;
+        _frames[displayId] = jpeg;
+        _frameStamps[displayId] = Interlocked.Increment(ref _nextStamp);
     }
 
     /// <summary>The picture plane: full-rate MJPEG for VLC, OBS and hardware decoders.</summary>
@@ -211,33 +225,47 @@ public sealed class ChannelStreamServer : IDisposable
                 }
                 if (path.StartsWith("/frame/", StringComparison.OrdinalIgnoreCase))
                 {
-                    // The player page asks for the next picture as soon as the last one is on
-                    // screen. Answering at once sent the same stored JPEG up to sixty times a
-                    // second over WiFi: many hundred kilobytes each, standing in the way of the
-                    // next real frame. The request is now held until a newer picture exists (one
-                    // second at most), so every response carries one new frame.
+                    // The player page asks for one picture at a time and asks again the moment it has
+                    // it. A request that has no newer picture yet is answered with "nothing new" (204)
+                    // instead of the picture it already shows: sending the same JPEG again over and
+                    // over is what made a player look frozen on one still image.
                     var frameId = FrameIdOf(path);
-                    byte[]? lastSent = null;
+                    long sent = -1;
                     while (!_stop.IsCancellationRequested)
                     {
                         _frameRequests[frameId] = DateTime.UtcNow;
-                        var frame = LatestFrame(frameId);
-                        var waited = 0;
-                        while (frame is not null && ReferenceEquals(frame, lastSent) && waited < 1000
-                               && !_stop.IsCancellationRequested)
+                        AskForFrame(frameId);
+                        var deadline = Environment.TickCount64 + 400;
+                        byte[]? frame = null;
+                        var stamp = sent;
+                        while (Environment.TickCount64 < deadline && !_stop.IsCancellationRequested)
                         {
-                            await Task.Delay(8, _stop.Token).ConfigureAwait(false);
-                            waited += 8;
-                            frame = LatestFrame(frameId);
+                            stamp = StampOf(frameId);
+                            if (stamp != sent)
+                            {
+                                frame = LatestFrame(frameId);
+                                if (frame is { Length: > 0 }) break;
+                                // A stamped picture that the provider has not produced yet: wait a
+                                // beat longer rather than answering with nothing.
+                                frame = null;
+                            }
+                            await Task.Delay(4, _stop.Token).ConfigureAwait(false);
                         }
                         if (frame is not { Length: > 0 })
                         {
-                            await WriteResponse(stream, "text/plain; charset=utf-8",
-                                Encoding.UTF8.GetBytes($"No frame for {frameId}."), "404 Not Found").ConfigureAwait(false);
-                            return;
+                            if (!_frames.ContainsKey(frameId))
+                            {
+                                await WriteResponse(stream, "text/plain; charset=utf-8",
+                                    Encoding.UTF8.GetBytes($"No frame for {frameId}."), "404 Not Found").ConfigureAwait(false);
+                                return;
+                            }
+                            await WriteResponse(stream, "image/jpeg", [], keepAlive: true, status: "204 No Content").ConfigureAwait(false);
                         }
-                        lastSent = frame;
-                        await WriteResponse(stream, "image/jpeg", frame, keepAlive: true).ConfigureAwait(false);
+                        else
+                        {
+                            sent = stamp;
+                            await WriteResponse(stream, "image/jpeg", frame, keepAlive: true).ConfigureAwait(false);
+                        }
                         // The next still on this connection: read its request line and headers.
                         var next = await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false);
                         if (string.IsNullOrWhiteSpace(next)) return;
@@ -541,6 +569,24 @@ public sealed class ChannelStreamServer : IDisposable
     {
         if (_frames.TryGetValue(id, out var stored) && stored.Length > 0) return stored;
         return FrameProvider?.Invoke(id);
+    }
+
+    /// <summary>The number of the newest picture for this id, or 0 when none has arrived.</summary>
+    long StampOf(string id) => _frameStamps.TryGetValue(id, out var stamp) ? stamp : 0;
+
+    /// <summary>
+    /// Tells the window that draws this stream that somebody is waiting for a picture. It is asked at
+    /// most every 20 ms, so a page polling in a tight loop cannot flood the drawing window, and a
+    /// viewer never depends on the headend guessing which streams are being watched.
+    /// </summary>
+    void AskForFrame(string id)
+    {
+        var wanted = FrameWanted;
+        if (wanted is null) return;
+        var now = DateTime.UtcNow;
+        if (_askedAt.TryGetValue(id, out var asked) && now - asked < TimeSpan.FromMilliseconds(20)) return;
+        _askedAt[id] = now;
+        try { wanted(id); } catch { }
     }
 
     static string FrameIdOf(string path)

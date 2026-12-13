@@ -2218,6 +2218,34 @@ finally
         var previewCopy=catalog.CopyLayoutWithState(layout.Id,state.Id)!;
         Check(previewCopy.Elements[0].Content=="FIRST LOOK"&&layout.Elements[0].Content=="SECOND LOOK",
             "a staged preview copy applies a state without changing the layout on air");
+        // A score change with no row of its own plays the layout default, so a +2 still animates on a
+        // layout that only designs +3 and +6.
+        layout.SetScoreAnimation(3,MotionClip.ScoreAnimationPreset("Pop"));
+        layout.DefaultScoreAnimation=MotionClip.ScoreAnimationPreset("Fade");
+        Check(layout.ScoreMotionFor(3)?.Name=="Pop"&&layout.ScoreMotionFor(2)?.Name=="Fade"
+            &&layout.ScoreMotionFor(-3)?.Name=="Fade",
+            "a score value without its own rule plays the default motion");
+        // A hand-over belongs to a state pair: one clip can join several pairs, and the pair wins
+        // over the arriving state's own hand-over.
+        var pairClip=MotionClip.TransitionPreset("Dissolve");
+        pairClip.Name="Pair swing";
+        layout.SetStateTransition(ScorebugLayout.MainStateId,state.Id,pairClip);
+        layout.SetStateTransition(state.Id,addedState,pairClip);
+        Check(layout.StateTransitions.Count==2
+            &&layout.StateTransitionFor(ScorebugLayout.MainStateId,state.Id) is not null
+            &&layout.StateTransitionFor(state.Id,addedState) is not null,
+            "one clip can join several state pairs");
+        Check(catalog.ApplyLayoutState(layout.Id,state.Id)&&layout.ActiveStateId==state.Id
+            &&(layout.PublishedMotion is null||layout.PublishedMotion.Clip?.Name=="Pair swing"),
+            "taking a state keeps the pair's clip and remembers the state on air");
+        Check(catalog.ApplyLayoutState(layout.Id,state.Id,publish:false)&&layout.ActiveStateId==state.Id,
+            "a previewed state does not change what is on air");
+        layout.StateFor(state.Id)!.SoundPath="cues/state.wav";
+        layout.Elements[0].LayerOffSoundPath="cues/layer-off.wav";
+        Check(layout.StateFor(state.Id)!.SoundPath=="cues/state.wav"
+            &&layout.Elements[0].LayerOffSoundPath=="cues/layer-off.wav"
+            &&layout.Copy().Elements[0].LayerOffSoundPath=="cues/layer-off.wav",
+            "a state and a layer keep their own sounds through a copy");
         Check(catalog.RemoveLayoutState(layout.Id,secondState),"the second state can be removed");
         Check(catalog.RemoveLayoutState(layout.Id,addedState)&&layout.States.Count==1,
             "a saved state can be removed");

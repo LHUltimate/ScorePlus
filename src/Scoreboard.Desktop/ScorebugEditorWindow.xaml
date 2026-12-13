@@ -104,8 +104,8 @@
               <Button Content="Export .spd…" Style="{StaticResource LayoutButton}" Click="DisplayExport_Click" ToolTip="Write this display and all its layouts to a ScorePlus Display file"/>
               <Button x:Name="ConditionalsButton" Content="Layout Conditionals" Style="{StaticResource LayoutButton}" Click="Conditionals_Click"
                       ToolTip="Edit this layout's own automation rules. Media and macro rules live on their own pages"/>
-              <Button Content="Motions…" Style="{StaticResource LayoutButton}" Click="MotionWindow_Click"
-                      ToolTip="Open transitions and score celebrations in their own window"/>
+              <Button Content="Layout Settings…" Style="{StaticResource LayoutButton}" Click="MotionWindow_Click"
+                      ToolTip="Open this layout's transitions, score motions, sounds and state hand-overs in their own window"/>
               <Button Content="Rename…" Style="{StaticResource LayoutButton}" Click="DisplayRename_Click"/>
               <Button Content="Delete" Style="{StaticResource LayoutButton}" Click="DisplayDelete_Click" ToolTip="Remove this display and its layouts (the last one cannot be deleted)"/>
             </StackPanel>
@@ -194,6 +194,68 @@
           <TextBlock x:Name="ScoreAnimationEmptyText" Text="No score animations yet. Add +3 or +6 and choose its motion."
                      Foreground="#5C6B7E" FontSize="10" Margin="3,5,0,0"/>
           <StackPanel x:Name="ScoreAnimationRows" Margin="3,5,0,0"/>
+          <!-- A score change with no row of its own plays this motion, so a +2 or a correction
+               still animates on a layout that only designs +3 and +6. -->
+          <DockPanel Margin="0,7,0,0">
+            <WrapPanel>
+              <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource Accent}" Margin="0,0,7,0"/>
+              <TextBlock Text="DEFAULT SCORE ANIMATION" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <ComboBox x:Name="DefaultScoreAnimationBox" Width="210" FontSize="10" MinHeight="26"
+                        SelectionChanged="DefaultScoreAnimation_Changed"
+                        ToolTip="The motion every score change plays when its own value has no row"/>
+              <TextBlock x:Name="DefaultScoreAnimationHintText" Text="Any score change with no row of its own plays this."
+                         Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
+            </WrapPanel>
+          </DockPanel>
+          <!-- A take can carry a sound: the layout going on air, a state being chosen, or a
+               layer being switched off. The files travel with the show. -->
+          <DockPanel Margin="0,7,0,0">
+            <WrapPanel>
+              <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource Accent}" Margin="0,0,7,0"/>
+              <TextBlock Text="SOUND EFFECTS" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <Button x:Name="SwitchSoundButton" Content="Layout on air…" FontSize="10" Padding="8,3"
+                      Click="SwitchSound_Click" ToolTip="A sound played whenever this layout goes on air"/>
+              <TextBlock x:Name="SwitchSoundText" Text="none" FontSize="10" Foreground="#93A0B2"
+                         VerticalAlignment="Center" Margin="6,0,4,0" MaxWidth="140" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="SwitchSoundClearButton" Content="Clear" FontSize="10" Padding="6,3"
+                      Click="SwitchSoundClear_Click" ToolTip="Remove the layout sound"/>
+              <Button x:Name="StateSoundButton" Content="State sound…" FontSize="10" Padding="8,3" Margin="12,0,0,0"
+                      Click="StateSound_Click" ToolTip="A sound played when the selected state is chosen or taken"/>
+              <TextBlock x:Name="StateSoundText" Text="none" FontSize="10" Foreground="#93A0B2"
+                         VerticalAlignment="Center" Margin="6,0,4,0" MaxWidth="140" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="StateSoundClearButton" Content="Clear" FontSize="10" Padding="6,3"
+                      Click="StateSoundClear_Click" ToolTip="Remove the state sound"/>
+              <Button x:Name="LayerSoundButton" Content="Layer off sound…" FontSize="10" Padding="8,3" Margin="12,0,0,0"
+                      Click="LayerSound_Click" ToolTip="A sound played when the selected layer is switched off"/>
+              <TextBlock x:Name="LayerSoundText" Text="none" FontSize="10" Foreground="#93A0B2"
+                         VerticalAlignment="Center" Margin="6,0,4,0" MaxWidth="140" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="LayerSoundClearButton" Content="Clear" FontSize="10" Padding="6,3"
+                      Click="LayerSoundClear_Click" ToolTip="Remove the layer sound"/>
+            </WrapPanel>
+          </DockPanel>
+          <!-- A hand-over can be saved per state pair: 1 → 4 and 2 → 3 can share one clip while
+               1 → 2 uses another. The pair wins over the arriving state's own hand-over. -->
+          <DockPanel Margin="0,7,0,0">
+            <WrapPanel>
+              <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource Accent}" Margin="0,0,7,0"/>
+              <TextBlock Text="STATE TRANSITIONS" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <ComboBox x:Name="StateFromBox" Width="130" FontSize="10" MinHeight="26"
+                        ToolTip="The state on air before the change"/>
+              <TextBlock Text=" → " FontSize="11" Foreground="#93A0B2" VerticalAlignment="Center"/>
+              <ComboBox x:Name="StateToBox" Width="130" FontSize="10" MinHeight="26"
+                        ToolTip="The state being taken"/>
+              <Button Content="Add pair…" FontSize="10" Padding="8,3" Margin="6,0,0,0"
+                      Click="StateTransitionAdd_Click" ToolTip="Save a hand-over for this state change"/>
+              <TextBlock x:Name="StateTransitionHintText" Text="Each pair can have its own clip; several pairs can share one."
+                         Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
+            </WrapPanel>
+          </DockPanel>
+          <StackPanel x:Name="StateTransitionRows" Margin="3,5,0,0"/>
+          <TextBlock x:Name="StateTransitionEmptyText" Text="No state hand-overs yet. Add Main → a state and design its clip."
+                     Foreground="#5C6B7E" FontSize="10" Margin="3,5,0,0"/>
           </StackPanel>
           <DockPanel Margin="0,7,0,0">
             <Button DockPanel.Dock="Right" Content="Clear link" Style="{StaticResource LayoutButton}" Click="LinkClear_Click" ToolTip="Stop this layout, and the layout it links to, from switching the other display"/>

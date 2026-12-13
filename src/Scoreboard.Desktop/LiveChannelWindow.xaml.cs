@@ -17,8 +17,10 @@ public partial class LiveChannelWindow : Window
     readonly AutomationRuntime? _automation;
     readonly string _theme;
     readonly ChannelStreamServer _stream = new();
-    // The stream is watched by people, not by a monitor: 30 pictures a second keeps motion smooth.
-    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    // One picture per tick, and a tick every 20 ms at most: a full-HD rasterise plus JPEG encode
+    // on the dispatcher starved the audience view and the program preview when this asked for
+    // sixty a second. Twenty is smooth on a stream and leaves the show its own frames.
+    readonly DispatcherTimer _streamTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     readonly VenueStore _venue;
     readonly DispatcherTimer _venueWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Dictionary<int, CameraFeed> _cameraFeeds = [];
@@ -38,9 +40,9 @@ public partial class LiveChannelWindow : Window
     readonly Dictionary<string, DateTime> _lastFrameAt = [];
     // At most one encode per tick: a full HD render is not free, and queueing several in one 33 ms
     // tick blocked the dispatcher and made every stream fall behind.
-    // One picture per sixty a second: the headend and the players carry sixty, so the in-app encoder
-    // must make sixty too or it is the slowest part of the chain.
-    const double FrameIntervalSeconds = 1.0 / 60;
+    // The most pictures one stream may be given in a second. Keeping it below the timer's own rate
+    // leaves headroom for the rest of the window.
+    const double FrameIntervalSeconds = 1.0 / 20;
 
     sealed class StreamSurface
     {
@@ -84,6 +86,17 @@ public partial class LiveChannelWindow : Window
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
         _stream.HealthProvider = BuildStreamHealth;
+        // A player that is waiting for a picture asks the headend for one, and the headend asks this
+        // window. Rendering on that request keeps the picture moving even when no watch flag or
+        // stream timer says a stream is watched.
+        _stream.FrameWanted = id =>
+        {
+            if (_closed) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_closed && _stream.IsRunning) CaptureStreamFrames(id);
+            }));
+        };
         PushNetworkAddresses();
         _streamTimer.Tick += (_, _) => CaptureStreamFrames();
         _venueWatch.Tick += (_, _) => RefreshVenueIfChanged();
@@ -91,6 +104,7 @@ public partial class LiveChannelWindow : Window
         Refresh();
         Closed += (_, _) =>
         {
+            _closed = true;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
             _streamTimer.Stop();
@@ -466,7 +480,14 @@ public partial class LiveChannelWindow : Window
         _ownedCameras.Clear();
     }
 
-    void CaptureStreamFrames()
+    bool _closed;
+
+    /// <summary>
+    /// Draws the next picture for one stream, or for whichever watched stream has waited longest.
+    /// A picture asked for by a player is drawn on the spot: a viewer must never depend on the
+    /// watch flag or on the timer having run.
+    /// </summary>
+    void CaptureStreamFrames(string? requestedId = null)
     {
         if (!_stream.IsRunning) return;
         EnsureCameras();
@@ -480,13 +501,25 @@ public partial class LiveChannelWindow : Window
         var bestHeight = 0;
         var bestAge = 0.0;
         var now = DateTime.UtcNow;
+        var requested = string.IsNullOrWhiteSpace(requestedId) ? null : requestedId;
         void Consider(string id, ScorebugLayout layout, BitmapSource? camera)
         {
-            // A frame is a real render, so only a stream somebody is watching is redrawn. The first
-            // frame after Start stream is always made, which keeps the health rows honest.
-            if (_stream.HasFrame(id) && !_stream.IsWatched(id)) return;
+            if (requested is not null)
+            {
+                // One viewer is waiting for this stream: draw it now, limited only by the frame rate
+                // so a page polling quickly cannot make the window render faster than sixty.
+                if (!string.Equals(id, requested, StringComparison.OrdinalIgnoreCase)) return;
+                if ((now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds < FrameIntervalSeconds) return;
+            }
+            else
+            {
+                // A frame is a real render, so only a stream somebody is watching is redrawn. The first
+                // frame after Start stream is always made, which keeps the health rows honest.
+                if (_stream.HasFrame(id) && !_stream.IsWatched(id)) return;
+                var waited = (now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds;
+                if (waited < FrameIntervalSeconds || waited <= bestAge) return;
+            }
             var age = (now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds;
-            if (age < FrameIntervalSeconds || age <= bestAge) return;
             var (width, height) = StreamSize(layout);
             bestAge = age;
             bestId = id;
@@ -705,8 +738,12 @@ public partial class LiveChannelWindow : Window
             RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
             stage.Children.Add(picture);
         }
+        // liveValues: the surface must follow every game value, not only the clocks. Without it a
+        // score or a state change never repainted the surface, so the delivered stream kept showing
+        // the picture from the moment it was built — a still image.
         var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
-            playback: null, layoutProvider: () => layout, fillBox: fill, transparentBackdrop: fill)
+            playback: null, layoutProvider: () => layout, fillBox: fill, transparentBackdrop: fill,
+            liveValues: true)
         {
             Width = width, Height = height
         };

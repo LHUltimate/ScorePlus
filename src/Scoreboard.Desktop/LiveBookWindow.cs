@@ -26,11 +26,11 @@ public sealed class LiveBookWindow : Window
     readonly string _theme;
     readonly Action? _openGraphics;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    // The render timer follows the picture. While it is live or being pushed it runs at 60 Hz, so
-    // the delivered stream can reach 60 frames a second; idle it runs at 30 Hz. Encoding happens off
-    // this thread, so the dispatcher only rasterises the stage. The render guard still drops a tick
-    // instead of queueing when a frame is slow.
-    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    // The render timer follows the picture. While it is live or being pushed it runs at 30 frames a
+    // second; idle it runs slower. Every frame is a full rasterise of the stage on the dispatcher, so
+    // asking for sixty of them starved the audience output and the program preview, which share the
+    // same thread. Thirty is smooth on a stream and leaves the show its own frames.
+    readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(100) };
     // The live picture is paced by the compositor instead of by a timer. A DispatcherTimer that asks
     // for 16 ms drifts to 30 frames a second on a busy machine, because each late tick is delayed
     // behind whatever the window is doing; the render loop now runs on the frame clock, which is
@@ -71,7 +71,9 @@ public sealed class LiveBookWindow : Window
     // True while the picture must run at full rate: either the local stream is on air or a provider
     // push is sending it.
     bool Live => _running || _push.IsRunning;
-    void SyncRenderRate() => _tick.Interval = TimeSpan.FromMilliseconds(Live ? 16 : 33);
+    // Thirty pictures a second while live, ten while the studio is only watching. See _tick: sixty
+    // full-HD rasterises a second were what made the program preview stutter.
+    void SyncRenderRate() => _tick.Interval = TimeSpan.FromMilliseconds(Live ? 33 : 100);
     // One encoder task per stream at a time. A newer picture replaces an old one instead of queueing
     // behind it, so a slow encode costs a frame, not a growing delay.
     readonly object _encodeGate = new();
@@ -885,7 +887,9 @@ public sealed class LiveBookWindow : Window
         if (_lastVsyncTicks != 0)
         {
             var elapsedMs = (now - _lastVsyncTicks) * 1000.0 / Stopwatch.Frequency;
-            if (elapsedMs < 12) return;
+            // Thirty a second, matching the timer. Rendering every screen refresh at 60 Hz was the
+            // other half of what starved the audience output and the program preview.
+            if (elapsedMs < 32) return;
         }
         _lastVsyncTicks = now;
         Render();
@@ -946,8 +950,11 @@ public sealed class LiveBookWindow : Window
                 // Keep the frame inside a fifty-a-second budget by trimming the wire width, and give
                 // the detail back as soon as the render is comfortably fast again. The step and the
                 // two thresholds stop it flapping between sizes while the picture is on air.
-                var budget = 1000.0 / 50;
-                if (_renderMs > budget && _wireWidth > 960) _wireWidth = Math.Max(960, _wireWidth - 160);
+                // A frame that cannot be rasterised inside the thirty-a-second slot gives up a little
+                // width, but never goes below 720p: a soft picture on a television was worse than a
+                // slightly lower rate.
+                var budget = 1000.0 / 24;
+                if (_renderMs > budget && _wireWidth > 1280) _wireWidth = Math.Max(1280, _wireWidth - 160);
                 else if (_renderMs < budget * 0.55 && _wireWidth < 1920) _wireWidth = Math.Min(1920, _wireWidth + 160);
                 _stats.Text = $"{width}×{height} · {_renderMs:0.0} ms render\n"
                     + $"{_frames} display frames · {_dropped} dropped · {_encodeDropped} encode skips\n"
@@ -1004,10 +1011,10 @@ public sealed class LiveBookWindow : Window
             {
                 try
                 {
-                    // 80 keeps text and logos clean at full HD and cuts the frame size by about a
-                    // third against 88, so the wire picture (and the provider's decoder) keeps up
-                    // with sixty frames a second. The wire picture is capped at 1920 wide.
-                    var encoder = new JpegBitmapEncoder { QualityLevel = 80 };
+                    // 92 keeps text and logos sharp on a television. The lower setting paid for
+                    // sixty frames a second that the render loop can no longer ask for, and it was
+                    // the reason a delivered picture looked soft and blocky on a big screen.
+                    var encoder = new JpegBitmapEncoder { QualityLevel = 92 };
                     encoder.Frames.Add(BitmapFrame.Create(picture));
                     using var buffer = new MemoryStream();
                     encoder.Save(buffer);
@@ -1232,7 +1239,9 @@ public sealed class LiveBookWindow : Window
     /// </summary>
     (int Width, int Height) Capped(int width, int height)
     {
-        var limit = Math.Clamp(_wireWidth, 960, 1920);
+        // Never below 720p. The old floor was 960, so a busy machine halved the picture and a
+        // television showed it blown up and blocky.
+        var limit = Math.Clamp(_wireWidth, 1280, 1920);
         if (width > limit)
         {
             height = (int)Math.Round(limit * (double)height / width);

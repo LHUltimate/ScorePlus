@@ -380,6 +380,9 @@ public sealed class ScorebugElement
     /// </summary>
     public bool Locked { get; set; }
 
+    /// <summary>A sound file played when this layer is switched off. Blank is silent.</summary>
+    public string LayerOffSoundPath { get; set; } = "";
+
     /// <summary>
     /// Elements that share this id are one group. Selecting any of them selects the group, so a
     /// plate and its labels move and lock together; null means the element stands alone.
@@ -765,6 +768,18 @@ public sealed class LayoutHandover
     public bool Arrives { get; set; } = true;
 }
 
+/// <summary>
+/// A hand-over saved for one state change: the state on air, the state taken, and the clip that
+/// joins them. Several pairs may point at the same clip.
+/// </summary>
+public sealed class StateTransitionRule
+{
+    public string FromStateId { get; set; } = ScorebugLayout.MainStateId;
+    public string ToStateId { get; set; } = "";
+    public MotionClip? Clip { get; set; }
+    public double Seconds { get; set; }
+}
+
 /// <summary>One element's look inside a layout state: whether it is up, and where it sits.</summary>
 public sealed class LayoutStateLayer
 {
@@ -793,6 +808,9 @@ public sealed class LayoutState
     /// <summary>A transition built in the Transition Builder; replaces the preset while it is set.</summary>
     public MotionClip? TransitionClip { get; set; }
 
+    /// <summary>A sound file played when this state is chosen or taken. Blank is silent.</summary>
+    public string SoundPath { get; set; } = "";
+
     public List<LayoutStateLayer> Layers { get; set; } = [];
 
     /// <summary>
@@ -810,6 +828,7 @@ public sealed class LayoutState
         Transition = Transition,
         Seconds = Seconds,
         TransitionClip = TransitionClip?.Snapshot(),
+        SoundPath = SoundPath,
         Look = Look?.Where(element => element is not null)
             .Select(element => JsonSerializer.Deserialize<ScorebugElement>(JsonSerializer.Serialize(element))!)
             .ToList(),
@@ -988,6 +1007,56 @@ public sealed class ScorebugLayout
         ScoreAnimations?.FirstOrDefault(rule => rule.Amount == amount && rule.Clip is not null
             && !rule.Clip.IsEmpty)?.Clip;
 
+    /// <summary>
+    /// The motion every score change plays when its own value was not set up. A layout that only
+    /// designs +3 and +6 still animates a +2 or a correction instead of printing plainly.
+    /// </summary>
+    public MotionClip? DefaultScoreAnimation { get; set; }
+
+    /// <summary>The motion one score change plays: its own value first, then the layout default.</summary>
+    public MotionClip? ScoreMotionFor(int amount) =>
+        ScoreAnimationForAmount(amount)
+        ?? (DefaultScoreAnimation is { IsEmpty: false } fallback ? fallback : null);
+
+    /// <summary>A sound file played when this layout goes on air. Blank is silent.</summary>
+    public string SwitchSoundPath { get; set; } = "";
+
+    /// <summary>
+    /// Hand-overs saved per state pair: the state on air and the state being taken. 1 → 4 and
+    /// 2 → 3 can share one clip while 1 → 2 uses another. A matching pair wins over the arriving
+    /// state's own hand-over.
+    /// </summary>
+    public List<StateTransitionRule> StateTransitions { get; set; } = [];
+
+    /// <summary>The state last taken on air. It is the "from" half of a saved state hand-over.</summary>
+    public string ActiveStateId { get; set; } = MainStateId;
+
+    /// <summary>The clip saved for one state pair, or null when that pair has none.</summary>
+    public MotionClip? StateTransitionFor(string? fromStateId, string? toStateId)
+    {
+        var from = (fromStateId ?? "").Trim();
+        var to = string.IsNullOrWhiteSpace(toStateId) ? MainStateId : toStateId.Trim();
+        return StateTransitions?.FirstOrDefault(rule =>
+            string.Equals(rule.FromStateId, from, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(rule.ToStateId, to, StringComparison.OrdinalIgnoreCase))?.Clip;
+    }
+
+    /// <summary>Stores the clip for one state pair, or removes the pair when the clip is empty.</summary>
+    public void SetStateTransition(string? fromStateId, string? toStateId, MotionClip? clip)
+    {
+        StateTransitions ??= [];
+        var from = string.IsNullOrWhiteSpace(fromStateId) ? MainStateId : fromStateId.Trim();
+        var to = (toStateId ?? "").Trim();
+        if (to.Length == 0) return;
+        StateTransitions.RemoveAll(rule =>
+            string.Equals(rule.FromStateId, from, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(rule.ToStateId, to, StringComparison.OrdinalIgnoreCase));
+        if (clip is null || clip.IsEmpty) return;
+        var stored = clip.Snapshot();
+        stored.Normalize();
+        StateTransitions.Add(new StateTransitionRule { FromStateId = from, ToStateId = to, Clip = stored, Seconds = stored.TotalSeconds });
+    }
+
     /// <summary>The clip assigned to one exact signed score change, or null when none is set.</summary>
     public ScoreVideo? ScoreVideoForAmount(int amount) =>
         ScoreVideos?.FirstOrDefault(rule => rule.Amount == amount)?.Video;
@@ -1083,6 +1152,7 @@ public sealed class ScorebugLayout
 
     /// <summary>The id every picker uses for the designed look, the state that always comes first.</summary>
     public const string MainStateId = "main";
+
 
     /// <summary>
     /// The layout as it was designed. It is captured the first time a state is added, so returning
@@ -3186,9 +3256,15 @@ public sealed class ScorebugCatalog
         EnsureMainState(layout);
         var state = layout.StateFor(wanted);
         if (state is null) return false;
+        // The hand-over belongs to the pair, not only to the arriving state: Main → 4 can swing
+        // while 2 → 4 dissolves, and the pair wins over the state's own arrival.
+        var pairClip = layout.StateTransitionFor(layout.ActiveStateId, isMain ? MainStateId : state.Id);
         RestoreStateLook(layout, state, isMain);
         Save();
+        // A preview does not change what is on air, so the "from" state of the next pair stays put
+        // until the take really publishes.
         if (!publish) { Changed?.Invoke(); return true; }
+        layout.ActiveStateId = isMain ? MainStateId : state.Id;
         var display = FindDisplayOfLayout(layout.Id) ?? ActiveDisplay;
         var index = display.Layouts.FindIndex(candidate =>
             string.Equals(candidate.Id, layout.Id, StringComparison.OrdinalIgnoreCase));
@@ -3200,7 +3276,7 @@ public sealed class ScorebugCatalog
         {
             Transition = state.Transition,
             Seconds = state.Seconds,
-            Clip = state.TransitionClip?.Snapshot()
+            Clip = (pairClip ?? state.TransitionClip)?.Snapshot()
         };
         layout.PublishedMotion.Normalize();
         layout.PublishSerial++;

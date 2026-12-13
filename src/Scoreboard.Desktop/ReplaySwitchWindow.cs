@@ -61,7 +61,10 @@ public sealed class ReplaySwitchWindow : Window
         public required TextBlock RewindText { get; init; }
         public required TextBlock RewindValue { get; init; }
         public required Button Play { get; init; }
-        public required Slider Scrub { get; init; }
+        // The second bar is the replay rate, not a second position bar: the start bar decides where
+        // the replay begins and this one decides how fast it plays from there.
+        public required Slider Speed { get; init; }
+        public required TextBlock SpeedValue { get; init; }
         public required TextBlock TransportText { get; init; }
         public required ComboBox Transition { get; init; }
         public required ComboBox TagBox { get; init; }
@@ -345,7 +348,7 @@ public sealed class ReplaySwitchWindow : Window
         // A rewind is a tape position, so it reads left to right: live at the right, further back at
         // the left, with the value in its own pill under the bar.
         var rewindHead = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 6, 0, 2) };
-        rewindHead.Children.Add(new TextBlock { Text = "REWIND START", FontSize = 9, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center });
+        rewindHead.Children.Add(new TextBlock { Text = "REPLAY START", FontSize = 9, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center });
         var rewindValue = new Border
         {
             Background = Solid("#15251F"), CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 1),
@@ -373,27 +376,41 @@ public sealed class ReplaySwitchWindow : Window
         var rewindText = new TextBlock { Text = "starts 6.0s back", FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 0, 0, 4) };
         stack.Children.Add(rewindText);
 
-        // The fill's own transport: press play to open this angle as a replay and roll it, press it
-        // again to stop on a frame, and drag the position bar to any moment of the recording.
-        var transport = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 2, 0, 2) };
+        // The fill's transport: press play to roll it from the start point, press it again to hold it
+        // on a frame, and drag the speed bar to replay it slower or faster. A take never starts it
+        // on its own, so the operator decides when the picture moves.
+        var speedHead = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 2, 0, 2) };
+        var speedLabel = new TextBlock { Text = "SPEED", FontSize = 9, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
+        speedHead.Children.Add(speedLabel);
+        var speedValue = new Border
+        {
+            Background = Solid("#15251F"), CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 1),
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var speedValueText = new TextBlock { Text = "1.0×", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB") };
+        speedValue.Child = speedValueText;
+        DockPanel.SetDock(speedValue, Dock.Right);
+        speedHead.Children.Add(speedValue);
+        stack.Children.Add(speedHead);
+        var transport = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 2) };
         var play = new Button
         {
             Content = "▶", MinWidth = 36, MinHeight = 28, FontSize = 11, FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 0, 6, 0), ToolTip = "Play or pause this fill's replay"
+            Margin = new Thickness(0, 0, 6, 0), ToolTip = "Play or pause this fill's replay from its start point"
         };
         DockPanel.SetDock(play, Dock.Left);
         transport.Children.Add(play);
-        var scrub = new Slider
+        var speed = new Slider
         {
-            Minimum = 0, Maximum = 60, Value = 60, Height = 24, VerticalAlignment = VerticalAlignment.Center,
+            Minimum = 0.1, Maximum = 2, Value = 1, Height = 24, VerticalAlignment = VerticalAlignment.Center,
             IsMoveToPointEnabled = true, Style = ReplaySliderStyle(),
-            ToolTip = "Drag the replay: left is further back, right is the live edge"
+            ToolTip = "Replay speed: left is slow motion, right is double speed"
         };
-        transport.Children.Add(scrub);
+        transport.Children.Add(speed);
         stack.Children.Add(transport);
         var transportText = new TextBlock
         {
-            Text = "Press ▶ to load this fill's replay, then scrub it", FontSize = 9, Foreground = Solid("#5C6B7E"),
+            Text = "Press ▶ to roll this fill's replay at the chosen speed", FontSize = 9, Foreground = Solid("#5C6B7E"),
             Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis
         };
         stack.Children.Add(transportText);
@@ -427,11 +444,14 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(state);
         card.Child = stack;
 
+        // The fill starts on the show's replay rate, so its SPEED bar matches what a take will play.
+        speed.Value = _session?.ReplaySpeed ?? 1;
+        speedValueText.Text = $"{speed.Value:0.0}×";
         var fill = new Fill
         {
             Name = index == 0 ? "A" : "B", Index = index, Card = card, Badge = badge, CameraName = camera, Preview = preview,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
-            Play = play, Scrub = scrub, TransportText = transportText,
+            Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
             Transition = transition, TagBox = tag, Take = take, State = state
         };
         _fills.Add(fill);
@@ -461,10 +481,13 @@ public sealed class ReplaySwitchWindow : Window
             }
         };
         play.Click += (_, _) => ToggleTransport(fill);
-        scrub.ValueChanged += (_, _) =>
+        speed.ValueChanged += (_, _) =>
         {
             if (_syncingFills) return;
-            ScrubTransport(fill, scrub.Value);
+            speedValueText.Text = $"{speed.Value:0.0}×";
+            // It is the show's replay rate, so every fill and the audience decoder move together.
+            _session?.SetReplaySpeed(speed.Value);
+            if (fill.Feed is { } feed) feed.Speed = speed.Value;
         };
         take.Click += (_, _) => Take(index);
         cut.Click += (_, _) => Take(index, cut: true);
@@ -704,6 +727,7 @@ public sealed class ReplaySwitchWindow : Window
         if (clip is null) { ClosePreview(fill); fill.Playing = playing; return false; }
         fill.Feed ??= CreatePreviewFeed(fill);
         fill.Playing = playing;
+        fill.Feed.Speed = _session?.ReplaySpeed ?? fill.Speed.Value;
         fill.Feed.Open(clip.Value.Path, clip.Value.Offset, playing);
         return true;
     }
@@ -781,16 +805,16 @@ public sealed class ReplaySwitchWindow : Window
             // The transport follows the replay it opened, so a roll, a stop or a drag shows up here
             // as the tape moves, without the operator refreshing anything.
             fill.Play.IsEnabled = _session is not null;
-            fill.Scrub.IsEnabled = _session is not null;
+            fill.Speed.IsEnabled = _session is not null;
             if (_session is { IsReplaying: true } replaying && _transportFill == fill.Index)
             {
                 var tape = Math.Max(0.1, replaying.ReplayDepth);
                 var back = Math.Max(0, replaying.ReplayBack);
-                if (Math.Abs(fill.Scrub.Maximum - tape) > 0.25) fill.Scrub.Maximum = tape;
-                if (!fill.Scrub.IsMouseCaptureWithin)
+                // The rate is the show's replay rate, so a change made in another window shows here.
+                if (!fill.Speed.IsMouseCaptureWithin && Math.Abs(fill.Speed.Value - replaying.ReplaySpeed) > 0.05)
                 {
                     _syncingFills = true;
-                    try { fill.Scrub.Value = Math.Clamp(tape - back, 0, tape); }
+                    try { fill.Speed.Value = replaying.ReplaySpeed; }
                     finally { _syncingFills = false; }
                 }
                 fill.Play.Content = replaying.IsPlaying ? "❚❚" : "▶";
@@ -937,8 +961,11 @@ public sealed class ReplaySwitchWindow : Window
         // The green camera is what Replay will use, so the take can come from an angle that is not on
         // air. Selecting it only previews it; the audience sees nothing until the replay starts.
         _session.Select(entry);
+        // The session owns the preferences it reads when it builds the replay cue. Saving this
+        // window's own copy never reached it, so CUT dissolved and a dissolve cut.
+        _session.SetReplaySwitch(key, _preferences.ReplaySwitchTransitionSeconds <= 0
+            ? MediaLibrary.DefaultTransitionSeconds : _preferences.ReplaySwitchTransitionSeconds);
         _preferences.ReplaySwitchTransition = key;
-        _preferences.ReplaySwitchTransitionSeconds = Math.Clamp(_preferences.ReplaySwitchTransitionSeconds <= 0 ? 0.45 : _preferences.ReplaySwitchTransitionSeconds, 0, 5);
         try { PreferencesStore.Save(_preferences); } catch { }
 
         if (!_session.BeginReplay())
@@ -946,14 +973,14 @@ public sealed class ReplaySwitchWindow : Window
             _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
             return;
         }
-        // BeginReplay opens on the newest frame; the rewind bar is what the operator set, so seek
+        // BeginReplay opens on the newest frame; the start bar is what the operator set, so seek
         // there before going to air. A take at zero is the live edge, which is a freeze frame.
+        _session.SetReplaySpeed(fill.Speed.Value);
         if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+        // Nothing starts on its own. The send bar takes the fill to air on the frame it holds, and
+        // ▶ is what rolls it from there, so a correction or a still frame goes out exactly as set.
         _session.PlayReplay();
-        // A take arrives rolling: the fill's pause button is how the operator freezes a frame.
-        if (!_session.IsPlaying) _session.TogglePlayPause();
-        // The fill keeps showing the take rolling from the moment that went to air.
-        OpenPreview(fill, fill.RewindSeconds, playing: true);
+        OpenPreview(fill, fill.RewindSeconds, fill.Playing);
         _transportFill = index;
         _onAirFill = index;
         _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · tag {fill.Tag}";
@@ -985,28 +1012,32 @@ public sealed class ReplaySwitchWindow : Window
         return true;
     }
 
-    /// <summary>PLAY/STOP for one fill: it resumes the replay where it was stopped and freezes it again.</summary>
+    /// <summary>PLAY/STOP for one fill: it rolls the replay from the fill's start point and holds it again.</summary>
     void ToggleTransport(Fill fill)
     {
-        if (!EnsureTransport(fill) || _session is null) return;
-        _session.TogglePlayPause();
-        // The fill's own picture follows the button, so ▶ and ❚❚ visibly roll and stop the footage
-        // as well as the replay that TAKE sends.
-        OpenPreview(fill, Math.Max(0, _session.ReplayBack), _session.IsPlaying);
+        if (_session is null) return;
+        if (!_session.IsReplaying)
+        {
+            // Play opens this fill as a replay, but only in the preview: it does not go to air
+            // until TAKE. The start bar's moment is kept.
+            if (!EnsureTransport(fill)) return;
+        }
+        fill.Playing = !_session.IsPlaying;
+        _session.SetReplaySpeed(fill.Speed.Value);
+        if (fill.Playing)
+        {
+            // A roll always begins at the fill's start point, so the bar is the start of the replay.
+            _session.SeekReplay(fill.RewindSeconds);
+            if (!_session.IsPlaying) _session.TogglePlayPause();
+        }
+        else if (_session.IsPlaying) _session.TogglePlayPause();
+        // The fill's own picture follows the button, so ▶ and ❚❚ visibly roll and hold the footage.
+        OpenPreview(fill, fill.Playing ? fill.RewindSeconds : Math.Max(0, _session.ReplayBack),
+            fill.Playing && _session.IsPlaying);
         _status.Text = _session.IsPlaying
-            ? $"FILL {fill.Name} · replay rolling · {Math.Max(0, _session.ReplayBack):0.0}s back."
-            : $"FILL {fill.Name} · replay stopped on a frame · {Math.Max(0, _session.ReplayBack):0.0}s back.";
+            ? $"FILL {fill.Name} · replay rolling {fill.Speed.Value:0.0}× from {fill.RewindSeconds:0.0}s back."
+            : $"FILL {fill.Name} · replay held on a frame at {Math.Max(0, _session.ReplayBack):0.0}s back.";
         RefreshFills();
-    }
-
-    /// <summary>The position bar: left is further back, right is the live edge.</summary>
-    void ScrubTransport(Fill fill, double position)
-    {
-        if (!EnsureTransport(fill) || _session is null) return;
-        var depth = Math.Max(0.1, _session.ReplayDepth);
-        var back = Math.Clamp(depth - position, 0, depth);
-        _session.SeekReplay(back);
-        OpenPreview(fill, back, _session.IsPlaying);
     }
 
     /// <summary>The library entry for one camera index, so the take carries that camera's settings.</summary>

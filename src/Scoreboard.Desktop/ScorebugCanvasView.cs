@@ -1631,7 +1631,7 @@ public sealed class ScorebugCanvasView : Grid
         // plainly and the rule's motion plays, instead of the layer's own transition running where
         // the motion should be and looking like "the default".
         var scoreRule=state.LastScoreSequence>_lastScoreSequence&&state.LastScoreAmount!=0
-            ?Layout.ScoreAnimationForAmount(state.LastScoreAmount):null;
+            ?Layout.ScoreMotionFor(state.LastScoreAmount):null;
         var layout=Layout;
         if(layout.PublishSerial!=_paintSerial)
         {
@@ -1800,6 +1800,10 @@ public sealed class ScorebugCanvasView : Grid
     /// itself, is the trigger, so a clock tick never replays a celebration. The old fixed
     /// touchdown/field-goal fields remain a fallback for layouts saved before value rules existed.
     /// </summary>
+    /// <summary>The name of the score motion this view last started, or empty. Read by the smoke
+    /// suite so a check can prove which rule a score press played instead of guessing.</summary>
+    public string LastScoreMotionName { get; private set; } = "";
+
     void TryPlayScoreAnimation(GameState state)
     {
         var sequence=state.LastScoreSequence;
@@ -1816,6 +1820,9 @@ public sealed class ScorebugCanvasView : Grid
         // canvas.
         var fromRule=false;
         MotionClip? clip=Layout.ScoreAnimationForAmount(amount);
+        // A value that was not set up on its own plays the layout's default motion, so a +2 or a
+        // correction still animates when only +3 and +6 were designed.
+        if(clip is null&&Layout.DefaultScoreAnimation is { IsEmpty:false } fallback)clip=fallback;
         if(clip is not null)fromRule=true;
         if(clip is null&&string.Equals(state.SportId,"football",StringComparison.OrdinalIgnoreCase)&&amount>0)
         {
@@ -1823,6 +1830,7 @@ public sealed class ScorebugCanvasView : Grid
             else if(amount==3) clip=Layout.FieldGoalAnimation;
         }
         if(clip is null||clip.IsEmpty)return;
+        LastScoreMotionName=clip.Name ?? "";
         // A score event has its own name, so it uses the clip's normal take. Triggered takes remain
         // available for per-value flourishes, but they cannot accidentally replace the event clip.
         var phase=clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty&&!candidate.IsTriggered)
