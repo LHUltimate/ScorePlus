@@ -137,6 +137,8 @@ public static class RosterFiles
             Number = Math.Clamp(player.Number, 0, 999),
             Name = Trimmed(player.Name) ?? "Imported player",
             Position = Trimmed(player.Position) ?? "",
+            // A shared team keeps the class (FR, SO, JR, SR) or the import loses it.
+            Class = Trimmed(player.Class) ?? "",
             PhotoPath = player.PhotoPath ?? "",
             MediaPaths = (player.MediaPaths ?? []).Where(path => !string.IsNullOrWhiteSpace(path))
                 .Select(path => path.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),

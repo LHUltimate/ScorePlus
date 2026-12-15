@@ -82,12 +82,14 @@ public static class ScoreboardTemplates
         // A league cloud feed can be placed in a lower third without rebuilding the graphic.
         .Replace("{{LEAGUE_GAMES}}", state.LeagueTickerText)
         .Replace("{{LEAGUE_TICKER}}", state.LeagueTickerText)
-        // Final and End of Reg. replace the clock's digits on the graphic. The leading zero is
-        // an element property, so two game clocks on one show can print differently.
+        // Final, End of Reg. and Halftime replace the clock's digits on the graphic. The leading zero is
+        // an element property, so two game clocks on one show can print differently. Halftime follows
+        // the element's all-caps setting: HALFTIME when it is on, Halftime when it is off.
         .Replace("{{GAME_CLOCK}}", state.ClockMessage switch
         {
-            GameClockMessage.Final => GameEngine.FinalClockText(state),
+            GameClockMessage.Final => GameEngine.FinalClockText(state, downCaps),
             GameClockMessage.EndOfRegulation => "END OF REG.",
+            GameClockMessage.Halftime => downCaps ? "HALFTIME" : "Halftime",
             // The decimal column is an element property, so the same token prints MM:SS or
             // MM:SS.d per graphic, and a conditional can switch it on for the last minute.
             _ => GameEngine.FormatClock(state.ClockSeconds,
@@ -105,9 +107,9 @@ public static class ScoreboardTemplates
         .Replace("{{POSSESSION}}", state.HomePossession ? state.HomeAbbreviation : state.AwayAbbreviation)
         // A flag's own words: empty unless a flag is down, so an icon bound to {{PENALTY_TYPE}}
         // arrives with the flag and leaves when it is cleared.
-        .Replace("{{PENALTY_TYPE}}", state.PenaltyActive ? state.PenaltyType : string.Empty)
+        .Replace("{{PENALTY_TYPE}}", state.PenaltyActive ? GameEngine.TitleCasePenalty(state.PenaltyType) : string.Empty)
         .Replace("{{PENALTY_TEAM}}", state.PenaltyActive ? (state.PenaltyHome ? state.HomeTeam : state.AwayTeam) : string.Empty)
-        .Replace("{{PENALTY}}", state.PenaltyActive ? $"{(state.PenaltyHome ? state.HomeTeam : state.AwayTeam)} — {state.PenaltyType}" : string.Empty)
+        .Replace("{{PENALTY}}", state.PenaltyActive ? $"{(state.PenaltyHome ? state.HomeTeam : state.AwayTeam)} — {GameEngine.TitleCasePenalty(state.PenaltyType)}" : string.Empty)
         .Replace("{{DOWN}}", DownCaps(state.DownDisplay, downCaps))
         .Replace("{{TO_GO}}", DownCaps(state.ToGoDisplay, downCaps))
         // The ball spot is a plain yard line (0-50) with its own side, independent of possession.

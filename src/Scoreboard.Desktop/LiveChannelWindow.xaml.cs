@@ -520,7 +520,7 @@ public partial class LiveChannelWindow : Window
                 if (waited < FrameIntervalSeconds || waited <= bestAge) return;
             }
             var age = (now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds;
-            var (width, height) = StreamSize(layout);
+            var (width, height) = StreamSize(layout, _catalog.FindDisplay(id)?.Broadcast);
             bestAge = age;
             bestId = id;
             bestLayout = layout;
@@ -660,36 +660,18 @@ public partial class LiveChannelWindow : Window
             HealthPanel.Children.Add(entry);
         }
         StreamStatusText.Text = _stream.IsRunning
-            ? $"STREAM ON · {_stream.BaseUrl}/ · 1280 × 720 picture · browser player letterboxes it · sound on its own link"
+            ? $"STREAM ON · {_stream.BaseUrl}/ · picture follows each display's raster (up to 4K) · browser player letterboxes it · sound on its own link"
             : "STREAM OFF · Start stream to publish every display";
     }
 
-    // The browser player is a programme monitor, so it carries a real HD picture instead of a
-    // 480x270 thumbnail. Frames are only made for streams that are being watched.
-    const int StreamWidth = 1920;
-    const int StreamHeight = 1080;
-
     /// <summary>
-    /// The size a stream frame is drawn at. It follows the layout's own shape, so a tall screen or a
-    /// wide ribbon fills its frame instead of sitting in a black band the size of a 16:9 raster.
+    /// The size a stream frame is drawn at: the display's chosen raster, raised to the layout's own
+    /// size when the artwork is larger. A 4K display therefore streams at 4K, and a 720p display
+    /// stays 720p instead of being blown up. A channel with no display profile uses the layout's
+    /// shape at the default 1080p raster.
     /// </summary>
-    static (int Width, int Height) StreamSize(ScorebugLayout layout)
-    {
-        if (layout.Width <= 0 || layout.Height <= 0) return (StreamWidth, StreamHeight);
-        // Stream at full HD width so a browser scales the picture down instead of up: that is what
-        // makes text and logos sharp on a TV. The height follows the artwork's own shape and is
-        // capped so a very tall layout does not produce an enormous JPEG.
-        var width = StreamWidth;
-        var height = (int)Math.Round(width * (double)layout.Height / layout.Width);
-        if (height > StreamHeight)
-        {
-            height = StreamHeight;
-            width = (int)Math.Round(height * (double)layout.Width / layout.Height);
-        }
-        height = Math.Clamp((height + 1) / 2 * 2, 120, 2160);
-        width = Math.Clamp((width + 1) / 2 * 2, 320, 3840);
-        return (width, height);
-    }
+    static (int Width, int Height) StreamSize(ScorebugLayout layout, BroadcastProfile? profile = null) =>
+        BroadcastStandards.FrameSize(profile, layout);
     const int StreamQuality = 92;
 
     /// <summary>

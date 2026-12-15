@@ -408,7 +408,7 @@ public sealed class RemoteControlServer : IDisposable
         if (request.Path == "/api/camera-wall/layout" && request.Method == "GET")
         {
             var query = Form(request.Query);
-            var width = int.TryParse(query.GetValueOrDefault("w"), out var requested) ? Math.Clamp(requested, 160, 1920) : 0;
+            var width = int.TryParse(query.GetValueOrDefault("w"), out var requested) ? Math.Clamp(requested, 160, 3840) : 0;
             var frame = _dispatcher.Invoke(() => WatchLayoutImage?.Invoke(
                 query.GetValueOrDefault("display"), query.GetValueOrDefault("layout"), width));
             if (frame is null || frame.Value.Png.Length == 0)

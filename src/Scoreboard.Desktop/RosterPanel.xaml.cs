@@ -48,6 +48,8 @@ public partial class RosterPanel : UserControl
     public RosterPanel()
     {
         InitializeComponent();
+        // Class is free text, but the four common ones are one click away in the drop-down.
+        ClassInput.ItemsSource = new[] { "FR", "SO", "JR", "SR" };
         // A panel can be used on its own (an export box, the checks) before any window applies a
         // theme, so it paints itself with the saved theme's palette straight away.
         RosterPalette.Apply(PreferencesStore.Load().Theme, Resources);
@@ -112,7 +114,7 @@ public partial class RosterPanel : UserControl
         var signature = string.Join('|',
             RosterStore.Version, rosterId, _roster?.Name, _player?.Id, _search,
             selected?.PlayerId, RosterStore.All().Count,
-            string.Join(",", _roster?.Players.Select(p => $"{p.Id}:{p.Number}:{p.Name}:{p.Position}:{p.Group}:{p.PhotoPath}:{p.Stats.Count}:{string.Join(';', p.MediaPaths)}") ?? []));
+            string.Join(",", _roster?.Players.Select(p => $"{p.Id}:{p.Number}:{p.Name}:{p.Position}:{p.Class}:{p.Group}:{p.PhotoPath}:{p.Stats.Count}:{string.Join(';', p.MediaPaths)}") ?? []));
         if (signature == _signature)
         {
             UpdateOnAir(selected);
@@ -157,7 +159,7 @@ public partial class RosterPanel : UserControl
         RemovePlayerButton.IsEnabled = hasRoster && _player is not null;
         var hasPlayer = hasRoster && _player is not null;
         GroupPlayerButton.IsEnabled = hasPlayer;
-        NumberInput.IsEnabled = NameInput.IsEnabled = PositionInput.IsEnabled = GroupInput.IsEnabled = hasPlayer;
+        NumberInput.IsEnabled = NameInput.IsEnabled = PositionInput.IsEnabled = ClassInput.IsEnabled = GroupInput.IsEnabled = hasPlayer;
         ChoosePhotoButton.IsEnabled = hasPlayer;
         RemovePhotoButton.IsEnabled = hasPlayer && !string.IsNullOrWhiteSpace(_player?.PhotoPath);
         AddPlayerMediaButton.IsEnabled = hasPlayer;
@@ -329,9 +331,12 @@ public partial class RosterPanel : UserControl
         };
         Grid.SetColumn(name, 1);
         grid.Children.Add(name);
+        // Position and class share one muted column: "QB · JR" reads at a glance in the list.
+        var detail = string.Join(" · ", new[] { player.Position, player.Class }
+            .Select(part => (part ?? "").Trim()).Where(part => part.Length > 0));
         var position = new TextBlock
         {
-            Text = player.Position,
+            Text = detail,
             Foreground = text,
             Opacity = 0.75,
             FontSize = 11,
@@ -352,15 +357,17 @@ public partial class RosterPanel : UserControl
         Grid.SetColumn(badge, 3);
         grid.Children.Add(badge);
 
+        var tips = new List<string>();
+        if (!string.IsNullOrWhiteSpace(player.Class)) tips.Add(player.Class.Trim());
+        if (!string.IsNullOrWhiteSpace(player.Group)) tips.Add(player.Group.Trim());
+        tips.Add("click to edit this player");
         var row = new Border
         {
             Background = onAir ? highlight : Brushes.Transparent,
             Padding = new Thickness(10, 7, 10, 7),
             Cursor = Cursors.Hand,
             Child = grid,
-            ToolTip = string.IsNullOrWhiteSpace(player.Group)
-                ? "Click to edit this player"
-                : $"{player.Group} · click to edit this player"
+            ToolTip = string.Join(" · ", tips)
         };
         var item = new ListBoxItem { Content = row, Tag = player, Focusable = true, Cursor = Cursors.Hand };
         // The row itself starts editing. This does not put the player on air; Select player is
@@ -395,6 +402,7 @@ public partial class RosterPanel : UserControl
         if (_search.Length == 0) return true;
         return player.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || player.Position.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || (player.Class ?? "").Contains(_search, StringComparison.OrdinalIgnoreCase)
             || (player.Group ?? "").Contains(_search, StringComparison.OrdinalIgnoreCase)
             || player.Number.ToString().Contains(_search, StringComparison.Ordinal);
     }
@@ -404,10 +412,16 @@ public partial class RosterPanel : UserControl
         if (!NumberInput.IsKeyboardFocused) NumberInput.Text = _player?.Number.ToString() ?? "";
         if (!NameInput.IsKeyboardFocused) NameInput.Text = _player?.Name ?? "";
         if (!PositionInput.IsKeyboardFocused) PositionInput.Text = _player?.Position ?? "";
+        if (!ClassInput.IsKeyboardFocused) ClassInput.Text = _player?.Class ?? "";
         if (!GroupInput.IsKeyboardFocused) GroupInput.Text = _player?.Group ?? "";
         PlayerInfoText.Text = _player is null
             ? "highlight a player on the left"
-            : $"{_player.Record} · {(_player.Position.Length == 0 ? "no position" : _player.Position)}";
+            : string.Join(" · ", new[]
+                {
+                    _player.Record,
+                    _player.Position.Length == 0 ? "no position" : _player.Position,
+                    (_player.Class ?? "").Trim()
+                }.Where(part => part.Length > 0));
         ShowPlayerPhoto();
         ShowPlayerMedia();
     }
@@ -1028,6 +1042,9 @@ public partial class RosterPanel : UserControl
         if (name != _player.Name) { _player.Name = name; changed = true; }
         var position = PositionInput.Text.Trim();
         if (position != _player.Position) { _player.Position = position; changed = true; }
+        var playerClass = (ClassInput.Text ?? "").Trim();
+        if (playerClass.Length > 24) playerClass = playerClass[..24];
+        if (playerClass != (_player.Class ?? "")) { _player.Class = playerClass; changed = true; }
         var group = GroupInput.Text.Trim();
         if (group != (_player.Group ?? "")) { _player.Group = group; changed = true; }
         if (!changed) return;

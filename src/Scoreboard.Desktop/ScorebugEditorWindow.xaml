@@ -102,10 +102,6 @@
               <Button Content="New display…" Style="{StaticResource LayoutButton}" Click="DisplayNew_Click" ToolTip="Add another screen, for example a lower-thirds display"/>
               <Button Content="Import .spd…" Style="{StaticResource LayoutButton}" Click="DisplayImport_Click" ToolTip="Add a whole ScorePlus Display file — every layout it holds — to this game"/>
               <Button Content="Export .spd…" Style="{StaticResource LayoutButton}" Click="DisplayExport_Click" ToolTip="Write this display and all its layouts to a ScorePlus Display file"/>
-              <Button x:Name="ConditionalsButton" Content="Layout Conditionals" Style="{StaticResource LayoutButton}" Click="Conditionals_Click"
-                      ToolTip="Edit this layout's own automation rules. Media and macro rules live on their own pages"/>
-              <Button Content="Layout Settings…" Style="{StaticResource LayoutButton}" Click="MotionWindow_Click"
-                      ToolTip="Open this layout's transitions, score motions, sounds and state hand-overs in their own window"/>
               <Button Content="Rename…" Style="{StaticResource LayoutButton}" Click="DisplayRename_Click"/>
               <Button Content="Delete" Style="{StaticResource LayoutButton}" Click="DisplayDelete_Click" ToolTip="Remove this display and its layouts (the last one cannot be deleted)"/>
             </StackPanel>
@@ -140,6 +136,8 @@
                         ToolTip="Leave unchanged items still: adding one stat window animates only that window, not the whole graphic"/>
               <Button Content="Video…" FontSize="10" Padding="8,3" Margin="8,0,0,0" Click="TransitionVideo_Click"
                       ToolTip="Use a video clip as this layout's hand-over"/>
+              <Button Content="Video library…" FontSize="10" Padding="8,3" Margin="4,0,0,0" Click="TransitionVideoLibrary_Click"
+                      ToolTip="Saved video hand-overs: use one for this layout, edit it, or delete it"/>
               <Button x:Name="TransitionVideoClearButton" Content="Clear video" FontSize="10" Padding="8,3" Margin="4,0,0,0"
                       Click="TransitionVideoClear_Click" Visibility="Collapsed"
                       ToolTip="Go back to the preset transition"/>
@@ -204,6 +202,11 @@
               <ComboBox x:Name="DefaultScoreAnimationBox" Width="210" FontSize="10" MinHeight="26"
                         SelectionChanged="DefaultScoreAnimation_Changed"
                         ToolTip="The motion every score change plays when its own value has no row"/>
+              <TextBlock Text="AFFECTS" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="10,0,6,0"/>
+              <ComboBox x:Name="DefaultScoreAnimationTargetBox" Width="170" FontSize="10" MinHeight="26"
+                        SelectionChanged="DefaultScoreAnimationTarget_Changed"
+                        ToolTip="The layer the default score motion moves. Whole frame lets the view choose."/>
               <TextBlock x:Name="DefaultScoreAnimationHintText" Text="Any score change with no row of its own plays this."
                          Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </WrapPanel>
@@ -258,7 +261,7 @@
                      Foreground="#5C6B7E" FontSize="10" Margin="3,5,0,0"/>
           </StackPanel>
           <DockPanel Margin="0,7,0,0">
-            <Button DockPanel.Dock="Right" Content="Clear link" Style="{StaticResource LayoutButton}" Click="LinkClear_Click" ToolTip="Stop this layout, and the layout it links to, from switching the other display"/>
+            <Button DockPanel.Dock="Right" Content="Clear Link" Style="{StaticResource LayoutButton}" Click="LinkClear_Click" ToolTip="Stop this layout, and the layout it links to, from switching the other display"/>
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="LINK THIS LAYOUT TO" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="0,0,8,0"/>
               <ComboBox x:Name="LinkDisplayBox" Width="140" FontSize="11" SelectionChanged="LinkDisplay_Changed" ToolTip="Another display that should change whenever this layout does"/>
@@ -290,6 +293,10 @@
                        Text="Pick a layout here — Update Output puts it on air."/>
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ConditionalsButton" Content="Layout Conditionals" Style="{StaticResource LayoutButton}" Click="Conditionals_Click"
+                    ToolTip="Edit this layout's own automation rules. Media and macro rules live on their own pages"/>
+            <Button Content="Layout Settings" Style="{StaticResource LayoutButton}" Click="MotionWindow_Click"
+                    ToolTip="Open this layout's transitions, score motions, sounds and state hand-overs in their own window"/>
             <Button Content="New layout" Style="{StaticResource LayoutButton}" Click="LayoutNew_Click" ToolTip="Start a blank scorebug layout"/>
             <Button Content="Templates…" Style="{StaticResource LayoutButton}" Click="ContentStudio_Click"
                     ToolTip="Start from a branded gallery template instead of a blank canvas"/>
@@ -382,9 +389,9 @@
                     Click="LayerBackward_Click" ToolTip="Move the selected element one step behind"/>
           </UniformGrid>
           <UniformGrid Columns="2" Margin="0,0,0,6">
-            <Button x:Name="LayerFrontButton" Content="▲ To front" FontSize="11" Padding="6,6" Margin="0,0,3,0"
+            <Button x:Name="LayerFrontButton" Content="▲ To Front" FontSize="11" Padding="6,6" Margin="0,0,3,0"
                     Click="LayerFront_Click" ToolTip="Move the selected element in front of every other element"/>
-            <Button x:Name="LayerBackButton" Content="▼ To back" FontSize="11" Padding="6,6" Margin="3,0,0,0"
+            <Button x:Name="LayerBackButton" Content="▼ To Back" FontSize="11" Padding="6,6" Margin="3,0,0,0"
                     Click="LayerBack_Click" ToolTip="Move the selected element behind every other element"/>
           </UniformGrid>
           <!-- Locking freezes a layer (and its group) so it cannot be selected, moved or deleted;
@@ -649,7 +656,7 @@
           <StackPanel x:Name="TimecodeFormatSection">
             <TextBlock Text="Timecode length for this element" Style="{StaticResource FieldLabel}"/>
             <ComboBox x:Name="TimecodeFormatInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
-                      ToolTip="How long {{TIMECODE}} prints on this element: the full time of day with two finer digits, just HH:MM:SS, or just HH:MM."/>
+                      ToolTip="How long {{TIMECODE}} prints on this element: HH:MM:SS, HH:MM, or HH:MM:SS:MS (full time of day with two finer digits)."/>
             <TextBlock Text="The setting travels with the element, like the quarter style. Use on any element that prints {{TIMECODE}}."
                        Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,4"/>
           </StackPanel>

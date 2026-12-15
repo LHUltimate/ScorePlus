@@ -301,11 +301,11 @@ try
 finally{if(File.Exists(layoutPath))File.Delete(layoutPath);}
 engine.NewGame("football");engine.AdvanceDown();Check(engine.State.Down==2&&engine.State.YardsToGo==10,"football advances from first to second down");engine.AdvanceDown();engine.AdvanceDown();engine.AdvanceDown();Check(engine.State.Down==1,"football fourth down starts a new series");engine.SetFootballDistance(4,22);Check(engine.State.YardsToGo==4&&engine.State.YardsToGoal==22,"football yardage and distance are editable");
 engine.SetDown(1);engine.SetFootballDistance(6);engine.SetFootballDownMode(FootballDownMode.Goal);Check(engine.State.DownDistanceDisplay=="1st & Goal","first and goal prints 1st & Goal");engine.SetFootballDownMode(FootballDownMode.Pat);Check(engine.State.DownDisplay=="PAT"&&engine.State.ToGoDisplay==""&&engine.State.DownDistanceDisplay=="PAT","the down line can become PAT after a touchdown");engine.SetFootballDownMode(FootballDownMode.TwoPoint);Check(engine.State.DownDistanceDisplay=="2 PT ATT","the down line can become 2 PT ATT after a touchdown");engine.SetFootballDownMode(FootballDownMode.None);Check(engine.State.DownDisplay==""&&engine.State.ToGoDisplay==""&&engine.State.DownDistanceDisplay==""&&ScoreboardTemplates.Bind("{{DOWNS}}",engine.State)=="","the down and distance can be blank");engine.SetFootballDownMode(FootballDownMode.Normal);Check(engine.State.DownDistanceDisplay=="1st & 6","normal down display comes back after a special mode");
-engine.NewGame("football");engine.SetClockMessage(GameClockMessage.Final);Check(engine.State.GameClockText=="FINAL"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="FINAL","the game clock can read Final");engine.SetClockMessage(GameClockMessage.EndOfRegulation);Check(engine.State.GameClockText=="END OF REG."&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="END OF REG.","the game clock can read End of Reg.");engine.SetClockMessage(GameClockMessage.Clock);Check(engine.State.GameClockText==GameEngine.FormatClock(engine.State.ClockSeconds),"the game clock returns to the running time");
+engine.NewGame("football");engine.SetClockMessage(GameClockMessage.Final);Check(engine.State.GameClockText=="Final"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="Final"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State,downCaps:true)=="FINAL","the game clock reads Final, and FINAL when the element's all-caps setting is on");engine.SetClockMessage(GameClockMessage.EndOfRegulation);Check(engine.State.GameClockText=="END OF REG."&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="END OF REG.","the game clock can read End of Reg.");engine.SetClockMessage(GameClockMessage.Clock);Check(engine.State.GameClockText==GameEngine.FormatClock(engine.State.ClockSeconds),"the game clock returns to the running time");
 var overtimeLabel=new GameEngine();overtimeLabel.NewGame("football");overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+1;overtimeLabel.SetClockMessage(GameClockMessage.Final);
-Check(overtimeLabel.State.GameClockText=="FINAL","a final after overtime still reads FINAL when the label option is off");
+Check(overtimeLabel.State.GameClockText=="Final","a final after overtime still reads Final when the label option is off");
 GameEngine.OvertimeFinalLabelEnabled=true;
-Check(overtimeLabel.State.GameClockText=="FINAL/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State)=="FINAL/OT","the final clock can print FINAL/OT after overtime");
+Check(overtimeLabel.State.GameClockText=="Final/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State)=="Final/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,downCaps:true)=="FINAL/OT","the final clock can print Final/OT or FINAL/OT after overtime");
 GameEngine.OvertimeFinalLabelEnabled=false;
 engine.NewGame("football");engine.SetPeriod(5);Check(PeriodDisplay.Format(engine.State)=="OT","a fifth football period prints OT");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2OT","a sixth football period prints 2OT");
 engine.NewGame("soccer");engine.AddCard(true);engine.AddCard(false,true);Check(engine.State.HomeYellowCards==1&&engine.State.AwayRedCards==1,"soccer yellow and red cards track per side");Check(engine.Undo()&&engine.State.AwayRedCards==0,"soccer card can be undone");
@@ -374,6 +374,26 @@ var tickerPath=Path.Combine(Path.GetTempPath(),$"ticker-{Guid.NewGuid():N}.json"
 engine.NewGame("football");Check(engine.State.HomeTimeouts==3&&engine.State.AwayTimeouts==3,"new games take the timeout count from the sport profile");var timeoutCatalogPath=Path.Combine(Path.GetTempPath(),$"timeouts-{Guid.NewGuid():N}.json");try{var timeouts=new SportCatalog(timeoutCatalogPath);timeouts.SaveProfile(timeouts.Find("football")! with { Timeouts=7 });var reloaded=new SportCatalog(timeoutCatalogPath);Check(reloaded.Find("football")!.Timeouts==3,"editing a football profile clamps its timeout override to three");var overrideGame=new GameEngine(reloaded);overrideGame.NewGame("football");Check(overrideGame.State.HomeTimeouts==3&&overrideGame.State.HomeTimeoutLimit==3,"football timeouts never exceed three in a new game");Check(reloaded.ResetOverride("football")&&reloaded.Find("football")!.Timeouts==3,"resetting an override restores the preset");}finally{if(File.Exists(timeoutCatalogPath))File.Delete(timeoutCatalogPath);}
 engine.NewGame("soccer");var stat=engine.AddStat("Turnovers");engine.AdjustStat(stat.Id,2);engine.AdjustStat(stat.Id,1);Check(engine.State.Stats.First(s=>s.Id==stat.Id).Value==3,"custom values track a single value");Check(ScoreboardTemplates.Bind("{{STAT:Turnovers}}",engine.State)=="3"&&ScoreboardTemplates.Bind("{{stat:turnovers}}",engine.State)=="3","custom value tokens display the value");Check(ScoreboardTemplates.Bind("{{STAT:Missing}}",engine.State)=="","missing custom value tokens render empty");Check(engine.Undo()&&engine.State.Stats.First(s=>s.Id==stat.Id).Value==2,"custom value changes are undoable");var statsReport=GameReport.Build(engine.State);Check(statsReport.Contains("Custom values")&&statsReport.Contains("Turnovers: 2"),"game report lists custom values");engine.RemoveStat(stat.Id);Check(engine.State.Stats.All(s=>s.Id!=stat.Id)&&engine.State.Stats.Count>0,"custom values can be removed without clearing the starters");
 var snapClock=engine.AddStat("Last ball snapped",clock:true,startSeconds:45,pinned:true);Check(snapClock.Display=="00:45"&&snapClock.Pinned&&snapClock.IsClock,"a custom value can start as a pinned clock with its own starting time");engine.ToggleStatClock(snapClock.Id);Thread.Sleep(1100);engine.Tick();var tickingSnap=engine.State.Stats.First(s=>s.Id==snapClock.Id);Check(tickingSnap.ClockSeconds==44&&tickingSnap.ClockRunning,"a running custom clock counts down when the game ticks");var clockTarget=new GameEngine();clockTarget.LoadFromState(engine.CloneState());engine.SetStatText(snapClock.Id,"00:30");clockTarget.UpdateLiveScoreClock(engine.State);Check(clockTarget.State.Stats.First(s=>s.Id==snapClock.Id).ClockSeconds==30,"a custom clock value publishes live like the game clock");engine.ResetStatClock(snapClock.Id);Check(engine.State.Stats.First(s=>s.Id==snapClock.Id).ClockSeconds==45&&!engine.State.Stats.First(s=>s.Id==snapClock.Id).ClockRunning,"resetting a custom clock returns it to its starting time and stops it");engine.SetStatPinned(snapClock.Id,false);Check(!engine.State.Stats.First(s=>s.Id==snapClock.Id).Pinned,"a custom value can be unpinned from the first page");
+// A custom clock can count down to a real-world time, not only a fixed length.
+Check(ClockFormat.TryParseTimeOfDay("4:30 pm",out var fourThirty)&&fourThirty==16*3600+30*60
+    &&ClockFormat.TryParseTimeOfDay("4:22:05 pm",out var fourTwentyTwo)&&fourTwentyTwo==16*3600+22*60+5
+    &&ClockFormat.TryParseTimeOfDay("16:30",out var sixteenThirty)&&sixteenThirty==fourThirty
+    &&ClockFormat.FormatTimeOfDay(fourThirty)=="4:30 PM","a real-world target time parses 4:30 pm, 4:22:05 pm and 24-hour input");
+var targetEngine=new GameEngine();targetEngine.NewGame("football");
+var targetClock=targetEngine.AddStat("Kickoff countdown",clock:true,targetSeconds:fourThirty);
+Check(targetClock.HasClockTarget&&targetClock.ClockTargetSeconds==fourThirty&&targetClock.ClockTargetAt is not null&&targetClock.ClockSeconds>0,"a custom clock can count down to a real-world time");
+var targetIndex=targetEngine.State.Stats.FindIndex(s=>s.Id==targetClock.Id);
+targetEngine.State.Stats[targetIndex]=targetEngine.State.Stats[targetIndex] with { ClockTargetAt=DateTime.Now.AddSeconds(1),ClockSeconds=1,ClockRunning=true };
+Thread.Sleep(1200);targetEngine.Tick();
+var expiredTarget=targetEngine.State.Stats.First(s=>s.Id==targetClock.Id);
+Check(expiredTarget.ClockSeconds==0&&!expiredTarget.ClockRunning&&expiredTarget.ClockTargetAt is null,"a real-world target clock stops at 0:00 when the time arrives");
+targetEngine.ResetStatClock(targetClock.Id);
+var resetTarget=targetEngine.State.Stats.First(s=>s.Id==targetClock.Id);
+Check(resetTarget.HasClockTarget&&!resetTarget.ClockRunning&&resetTarget.ClockTargetAt>DateTime.Now,"resetting a target clock re-arms the next occurrence and stops it");
+targetEngine.ToggleStatClock(targetClock.Id);
+Check(targetEngine.State.Stats.First(s=>s.Id==targetClock.Id).ClockRunning,"a target clock can be started again");
+targetEngine.SetStatClock(targetClock.Id,30);
+Check(!targetEngine.State.Stats.First(s=>s.Id==targetClock.Id).HasClockTarget,"typing an exact time turns a target clock back into an ordinary clock");
 engine.NewGame("football");Check(CommonStats.DefaultsFor("football").Contains("Field goal attempts")&&CommonStats.DefaultsFor("football").Contains("Turnovers")&&engine.State.Stats.Select(s=>s.Name).SequenceEqual(CommonStats.DefaultsFor("football")),"new football games start with useful custom values");var exact=engine.AddStat("Penalties");engine.SetStat(exact.Id,4);Check(engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values set the exact count");engine.SetStat(exact.Id,1);Check(engine.Undo()&&engine.State.Stats.First(s=>s.Name=="Penalties").Value==4,"typed custom values are undoable");var scoreSequenceBefore=engine.State.LastScoreSequence;engine.Score(true,6);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1&&engine.State.LastScoreAmount==6,"a scoring action carries a sequence the graphic can react to");engine.SetClock(42);Check(engine.State.LastScoreSequence==scoreSequenceBefore+1,"clock updates do not fire another score event");engine.SetScore(true,7);Check(engine.State.LastScoreSequence==scoreSequenceBefore+2&&engine.State.LastScoreAmount==1&&engine.State.LastScoreHome,"typing a new total is a score change, so its celebration can play");
 engine.SetScore(true,7);Check(engine.State.LastScoreSequence==scoreSequenceBefore+2,"typing the score it already is does not fire another celebration");var stagedBefore=GameEngine.StagedSignature(engine.State);engine.Score(true,6);engine.SetClock(42);engine.SetPlayClock(12);Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"score and clocks are published live instead of staged");engine.SetTeams("Home","Away");Check(GameEngine.StagedSignature(engine.State)==stagedBefore,"team name changes publish live like scores");engine.AdvanceDown();Check(GameEngine.StagedSignature(engine.State)!=stagedBefore,"down and distance wait for an explicit output update");
 var liveNames=new GameEngine();liveNames.NewGame("football");var nameTarget=new GameEngine();nameTarget.LoadFromState(liveNames.CloneState());liveNames.SetTeams("Home Team","Away Team");nameTarget.UpdateLiveScoreClock(liveNames.State);Check(nameTarget.State.HomeTeam=="Home Team"&&nameTarget.State.HomeAbbreviation=="HT","live publishing carries renamed teams to the output");
@@ -387,6 +407,97 @@ auto.NewGame("football");var afterNewGame=AutosaveStore.Save(auto,startNewPoint:
 File.WriteAllText(Path.Combine(autosaveFolder,"autosave-broken.spg"),"not a game");
 var deleted=AutosaveStore.DeleteAll();
 Check(deleted>=AutosaveStore.Keep+1&&AutosaveStore.List().Count==0&&Directory.GetFiles(autosaveFolder).All(path=>!path.EndsWith(".spg",StringComparison.OrdinalIgnoreCase)),$"deleting all autosaves empties the folder ({deleted} removed)");
+// ---------- every show file carries the new design fields ----------
+var showPath=Path.Combine(Path.GetTempPath(),$"show-{Guid.NewGuid():N}.spg");
+var showDesignPath=Path.Combine(Path.GetTempPath(),$"show-design-{Guid.NewGuid():N}.json");
+var showSplPath=Path.Combine(Path.GetTempPath(),$"show-{Guid.NewGuid():N}.spl");
+var showSpdPath=Path.Combine(Path.GetTempPath(),$"show-{Guid.NewGuid():N}.spd");
+var showAutoFolder=Path.Combine(Path.GetTempPath(),$"show-autosaves-{Guid.NewGuid():N}");
+try
+{
+    var showCatalog=new ScorebugCatalog(showDesignPath);
+    var showLayoutId=showCatalog.Layout.Id;
+    var pop=MotionClip.ScoreAnimationPreset("Pop");
+    showCatalog.Update(layout=>{
+        layout.ScoreAnimations.Add(new ScoreAnimationRule{Amount=3,Clip=pop,Seconds=1.25});
+        layout.TransitionVideoPath="C:\\show\\default.mp4";
+        layout.TransitionVideoStartSeconds=2;
+        layout.TransitionVideoCutSeconds=0.4;
+    });
+    var pairVideo=new VideoTransition{Name="Pair video",Path="C:\\show\\pair.mp4",MarkInSeconds=1.5,CutSeconds=0.5,ChromaKeyColor="#FF00B140",ChromaKeyTolerance=0.2};
+    showCatalog.SaveVideoTransition(pairVideo);
+    showCatalog.SaveLayoutTransition(new LayoutTransitionRule{FromLayoutId=showLayoutId,ToLayoutId=showLayoutId,Transition=LayoutTransition.SlideLeft,Seconds=0.7,VideoPath=pairVideo.Path,VideoStartSeconds=1.5,VideoCutSeconds=0.5,VideoChromaKeyColor="#FF00B140",VideoChromaKeyTolerance=0.2});
+    showCatalog.ActiveDisplay.Broadcast.Standard="2160p60";
+    var showVenue=new VenueState();showVenue.Devices.Add(new VenueDevice{Name="Console",Protocol=ControlProtocol.ArtNet,Address="10.0.0.9",Port=6454});
+    var showEngine=new GameEngine();showEngine.NewGame("football");showEngine.SetTeams("Home","Away");showEngine.Score(true,6);
+    var showTarget=showEngine.AddStat("Kickoff",clock:true,targetSeconds:fourThirty);
+    showEngine.Save(showPath,showCatalog.ExportDocument(),showVenue);
+    var (showSavedGame,showSavedDesign)=GameFiles.Read(showPath);
+    var showSavedVenue=GameFiles.ReadVenue(showPath);
+    Check(showSavedGame.HomeScore==6&&showSavedGame.Stats.Any(stat=>stat.Id==showTarget.Id&&stat.ClockTargetSeconds==fourThirty),
+        ".spg saves the whole game, including a real-world target timer");
+    Check(showSavedDesign is not null
+        &&showSavedDesign.Displays.SelectMany(display=>display.Layouts).Any(layout=>layout.ScoreAnimations.Any(rule=>rule.Amount==3&&rule.Seconds==1.25))
+        &&showSavedDesign.Displays.SelectMany(display=>display.Layouts).Any(layout=>layout.TransitionVideoPath=="C:\\show\\default.mp4")
+        &&showSavedDesign.VideoTransitions.Any(video=>video.Path==pairVideo.Path)
+        &&showSavedDesign.LayoutTransitions.Any(rule=>rule.VideoPath==pairVideo.Path&&Math.Abs(rule.VideoStartSeconds-1.5)<0.001),
+        ".spg saves the design: score timing, default video, video library and pair video");
+    Check(showSavedVenue?.Devices.Any(device=>device.Port==6454)==true,".spg saves the venue with the game and design");
+    var freshCatalog=new ScorebugCatalog(Path.Combine(Path.GetTempPath(),$"fresh-{Guid.NewGuid():N}.json"));
+    freshCatalog.ApplyDocument(showSavedDesign);
+    Check(freshCatalog.Layout.ScoreAnimations.Any(rule=>rule.Amount==3&&rule.Seconds==1.25)
+        &&freshCatalog.Layout.TransitionVideoPath=="C:\\show\\default.mp4"
+        &&freshCatalog.LayoutTransitions.Any(rule=>rule.VideoPath==pairVideo.Path),
+        "opening the .spg design restores score timing, the default video and the pair video");
+    ScorebugFiles.SaveLayout(showSplPath,showCatalog.Layout);
+    var savedLayout=ScorebugFiles.LoadLayout(showSplPath);
+    Check(savedLayout is not null&&savedLayout.ScoreAnimations.Any(rule=>rule.Amount==3&&rule.Seconds==1.25)
+        &&savedLayout.TransitionVideoPath=="C:\\show\\default.mp4"&&savedLayout.TransitionVideoStartSeconds==2,
+        ".spl saves one layout with score timing and its video hand-over");
+    ScorebugFiles.SaveDisplay(showSpdPath,showCatalog.ActiveDisplay);
+    var savedDisplay=ScorebugFiles.LoadDisplay(showSpdPath);
+    Check(savedDisplay is not null&&savedDisplay.Broadcast.Standard=="2160p60"
+        &&savedDisplay.Layouts.Any(layout=>layout.ScoreAnimations.Any(rule=>rule.Amount==3&&rule.Seconds==1.25)),
+        ".spd saves a display with its 4K broadcast raster and every layout");
+    AutosaveStore.UseFolder(showAutoFolder);
+    AutosaveStore.Save(showEngine,true,showCatalog.ExportDocument());
+    var autoPoint=AutosaveStore.List().FirstOrDefault();
+    var (autoGame,autoDesign)=autoPoint is null?(new GameState(),null):GameFiles.Read(autoPoint.Path);
+    Check(autoPoint is not null&&autoGame.HomeScore==6&&autoDesign is not null
+        &&autoDesign.Displays.SelectMany(display=>display.Layouts).Any(layout=>layout.ScoreAnimations.Any(rule=>rule.Amount==3&&rule.Seconds==1.25)),
+        "an autosave .spg keeps the game and the design, including score timing");
+}
+finally
+{
+    AutosaveStore.UseFolder(null);
+    foreach(var path in new[]{showPath,showDesignPath,showSplPath,showSpdPath}){try{if(File.Exists(path))File.Delete(path);}catch{}}
+    try{if(Directory.Exists(showAutoFolder))Directory.Delete(showAutoFolder,true);}catch{}
+}
+// A pair video belongs to the take, not to the layout: the next plain take must use the design.
+var pairCatalogPath=Path.Combine(Path.GetTempPath(),$"pair-{Guid.NewGuid():N}.json");
+var pairVideoPath=Path.Combine(Path.GetTempPath(),$"pair-{Guid.NewGuid():N}.mp4");
+try
+{
+    File.WriteAllBytes(pairVideoPath,[0,1,2,3]);
+    var pairCatalog=new ScorebugCatalog(pairCatalogPath);
+    var pairLayoutId=pairCatalog.Layout.Id;
+    pairCatalog.Update(layout=>layout.TransitionVideoPath="C:\\show\\default.mp4");
+    pairCatalog.SaveLayoutTransition(new LayoutTransitionRule{FromLayoutId=pairLayoutId,ToLayoutId=pairLayoutId,Transition=LayoutTransition.Fade,Seconds=0.5,VideoPath=pairVideoPath});
+    pairCatalog.PublishLayout(pairCatalog.ActiveDisplay.Id,0);
+    Check(pairCatalog.Layout.TransitionVideoPath=="C:\\show\\default.mp4"
+        &&pairCatalog.Layout.PublishedMotion?.VideoPath==pairVideoPath,
+        "a pair video is recorded on the take and does not overwrite the layout's default video");
+    pairCatalog.RemoveLayoutTransition(pairLayoutId,pairLayoutId);
+    pairCatalog.PublishLayout(pairCatalog.ActiveDisplay.Id,0);
+    Check(pairCatalog.Layout.TransitionVideoPath=="C:\\show\\default.mp4"
+        &&pairCatalog.Layout.PublishedMotion?.VideoPath=="C:\\show\\default.mp4",
+        "the next plain take uses the layout's own video again");
+}
+finally
+{
+    try{if(File.Exists(pairCatalogPath))File.Delete(pairCatalogPath);}catch{}
+    try{if(File.Exists(pairVideoPath))File.Delete(pairVideoPath);}catch{}
+}
 Check(AutosaveStore.DeleteAll()==0,"deleting all autosaves twice is harmless");
 var savedGame=Path.Combine(Path.GetTempPath(),$"kept-game-{Guid.NewGuid():N}.spg");
 auto.Save(savedGame);
@@ -1317,6 +1428,12 @@ try
         &&hardwareOutput.State.YardsToGo==3&&hardwareOutput.State.YardsToGoal==42&&hardwareOutput.State.Period==3,
         "controller updates carry down, distance and period to the audience copy");
     hardwareGame.HardwareControlled=false;
+    // Hardware owns the clock, score and period: a software Final must not survive a live frame.
+    var hardwareAuthority=new GameEngine();hardwareAuthority.NewGame("football");hardwareAuthority.SetClockMessage(GameClockMessage.Final);hardwareAuthority.HardwareControlled=true;
+    Check(hardwareAuthority.ApplyHardwareSnapshot(new DeviceSnapshot(ClockSeconds:123,ClockRunning:true,HomeScore:7))
+        &&hardwareAuthority.State.ClockMessage==GameClockMessage.Clock
+        &&hardwareAuthority.State.ClockSeconds==123&&hardwareAuthority.State.HomeScore==7,
+        "a hardware frame overwrites the software clock message, clock and score");
 
     var basketballRtd=new DaktronicsRtdDecoder("basketball");
     DeviceSnapshot? basketballState=null;
@@ -1938,6 +2055,13 @@ finally
     profile.Normalize();
     Check(profile.Standard=="1080p60"&&profile.Raster.Width==1920&&profile.Raster.Height==1080,
         "an unknown broadcast standard falls back to 1080p60");
+    var fourKLayout=new ScorebugLayout{Width=3840,Height=2160};
+    var fourKProfile=new BroadcastProfile{Standard="2160p60"};
+    Check(BroadcastStandards.FrameSize(fourKProfile,fourKLayout)==(3840,2160)
+        &&BroadcastStandards.FrameSize(new BroadcastProfile{Standard="1080p60"},fourKLayout)==(3840,2160)
+        &&BroadcastStandards.FrameSize(fourKProfile,new ScorebugLayout{Width=1280,Height=720})==(3840,2160)
+        &&BroadcastStandards.FrameSize(new BroadcastProfile{Standard="720p60"},new ScorebugLayout{Width=1280,Height=720})==(1280,720),
+        "a 4K display or a 4K layout streams at 4K, and a smaller display keeps its own raster");
     Check(profile.SafeActionPercent==100&&profile.SafeTitlePercent==40,
         $"safe areas are clamped and the title box cannot exceed the action box ({profile.SafeActionPercent}/{profile.SafeTitlePercent})");
     Check(profile.KeyColor=="#FF00B140","an invalid chroma key colour falls back to the default green");
@@ -1990,11 +2114,13 @@ finally
     Check(sceneCatalog.PublishStoryboardScene(scene),"a storyboard scene with a custom hand-over publishes");
     var published=sceneCatalog.Displays.SelectMany(display=>display.Layouts)
         .First(layout=>layout.Id==sceneLayout.Id);
-    Check(published.TransitionClip is { } applied&&applied.Name=="Custom wipe"
-        &&Math.Abs(published.TransitionSeconds-customClip.TotalSeconds)<0.001,
-        "a custom transition reaches the published layout with its own length");
+    Check(published.PublishedMotion?.Clip is { } applied&&applied.Name=="Custom wipe"
+        &&Math.Abs((published.PublishedMotion?.Seconds??0)-customClip.TotalSeconds)<0.001
+        &&published.TransitionClip is null,
+        "a custom transition reaches the take with its own length and leaves the layout's design alone");
     sceneCatalog.PublishStoryboardScene(new StoryboardScene{LayoutId=sceneLayout.Id,Transition=LayoutTransition.Cut,TransitionSeconds=0});
-    Check(published.TransitionClip is null,"choosing a built-in transition clears the layout's custom hand-over");
+    Check(published.PublishedMotion?.Clip is null&&published.PublishedMotion?.Transition==LayoutTransition.Cut
+        &&published.TransitionClip is null,"choosing a built-in transition clears the take's custom hand-over");
 
     var playerMapping=new DataFeedMapping{Key="player.yards",Target=DataFeedTarget.HomePlayerStat,CustomName="Yards"};
     Check(playerMapping.IsPlayerStat&&DataFeedLabels.TouchesPlayer(playerMapping.Target)
@@ -2675,24 +2801,28 @@ try
     Check(videoReopened.ContentSignature() != beforeVideoSignature,
         "adding a video transition changes the content signature nodes are verified against");
 
+    videoReopened.Update(layout => layout.TransitionVideoPath = @"C:\clips\default.mp4");
     var videoScene = new StoryboardScene
     {
         Name = "Take", LayoutId = videoReopened.Layout.Id, Transition = LayoutTransition.Fade, TransitionVideo = storedVideo!
     };
     var chosenVideo = storedVideo!;
     Check(videoReopened.PublishStoryboardScene(videoScene)
-        && videoReopened.Layout.TransitionVideoPath == chosenVideo.Path
-        && Math.Abs(videoReopened.Layout.TransitionVideoStartSeconds - 1.5) < 0.001
-        && Math.Abs(videoReopened.Layout.TransitionVideoCutSeconds - 0.75) < 0.001
-        && videoReopened.Layout.TransitionVideoChromaKeys.Count == 1,
-        "taking a scene with a video hand-over applies its file, mark in, cut beat and keys to the layout");
+        && videoReopened.Layout.PublishedMotion?.VideoPath == chosenVideo.Path
+        && Math.Abs((videoReopened.Layout.PublishedMotion?.VideoStartSeconds ?? 0) - 1.5) < 0.001
+        && Math.Abs((videoReopened.Layout.PublishedMotion?.VideoCutSeconds ?? 0) - 0.75) < 0.001
+        && videoReopened.Layout.PublishedMotion?.VideoChromaKeys.Count == 1
+        && videoReopened.Layout.TransitionVideoPath == @"C:\clips\default.mp4",
+        "taking a scene with a video hand-over applies its file, mark in, cut beat and keys to the take, not the layout");
 
     videoReopened.PublishStoryboardScene(new StoryboardScene
     {
         Name = "Plain cut", LayoutId = videoReopened.Layout.Id, ClearTransitionVideo = true
     });
-    Check(videoReopened.Layout.TransitionVideoPath.Length == 0 && videoReopened.Layout.TransitionVideoStartSeconds == 0,
-        "choosing a plain transition clears the layout's video hand-over");
+    Check(videoReopened.Layout.PublishedMotion?.VideoPath.Length == 0
+        && videoReopened.Layout.PublishedMotion?.VideoStartSeconds == 0
+        && videoReopened.Layout.TransitionVideoPath == @"C:\clips\default.mp4",
+        "choosing a plain transition clears the take's video and keeps the layout's own video");
 
     videoReopened.RemoveVideoTransition(madeVideo.Id);
     Check(videoReopened.VideoTransitions.All(video => video.Id != madeVideo.Id),
@@ -2752,5 +2882,179 @@ Check(AutomationRules.IsStyleAction(AutomationActionKind.SetBold)
         && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetBold)
         && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetItalic),
     "rules can turn text bold and italic and back again");
+
+// A score motion and the default motion remember which layer they affect, and a state pair
+// remembers which animation was chosen for it.
+var featureCatalogPath = Path.Combine(Path.GetTempPath(), $"features-{Guid.NewGuid():N}.json");
+try
+{
+    var featureCatalog = new ScorebugCatalog(featureCatalogPath);
+    var aimedLayerId = featureCatalog.Layout.Elements.Count > 0 ? featureCatalog.Layout.Elements[0].Id : "layer";
+    featureCatalog.ApplyScoreAnimationToLayout(3, MotionClip.AnimationPreset("Pulse"));
+    featureCatalog.Update(layout => layout.SetScoreAnimationTarget(3, aimedLayerId));
+    featureCatalog.Update(layout => layout.SetDefaultScoreAnimation(MotionClip.AnimationPreset("Pulse"), aimedLayerId));
+    var featureReopened = new ScorebugCatalog(featureCatalogPath);
+    Check(featureReopened.Layout.ScoreMotionTargetFor(3) == aimedLayerId,
+        "a score motion remembers the layer it affects across a save");
+    Check(featureReopened.Layout.ScoreMotionTargetFor(2) == aimedLayerId,
+        "a value with no row of its own aims at the default motion's layer");
+    featureReopened.Update(layout => layout.SetStateTransition(ScorebugLayout.MainStateId, "state-2", MotionClip.AnimationPreset("Pulse")));
+    var pairReopened = new ScorebugCatalog(featureCatalogPath);
+    Check(pairReopened.Layout.StateTransitionFor(ScorebugLayout.MainStateId, "state-2") is not null,
+        "a state pair keeps the animation chosen for it across a save");
+    pairReopened.Update(layout => layout.SetStateTransition(ScorebugLayout.MainStateId, "state-2", null));
+    Check(pairReopened.Layout.StateTransitionFor(ScorebugLayout.MainStateId, "state-2") is null,
+        "clearing a state pair falls back to the arriving state's own hand-over");
+}
+finally { try { if (File.Exists(featureCatalogPath)) File.Delete(featureCatalogPath); } catch { } }
+
+// The Class detail (FR, SO, JR, SR or anything else) is a first-class player field: the graphic can
+// print it, the snapshot carries it and a shared roster keeps it.
+var classRoster = Roster.Create("Class test");
+var classPlayer = classRoster.AddPlayer();
+classPlayer.Name = "Jane Doe";
+classPlayer.Position = "QB";
+classPlayer.Class = "JR";
+Check(PlayerFields.Fixed.Contains("Class") && PlayerFields.Read(classPlayer, "Class") == "JR",
+    "the Class detail is a player field the graphic can print");
+var classSelected = SelectedPlayer.From(classRoster, classPlayer);
+Check(classSelected.Field("Class") == "JR" && classSelected.Class == "JR",
+    "the selected player carries the class into the game snapshot");
+var classFile = Path.Combine(Path.GetTempPath(), $"class-roster-{Guid.NewGuid():N}.spr");
+try
+{
+    RosterFiles.SaveRoster(classFile, classRoster);
+    var classLoaded = RosterFiles.LoadRoster(classFile);
+    Check(classLoaded?.Players.FirstOrDefault()?.Class == "JR", "a shared roster keeps the class");
+}
+finally { try { if (File.Exists(classFile)) File.Delete(classFile); } catch { } }
+
+// A macro can put a chosen player on air for one side, and its step reads clearly in the list.
+var playerStep = new MacroAction { Kind = MacroActionKind.PlayerOnAir, Home = true, PlayerId = " p1 ", PlayerName = "Jane Doe" };
+playerStep.Normalize();
+var playerStepCopy = playerStep.Copy();
+Check(playerStepCopy.Kind == MacroActionKind.PlayerOnAir && playerStepCopy.PlayerId == "p1"
+    && playerStep.Summary.Contains("Jane Doe"),
+    "a player-on-air macro step keeps its player and names them in the step list");
+
+// ---------- Halftime clock show, capitalized flags and overrun custom timers ----------
+{
+    var clockEngine = new GameEngine();
+    clockEngine.NewGame("football");
+    clockEngine.SetClockMessage(GameClockMessage.Halftime);
+    Check(clockEngine.State.GameClockText == "Halftime"
+        && ScoreboardTemplates.Bind("{{GAME_CLOCK}}", clockEngine.State) == "Halftime",
+        "the game clock can read Halftime");
+    Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}", clockEngine.State, downCaps: true) == "HALFTIME",
+        "Halftime is all caps when the element's all-caps setting is on");
+    Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}", clockEngine.State, downCaps: false) == "Halftime",
+        "Halftime keeps its case when the element's all-caps setting is off");
+    clockEngine.SetClockMessage(GameClockMessage.Clock);
+    Check(clockEngine.State.GameClockText == GameEngine.FormatClock(clockEngine.State.ClockSeconds),
+        "the game clock returns from Halftime to the running time");
+    Check(GameReport.Build(clockEngine.State) is { } clockReport && clockReport.Contains("Clock"),
+        "the game report still builds with the Halftime option present");
+
+    var flagNames = GameEngine.PenaltyTypes.Concat(GameEngine.PenaltyTypesFor("soccer"))
+        .Concat(GameEngine.PenaltyTypesFor("basketball")).ToArray();
+    Check(flagNames.Length > 0 && flagNames.All(name => GameEngine.TitleCasePenalty(name) == name)
+        && GameEngine.PenaltyTypes.Contains("False Start") && GameEngine.PenaltyTypes.Contains("Pass Interference"),
+        "every flag name is capitalized");
+    Check(GameEngine.TitleCasePenalty("false start") == "False Start"
+        && GameEngine.TitleCasePenalty("50-metre penalty") == "50-Metre Penalty",
+        "a flag saved in sentence case is lifted to title case");
+    Check(ScoreboardTemplates.Bind("{{PENALTY_TYPE}}", clockEngine.State) == string.Empty,
+        "a flag type prints nothing while no flag is down");
+    clockEngine.SetPenalty(true, "pass interference", true);
+    Check(clockEngine.State.PenaltyType == "Pass Interference"
+        && ScoreboardTemplates.Bind("{{PENALTY_TYPE}}", clockEngine.State) == "Pass Interference"
+        && ScoreboardTemplates.Bind("{{PENALTY}}", clockEngine.State).EndsWith("Pass Interference", StringComparison.Ordinal),
+        "a flag raised from an old sentence-case value prints capitalized");
+
+    Check(ClockFormat.FormatSigned(65) == "01:05" && ClockFormat.FormatSigned(-65) == "-01:05",
+        "a signed clock format prints the overrun past zero");
+    Check(ClockFormat.TryParse("-1:05", out var signedSeconds) && signedSeconds == -65,
+        "the operator can type a negative overrun time");
+    var overrunEngine = new GameEngine();
+    overrunEngine.NewGame("football");
+    var overrunStat = overrunEngine.AddStat("Overrun", clock: true, countsUp: false, startSeconds: 1, overrun: true);
+    Check(overrunStat.ClockOverrun && overrunStat.Display == "00:01",
+        "a custom timer can be created with the overrun option");
+    overrunEngine.ToggleStatClock(overrunStat.Id);
+    Thread.Sleep(1100);
+    overrunEngine.Tick();
+    var afterExpiry = overrunEngine.State.Stats.First(s => s.Id == overrunStat.Id);
+    Check(afterExpiry.ClockSeconds <= 0 && afterExpiry.ClockRunning,
+        "an overrun timer keeps running when it reaches zero");
+    Thread.Sleep(1100);
+    overrunEngine.Tick();
+    var pastZero = overrunEngine.State.Stats.First(s => s.Id == overrunStat.Id);
+    Check(pastZero.ClockSeconds < 0 && pastZero.ClockRunning && pastZero.Display.StartsWith("-", StringComparison.Ordinal),
+        "an overrun timer counts below zero and prints the overrun");
+    var plainEngine = new GameEngine();
+    plainEngine.NewGame("football");
+    var plainStat = plainEngine.AddStat("Plain", clock: true, countsUp: false, startSeconds: 1);
+    plainEngine.SetStatClock(plainStat.Id, 0);
+    Check(!plainEngine.State.Stats.First(s => s.Id == plainStat.Id).ClockOverrun,
+        "a timer without the overrun option still stops at zero");
+}
+
+// ---------- layout states keep their own hand-over, and layout A → B transitions work ----------
+var stateCatalogPath = Path.Combine(Path.GetTempPath(), $"state-pair-{Guid.NewGuid():N}.json");
+try
+{
+    var stateCatalog = new ScorebugCatalog(stateCatalogPath);
+    var layoutId = stateCatalog.Layout.Id;
+    stateCatalog.AddLayoutState(layoutId, "Clock only", out var stateId);
+    stateCatalog.SetLayoutStateTransition(layoutId, stateId, LayoutTransition.SlideLeft, 1.25,
+        MotionClip.TransitionPreset("Wipe left"));
+    // An artwork edit while the state is selected autosaves the look; it must not reset the
+    // state's own transition back to the layout's hand-over.
+    stateCatalog.Update(layout => layout.Name = "Main layout");
+    var updated = stateCatalog.UpdateLayoutState(layoutId, stateId);
+    var stateAfter = stateCatalog.Layout.StateFor(stateId)!;
+    Check(updated && stateAfter.Transition == LayoutTransition.SlideLeft
+        && Math.Abs(stateAfter.Seconds - 1.25) < 0.001 && stateAfter.TransitionClip?.Name == "Wipe left",
+        "autosaving a state keeps that state's own hand-over");
+    var stateReopened = new ScorebugCatalog(stateCatalogPath);
+    var persistedState = stateReopened.Layout.StateFor(stateId)!;
+    Check(persistedState.Transition == LayoutTransition.SlideLeft && Math.Abs(persistedState.Seconds - 1.25) < 0.001
+        && persistedState.TransitionClip?.Name == "Wipe left",
+        "each layout state saves its own hand-over across a reload");
+
+    var second = stateCatalog.AddLayout("Second layout");
+    var firstLayout = stateCatalog.ActiveDisplay.Layouts[0];
+    var secondLayout = stateCatalog.ActiveDisplay.Layouts[1];
+    stateCatalog.PublishLayout(stateCatalog.ActiveDisplay.Id, 0);
+    stateCatalog.SaveLayoutTransition(new LayoutTransitionRule
+    {
+        FromLayoutId = firstLayout.Id, ToLayoutId = secondLayout.Id,
+        Transition = LayoutTransition.SlideLeft, Seconds = 1.4
+    });
+    stateCatalog.PublishLayout(stateCatalog.ActiveDisplay.Id, 1);
+    Check(secondLayout.PublishedMotion is { } pairMotion && pairMotion.Transition == LayoutTransition.SlideLeft
+        && Math.Abs(pairMotion.Seconds - 1.4) < 0.001,
+        "a layout A to B transition from the manager plays when B goes on air");
+    Check(secondLayout.Transition != LayoutTransition.SlideLeft || secondLayout.TransitionSeconds != 1.4,
+        "a pair transition does not overwrite the layout's own transition design");
+    var pairReopened = new ScorebugCatalog(stateCatalogPath);
+    var savedPair = pairReopened.FindLayoutTransition(firstLayout.Id, secondLayout.Id);
+    Check(savedPair is not null && savedPair.Transition == LayoutTransition.SlideLeft
+        && Math.Abs(savedPair.Seconds - 1.4) < 0.001,
+        "a layout A to B transition saves with the show");
+    Check(pairReopened.RemoveLayoutTransition(firstLayout.Id, secondLayout.Id)
+        && pairReopened.FindLayoutTransition(firstLayout.Id, secondLayout.Id) is null,
+        "a layout A to B transition can be removed");
+    _ = second;
+}
+finally { try { if (File.Exists(stateCatalogPath)) File.Delete(stateCatalogPath); } catch { } }
+
+// A ready-made score motion keeps a stable id, so the rule picker always finds the same clip.
+var popPreset = MotionClip.ScoreAnimationPreset("Pop");
+var popAgain = MotionClip.ScoreAnimationPreset("Pop");
+Check(popPreset.Id == popAgain.Id && popPreset.Id == "score-preset-pop"
+    && MotionClip.ScoreAnimationPreset("Fade").Id != popPreset.Id,
+    "a ready-made score motion keeps one stable identity");
+Check(Enum.IsDefined(ElementLogicAction.Shake), "element logic has a shake action");
 
 Stage8Tests.Run();

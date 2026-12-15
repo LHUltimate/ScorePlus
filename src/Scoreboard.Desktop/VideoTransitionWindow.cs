@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using Microsoft.Win32;
 using Scoreboard.Core;
@@ -33,7 +34,7 @@ public sealed class VideoTransitionWindow : Window
         ToolTip = "The output tag this hand-over belongs to. Follows the name when left on Default."
     };
     readonly TextBox _path = Field();
-    readonly Slider _markIn = new() { Minimum = 0, Maximum = 60, Value = 0, TickFrequency = 0.5, IsSnapToTickEnabled = false, Margin = new Thickness(0, 4, 0, 0) };
+    readonly Slider _markIn = new() { Minimum = 0, Maximum = 60, Value = 0, TickFrequency = 0.5, IsSnapToTickEnabled = false, Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _markLabel = new() { FontFamily = new FontFamily("Consolas"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _length = new() { FontSize = 10, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBox _cut = Field();
@@ -102,17 +103,30 @@ public sealed class VideoTransitionWindow : Window
         body.Children.Add(fileRow);
 
         body.Children.Add(Label("Mark in — where the take starts"));
+        // The scrubber sits in its own designed rail: a rounded dark lane, an accent fill up to
+        // the mark and a round handle, so it reads as one transport control with the rest of the app.
+        TransitionScrubberStyle.For(_markIn);
+        var markPanel = new Border
+        {
+            Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 0, 8),
+            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1)
+        };
+        markPanel.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
+        markPanel.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var markRow = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(_markLabel, Dock.Left);
         _markLabel.Text = Stamp(_draft.MarkInSeconds);
+        _markLabel.FontWeight = FontWeights.Bold;
         _markLabel.Margin = new Thickness(0, 0, 10, 0);
         _markLabel.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
         markRow.Children.Add(_markLabel);
         _length.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         _length.Opacity = 0.7;
+        _length.Margin = new Thickness(0, 0, 8, 0);
         markRow.Children.Add(_length);
         markRow.Children.Add(_markIn);
-        body.Children.Add(markRow);
+        markPanel.Child = markRow;
+        body.Children.Add(markPanel);
         _markIn.ValueChanged += (_, _) => _markLabel.Text = Stamp(_markIn.Value);
 
         body.Children.Add(Label("Cut the layout in at (seconds after the clip starts)"));
@@ -257,6 +271,131 @@ public sealed class VideoTransitionWindow : Window
         Close();
     }
 
+    /// <summary>
+    /// The show's saved video hand-overs in one list: use one for a layout, edit it, or delete it.
+    /// A custom video transition is removed here, so the transition lists never fill with dead
+    /// entries. <paramref name="useForLayout"/> is what "Use for this layout" does; without it the
+    /// list only manages the library.
+    /// </summary>
+    public static void Manage(Window? owner, ScorebugCatalog catalog, System.Action<VideoTransition>? useForLayout = null)
+    {
+        var window = new Window
+        {
+            Owner = owner,
+            Title = "ScorePlus — Video transitions",
+            Width = 780,
+            Height = 560,
+            MinWidth = 560,
+            MinHeight = 360,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        window.SetResourceReference(BackgroundProperty, "OperatorPanelBrush");
+        window.SetResourceReference(ForegroundProperty, "OperatorTextBrush");
+
+        var root = new DockPanel { Margin = new Thickness(16) };
+        var footer = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
+
+        var status = new TextBlock { FontSize = 11, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
+        status.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        status.Opacity = 0.75;
+        DockPanel.SetDock(status, Dock.Top);
+        root.Children.Add(status);
+
+        var list = new StackPanel();
+        root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list });
+
+        void Refresh()
+        {
+            list.Children.Clear();
+            var entries = catalog.VideoTransitions.Where(entry => entry is not null).ToArray();
+            status.Text = entries.Length == 0
+                ? "No video transitions yet. Make one from a clip: it plays full frame as the hand-over, and the new layout cuts in underneath at the beat you set."
+                : $"{entries.Length} saved. Use one for this layout, edit it, or delete it.";
+            foreach (var entry in entries) list.Children.Add(Row(entry));
+        }
+
+        FrameworkElement Row(VideoTransition entry)
+        {
+            var row = new Border
+            {
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 0, 6)
+            };
+            row.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
+            row.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
+            var line = new DockPanel { LastChildFill = true };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            DockPanel.SetDock(buttons, Dock.Right);
+            line.Children.Add(buttons);
+
+            var remove = Action("Delete", (_, _) =>
+            {
+                if (MessageBox.Show(window, $"Delete “{entry.Name}” from the transition library?", "Video transition",
+                        MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+                catalog.RemoveVideoTransition(entry.Id);
+                Refresh();
+            });
+            remove.ToolTip = "Remove this video transition from every list";
+            buttons.Children.Add(remove);
+
+            var edit = Action("Edit…", (_, _) =>
+            {
+                if (Create(window, catalog, null, entry)) Refresh();
+            });
+            edit.ToolTip = "Change its clip, mark in, cut beat or chroma keys";
+            buttons.Children.Add(edit);
+
+            if (useForLayout is not null)
+            {
+                var use = Action("Use for this layout", (_, _) =>
+                {
+                    useForLayout(entry);
+                    window.Close();
+                });
+                use.ToolTip = "Make this the hand-over this layout arrives with";
+                buttons.Children.Add(use);
+            }
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock { Text = entry.Name, FontSize = 12, FontWeight = FontWeights.SemiBold };
+            name.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+            text.Children.Add(name);
+            var detail = new TextBlock
+            {
+                Text = $"{entry.FileLabel} · starts {entry.MarkInSeconds:0.##}s · cuts in {entry.CutSeconds:0.##}s"
+                    + (string.IsNullOrWhiteSpace(entry.Tag) ? "" : $" · tag {entry.Tag}"),
+                FontSize = 10, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            detail.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+            text.Children.Add(detail);
+            line.Children.Add(text);
+            row.Child = line;
+            return row;
+        }
+
+        var create = Action("New video transition…", (_, _) =>
+        {
+            if (Create(window, catalog)) Refresh();
+        });
+        create.ToolTip = "Make a hand-over from a clip in the media library";
+        footer.Children.Add(create);
+        var close = Action("Close", (_, _) => window.Close());
+        close.IsCancel = true;
+        footer.Children.Add(close);
+
+        window.Content = root;
+        Refresh();
+        App.ShowQuiet(window);
+    }
+
     static string Stamp(double seconds) =>
         $"{(int)seconds / 60:0}:{(int)Math.Abs(seconds) % 60:00}.{(int)(Math.Abs(seconds) * 10) % 10}";
 
@@ -311,5 +450,68 @@ public sealed class VideoTransitionWindow : Window
         button.SetResourceReference(BorderBrushProperty, "OperatorBorderBrush");
         button.Click += click;
         return button;
+    }
+}
+
+/// <summary>
+/// The shared designed look for the Mark In scrubber: a rounded track in the theme border brush,
+/// an accent fill behind the mark and a crisp round handle that follows the operator theme.
+/// </summary>
+internal static class TransitionScrubberStyle
+{
+    static Style? _style;
+    static bool _tried;
+
+    public static Style? For(Slider slider)
+    {
+        if (!_tried)
+        {
+            _tried = true;
+            const string xaml = """
+                <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Slider">
+                  <Setter Property="Height" Value="26"/>
+                  <Setter Property="IsMoveToPointEnabled" Value="True"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Height="22" Margin="2,0">
+                          <Border Height="8" CornerRadius="4" Background="{DynamicResource OperatorBorderBrush}"/>
+                          <Track x:Name="PART_Track" Orientation="Horizontal" Height="22" VerticalAlignment="Center">
+                            <Track.DecreaseRepeatButton>
+                              <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                <RepeatButton.Template>
+                                  <ControlTemplate TargetType="RepeatButton">
+                                    <Border Height="8" CornerRadius="4" Background="{DynamicResource Accent}"/>
+                                  </ControlTemplate>
+                                </RepeatButton.Template>
+                              </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                              <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                              </RepeatButton>
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                              <Thumb Width="16" Height="16" Cursor="Hand">
+                                <Thumb.Template>
+                                  <ControlTemplate TargetType="Thumb">
+                                    <Ellipse Width="16" Height="16" Fill="{DynamicResource OperatorTextBrush}" Stroke="{DynamicResource Accent}" StrokeThickness="2"/>
+                                  </ControlTemplate>
+                                </Thumb.Template>
+                              </Thumb>
+                            </Track.Thumb>
+                          </Track>
+                        </Grid>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+                """;
+            try { _style = XamlReader.Parse(xaml) as Style; }
+            catch { _style = null; }
+        }
+        if (_style is not null) slider.Style = _style;
+        return _style;
     }
 }

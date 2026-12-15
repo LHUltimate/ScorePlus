@@ -1326,6 +1326,20 @@ public sealed class ScorebugTextBlock : TextBlock
             _queuedSeconds = total;
             return;
         }
+        var valueMotion = _style?.MotionAnimation is { UseOnValueChange: true, IsEmpty: false } motion ? motion : null;
+        var beforeValue = _shown;
+        // Appear, hold, disappear owns the whole crossing even when the general transition time
+        // is 0 or tiny: the blank beat is the operator's Hold time, not the transition time.
+        // It has to be checked before the cut/snap guard, or a hold with a short crossing snapped
+        // and never held at all.
+        if (transition is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut)
+        {
+            if (IsLoaded && TryPlayHoldSwap(text, beforeValue, total, valueMotion,
+                fade: transition == ScorebugTransition.HoldSwap)) return;
+            Snap(text);
+            PlayValueMotion(valueMotion, beforeValue, text);
+            return;
+        }
         // A hand-over built in the transition maker wins over the preset: the old value leaves on
         // the clip's exit keys and the new one arrives on its enter keys, colour keys and all.
         if (_style?.MotionTransition is { } clip && IsLoaded && clip.Phases.Any(phase => phase.Enabled && !phase.IsEmpty))
@@ -1333,8 +1347,6 @@ public sealed class ScorebugTextBlock : TextBlock
             PlayMotionTransition(text, clip);
             return;
         }
-        var valueMotion = _style?.MotionAnimation is { UseOnValueChange: true, IsEmpty: false } motion ? motion : null;
-        var beforeValue = _shown;
         if (transition == ScorebugTransition.Cut || total < 0.02 || !IsLoaded)
         {
             Snap(text);
@@ -1346,12 +1358,6 @@ public sealed class ScorebugTextBlock : TextBlock
         // values, so a text change that is not a number still falls back to the plain crossing.
         if (transition == ScorebugTransition.ShrinkWheel && TryPlayShrinkWheel(text, beforeValue, total, valueMotion)) return;
         if (transition == ScorebugTransition.JumpFlip && TryPlayJumpFlip(text, beforeValue, total, valueMotion)) return;
-        // Disappear, wait the operator's beat with nothing on the graphic, then reappear with the
-        // new value. It needs its own branch because no out/in pair has an empty hold between them.
-        // The cut variant is the hard one: the value leaves and returns on a cut, with the same
-        // empty beat between them, so the hold reads as a correction instead of a dissolve.
-        if (transition is ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut
-            && TryPlayHoldSwap(text, beforeValue, total, valueMotion, fade: transition == ScorebugTransition.HoldSwap)) return;
         // A clock is a value with stable character positions. Wheeling the whole block makes every
         // digit move when only one second changed, so a clock rolls only its changed characters.
         if (transition is ScorebugTransition.WheelUp or ScorebugTransition.WheelDown
@@ -1585,8 +1591,10 @@ public sealed class ScorebugTextBlock : TextBlock
     /// </summary>
     bool TryPlayHoldSwap(string text, string beforeValue, double total, MotionClip? valueMotion, bool fade)
     {
-        if (!IsLoaded || total < 0.02) return false;
+        if (!IsLoaded) return false;
         var targetOpacity = Math.Clamp(_style?.TextOpacity ?? 1, 0, 1);
+        // The empty beat lasts exactly the operator's Hold time. A cut crossing has no fade
+        // halves at all, and a 0 or tiny general transition time must not shorten or skip the hold.
         var hold = TimeSpan.FromSeconds(Math.Clamp(_style?.TransitionHoldSeconds ?? 0.6, 0, 30));
         _generation++;
         _queuedText = null;
@@ -1622,7 +1630,8 @@ public sealed class ScorebugTextBlock : TextBlock
         // The dissolve is read, not measured: at the generic 0.2-second crossing the old quarter
         // times gave a 60 ms fade, which on screen is a cut. Keep a visible floor, and let a longer
         // crossing dissolve for longer than the old 0.8 s cap allowed.
-        var fadeSeconds = Math.Clamp(total * 0.3, 0.15, 0.9);
+        var fadeBase = total >= 0.02 ? total : 0.2;
+        var fadeSeconds = Math.Clamp(fadeBase * 0.3, 0.15, 0.9);
         var fadeOut = TimeSpan.FromSeconds(fadeSeconds);
         var fadeIn = TimeSpan.FromSeconds(fadeSeconds);
         var away = new DoubleAnimation(targetOpacity, 0, fadeOut)

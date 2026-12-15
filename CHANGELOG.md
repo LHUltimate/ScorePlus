@@ -5,10 +5,79 @@ working tree for the version below.
 
 ## b1.3
 
+### Follow-up pass: take video, score timing, target timers and 4K
+
+- **Pair and storyboard videos are take-only.** A video saved for an A → B pair, or chosen on a storyboard scene, now lives on `PublishedMotion` instead of overwriting the layout's own `TransitionVideoPath`. The next plain take uses the layout's design again.
+- **Score animation timing per value.** Each score row has a time box: `Auto` keeps the clip's length, a number overrides it, and the canvas plays the row's time. The value is saved with the layout and travels in `.spg`, `.spl` and the node package.
+- **Timecode dropdown** reads `HH:MM:SS`, `HH:MM` and `HH:MM:SS:MS` again.
+- **Layout Settings** lost its ellipsis; **Clear Link**, **To Front** and **To Back** are capitalized.
+- **Real-world target timers.** A custom clock can count down to `4:30 pm`, `4:22:05 pm` or `16:30`. It follows the wall clock, stops at 0:00, and Reset/Start re-arm the next occurrence. Typing an exact time turns it back into an ordinary clock.
+- **Hardware owns the live values.** A controller frame carrying clock, score or period clears a software Final/Halftime message back to Clock, and the software clock stays paused while hardware is in control.
+- **Final is always capitalized.** The graphic prints `Final`/`Final/OT`, or `FINAL`/`FINAL/OT` when the element's all-caps setting is on. Reports keep `FINAL`.
+- **4K streams and windows.** Stream Studio, Live Channel, the provider push and the audience window follow the display's raster up to 3840 × 2160. A 4K push uses a 24 Mbps x264 target; a 1080p push keeps 6 Mbps. The audience window still fits the monitor's work area.
+- **File coverage.** `.spg` carries the game, design and venue, including score timing, pair videos and target timers; `.spl` carries one layout; `.spd` now also carries the display's id, kind, automation rules and broadcast raster; autosaves keep the design. Tests cover all of them.
+
+### Studio, clocks and transitions pass
+
+- **Appear, hold, disappear** now holds for the chosen Hold time. The empty beat of HoldCut and HoldSwap uses `TransitionHoldSeconds` in full, whatever the crossing time is, and a repaint during the beat no longer puts the value back early.
+- **Custom value timers** can be created with **Keep counting past 0:00 (overrun)**. An overrun timer keeps running below zero and prints `-MM:SS`; a timer without the option still stops at 0:00.
+- **Clock Shows** gained **Halftime**. It prints `Halftime`, or `HALFTIME` when the element's all-caps setting is on. Macro clock steps accept Halftime too.
+- **No Flag**, **Flag Down** and every flag name are capitalized. Old sentence-case flags are lifted to title case on load, on the control panel, in the flag hint and in automation choices.
+- The operator draw window lost the **Arrow** tool. **Arrow end** stays and sits next to **Color** (renamed from Colour).
+- **Timecode** in Display Studio is now `HH:MM:SS:MS`, `HH:MM:SS` or `HH:MM` (element timecode format), and the view ticks every 40 ms only for timecode elements, so the studio no longer lags.
+- **Layout states** save their own hand-over again: updating a state's artwork no longer resets its Transition, Seconds or clip back to the layout's values.
+- **Layout Conditionals** and **Layout Settings** moved from the DISPLAY card to the LAYOUT card beside the layout strip.
+- Element logic gained **Shake (while matched)**: the value shakes while its condition matches and stops, with its own position restored, when the condition clears.
+- New **Transition Manager** opened from the Transition Builder's **Transition Manager…** button. It edits, creates and lists layout transitions **A → B**, state transitions **A → B** and every saved video transition with its mark in, cut beat and chroma keys. Layout A → B pairs are saved with the show and take effect when B goes on air over A.
+- Ready-made score motions carry stable ids, so the rule picker selects the saved clip after a reload.
+- The **Mark In** scrubber in the video transition editor and in Live Clips is a designed rail with an accent fill and round handle.
+
+### Drawing panel
+
+- The arrowhead is now its own **Arrow end** toggle, independent of the brush. While it is on, a pen,
+  highlighter or line stroke ends with the same head the Arrow tool draws, sized to the brush. The
+  Arrow tool is no longer offered in the operator draw window, and a closed shape gets no head.
+- Three new tools: **Zone** (a cone from the press point to the drag point, full colour at both ends
+  and a tint between them), **Spot** (a full-colour ring around a tinted middle) and **Diamond**.
+- The tool row wraps, so the tools fold onto a second line on a small window instead of running off
+  the edge.
+
+### Replay Switch pages and talkback pages
+
+- The Replay Switch has pages: a page strip under the header, up to 8 pages, `+` and `−`. A page
+  holds both fills (camera, label, rewind start, tag, hand-over, speed) and which fill the wall
+  loads into. A page change never takes anything to air; while a replay this desk took is on air it
+  is refused with a reason, so a rolling replay is never stopped.
+- Talkback has the same pages, each with its own three lines (microphone, target speaker, level). A
+  page change is refused while a line is held, so a live channel is never closed by it.
+- The replay pages are saved in `replay-switch.json`; the talkback pages are saved in `talkback.json`
+  and an older file still opens on page 1.
+
+### Players, macros and score motions
+
+- A player detail **Class** (FR, SO, JR, SR or anything else) sits under Position. It is saved in
+  `rosters.json`, carried into the game snapshot, offered by `{{PLAYER:HOME:Class}}` and the studio's
+  player-field picker, and kept by a roster import, the export and the game report.
+- New macro step **Player — put a chosen player on air**: pick the side and the player, and the
+  graphic prints that player at once. An empty or unknown player does nothing.
+- A score motion can now name the layer it moves (**Affects**), so a +3 can move the score plate and
+  leave the rest of the layout still. The default motion has its own target, and an empty target
+  keeps the old automatic behaviour.
+- A state pair can name its animation: the pair row offers the state's own hand-over, the built-in
+  presets, the Transition Builder clips and the saved animations.
+- **Video library…** in the transition strip manages the saved video hand-overs: create one, use it
+  for a layout, edit it, or delete it from every list.
+
+### Live Clips
+
+- Pause now holds the clip on the fill, the preview and the audience. It used to reach the programme
+  only when the window still remembered which fill was on air, so a clip taken by a macro or the
+  media dock kept rolling. A pause never wipes or restarts the position, and a clip that ends reads
+  RESUME instead of PAUSE.
+
 ### Layout settings, score motions and sounds
 
-- The studio's Motions… button is now Layout Settings…, and its window holds the transition, the
-  score motions, the sounds and the state hand-overs in one place.
+- The studio's Motions… button is now Layout Settings, and its window holds the transition, the score motions, the sounds and the state hand-overs in one place.
 - A score change with no row of its own plays the layout's default score animation, so a +2 or a
   correction still animates on a layout that only designs +3 and +6.
 - Sound effects: a sound for the layout going on air, a sound for a chosen or taken state, and a

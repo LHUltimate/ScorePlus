@@ -114,7 +114,9 @@ public sealed class ClipChannelPlayer : IDisposable
             UpdateTime();
             Changed?.Invoke();
         };
-        _player.MediaEnded += (_, _) => { _player.Position = TimeSpan.Zero; _player.Pause(); Changed?.Invoke(); };
+        // A finished clip is not playing: the transport button must read RESUME, or a pause press
+        // tried to pause a decoder that had already stopped.
+        _player.MediaEnded += (_, _) => { _player.Position = TimeSpan.Zero; _player.Pause(); IsPlaying = false; Changed?.Invoke(); };
         _player.MediaFailed += (_, e) => { Error = e.ErrorException?.Message ?? "the clip could not be decoded"; _player.Close(); _picture.Visibility = Visibility.Hidden; _placeholder.Visibility = Visibility.Visible; Changed?.Invoke(); };
         _tick.Tick += (_, _) => UpdateTime();
         _tick.Start();
@@ -237,14 +239,15 @@ public sealed class ClipChannelPlayer : IDisposable
     public void Play()
     {
         if (_entry is null) return;
-        _player.Play();
+        try { _player.Play(); } catch { }
         IsPlaying = true;
         Changed?.Invoke();
     }
 
     public void Pause()
     {
-        _player.Pause();
+        // A closed or failed decoder throws on Pause; the fill must keep its last frame either way.
+        try { _player.Pause(); } catch { }
         IsPlaying = false;
         Changed?.Invoke();
     }

@@ -7,6 +7,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
 using Scoreboard.Core;
@@ -38,10 +39,22 @@ public partial class OutputWindow : Window
     Border? _annotationColorSwatch;
     TextBox? _annotationWidthBox;
     ComboBox? _annotationFadePicker;
-    Button? _penToolButton, _highlighterToolButton, _lineToolButton, _arrowToolButton, _rectangleToolButton, _ellipseToolButton, _eraserToolButton;
+    Button? _penToolButton, _highlighterToolButton, _lineToolButton, _rectangleToolButton, _ellipseToolButton, _eraserToolButton;
+    Button? _diamondToolButton, _zoneToolButton, _spotToolButton, _arrowEndButton;
+    // Filled area marks cannot be a Stroke (a stroke is one colour along a line), so they live on a
+    // canvas of their own under the ink and are shared through the same board as the strokes.
+    Canvas? _zoneCanvas;
+    // The ink and the area marks fade together, so the opacity animation runs on this host.
+    Grid? _inkHost;
     DispatcherTimer? _annotationFadeTimer;
     bool _highlighter;
     bool _eraser;
+    // The arrow-end toggle is a setting, not a tool: it stays on across brush changes and adds a
+    // head to whatever the operator draws next.
+    bool _arrowEnds;
+    bool _drawingZone;
+    bool _lastWasZone;
+    Point _zoneStart;
     AnnotationToolMode _annotationMode = AnnotationToolMode.Freehand;
     Color _annotationColor = Color.FromRgb(255, 230, 0);
     double _annotationWidth = 3;
@@ -54,7 +67,10 @@ public partial class OutputWindow : Window
     Point _lastAnnotationPoint;
     const double AnnotationFadeMilliseconds = 180;
 
-    enum AnnotationToolMode { Freehand, Line, Arrow, Rectangle, Ellipse }
+    enum AnnotationToolMode { Freehand, Line, Arrow, Rectangle, Ellipse, Diamond, Wedge, Spot }
+
+    /// <summary>True while the picked tool fills an area instead of drawing a line.</summary>
+    bool IsAreaTool => _annotationMode is AnnotationToolMode.Wedge or AnnotationToolMode.Spot;
     public OutputWindow(GameEngine engine, ScorebugCatalog catalog,string broadcastTheme="Dark",MediaPlayback? playback=null,string? displayId=null, AutomationRuntime? automation=null, bool annotations=false, AnnotationBoard? annotationBoard=null)
     {
         InitializeComponent(); _broadcastTheme=broadcastTheme; _engine = engine; _catalog=catalog; _displayState=engine.CloneState();
@@ -198,7 +214,14 @@ public partial class OutputWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
-        _annotationSurface.Children.Add(_ink);
+        // The tinted zones sit under the ink, so a pen stroke always reads on top of a tint.
+        _zoneCanvas = new Canvas { IsHitTestVisible = false };
+        _inkHost = new Grid();
+        _inkHost.Children.Add(_zoneCanvas);
+        _inkHost.Children.Add(_ink);
+        _annotationSurface.Children.Add(_inkHost);
+        _annotationBoard.ZonesChanged += RenderZones;
+        RenderZones();
         // The board owns the stroke collection, so every audience window for this display draws the
         // same ink instead of each window having its own invisible copy.
         _ink.Strokes = _annotationBoard.Strokes;
@@ -241,28 +264,37 @@ public partial class OutputWindow : Window
             // The drawing tools live at the bottom of the audience window, out of the way of the
             // scorebug's top line and under the operator's hand.
             VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(12, 0, 12, 12),
-            Child = new StackPanel { Orientation = Orientation.Horizontal }
+            Margin = new Thickness(12, 0, 12, 12)
         };
         _annotationToolbar = bar;
-        var panel = (StackPanel)bar.Child;
-        _penToolButton = ToolbarButton("Pen", (_, _) => SetAnnotationTool(highlighter: false));
-        _highlighterToolButton = ToolbarButton("Highlighter", (_, _) => SetAnnotationTool(highlighter: true));
-        _lineToolButton = ToolbarButton("Line", (_, _) => SetAnnotationShape(AnnotationToolMode.Line));
-        _arrowToolButton = ToolbarButton("Arrow", (_, _) => SetAnnotationShape(AnnotationToolMode.Arrow));
-        _rectangleToolButton = ToolbarButton("Box", (_, _) => SetAnnotationShape(AnnotationToolMode.Rectangle));
-        _ellipseToolButton = ToolbarButton("Ellipse", (_, _) => SetAnnotationShape(AnnotationToolMode.Ellipse));
-        _eraserToolButton = ToolbarButton("Eraser", (_, _) => SetAnnotationEraser());
+        // A wrap panel keeps every tool reachable on a small window: the row folds onto a second
+        // line instead of pushing the last tools off the edge.
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
+        bar.Child = panel;
+        var layer = _annotationLayer;
+        layer.SizeChanged += (_, _) => panel.MaxWidth = Math.Max(320, layer.ActualWidth - 32);
+        _penToolButton = ToolbarButton("Pen", (_, _) => SetAnnotationTool(highlighter: false), "Freehand pen");
+        _highlighterToolButton = ToolbarButton("Highlighter", (_, _) => SetAnnotationTool(highlighter: true), "Wide see-through highlighter");
+        _lineToolButton = ToolbarButton("Line", (_, _) => SetAnnotationShape(AnnotationToolMode.Line), "Straight line");
+        _arrowEndButton = ToolbarButton("Arrow End", (_, _) => ToggleArrowEnds(), "Adds an arrowhead to every stroke, whatever brush is picked");
+        _rectangleToolButton = ToolbarButton("Box", (_, _) => SetAnnotationShape(AnnotationToolMode.Rectangle), "Rectangle outline");
+        _ellipseToolButton = ToolbarButton("Ellipse", (_, _) => SetAnnotationShape(AnnotationToolMode.Ellipse), "Ellipse outline");
+        _diamondToolButton = ToolbarButton("Diamond", (_, _) => SetAnnotationShape(AnnotationToolMode.Diamond), "Diamond outline for marking a spot");
+        _zoneToolButton = ToolbarButton("Zone", (_, _) => SetAnnotationArea(AnnotationZoneKind.Wedge), "Press one point and drag: a tinted cone with full-colour ends");
+        _spotToolButton = ToolbarButton("Spot", (_, _) => SetAnnotationArea(AnnotationZoneKind.Spot), "Press one point and drag: a tinted ring that marks a player");
+        _eraserToolButton = ToolbarButton("Eraser", (_, _) => SetAnnotationEraser(), "Rub out a stroke");
         panel.Children.Add(_penToolButton);
         panel.Children.Add(_highlighterToolButton);
         panel.Children.Add(_lineToolButton);
-        panel.Children.Add(_arrowToolButton);
         panel.Children.Add(_rectangleToolButton);
         panel.Children.Add(_ellipseToolButton);
+        panel.Children.Add(_diamondToolButton);
+        panel.Children.Add(_zoneToolButton);
+        panel.Children.Add(_spotToolButton);
         panel.Children.Add(_eraserToolButton);
         panel.Children.Add(ToolbarSeparator());
 
-        var colour = ToolbarButton("Colour", (_, _) => ChooseAnnotationColour());
+        var colour = ToolbarButton("Color", (_, _) => ChooseAnnotationColour());
         _annotationColorSwatch = new Border
         {
             Width = 16, Height = 16, CornerRadius = new CornerRadius(8),
@@ -272,9 +304,11 @@ public partial class OutputWindow : Window
         colour.Content = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Children = { _annotationColorSwatch, new TextBlock { Text = "Colour", VerticalAlignment = VerticalAlignment.Center } }
+            Children = { _annotationColorSwatch, new TextBlock { Text = "Color", VerticalAlignment = VerticalAlignment.Center } }
         };
         panel.Children.Add(colour);
+        // The arrowhead lives beside the color it draws with: it is a stroke setting, not a tool.
+        panel.Children.Add(_arrowEndButton);
         panel.Children.Add(ToolbarButton("−", (_, _) => ChangeAnnotationWidth(-1)));
         _annotationWidthBox = new TextBox
         {
@@ -344,10 +378,11 @@ public partial class OutputWindow : Window
         root.Children.Add(_annotationLayer);
     }
 
-    Button ToolbarButton(string text, RoutedEventHandler click)
+    Button ToolbarButton(string text, RoutedEventHandler click, string? tip = null)
     {
         var button = new Button
         {
+            ToolTip = tip,
             Content = text, FontSize = 13, FontWeight = FontWeights.SemiBold,
             MinWidth = 38, MinHeight = 34, Padding = new Thickness(11, 5, 11, 5),
             Margin = new Thickness(3, 0, 3, 0),
@@ -378,10 +413,24 @@ public partial class OutputWindow : Window
         Set(_penToolButton, !_eraser && !_highlighter && _annotationMode == AnnotationToolMode.Freehand);
         Set(_highlighterToolButton, !_eraser && _highlighter && _annotationMode == AnnotationToolMode.Freehand);
         Set(_lineToolButton, !_eraser && _annotationMode == AnnotationToolMode.Line);
-        Set(_arrowToolButton, !_eraser && _annotationMode == AnnotationToolMode.Arrow);
         Set(_rectangleToolButton, !_eraser && _annotationMode == AnnotationToolMode.Rectangle);
         Set(_ellipseToolButton, !_eraser && _annotationMode == AnnotationToolMode.Ellipse);
+        Set(_diamondToolButton, !_eraser && _annotationMode == AnnotationToolMode.Diamond);
+        Set(_zoneToolButton, !_eraser && _annotationMode == AnnotationToolMode.Wedge);
+        Set(_spotToolButton, !_eraser && _annotationMode == AnnotationToolMode.Spot);
+        // The arrow-end toggle shows its own state, so it is lit beside the tool, not instead of it.
+        Set(_arrowEndButton, _arrowEnds);
         Set(_eraserToolButton, _eraser);
+    }
+
+    /// <summary>
+    /// Turns the arrowhead on or off for every brush. It is deliberately not a tool: the operator
+    /// keeps the pen, highlighter or line they were using and only the stroke's end changes.
+    /// </summary>
+    void ToggleArrowEnds()
+    {
+        _arrowEnds = !_arrowEnds;
+        RefreshToolButtonSelection();
     }
 
     Border ToolbarSeparator() => new()
@@ -411,13 +460,24 @@ public partial class OutputWindow : Window
         if (_drawingStroke) FinishLiveStroke();
         _annotationBoard.BeginStroke();
         CancelAnnotationFade();
-        var stroke = new Stroke(new StylusPointCollection { new StylusPoint(point.X, point.Y) },
-            _ink.DefaultDrawingAttributes.Clone());
-        _activeStroke = stroke;
         _shapeStart = point;
         _lastAnnotationPoint = point;
         _drawingStroke = true;
-        _ink.Strokes.Add(stroke);
+        _drawingZone = IsAreaTool;
+        if (_drawingZone)
+        {
+            // An area mark is a filled shape, not a stroke. It goes on the shared zone layer, so
+            // every audience window shows the same tint while the hand is still moving.
+            _zoneStart = point;
+            _annotationBoard.AddZone(ZoneOf(point, point));
+        }
+        else
+        {
+            var stroke = new Stroke(new StylusPointCollection { new StylusPoint(point.X, point.Y) },
+                _ink.DefaultDrawingAttributes.Clone());
+            _activeStroke = stroke;
+            _ink.Strokes.Add(stroke);
+        }
         _ink.CaptureMouse();
         // Cache the graphic while ink is under the hand: the scorebug stops redrawing on every
         // pointer move, so the pen follows the mouse instead of lagging behind it.
@@ -427,19 +487,26 @@ public partial class OutputWindow : Window
 
     void Ink_PreviewMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_drawingStroke || _activeStroke is null || _ink is null) return;
+        if (!_drawingStroke || _ink is null) return;
         var point = e.GetPosition(_ink);
+        if (_drawingZone)
+        {
+            _annotationBoard.ReplaceLastZone(ZoneOf(_zoneStart, point));
+            e.Handled = true;
+            return;
+        }
+        if (_activeStroke is null) return;
         // The arrow follows the hand like the pen, so a curve or a corner is allowed. Only the
-        // line, box and ellipse are two-point shapes.
+        // line, box, ellipse and diamond are two-point shapes.
         if (_annotationMode is not (AnnotationToolMode.Freehand or AnnotationToolMode.Arrow))
         {
             // A Stroke's attached StylusPointCollection must never be emptied: WPF throws
             // "StylusPointCollection cannot be empty when attached to a stroke". The live shape
             // already starts with its anchor point, so add the moving end once and then replace it.
-            if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse)
+            if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse or AnnotationToolMode.Diamond)
             {
-                // Boxes and ellipses are drawn while the mouse moves, so the operator sees the
-                // shape they will get instead of a diagonal preview line.
+                // Boxes, ellipses and diamonds are drawn while the mouse moves, so the operator
+                // sees the shape they will get instead of a diagonal preview line.
                 _activeStroke.StylusPoints = ShapePoints(_annotationMode, _shapeStart, point);
             }
             else if (_activeStroke.StylusPoints.Count < 2)
@@ -459,18 +526,45 @@ public partial class OutputWindow : Window
     void Ink_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_drawingStroke) return;
-        if (_annotationMode == AnnotationToolMode.Arrow)
+        var point = e.GetPosition(_ink);
+        _lastWasZone = _drawingZone;
+        if (_drawingZone)
+            FinishZone(point);
+        else if (_annotationMode == AnnotationToolMode.Arrow)
             FinishArrowStroke();
         else if (_annotationMode != AnnotationToolMode.Freehand && _activeStroke is not null && _ink is not null)
-            FinishShape(e.GetPosition(_ink));
+            FinishShape(point);
+        else if (_arrowEnds && _activeStroke is not null)
+            // The toggle adds the same head the Arrow tool draws, sized to the brush that was used:
+            // a highlighter stroke is several times wider than the pen.
+            FinishArrowStroke(_activeStroke.DrawingAttributes.Width * AnnotationScale);
         FinishLiveStroke();
         e.Handled = true;
     }
+
+    /// <summary>
+    /// Ends an area mark. A tap with no drag leaves nothing behind, like a click with the line tool.
+    /// </summary>
+    void FinishZone(Point end)
+    {
+        if ((end - _zoneStart).Length < 3)
+        {
+            _annotationBoard.RemoveLastZone();
+            return;
+        }
+        _annotationBoard.ReplaceLastZone(ZoneOf(_zoneStart, end));
+    }
+
+    /// <summary>The area mark between the press point and the current point, in design space.</summary>
+    AnnotationZone ZoneOf(Point start, Point end) => new(
+        _annotationMode == AnnotationToolMode.Spot ? AnnotationZoneKind.Spot : AnnotationZoneKind.Wedge,
+        start, end, _annotationColor, Math.Max(1, _annotationWidth / Math.Max(AnnotationScale, 0.01)));
 
     void FinishLiveStroke()
     {
         if (!_drawingStroke) return;
         _drawingStroke = false;
+        _drawingZone = false;
         _activeStroke = null;
         if (_ink?.IsMouseCaptured == true) _ink.ReleaseMouseCapture();
         _annotationBoard.EndStroke();
@@ -497,10 +591,10 @@ public partial class OutputWindow : Window
             _activeStroke = null;
             return;
         }
-        if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse)
+        if (_annotationMode is AnnotationToolMode.Rectangle or AnnotationToolMode.Ellipse or AnnotationToolMode.Diamond)
         {
-            // A box or an ellipse is a closed stroke, so it erases, fades and travels to every
-            // audience window exactly like a drawn line.
+            // A box, ellipse or diamond is a closed stroke, so it erases, fades and travels to
+            // every audience window exactly like a drawn line.
             if (Math.Abs(end.X - _shapeStart.X) < 3 && Math.Abs(end.Y - _shapeStart.Y) < 3)
             {
                 _ink?.Strokes.Remove(_activeStroke);
@@ -515,9 +609,12 @@ public partial class OutputWindow : Window
             new StylusPoint(_shapeStart.X, _shapeStart.Y),
             new StylusPoint(end.X, end.Y)
         };
-        if (_annotationMode == AnnotationToolMode.Arrow)
+        if (_annotationMode == AnnotationToolMode.Arrow || _arrowEnds)
         {
-            var head = Math.Clamp(_annotationWidth * 4.5, 10, 48);
+            // The toggle follows the brush that was used, so a fat highlighter line does not end in
+            // a pin head. With the pen the two widths are the same and the Arrow tool is unchanged.
+            var width = Math.Max(_annotationWidth, _activeStroke.DrawingAttributes.Width * AnnotationScale);
+            var head = Math.Clamp(width * 4.5, 10, 48);
             head = Math.Min(head, length * 0.65);
             var ux = dx / length;
             var uy = dy / length;
@@ -538,7 +635,7 @@ public partial class OutputWindow : Window
     /// fades and travels to every audience window with the line. Set the Arrow tool, draw any
     /// shape, and let go: the head is added at the end.
     /// </summary>
-    void FinishArrowStroke()
+    void FinishArrowStroke(double? headWidth = null)
     {
         if (_activeStroke is null || _ink is null) return;
         var points = _activeStroke.StylusPoints;
@@ -570,7 +667,7 @@ public partial class OutputWindow : Window
         }
         var ux = dx / length;
         var uy = dy / length;
-        var head = Math.Clamp(_annotationWidth * 4.5, 10, 48);
+        var head = Math.Clamp((headWidth ?? _annotationWidth) * 4.5, 10, 48);
         head = Math.Min(head, length * 0.65);
         var baseX = tip.X - ux * head;
         var baseY = tip.Y - uy * head;
@@ -589,6 +686,17 @@ public partial class OutputWindow : Window
         var x0 = Math.Min(start.X, end.X); var x1 = Math.Max(start.X, end.X);
         var y0 = Math.Min(start.Y, end.Y); var y1 = Math.Max(start.Y, end.Y);
         var points = new StylusPointCollection();
+        if (mode == AnnotationToolMode.Diamond)
+        {
+            // A diamond marks a spot without covering it: four points, closed like the box.
+            var midX = (x0 + x1) / 2; var midY = (y0 + y1) / 2;
+            points.Add(new StylusPoint(midX, y0));
+            points.Add(new StylusPoint(x1, midY));
+            points.Add(new StylusPoint(midX, y1));
+            points.Add(new StylusPoint(x0, midY));
+            points.Add(new StylusPoint(midX, y0));
+            return points;
+        }
         if (mode == AnnotationToolMode.Rectangle)
         {
             points.Add(new StylusPoint(x0, y0));
@@ -706,6 +814,84 @@ public partial class OutputWindow : Window
         RefreshToolButtonSelection();
     }
 
+    /// <summary>Picks a tool that fills an area: the tinted zone or the spotlight ring.</summary>
+    void SetAnnotationArea(AnnotationZoneKind kind)
+    {
+        if (_ink is null) return;
+        SetAnnotationTool(highlighter: false);
+        _annotationMode = kind == AnnotationZoneKind.Spot ? AnnotationToolMode.Spot : AnnotationToolMode.Wedge;
+        RefreshToolButtonSelection();
+    }
+
+    /// <summary>Redraws every area mark the board holds, for this window's own picture.</summary>
+    void RenderZones()
+    {
+        if (_zoneCanvas is null) return;
+        _zoneCanvas.Children.Clear();
+        foreach (var zone in _annotationBoard.Zones)
+            if (ZoneElement(zone) is { } element) _zoneCanvas.Children.Add(element);
+    }
+
+    /// <summary>
+    /// Draws one area mark in the scorebug's design space. A zone is a cone from the press point to
+    /// the drag point: both ends carry the full colour and the middle only a tint of it, so the eye
+    /// reads the direction and the picture underneath stays readable. A spot is the same idea as a
+    /// ring: full colour at the rim, a tint in the middle.
+    /// </summary>
+    Shape? ZoneElement(AnnotationZone zone)
+    {
+        var dx = zone.End.X - zone.Start.X;
+        var dy = zone.End.Y - zone.Start.Y;
+        var length = Math.Sqrt(dx * dx + dy * dy);
+        if (length < 1) return null;
+        var full = Color.FromArgb((byte)Math.Round(zone.Colour.A * 0.85), zone.Colour.R, zone.Colour.G, zone.Colour.B);
+        var tint = Color.FromArgb((byte)Math.Round(zone.Colour.A * 0.22), zone.Colour.R, zone.Colour.G, zone.Colour.B);
+        var edge = new SolidColorBrush(full);
+        var thickness = Math.Max(1, zone.Width);
+        if (zone.Kind == AnnotationZoneKind.Wedge)
+        {
+            var ux = dx / length;
+            var uy = dy / length;
+            var half = length * 0.45;
+            // The gradient runs along the drag, so the press point and the wide end are the solid
+            // ends and the middle of the cone is the tint.
+            var brush = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = zone.Start, EndPoint = zone.End };
+            brush.GradientStops.Add(new GradientStop(full, 0));
+            brush.GradientStops.Add(new GradientStop(tint, 0.5));
+            brush.GradientStops.Add(new GradientStop(full, 1));
+            brush.Freeze();
+            return new Polygon
+            {
+                Points = new PointCollection
+                {
+                    zone.Start,
+                    new Point(zone.End.X - uy * half, zone.End.Y + ux * half),
+                    new Point(zone.End.X + uy * half, zone.End.Y - ux * half)
+                },
+                Fill = brush, Stroke = edge, StrokeThickness = thickness
+            };
+        }
+        var radius = Math.Max(1, length);
+        // The ellipse is placed by Canvas.Left/Top, so its own space starts at 0,0: the ring is
+        // centred on its own middle, not on the canvas point it was drawn from.
+        var ring = new RadialGradientBrush
+        {
+            MappingMode = BrushMappingMode.Absolute,
+            Center = new Point(radius, radius), GradientOrigin = new Point(radius, radius),
+            RadiusX = radius, RadiusY = radius
+        };
+        ring.GradientStops.Add(new GradientStop(tint, 0));
+        ring.GradientStops.Add(new GradientStop(full, 1));
+        ring.Freeze();
+        var spot = new Ellipse { Width = radius * 2, Height = radius * 2, Fill = ring, Stroke = edge, StrokeThickness = thickness };
+        Canvas.SetLeft(spot, zone.Start.X - radius);
+        Canvas.SetTop(spot, zone.Start.Y - radius);
+        return spot;
+    }
+
+    /// <summary>The ink and its area marks, faded as one picture.</summary>
+    FrameworkElement? InkSurface => (FrameworkElement?)_inkHost ?? _ink;
+
     void ChooseAnnotationColour()
     {
         var chosen = ColorPickerWindow.Pick(this, $"#{_annotationColor.A:X2}{_annotationColor.R:X2}{_annotationColor.G:X2}{_annotationColor.B:X2}");
@@ -755,7 +941,7 @@ public partial class OutputWindow : Window
     /// <summary>The Clear button fades the ink out just like the end of the hold timer.</summary>
     void ClearAnnotations()
     {
-        if (_ink is null || _ink.Strokes.Count == 0) return;
+        if (_ink is null || !_annotationBoard.HasMarks) return;
         BeginAnnotationFade();
     }
 
@@ -764,27 +950,31 @@ public partial class OutputWindow : Window
     {
         _annotationFadeTimer?.Stop();
         _annotationFading = true;
-        try { _ink?.Strokes.Clear(); }
-        finally { _annotationFading = false; }
-        if (_ink is not null)
+        try
         {
-            _ink.BeginAnimation(OpacityProperty, null);
-            _ink.Opacity = 1;
+            _ink?.Strokes.Clear();
+            _annotationBoard.ClearZones();
+        }
+        finally { _annotationFading = false; }
+        if (InkSurface is { } surface)
+        {
+            surface.BeginAnimation(OpacityProperty, null);
+            surface.Opacity = 1;
         }
     }
 
     void CancelAnnotationFade()
     {
         _annotationFadeTimer?.Stop();
-        if (_ink is null) return;
-        _ink.BeginAnimation(OpacityProperty, null);
-        _ink.Opacity = 1;
+        if (InkSurface is not { } surface) return;
+        surface.BeginAnimation(OpacityProperty, null);
+        surface.Opacity = 1;
         _annotationFading = false;
     }
 
     void RestartAnnotationHold()
     {
-        if (_ink is null || _ink.Strokes.Count == 0)
+        if (_ink is null || !_annotationBoard.HasMarks)
         {
             _annotationFadeTimer?.Stop();
             return;
@@ -792,8 +982,11 @@ public partial class OutputWindow : Window
         if (_annotationBoard.Hold <= TimeSpan.Zero)
         {
             _annotationFadeTimer?.Stop();
-            _ink.BeginAnimation(OpacityProperty, null);
-            _ink.Opacity = 1;
+            if (InkSurface is { } surface)
+            {
+                surface.BeginAnimation(OpacityProperty, null);
+                surface.Opacity = 1;
+            }
             return;
         }
         if (_annotationFadeTimer is null) return;
@@ -805,7 +998,7 @@ public partial class OutputWindow : Window
     void BeginAnnotationFade()
     {
         _annotationFadeTimer?.Stop();
-        if (_ink is null || _ink.Strokes.Count == 0) return;
+        if (_ink is null || !_annotationBoard.HasMarks) return;
         _annotationFading = true;
         var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(AnnotationFadeMilliseconds))
         {
@@ -816,17 +1009,31 @@ public partial class OutputWindow : Window
         {
             if (_ink is null) { _annotationFading = false; return; }
             _annotationFading = true;
-            try { _ink.Strokes.Clear(); }
+            try
+            {
+                _ink.Strokes.Clear();
+                _annotationBoard.ClearZones();
+            }
             finally { _annotationFading = false; }
-            _ink.BeginAnimation(OpacityProperty, null);
-            _ink.Opacity = 1;
+            if (InkSurface is { } surface)
+            {
+                surface.BeginAnimation(OpacityProperty, null);
+                surface.Opacity = 1;
+            }
         };
-        _ink.BeginAnimation(OpacityProperty, fade);
+        InkSurface?.BeginAnimation(OpacityProperty, fade);
     }
 
     void UndoAnnotation()
     {
-        if (_ink is null || _ink.Strokes.Count == 0) return;
+        if (_ink is null) return;
+        // Undo takes back the mark that was drawn last, whether it was a stroke or an area mark.
+        if (_lastWasZone && _annotationBoard.RemoveLastZone())
+        {
+            RestartAnnotationHold();
+            return;
+        }
+        if (_ink.Strokes.Count == 0) return;
         _ink.Strokes.RemoveAt(_ink.Strokes.Count - 1);
         RestartAnnotationHold();
     }
@@ -904,7 +1111,36 @@ public partial class OutputWindow : Window
     public void RefreshGraphic(){Update();_scorebugView.ApplyNow();}
     // The audience window is intentionally never restyled by ThemeManager: a theme change must not recolor on-air graphics.
     public void SetBroadcastTheme(string theme){_broadcastTheme=theme;Update();}
-    void Window_Loaded(object sender,RoutedEventArgs e){Update();_scorebugView.Refresh();}
+    void Window_Loaded(object sender,RoutedEventArgs e)
+    {
+        FitToDisplayRaster();
+        Update();
+        _scorebugView.Refresh();
+    }
+
+    /// <summary>
+    /// Opens the audience window at the display's own raster, up to 4K, instead of a fixed
+    /// 1280 × 720 box. The window is fitted to the monitor's work area so it still fits on screen;
+    /// the artwork itself is vector-scaled by the canvas, so a 4K display gets the full detail.
+    /// </summary>
+    void FitToDisplayRaster()
+    {
+        if (WindowState != WindowState.Normal) return;
+        // An operator or a caller that already chose a size keeps it; only the default 1280 × 720
+        // window is grown to the display's raster.
+        if (!double.IsFinite(Width) || !double.IsFinite(Height)
+            || Math.Abs(Width - 1280) > 1 || Math.Abs(Height - 720) > 1) return;
+        var display = _catalog.FindDisplay(_displayId);
+        var layout = _catalog.PublishedCompositeOf(_displayId);
+        var (pixelWidth, pixelHeight) = BroadcastStandards.FrameSize(display?.Broadcast, layout);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var work = SystemParameters.WorkArea;
+        var naturalWidth = pixelWidth / Math.Max(0.1, dpi.DpiScaleX);
+        var naturalHeight = pixelHeight / Math.Max(0.1, dpi.DpiScaleY);
+        var scale = Math.Min(1, Math.Min(work.Width / naturalWidth, work.Height / naturalHeight));
+        Width = Math.Max(MinWidth, Math.Round(naturalWidth * scale));
+        Height = Math.Max(MinHeight, Math.Round(naturalHeight * scale));
+    }
     void Update()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(Update); return; }
@@ -997,7 +1233,8 @@ public partial class OutputWindow : Window
         _annotationBoard.Dismissed -= HideAnnotationLayer;
         _annotationBoard.StrokeStarted -= CancelAnnotationFade;
         _annotationBoard.StrokeFinished -= RestartAnnotationHold;
-        _ink?.BeginAnimation(OpacityProperty,null);
+        _annotationBoard.ZonesChanged -= RenderZones;
+        InkSurface?.BeginAnimation(OpacityProperty,null);
         _engine.Changed-=Update; _engine.Changed-=_scorebugView.Refresh; _catalog.Changed-=Publish;
         _scorebugView.Dispose();
         base.OnClosed(e);

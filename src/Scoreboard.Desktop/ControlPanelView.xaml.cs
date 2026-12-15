@@ -287,6 +287,7 @@ public partial class ControlPanelView : UserControl
         _clockMessageSync = true;
         ClockShowsGameButton.IsChecked = s.ClockMessage == GameClockMessage.Clock;
         ClockShowsFinalButton.IsChecked = s.ClockMessage == GameClockMessage.Final;
+        ClockShowsHalftimeButton.IsChecked = s.ClockMessage == GameClockMessage.Halftime;
         _clockMessageSync = false;
         UpdateFootballMode(s);
         // Soccer's added time lives under the game clock, and only for soccer.
@@ -368,39 +369,45 @@ public partial class ControlPanelView : UserControl
         try
         {
             PenaltyActiveToggle.IsChecked = s.PenaltyActive;
-            PenaltyActiveToggle.Content = s.PenaltyActive ? "Flag down" : "No flag";
+            PenaltyActiveToggle.Content = s.PenaltyActive ? "Flag Down" : "No Flag";
             var types = GameEngine.PenaltyTypesFor(s.SportId);
             if (!ReferenceEquals(PenaltyTypeBox.ItemsSource, types)) PenaltyTypeBox.ItemsSource = types;
-            if (types.Length > 0) PenaltyTypeBox.SelectedItem = types.Contains(s.PenaltyType) ? s.PenaltyType : types[0];
+            var currentType = GameEngine.TitleCasePenalty(s.PenaltyType);
+            if (types.Length > 0) PenaltyTypeBox.SelectedItem = types.FirstOrDefault(type =>
+                string.Equals(type, currentType, StringComparison.OrdinalIgnoreCase)) ?? types[0];
             var teams = new[] { $"Home · {s.HomeTeam}", $"Visitors · {s.AwayTeam}" };
             if (PenaltyTeamBox.Items.Count != 2 || !Equals(PenaltyTeamBox.Items[0], teams[0]) || !Equals(PenaltyTeamBox.Items[1], teams[1]))
                 PenaltyTeamBox.ItemsSource = teams;
             PenaltyTeamBox.SelectedIndex = s.PenaltyHome ? 0 : 1;
             // The strip is one line beside three controls, so the hint stays to the point.
             PenaltyHint.Text = s.PenaltyActive
-                ? $"{(s.PenaltyHome ? s.HomeTeam : s.AwayTeam)} — {s.PenaltyType}"
-                : "No flag down";
+                ? $"{(s.PenaltyHome ? s.HomeTeam : s.AwayTeam)} — {currentType}"
+                : "No Flag Down";
         }
         finally { _penaltySync = false; }
     }
 
     /// <summary>
-    /// The two clock-shows buttons. Two labelled choices are one click each, and an operator never
-    /// has to open a list to put FINAL on the graphic. End of Reg. is left to the engine's own tie
-    /// rule; pressing Game Clock always takes the graphic back to the running time.
+    /// The three clock-shows buttons. Each labelled choice is one click, and an operator never
+    /// has to open a list to put FINAL or Halftime on the graphic. End of Reg. is left to the
+    /// engine's own tie rule; pressing Game Clock always takes the graphic back to the running time.
     /// </summary>
     void ClockShows_Changed(object sender, RoutedEventArgs e)
     {
         if (_clockMessageSync || _engine is null || sender is not FrameworkElement choice) return;
-        var message = string.Equals(choice.Tag as string, "Final", StringComparison.OrdinalIgnoreCase)
+        var tag = choice.Tag as string ?? "";
+        var message = string.Equals(tag, "Final", StringComparison.OrdinalIgnoreCase)
             ? GameClockMessage.Final
-            : GameClockMessage.Clock;
+            : string.Equals(tag, "Halftime", StringComparison.OrdinalIgnoreCase)
+                ? GameClockMessage.Halftime
+                : GameClockMessage.Clock;
         _engine.SetClockMessage(message);
-        // The pair is a radio group, so the click already unchecked the other button; set both from
-        // the message that was actually applied so a stray click cannot leave neither showing.
+        // The buttons are a radio group, so the click already unchecked the others; set all three
+        // from the message that was actually applied so a stray click cannot leave none showing.
         _clockMessageSync = true;
         ClockShowsGameButton.IsChecked = message == GameClockMessage.Clock;
         ClockShowsFinalButton.IsChecked = message == GameClockMessage.Final;
+        ClockShowsHalftimeButton.IsChecked = message == GameClockMessage.Halftime;
         _clockMessageSync = false;
     }
 
@@ -851,7 +858,9 @@ public partial class ControlPanelView : UserControl
                 stat.ClockRunning ? $"Pause {stat.Name}" : $"Start {stat.Name}",
                 () => _engine.ToggleStatClock(stat.Id));
             _statClockToggles[stat.Id] = minus;
-            plus = Step("↺", 0, $"Reset {stat.Name} to {ClockFormat.Format(stat.ClockStartSeconds)}",
+            plus = Step("↺", 0, stat.HasClockTarget
+                    ? $"Reset {stat.Name} to the next {ClockFormat.FormatTimeOfDay(stat.ClockTargetSeconds)}"
+                    : $"Reset {stat.Name} to {ClockFormat.Format(stat.ClockStartSeconds)}",
                 () => _engine.ResetStatClock(stat.Id));
         }
         else
@@ -865,7 +874,9 @@ public partial class ControlPanelView : UserControl
             TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(0), Margin = new Thickness(2, 0, 2, 0),
             ToolTip = stat.IsClock
-                ? $"{stat.Name}: type MM:SS or seconds, then press Enter"
+                ? $"{stat.Name}: type MM:SS or seconds, then press Enter" +
+                  (stat.HasClockTarget ? $" · counts to {ClockFormat.FormatTimeOfDay(stat.ClockTargetSeconds)}" : "") +
+                  (stat.ClockOverrun ? " · keeps counting past 0:00" : "")
                 : $"{stat.Name}: type a number or text, then press Enter"
         };
         box.GotKeyboardFocus += (_, _) => box.SelectAll();
@@ -971,7 +982,7 @@ public partial class ControlPanelView : UserControl
         var dialog = new AddStatDialog(_engine.State.Stats.Select(s => s.Name).ToArray()) { Owner = Window.GetWindow(this) };
         ThemeManager.Apply(dialog, PreferencesStore.Load().Theme);
         if (dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.StatName))
-            _engine.AddStat(dialog.StatName, dialog.IsClock, dialog.ClockCountsUp, dialog.ClockSeconds, dialog.Pinned);
+            _engine.AddStat(dialog.StatName, dialog.IsClock, dialog.ClockCountsUp, dialog.ClockSeconds, dialog.Pinned, dialog.ClockOverrun, dialog.ClockTargetSeconds);
     }
 
     // ---------- horn ----------

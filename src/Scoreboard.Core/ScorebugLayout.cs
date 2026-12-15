@@ -205,18 +205,36 @@ public sealed class ScoreAnimationRule
     public int Amount { get; set; }
     public MotionClip? Clip { get; set; }
 
+    /// <summary>
+    /// The layer this motion moves: an element id, or empty to let the view choose the layer that
+    /// printed the score. A rule aimed at one layer leaves every other layer still.
+    /// </summary>
+    public string TargetId { get; set; } = "";
+
+    /// <summary>
+    /// How long this score change's motion runs, in seconds. Null keeps the clip's authored length;
+    /// a value overrides it, so +3 can be a quick pop while +6 takes its time.
+    /// </summary>
+    public double? Seconds { get; set; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsEmpty => Amount == 0 || Clip is null || Clip.IsEmpty;
 
     public ScoreAnimationRule Copy() => new()
     {
         Amount = Amount,
-        Clip = Clip?.Snapshot()
+        Clip = Clip?.Snapshot(),
+        TargetId = TargetId,
+        Seconds = Seconds
     };
 
     public void Normalize()
     {
         Amount = Math.Clamp(Amount, -999, 999);
+        TargetId = (TargetId ?? "").Trim();
+        Seconds = Seconds is { } seconds && double.IsFinite(seconds)
+            ? Math.Clamp(seconds, 0.05, 30)
+            : null;
         Clip?.Normalize();
     }
 }
@@ -268,7 +286,7 @@ public enum ScorebugIcon
 }
 
 /// <summary>What an element does while its logic rule matches, and again when it stops matching.</summary>
-public enum ElementLogicAction { None, Show, Hide, Pulse, Flash }
+public enum ElementLogicAction { None, Show, Hide, Pulse, Flash, Shake }
 
 /// <summary>
 /// A rule attached to one element: while every condition matches, the element takes its enter
@@ -883,13 +901,30 @@ public sealed class LayoutMotion
     /// <summary>A clip from the Transition Builder; while it is set it replaces the preset.</summary>
     public MotionClip? Clip { get; set; }
 
+    /// <summary>
+    /// A video hand-over for this take only. A pair saved in the Transition Manager writes it here
+    /// instead of changing the arriving layout's own video, so the next take still uses the design.
+    /// </summary>
+    public string VideoPath { get; set; } = "";
+    public double VideoStartSeconds { get; set; }
+    public double VideoCutSeconds { get; set; }
+    public string VideoChromaKeyColor { get; set; } = "";
+    public double VideoChromaKeyTolerance { get; set; } = 0.16;
+    public List<ChromaKeySpec> VideoChromaKeys { get; set; } = [];
+
     public static LayoutMotion Cut() => new() { Transition = LayoutTransition.Cut, Seconds = 0 };
 
     public LayoutMotion Copy() => new()
     {
         Transition = Transition,
         Seconds = Seconds,
-        Clip = Clip?.Snapshot()
+        Clip = Clip?.Snapshot(),
+        VideoPath = VideoPath,
+        VideoStartSeconds = VideoStartSeconds,
+        VideoCutSeconds = VideoCutSeconds,
+        VideoChromaKeyColor = VideoChromaKeyColor,
+        VideoChromaKeyTolerance = VideoChromaKeyTolerance,
+        VideoChromaKeys = (VideoChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
     };
 
     public void Normalize()
@@ -902,6 +937,12 @@ public sealed class LayoutMotion
             // A clip that carries nothing would play as a cut under a name that promises motion.
             if (clip.Kind != MotionKind.Transition || clip.IsEmpty) { Clip = null; } else { Clip = clip.Snapshot(); }
         }
+        VideoPath = (VideoPath ?? "").Trim();
+        VideoStartSeconds = Math.Clamp(double.IsFinite(VideoStartSeconds) ? VideoStartSeconds : 0, 0, 3600);
+        VideoCutSeconds = Math.Clamp(double.IsFinite(VideoCutSeconds) ? VideoCutSeconds : 0, 0, 30);
+        VideoChromaKeys = ChromaKeySpec.NormalizeAll(VideoChromaKeys, VideoChromaKeyColor, VideoChromaKeyTolerance);
+        VideoChromaKeyColor = VideoChromaKeys.FirstOrDefault()?.Color ?? "";
+        VideoChromaKeyTolerance = VideoChromaKeys.FirstOrDefault()?.Tolerance ?? 0.16;
     }
 
     public string Label => Clip is { } clip ? $"Custom · {clip.Name}" : PresetLabel(Transition);
@@ -1007,6 +1048,11 @@ public sealed class ScorebugLayout
         ScoreAnimations?.FirstOrDefault(rule => rule.Amount == amount && rule.Clip is not null
             && !rule.Clip.IsEmpty)?.Clip;
 
+    /// <summary>The length chosen for this score change, or null to keep the clip's own length.</summary>
+    public double? ScoreAnimationSecondsFor(int amount) =>
+        ScoreAnimations?.FirstOrDefault(rule => rule.Amount == amount && rule.Clip is not null
+            && !rule.Clip.IsEmpty)?.Seconds;
+
     /// <summary>
     /// The motion every score change plays when its own value was not set up. A layout that only
     /// designs +3 and +6 still animates a +2 or a correction instead of printing plainly.
@@ -1017,6 +1063,21 @@ public sealed class ScorebugLayout
     public MotionClip? ScoreMotionFor(int amount) =>
         ScoreAnimationForAmount(amount)
         ?? (DefaultScoreAnimation is { IsEmpty: false } fallback ? fallback : null);
+
+    /// <summary>
+    /// The layer a score change's motion runs on, or empty for the automatic choice. The value's own
+    /// row answers first; a value with no row uses the default motion's layer.
+    /// </summary>
+    public string ScoreMotionTargetFor(int amount)
+    {
+        var rule = ScoreAnimations?.FirstOrDefault(candidate => candidate.Amount == amount
+            && candidate.Clip is not null && !candidate.Clip.IsEmpty);
+        if (rule is not null) return (rule.TargetId ?? "").Trim();
+        return DefaultScoreAnimation is { IsEmpty: false } ? (DefaultScoreAnimationTargetId ?? "").Trim() : "";
+    }
+
+    /// <summary>The layer the default score motion runs on, or empty for the automatic choice.</summary>
+    public string DefaultScoreAnimationTargetId { get; set; } = "";
 
     /// <summary>A sound file played when this layout goes on air. Blank is silent.</summary>
     public string SwitchSoundPath { get; set; } = "";
@@ -1061,15 +1122,50 @@ public sealed class ScorebugLayout
     public ScoreVideo? ScoreVideoForAmount(int amount) =>
         ScoreVideos?.FirstOrDefault(rule => rule.Amount == amount)?.Video;
 
-    /// <summary>Replaces any saved animation for one score value, or removes it when the clip is empty.</summary>
+    /// <summary>
+    /// Replaces any saved animation for one score value, or removes it when the clip is empty. The
+    /// layer the row was aimed at is kept, so changing the motion does not lose its target.
+    /// </summary>
     public void SetScoreAnimation(int amount, MotionClip? clip)
     {
         ScoreAnimations ??= [];
+        var existing = ScoreAnimations.FirstOrDefault(rule => rule.Amount == amount);
+        var target = existing?.TargetId ?? "";
+        var seconds = existing?.Seconds;
         ScoreAnimations.RemoveAll(rule => rule.Amount == amount);
         if (clip is null || clip.IsEmpty) return;
-        ScoreAnimations.Add(new ScoreAnimationRule { Amount = amount, Clip = clip });
+        ScoreAnimations.Add(new ScoreAnimationRule { Amount = amount, Clip = clip, TargetId = target, Seconds = seconds });
         ScoreAnimations = ScoreAnimations.OrderBy(rule => rule.Amount).ToList();
     }
+
+    /// <summary>Sets how long one score value's motion runs, or null to keep the clip's length.</summary>
+    public void SetScoreAnimationSeconds(int amount, double? seconds)
+    {
+        var rule = ScoreAnimations?.FirstOrDefault(candidate => candidate.Amount == amount);
+        if (rule is null) return;
+        rule.Seconds = seconds is { } value && double.IsFinite(value)
+            ? Math.Clamp(value, 0.05, 30)
+            : null;
+    }
+
+    /// <summary>Aims one score value's motion at a layer. Empty means the automatic choice.</summary>
+    public void SetScoreAnimationTarget(int amount, string? targetId)
+    {
+        var rule = ScoreAnimations?.FirstOrDefault(candidate => candidate.Amount == amount);
+        if (rule is null) return;
+        rule.TargetId = (targetId ?? "").Trim();
+    }
+
+    /// <summary>Sets the default score motion and the layer it runs on in one step.</summary>
+    public void SetDefaultScoreAnimation(MotionClip? clip, string? targetId = null)
+    {
+        DefaultScoreAnimation = clip is null || clip.IsEmpty ? null : clip.Snapshot();
+        DefaultScoreAnimationTargetId = (targetId ?? "").Trim();
+    }
+
+    /// <summary>Aims the default score motion at a layer. Empty means the automatic choice.</summary>
+    public void SetDefaultScoreAnimationTarget(string? targetId) =>
+        DefaultScoreAnimationTargetId = (targetId ?? "").Trim();
 
     /// <summary>
     /// A video file played as this layout's hand-over, instead of the preset or a motion clip. It
@@ -1411,6 +1507,60 @@ public sealed class VideoTransition
     }
 }
 
+/// <summary>
+/// A hand-over saved for one layout pair: the layout on air and the layout being taken, with the
+/// preset, clip or video that joins them. Created in the Transition Manager, so a show does not
+/// have to repeat the same transition on every layout.
+/// </summary>
+public sealed class LayoutTransitionRule
+{
+    public string FromLayoutId { get; set; } = "";
+    public string ToLayoutId { get; set; } = "";
+    public LayoutTransition Transition { get; set; } = LayoutTransition.Fade;
+    public double Seconds { get; set; } = 0.5;
+    public MotionClip? Clip { get; set; }
+    public string VideoPath { get; set; } = "";
+    public double VideoStartSeconds { get; set; }
+    public double VideoCutSeconds { get; set; }
+    public string VideoChromaKeyColor { get; set; } = "";
+    public double VideoChromaKeyTolerance { get; set; } = 0.16;
+    public List<ChromaKeySpec> VideoChromaKeys { get; set; } = [];
+
+    public LayoutTransitionRule Copy() => new()
+    {
+        FromLayoutId = FromLayoutId,
+        ToLayoutId = ToLayoutId,
+        Transition = Transition,
+        Seconds = Seconds,
+        Clip = Clip?.Snapshot(),
+        VideoPath = VideoPath,
+        VideoStartSeconds = VideoStartSeconds,
+        VideoCutSeconds = VideoCutSeconds,
+        VideoChromaKeyColor = VideoChromaKeyColor,
+        VideoChromaKeyTolerance = VideoChromaKeyTolerance,
+        VideoChromaKeys = VideoChromaKeys.Select(key => key.Copy()).ToList()
+    };
+
+    public void Normalize()
+    {
+        FromLayoutId = (FromLayoutId ?? "").Trim();
+        ToLayoutId = (ToLayoutId ?? "").Trim();
+        if (!Enum.IsDefined(Transition)) Transition = LayoutTransition.Fade;
+        Seconds = Math.Clamp(double.IsFinite(Seconds) ? Seconds : 0.5, 0, 5);
+        if (Clip is { } clip)
+        {
+            clip.Normalize();
+            if (clip.Kind != MotionKind.Transition || clip.IsEmpty) Clip = null; else Clip = clip.Snapshot();
+        }
+        VideoPath = (VideoPath ?? "").Trim();
+        VideoStartSeconds = Math.Clamp(double.IsFinite(VideoStartSeconds) ? VideoStartSeconds : 0, 0, 3600);
+        VideoCutSeconds = Math.Clamp(double.IsFinite(VideoCutSeconds) ? VideoCutSeconds : 0, 0, 30);
+        VideoChromaKeys = ChromaKeySpec.NormalizeAll(VideoChromaKeys, VideoChromaKeyColor, VideoChromaKeyTolerance);
+        VideoChromaKeyColor = VideoChromaKeys.FirstOrDefault()?.Color ?? "";
+        VideoChromaKeyTolerance = VideoChromaKeys.FirstOrDefault()?.Tolerance ?? 0.16;
+    }
+}
+
 public sealed class ScorebugDocument
 {
     public int Version { get; set; } = 6;
@@ -1431,6 +1581,9 @@ public sealed class ScorebugDocument
     /// on and its chroma keys. Every live surface lists them by name.
     /// </summary>
     public List<VideoTransition> VideoTransitions { get; set; } = [];
+
+    /// <summary>Hand-overs saved per layout pair (A → B), created in the Transition Manager.</summary>
+    public List<LayoutTransitionRule> LayoutTransitions { get; set; } = [];
 
     /// <summary>The show's brand kit, shared by every layout and template.</summary>
     public BrandKit Brand { get; set; } = new();
@@ -1482,6 +1635,9 @@ public sealed class ScorebugCatalog
 
     /// <summary>Video hand-overs made from media clips, listed by every live surface.</summary>
     public List<VideoTransition> VideoTransitions { get; private set; } = [];
+
+    /// <summary>Hand-overs saved per layout pair (A → B), created in the Transition Manager.</summary>
+    public List<LayoutTransitionRule> LayoutTransitions { get; private set; } = [];
 
     /// <summary>The show's brand kit. Every template and every layout marked with a brand role follows it.</summary>
     public BrandKit Brand { get; private set; } = new();
@@ -1635,6 +1791,8 @@ public sealed class ScorebugCatalog
             FieldGoalVideo = first.FieldGoalVideo,
             ScoreVideos = first.ScoreVideos,
             ScoreAnimations = first.ScoreAnimations,
+            DefaultScoreAnimation = first.DefaultScoreAnimation,
+            DefaultScoreAnimationTargetId = first.DefaultScoreAnimationTargetId,
             TransitionVideoPath = first.TransitionVideoPath,
             TransitionVideoStartSeconds = first.TransitionVideoStartSeconds,
             TransitionVideoChromaKeyColor = first.TransitionVideoChromaKeyColor,
@@ -1812,12 +1970,14 @@ public sealed class ScorebugCatalog
             Transitions = document.Transitions ?? [];
             Animations = document.Animations ?? [];
             VideoTransitions = document.VideoTransitions ?? [];
+            LayoutTransitions = document.LayoutTransitions ?? [];
             Brand = document.Brand ?? new BrandKit();
             Storyboard = document.Storyboard ?? new Storyboard();
             Sponsors = document.Sponsors ?? [];
             Brand.Normalize();
             Storyboard.Normalize();
             foreach (var transition in VideoTransitions) transition.Normalize();
+            foreach (var rule in LayoutTransitions) rule.Normalize();
             foreach (var sponsor in Sponsors) sponsor.Normalize();
             // A v4 file kept one hand-over per display; every layout now carries its own. Each layout
             // inherits the display transition it was last saved with, so an existing game still
@@ -1884,6 +2044,7 @@ public sealed class ScorebugCatalog
             Transitions = Transitions,
             Animations = Animations,
             VideoTransitions = VideoTransitions,
+            LayoutTransitions = LayoutTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
             Sponsors = Sponsors
@@ -2009,6 +2170,8 @@ public sealed class ScorebugCatalog
                 layout.ScoreAnimations = layout.ScoreAnimations
                     .GroupBy(rule => rule.Amount).Select(group => group.Last())
                     .OrderBy(rule => rule.Amount).ToList();
+                layout.DefaultScoreAnimation?.Normalize();
+                layout.DefaultScoreAnimationTargetId = (layout.DefaultScoreAnimationTargetId ?? "").Trim();
                 layout.TransitionVideoChromaKeys = ChromaKeySpec.NormalizeAll(
                     layout.TransitionVideoChromaKeys, layout.TransitionVideoChromaKeyColor,
                     layout.TransitionVideoChromaKeyTolerance);
@@ -2186,6 +2349,18 @@ public sealed class ScorebugCatalog
                 }
             }
         }
+        // Layout-pair hand-overs survive only while both layouts exist, and one rule per pair.
+        var knownLayouts = Displays.SelectMany(display => display.Layouts)
+            .Select(layout => layout.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        LayoutTransitions = (LayoutTransitions ?? [])
+            .Where(rule => rule is not null).Take(128).ToList();
+        foreach (var rule in LayoutTransitions) rule.Normalize();
+        LayoutTransitions = LayoutTransitions
+            .Where(rule => rule.ToLayoutId.Length > 0
+                && knownLayouts.Contains(rule.FromLayoutId) && knownLayouts.Contains(rule.ToLayoutId))
+            .GroupBy(rule => (rule.FromLayoutId.ToLowerInvariant(), rule.ToLayoutId.ToLowerInvariant()))
+            .Select(group => group.Last())
+            .ToList();
     }
 
     /// <summary>Keeps only usable score videos and stores the chroma key as typed.</summary>
@@ -2309,17 +2484,30 @@ public sealed class ScorebugCatalog
         // Taking the layout that is already on air is a real take: it stamps a new publish serial so
         // the feeds replay its hand-over instead of the button appearing to do nothing.
         var taking = display.Layouts.ElementAtOrDefault(next);
+        var from = display.Layouts.ElementAtOrDefault(display.PublishedIndex);
         if (display.PublishedIndex == next)
         {
             if (taking is null) return;
-            taking.PublishedMotion = new LayoutMotion
+            // Taking the same layout again can still have its own A → A hand-over in the manager.
+            var repeat = FindLayoutTransition(taking.Id, taking.Id);
+            if (repeat is not null) ApplyLayoutPair(taking, repeat);
+            else
             {
-                Transition = taking.Transition,
-                Seconds = taking.TransitionSeconds,
-                Clip = taking.TransitionClip?.Snapshot()
-            };
-            taking.PublishedMotion.Normalize();
-            taking.PublishSerial++;
+                taking.PublishedMotion = new LayoutMotion
+                {
+                    Transition = taking.Transition,
+                    Seconds = taking.TransitionSeconds,
+                    Clip = taking.TransitionClip?.Snapshot(),
+                    VideoPath = taking.TransitionVideoPath,
+                    VideoStartSeconds = taking.TransitionVideoStartSeconds,
+                    VideoCutSeconds = taking.TransitionVideoCutSeconds,
+                    VideoChromaKeys = taking.TransitionVideoChromaKeys.Select(key => key.Copy()).ToList(),
+                    VideoChromaKeyColor = taking.TransitionVideoChromaKeyColor,
+                    VideoChromaKeyTolerance = taking.TransitionVideoChromaKeyTolerance
+                };
+                taking.PublishedMotion.Normalize();
+                taking.PublishSerial++;
+            }
             display.PublishedAtUtc = DateTime.UtcNow;
             Save(); Changed?.Invoke();
             return;
@@ -2327,7 +2515,14 @@ public sealed class ScorebugCatalog
         display.PublishedIndex = next;
         display.PublishedAtUtc = DateTime.UtcNow;
         // A first take carries the layout's own hand-over, not a leftover state motion.
-        if (taking is not null) taking.PublishedMotion = null;
+        if (taking is not null)
+        {
+            taking.PublishedMotion = null;
+            // A transition saved for this pair (from → to) in the Transition Manager wins over
+            // the arriving layout's own hand-over.
+            var pair = FindLayoutTransition(from?.Id, taking.Id);
+            if (pair is not null) ApplyLayoutPair(taking, pair);
+        }
         Save(); Changed?.Invoke();
         // Every layout that actually reaches an audience is one event on the show spine, whichever
         // path put it there: the operator, a macro, a rule or a remote page.
@@ -2367,6 +2562,10 @@ public sealed class ScorebugCatalog
                     layout.LinkDisplayId = null;
                     layout.LinkLayoutId = null;
                 }
+        // A pair hand-over that named the removed layout is dead, not aimed somewhere else.
+        LayoutTransitions.RemoveAll(rule =>
+            string.Equals(rule.FromLayoutId, removed.Id, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(rule.ToLayoutId, removed.Id, StringComparison.OrdinalIgnoreCase));
         Save(); Changed?.Invoke();
         return true;
     }
@@ -2564,6 +2763,7 @@ public sealed class ScorebugCatalog
             Transitions = Transitions,
             Animations = Animations,
             VideoTransitions = VideoTransitions,
+            LayoutTransitions = LayoutTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
             Sponsors = Sponsors
@@ -2586,6 +2786,7 @@ public sealed class ScorebugCatalog
         Transitions = copy.Transitions ?? [];
         Animations = copy.Animations ?? [];
         VideoTransitions = copy.VideoTransitions ?? [];
+        LayoutTransitions = copy.LayoutTransitions ?? [];
         Brand = copy.Brand ?? new BrandKit();
         Storyboard = copy.Storyboard ?? new Storyboard();
         Sponsors = copy.Sponsors ?? [];
@@ -2653,44 +2854,60 @@ public sealed class ScorebugCatalog
         if (index < 0) return false;
         var layout = display.Layouts[index];
         if (HoldsInRehearsal(display, index)) return false;
+        var fromId = display.Layouts.ElementAtOrDefault(display.PublishedIndex)?.Id;
         // A scene may carry a hand-over built in the Transition Builder; it replaces the preset for
         // this take, so a custom wipe survives the storyboard, the Live Switch and a macro alike.
         var clip = scene.TransitionClip is { Kind: MotionKind.Transition } custom && !custom.IsEmpty
             ? custom.Snapshot()
             : null;
         if (clip is not null) clip.Normalize();
-        layout.TransitionClip = clip;
-        // A video hand-over picked for this take replaces the layout's own, and choosing a plain
-        // transition clears it so the preset is what plays.
+        // A saved A → B pair in the Transition Manager owns the take unless the scene itself
+        // carries a custom clip or a video hand-over.
+        var pair = clip is null && scene.TransitionVideo is null
+            ? FindLayoutTransition(fromId, layout.Id)
+            : null;
+        var transition = pair is not null ? pair.Transition : scene.Transition;
+        var pairVideo = pair is not null && !string.IsNullOrWhiteSpace(pair.VideoPath) && File.Exists(pair.VideoPath);
+        if (pair is { } matched && !pairVideo
+            && matched.Clip is { Kind: MotionKind.Transition } pairClip && !pairClip.IsEmpty)
+        {
+            clip = pairClip.Snapshot();
+            clip.Normalize();
+        }
+        // The scene's hand-over belongs to this take. It is recorded on PublishedMotion, never on
+        // the layout's design fields, so the next take still uses the layout's own transition and
+        // video instead of inheriting the storyboard's choice.
+        var motion = new LayoutMotion
+        {
+            Transition = transition,
+            Seconds = clip is not null ? clip.TotalSeconds
+                : pair is not null ? Math.Clamp(pair.Seconds, 0, 5)
+                : scene.TransitionSeconds,
+            Clip = clip
+        };
         if (scene.TransitionVideo is { } video)
         {
             video.Normalize();
-            layout.TransitionVideoPath = video.Path;
-            layout.TransitionVideoStartSeconds = video.MarkInSeconds;
-            layout.TransitionVideoCutSeconds = video.CutSeconds;
-            layout.TransitionVideoChromaKeys = video.ChromaKeys.Select(key => key.Copy()).ToList();
-            layout.TransitionVideoChromaKeyColor = video.ChromaKeyColor;
-            layout.TransitionVideoChromaKeyTolerance = video.ChromaKeyTolerance;
+            motion.VideoPath = video.Path;
+            motion.VideoStartSeconds = video.MarkInSeconds;
+            motion.VideoCutSeconds = video.CutSeconds;
+            motion.VideoChromaKeys = video.ChromaKeys.Select(key => key.Copy()).ToList();
+            motion.VideoChromaKeyColor = video.ChromaKeyColor;
+            motion.VideoChromaKeyTolerance = video.ChromaKeyTolerance;
         }
-        else if (scene.ClearTransitionVideo)
+        else if (pairVideo && pair is { } matchedVideo)
         {
-            layout.TransitionVideoPath = "";
-            layout.TransitionVideoStartSeconds = 0;
-            layout.TransitionVideoCutSeconds = 0;
-            layout.TransitionVideoChromaKeys = [];
-            layout.TransitionVideoChromaKeyColor = "";
+            motion.VideoPath = matchedVideo.VideoPath;
+            motion.VideoStartSeconds = matchedVideo.VideoStartSeconds;
+            motion.VideoCutSeconds = matchedVideo.VideoCutSeconds;
+            motion.VideoChromaKeys = matchedVideo.VideoChromaKeys.Select(key => key.Copy()).ToList();
+            motion.VideoChromaKeyColor = matchedVideo.VideoChromaKeyColor;
+            motion.VideoChromaKeyTolerance = matchedVideo.VideoChromaKeyTolerance;
         }
-        layout.Transition = scene.Transition;
-        layout.TransitionSeconds = clip is null ? scene.TransitionSeconds : clip.TotalSeconds;
+        motion.Normalize();
         // The take's hand-over is recorded with the serial, so every feed animates the take even
         // when the operator takes the same layout again.
-        layout.PublishedMotion = new LayoutMotion
-        {
-            Transition = layout.Transition,
-            Seconds = layout.TransitionSeconds,
-            Clip = clip
-        };
-        layout.PublishedMotion.Normalize();
+        layout.PublishedMotion = motion;
         layout.PublishSerial++;
         display.PublishedIndex = index;
         display.PublishedAtUtc = DateTime.UtcNow;
@@ -2827,6 +3044,87 @@ public sealed class ScorebugCatalog
         : VideoTransitions.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The saved hand-over for one layout pair (from → to), or null when the pair has none.</summary>
+    public LayoutTransitionRule? FindLayoutTransition(string? fromLayoutId, string? toLayoutId)
+    {
+        var from = (fromLayoutId ?? "").Trim();
+        var to = (toLayoutId ?? "").Trim();
+        if (from.Length == 0 || to.Length == 0) return null;
+        return LayoutTransitions?.FirstOrDefault(rule =>
+            string.Equals(rule.FromLayoutId, from, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(rule.ToLayoutId, to, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Stores the hand-over for one layout pair, replacing any rule for the same pair.</summary>
+    public LayoutTransitionRule SaveLayoutTransition(LayoutTransitionRule rule)
+    {
+        rule.Normalize();
+        if (rule.ToLayoutId.Length == 0) return rule.Copy();
+        var stored = rule.Copy();
+        var index = LayoutTransitions.FindIndex(candidate =>
+            string.Equals(candidate.FromLayoutId, rule.FromLayoutId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(candidate.ToLayoutId, rule.ToLayoutId, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) LayoutTransitions[index] = stored; else LayoutTransitions.Add(stored);
+        Save();
+        Changed?.Invoke();
+        return stored;
+    }
+
+    /// <summary>Removes one saved layout-pair hand-over.</summary>
+    public bool RemoveLayoutTransition(string? fromLayoutId, string? toLayoutId)
+    {
+        var from = (fromLayoutId ?? "").Trim();
+        var to = (toLayoutId ?? "").Trim();
+        if (LayoutTransitions.RemoveAll(rule =>
+                string.Equals(rule.FromLayoutId, from, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(rule.ToLayoutId, to, StringComparison.OrdinalIgnoreCase)) == 0)
+            return false;
+        Save();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>A serial no layout has used yet, so a feed always sees a new take.</summary>
+    int NextPublishSerial() => Displays
+        .SelectMany(display => display.Layouts)
+        .Select(layout => layout.PublishSerial)
+        .DefaultIfEmpty(0)
+        .Max() + 1;
+
+    /// <summary>
+    /// Makes one layout pair's saved hand-over the hand-over of this take. The layout's own
+    /// transition strip is left alone for the preset and clip cases; a pair that names a video
+    /// writes the video fields the audience view reads from the layout itself.
+    /// </summary>
+    void ApplyLayoutPair(ScorebugLayout layout, LayoutTransitionRule rule)
+    {
+        var clip = rule.Clip is { Kind: MotionKind.Transition } candidate && !candidate.IsEmpty
+            ? candidate.Snapshot()
+            : null;
+        if (clip is not null) clip.Normalize();
+        var motion = new LayoutMotion
+        {
+            Transition = rule.Transition,
+            Seconds = clip is not null ? clip.TotalSeconds : Math.Clamp(rule.Seconds, 0, 5),
+            Clip = clip
+        };
+        if (!string.IsNullOrWhiteSpace(rule.VideoPath) && File.Exists(rule.VideoPath))
+        {
+            motion.VideoPath = rule.VideoPath;
+            motion.VideoStartSeconds = rule.VideoStartSeconds;
+            motion.VideoCutSeconds = rule.VideoCutSeconds;
+            motion.VideoChromaKeys = rule.VideoChromaKeys.Select(key => key.Copy()).ToList();
+            motion.VideoChromaKeyColor = rule.VideoChromaKeyColor;
+            motion.VideoChromaKeyTolerance = rule.VideoChromaKeyTolerance;
+        }
+        motion.Normalize();
+        // The pair is a property of this take. Writing it to the layout's own video fields made a
+        // one-off pair override the design for every later take, including a plain take of the
+        // same layout. PublishedMotion carries it instead and leaves the design untouched.
+        layout.PublishedMotion = motion;
+        layout.PublishSerial = NextPublishSerial();
+    }
+
     /// <summary>
     /// A digest of the show's content for comparing two machines: displays, layouts, elements,
     /// the transition and video-transition libraries, brand, storyboard and sponsors. File paths and
@@ -2860,6 +3158,11 @@ public sealed class ScorebugCatalog
                 foreach (var element in layout.Elements)
                     text.Append(element.Id).Append('|').Append(element.Name).Append('|').Append(element.Kind)
                         .Append('|').Append(element.Visible).Append('\n');
+                foreach (var rule in layout.ScoreAnimations ?? [])
+                    text.Append("SA|").Append(rule.Amount).Append('|')
+                        .Append(rule.Seconds?.ToString("0.###") ?? "auto").Append('|')
+                        .Append(rule.TargetId).Append('\n');
+                text.Append("SD|").Append(layout.DefaultScoreAnimationTargetId).Append('\n');
             }
             parts.Add(($"display {display.Name}", SignatureHash(text.ToString())));
         }
@@ -2875,6 +3178,16 @@ public sealed class ScorebugCatalog
                 .Append(video.MarkInSeconds.ToString("0.###")).Append('|')
                 .Append(video.CutSeconds.ToString("0.###")).Append('\n');
         parts.Add(("video transitions", SignatureHash(videos.ToString())));
+        var pairs = new StringBuilder();
+        foreach (var rule in LayoutTransitions)
+            pairs.Append("L|").Append(rule.FromLayoutId).Append('|').Append(rule.ToLayoutId).Append('|')
+                .Append(rule.Transition).Append('|').Append(rule.Seconds.ToString("0.###")).Append('|')
+                .Append(ClipLabel(rule.VideoPath)).Append('|')
+                .Append(rule.VideoStartSeconds.ToString("0.###")).Append('|')
+                .Append(rule.VideoCutSeconds.ToString("0.###")).Append('|')
+                .Append(string.Join(",", rule.VideoChromaKeys.Select(key => $"{key.Color}:{key.Tolerance:0.###}")))
+                .Append('\n');
+        parts.Add(("layout transitions", SignatureHash(pairs.ToString())));
         parts.Add(("brand", SignatureHash($"{ClipLabel(Brand.LogoPath)}\n")));
         var scenes = new StringBuilder();
         foreach (var scene in Storyboard.Scenes)
@@ -3001,6 +3314,53 @@ public sealed class ScorebugCatalog
             var stored = clip is null || clip.IsEmpty ? null : clip.Snapshot();
             layout.SetScoreAnimation(amount, stored);
         });
+    }
+
+    /// <summary>Sets how long one score value's motion runs, or null to keep the clip's length.</summary>
+    public void ApplyScoreAnimationSecondsToLayout(int amount, double? seconds)
+    {
+        if (amount == 0) return;
+        Update(layout => layout.SetScoreAnimationSeconds(amount, seconds));
+    }
+
+    /// <summary>Aims one score value's motion at a layer. Empty means the automatic choice.</summary>
+    public void ApplyScoreAnimationTargetToLayout(int amount, string? targetId)
+    {
+        if (amount == 0) return;
+        Update(layout => layout.SetScoreAnimationTarget(amount, targetId));
+    }
+
+    /// <summary>Aims the default score motion at a layer. Empty means the automatic choice.</summary>
+    public void ApplyDefaultScoreAnimationTargetToLayout(string? targetId) =>
+        Update(layout => layout.SetDefaultScoreAnimationTarget(targetId));
+
+    /// <summary>
+    /// Puts a saved video hand-over on a layout: its file, its mark in, the beat the layout cuts in
+    /// on and its chroma keys. A null entry clears the layout's video hand-over.
+    /// </summary>
+    public bool ApplyVideoTransitionToLayout(string? layoutId, VideoTransition? transition)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        if (transition is null || string.IsNullOrWhiteSpace(transition.Path))
+        {
+            layout.TransitionVideoPath = "";
+            layout.TransitionVideoStartSeconds = 0;
+            layout.TransitionVideoCutSeconds = 0;
+            layout.TransitionVideoChromaKeys = [];
+            layout.TransitionVideoChromaKeyColor = "";
+            layout.TransitionVideoChromaKeyTolerance = 0.16;
+            return Dirty();
+        }
+        var stored = transition.Copy();
+        stored.Normalize();
+        layout.TransitionVideoPath = stored.Path;
+        layout.TransitionVideoStartSeconds = stored.MarkInSeconds;
+        layout.TransitionVideoCutSeconds = stored.CutSeconds;
+        layout.TransitionVideoChromaKeys = stored.EffectiveKeys().Select(key => key.Copy()).ToList();
+        layout.TransitionVideoChromaKeyColor = stored.ChromaKeyColor;
+        layout.TransitionVideoChromaKeyTolerance = stored.ChromaKeyTolerance;
+        return Dirty();
     }
 
     /// <summary>Puts a hand-over on one element, played as its value changes.</summary>
@@ -3179,9 +3539,9 @@ public sealed class ScorebugCatalog
         if (!string.IsNullOrWhiteSpace(name)) look.Name = name.Trim();
         look.Normalize(elementIds);
         state.Name = look.Name;
-        state.Transition = look.Transition;
-        state.Seconds = look.Seconds;
-        state.TransitionClip = look.TransitionClip;
+        // The state keeps its own hand-over. CaptureLook copies the layout's transition, which
+        // used to overwrite a state's saved transition on every canvas edit, so a state never
+        // kept the transition it was given.
         state.Look = look.Look;
         state.Layers = look.Layers;
         return Dirty();

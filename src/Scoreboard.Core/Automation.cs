@@ -426,7 +426,7 @@ public static class AutomationRules
     public static IReadOnlyList<string> ValueChoices(AutomationField field) => field switch
     {
         AutomationField.PossessionSide => ["Home", "Away"],
-        AutomationField.PenaltyType => ["False start", "Holding", "Pass interference", "Offside", "Delay of game", "Personal foul"],
+        AutomationField.PenaltyType => ["False Start", "Holding", "Pass Interference", "Offside", "Delay of Game", "Personal Foul"],
         _ => []
     };
 

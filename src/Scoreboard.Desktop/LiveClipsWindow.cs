@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -80,6 +81,7 @@ public sealed class LiveClipsWindow : Window
     readonly double[] _markIn = new double[2];
     readonly Slider?[] _markSlider = new Slider?[2];
     readonly TextBlock?[] _markLabel = new TextBlock?[2];
+    readonly TextBlock?[] _markLength = new TextBlock?[2];
     bool _markSyncing;
 
     static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
@@ -491,22 +493,38 @@ public sealed class LiveClipsWindow : Window
         // The mark in scrubber sits on the fill itself, so a clip is trimmed before TAKE rather
         // than after it has already started on the programme. Dragging holds the frame at that
         // point; the take starts there for the fill, the boxes and every output.
-        var markRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), LastChildFill = true };
+        // The mark in scrubber sits in its own designed rail: a rounded dark lane, an accent fill
+        // up to the mark and a round handle, so it reads as one transport control with the desk.
+        var markRail = new Border
+        {
+            Background = Solid("#0D1218"), BorderBrush = Solid("#243040"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 5, 0, 0)
+        };
+        var markRow = new DockPanel { LastChildFill = true };
         var markLabel = new TextBlock
         {
-            Text = "MARK IN 0:00", Width = 96, FontSize = 9, FontWeight = FontWeights.Bold,
-            Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center
+            Text = "MARK IN 0:00", Width = 92, FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#8DEBCB"), VerticalAlignment = VerticalAlignment.Center
         };
         DockPanel.SetDock(markLabel, Dock.Left);
         markRow.Children.Add(markLabel);
+        var markLength = new TextBlock
+        {
+            Text = "", FontSize = 9, FontFamily = new FontFamily("Consolas"),
+            Foreground = Solid("#6C7A8C"), VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        DockPanel.SetDock(markLength, Dock.Right);
+        markRow.Children.Add(markLength);
         var mark = new Slider
         {
             // A staged clip may not be open in the monitor, so its length is unknown here. A wide
             // range still lets the operator mark a point; the take clamps it to the clip's length.
             Minimum = 0, Maximum = 7200, Value = 0, IsMoveToPointEnabled = true,
-            VerticalAlignment = VerticalAlignment.Center, MinHeight = 18,
+            VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Mark in · the take starts here"
         };
+        LiveClipScrubberStyle.For(mark);
         mark.ValueChanged += (_, _) =>
         {
             if (_markSyncing) return;
@@ -515,14 +533,17 @@ public sealed class LiveClipsWindow : Window
             player.PreviewAt(mark.Value);
         };
         markRow.Children.Add(mark);
+        markRail.Child = markRow;
         _markSlider[channel] = mark;
         _markLabel[channel] = markLabel;
+        _markLength[channel] = markLength;
         player.Changed += () =>
         {
             if (_markSyncing || player.Duration <= 0) return;
             if (mark.Maximum < player.Duration - 0.01) mark.Maximum = player.Duration;
+            if (player.Duration > 0.1) markLength.Text = $"/ {Stamp(player.Duration)}";
         };
-        stack.Children.Add(markRow);
+        stack.Children.Add(markRail);
         var transport = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
         // One transport button: it reads PAUSE while the clip is running and RESUME while it is
         // held, so an operator never has to work out which of two buttons applies.
@@ -546,13 +567,13 @@ public sealed class LiveClipsWindow : Window
                 player.Pause();
                 // The fill monitor is not the show. The taken clip is drawn by each video box from
                 // the session transport, so pausing here must hold those frames as well.
-                if (_onAirFill == channel) _session?.PauseVideoBoxes();
+                HoldOnAir(channel, hold: true);
                 _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · paused {player.Entry.Label} · every output holds the frame";
             }
             else
             {
                 player.Play();
-                if (_onAirFill == channel) _session?.ResumeVideoBoxes();
+                HoldOnAir(channel, hold: false);
                 _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label} · outputs follow";
             }
             SyncTransport(channel);
@@ -624,6 +645,7 @@ public sealed class LiveClipsWindow : Window
         slider.Value = 0;
         _markSyncing = false;
         if (_markLabel[channel] is { } label) label.Text = "MARK IN 0:00";
+        if (_markLength[channel] is { } length) length.Text = player.Duration > 0.1 ? $"/ {Stamp(player.Duration)}" : "";
     }
 
     void SelectTarget(int channel)
@@ -898,6 +920,28 @@ public sealed class LiveClipsWindow : Window
         return entry is not null && _session?.IsOnAir(entry) == true;
     }
 
+    /// <summary>
+    /// Holds or rolls the clip this fill has on the programme. The session transport owns the
+    /// audience picture, but it refuses to pause while a replay is staged or on air, and it only
+    /// pauses the cue it calls current. Every video box reads the cue's own roll flag, so that flag
+    /// is set here when the session cannot do it: the audience then holds the same frame as the desk.
+    /// </summary>
+    void HoldOnAir(int channel, bool hold)
+    {
+        if (!FillIsLive(channel)) return;
+        var entry = TakeEntry(channel) ?? (channel == 0 ? _channelA : _channelB).Entry;
+        if (entry is null) return;
+        // Another source on another tag must never be frozen by this button.
+        var current = _session?.Current;
+        var mine = current is not null && string.Equals(current.Path, entry.Path, StringComparison.OrdinalIgnoreCase);
+        if (mine && (hold ? _session!.PauseVideoBoxes() : _session!.ResumeVideoBoxes())) return;
+        // The cue on air carries the tag the take chose, not the library tag, so the live cue is
+        // looked up by path before its roll state is written.
+        var cue = _playback?.ActiveFiles.FirstOrDefault(active =>
+            string.Equals(active.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) ?? entry;
+        _playback?.SetPlayingFor(cue, !hold);
+    }
+
     void SyncTransport(int channel)
     {
         var button = channel == 0 ? _pauseA : _pauseB;
@@ -1117,5 +1161,68 @@ public sealed class LiveClipsWindow : Window
         _audienceView?.Dispose();
         _channelA.Dispose();
         _channelB.Dispose();
+    }
+}
+
+/// <summary>
+/// The clip desk's Mark In scrubber: a rounded dark lane, an accent fill and a round handle, the
+/// same control language as the Replay Switch rewind bar, so trimming a clip reads as one action.
+/// </summary>
+internal static class LiveClipScrubberStyle
+{
+    static Style? _style;
+    static bool _tried;
+
+    public static Style? For(Slider slider)
+    {
+        if (!_tried)
+        {
+            _tried = true;
+            const string xaml = """
+                <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Slider">
+                  <Setter Property="Height" Value="24"/>
+                  <Setter Property="IsMoveToPointEnabled" Value="True"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Height="20" Margin="2,0">
+                          <Border Height="6" CornerRadius="3" Background="#1E2430" VerticalAlignment="Center"/>
+                          <Track x:Name="PART_Track" Orientation="Horizontal" Height="20" VerticalAlignment="Center">
+                            <Track.DecreaseRepeatButton>
+                              <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                <RepeatButton.Template>
+                                  <ControlTemplate TargetType="RepeatButton">
+                                    <Border Height="6" CornerRadius="3" Background="#8DEBCB"/>
+                                  </ControlTemplate>
+                                </RepeatButton.Template>
+                              </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                              <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                              </RepeatButton>
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                              <Thumb Width="14" Height="14" Cursor="Hand">
+                                <Thumb.Template>
+                                  <ControlTemplate TargetType="Thumb">
+                                    <Ellipse Width="14" Height="14" Fill="#050505" Stroke="#8DEBCB" StrokeThickness="2"/>
+                                  </ControlTemplate>
+                                </Thumb.Template>
+                              </Thumb>
+                            </Track.Thumb>
+                          </Track>
+                        </Grid>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+                """;
+            try { _style = XamlReader.Parse(xaml) as Style; }
+            catch { _style = null; }
+        }
+        if (_style is not null) slider.Style = _style;
+        return _style;
     }
 }

@@ -15,6 +15,12 @@ public sealed class RosterPlayer
     public string Name { get; set; } = "";
     public string Position { get; set; } = "";
 
+    /// <summary>
+    /// The player's class or year: FR, SO, JR, SR, or anything else a team uses (a grade, a squad
+    /// level, a draft year). Free text, trimmed and at most 24 characters. Empty prints nothing.
+    /// </summary>
+    public string Class { get; set; } = "";
+
     /// <summary>A portrait uploaded from the roster desk, copied into the app's PlayerPhotos folder.</summary>
     public string PhotoPath { get; set; } = "";
 
@@ -134,15 +140,16 @@ public sealed class Roster : INotifyPropertyChanged
 /// <summary>What a player binding can read from a roster entry, by name.</summary>
 public static class PlayerFields
 {
-    public static readonly string[] Fixed = ["Name", "Number", "Position"];
+    public static readonly string[] Fixed = ["Name", "Number", "Position", "Class"];
 
-    /// <summary>The value of one field for the graphic: name, number, position, or a stat.</summary>
+    /// <summary>The value of one field for the graphic: name, number, position, class, or a stat.</summary>
     public static string Read(RosterPlayer player, string field)
     {
         var key = (field ?? "").Trim();
         if (key.Equals("name", StringComparison.OrdinalIgnoreCase)) return player.Name;
         if (key.Equals("number", StringComparison.OrdinalIgnoreCase)) return player.Number.ToString();
         if (key.Equals("position", StringComparison.OrdinalIgnoreCase)) return player.Position;
+        if (key.Equals("class", StringComparison.OrdinalIgnoreCase)) return player.Class ?? "";
         if (key.StartsWith("stat:", StringComparison.OrdinalIgnoreCase)) key = key[5..].Trim();
         var stat = player.Stats.FirstOrDefault(s => string.Equals(s.Name, key, StringComparison.OrdinalIgnoreCase));
         return stat is null ? string.Empty : stat.Display;
@@ -221,6 +228,9 @@ public static class RosterStore
                 {
                     player.Stats ??= [];
                     player.Group ??= "";
+                    // A roster saved before Class existed loads with an empty class, not null.
+                    player.Class = (player.Class ?? "").Trim();
+                    if (player.Class.Length > 24) player.Class = player.Class[..24];
                     player.MediaPaths ??= [];
                     player.MediaPaths = player.MediaPaths.Where(path => !string.IsNullOrWhiteSpace(path)).Select(path => path.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 }
@@ -375,6 +385,7 @@ public sealed class SelectedPlayer
     public int Number { get; set; }
     public string Name { get; set; } = "";
     public string Position { get; set; } = "";
+    public string Class { get; set; } = "";
     public string PhotoPath { get; set; } = "";
     public List<GameStat> Stats { get; set; } = [];
 
@@ -385,6 +396,7 @@ public sealed class SelectedPlayer
         Number = player.Number,
         Name = player.Name,
         Position = player.Position,
+        Class = player.Class ?? "",
         PhotoPath = player.PhotoPath,
         Stats = player.Stats.Select(s => s with { Id = Guid.NewGuid().ToString("N") }).ToList()
     };
@@ -393,13 +405,14 @@ public sealed class SelectedPlayer
     public int Stat(string name) =>
         Stats.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))?.Value ?? 0;
 
-    /// <summary>The value of one field for the graphic: name, number, position, or a stat.</summary>
+    /// <summary>The value of one field for the graphic: name, number, position, class, or a stat.</summary>
     public string Field(string field)
     {
         var key = field.Trim();
         if (key.Equals("name", StringComparison.OrdinalIgnoreCase)) return Name;
         if (key.Equals("number", StringComparison.OrdinalIgnoreCase)) return Number.ToString();
         if (key.Equals("position", StringComparison.OrdinalIgnoreCase)) return Position;
+        if (key.Equals("class", StringComparison.OrdinalIgnoreCase)) return Class ?? "";
         if (key.StartsWith("stat:", StringComparison.OrdinalIgnoreCase)) key = key[5..].Trim();
         var stat = Stats.FirstOrDefault(s => string.Equals(s.Name, key, StringComparison.OrdinalIgnoreCase));
         return stat is null ? string.Empty : stat.Display;

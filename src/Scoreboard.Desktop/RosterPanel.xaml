@@ -342,6 +342,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
               <TextBlock Text="Number:" Style="{StaticResource FieldLabel}"/>
               <TextBox x:Name="NumberInput" Grid.Column="1" Style="{StaticResource FieldBox}" Margin="0,2,0,6"
@@ -352,8 +353,15 @@
               <TextBlock Grid.Row="2" Text="Position:" Style="{StaticResource FieldLabel}"/>
               <TextBox x:Name="PositionInput" Grid.Row="2" Grid.Column="1" Style="{StaticResource FieldBox}" Margin="0,2,0,6"
                        LostKeyboardFocus="Player_LostFocus" KeyDown="Player_KeyDown"/>
-              <TextBlock Grid.Row="3" Text="Group:" Style="{StaticResource FieldLabel}"/>
-              <TextBox x:Name="GroupInput" Grid.Row="3" Grid.Column="1" Style="{StaticResource FieldBox}" Margin="0,2,0,0"
+              <!-- Class is free text: FR, SO, JR, SR, or any other class or year the team uses.
+                   The four common ones are offered in the drop-down, and anything typed is kept. -->
+              <TextBlock Grid.Row="3" Text="Class:" Style="{StaticResource FieldLabel}"/>
+              <ComboBox x:Name="ClassInput" Grid.Row="3" Grid.Column="1" Style="{StaticResource FieldCombo}"
+                        IsEditable="True" Margin="0,2,0,6"
+                        LostKeyboardFocus="Player_LostFocus" KeyDown="Player_KeyDown"
+                        ToolTip="The player's class or year — FR, SO, JR, SR, or anything else. A player binding that reads Class prints it."/>
+              <TextBlock Grid.Row="4" Text="Group:" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="GroupInput" Grid.Row="4" Grid.Column="1" Style="{StaticResource FieldBox}" Margin="0,2,0,0"
                        LostKeyboardFocus="Player_LostFocus" KeyDown="Player_KeyDown"
                        ToolTip="Put this player in a squad group — Defence, Bench, U12. Players in the same group share a foldable section in the list."/>
             </Grid>

@@ -450,10 +450,12 @@
             <TextBlock Text="PLAYER" Style="{StaticResource MacroLabel}"/>
             <ComboBox x:Name="PlayerBox" Style="{StaticResource MacroCombo}"
                       ToolTip="On-air player changes whoever is live for that side, even after a substitution. Pick a name to target one player instead."/>
-            <TextBlock Text="STAT" Style="{StaticResource MacroLabel}"/>
-            <ComboBox x:Name="StatBox" Style="{StaticResource MacroCombo}" IsEditable="True"/>
-            <CheckBox x:Name="DeltaBox" Content="Add to the current value instead of replacing it"
-                      Foreground="{DynamicResource MacroMutedBrush}" FontSize="10" Margin="0,6,0,0"/>
+            <StackPanel x:Name="StatRow">
+              <TextBlock Text="STAT" Style="{StaticResource MacroLabel}"/>
+              <ComboBox x:Name="StatBox" Style="{StaticResource MacroCombo}" IsEditable="True"/>
+              <CheckBox x:Name="DeltaBox" Content="Add to the current value instead of replacing it"
+                        Foreground="{DynamicResource MacroMutedBrush}" FontSize="10" Margin="0,6,0,0"/>
+            </StackPanel>
           </StackPanel>
           <StackPanel x:Name="VideoPanel">
             <TextBlock Text="MEDIA ITEM" Style="{StaticResource MacroLabel}"/>

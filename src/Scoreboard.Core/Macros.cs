@@ -17,6 +17,8 @@ public enum MacroActionKind
     /// <summary>Switch one library source off air: a camera, microphone, speaker or playing clip.</summary>
     TakeOffAir,
     RosterStat,
+    /// <summary>Puts a chosen roster player on the graphic for one side, like a click in Rosters.</summary>
+    PlayerOnAir,
     /// <summary>Any button on the operator console, identified by its action id.</summary>
     Control,
     /// <summary>A sport-specific counter or flag, set to an exact value or changed by a delta.</summary>
@@ -176,6 +178,7 @@ public sealed class MacroAction
         MacroActionKind.PlayVideo => $"Media · {(string.IsNullOrWhiteSpace(Label) ? System.IO.Path.GetFileName(Path) : Label)}",
         MacroActionKind.TakeOffAir => $"Off air · {(string.IsNullOrWhiteSpace(Label) ? System.IO.Path.GetFileName(Path) : Label)}",
         MacroActionKind.RosterStat => $"{(Home ? "Home" : "Visitors")} · {PlayerName} · {StatName} {(Delta ? (Value >= 0 ? "+" : "−") + Math.Abs(Value) : "= " + Value)}",
+        MacroActionKind.PlayerOnAir => $"{(Home ? "Home" : "Visitors")} · player on air · {(string.IsNullOrWhiteSpace(PlayerName) ? "no player chosen" : PlayerName)}",
         MacroActionKind.Control => $"Console · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.SportValue => $"{(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Delta ? (Value >= 0 ? "+ " : "− ") + Math.Abs(Value) : "= " + Value)}",
         MacroActionKind.SetFootballDistance => $"Distance to go · {Value} yd",
@@ -191,10 +194,11 @@ public sealed class MacroAction
             : $"Flag down · {(Home ? "Home" : "Visitors")} · {(string.IsNullOrWhiteSpace(Path) ? "flag" : Path)}",
         MacroActionKind.ClockControl => $"{ClockTitle} · {ClockVerb}{(ClockVerb == "reset" && Amount > 0 ? $" to {Amount}s" : "")}",
         MacroActionKind.CustomClock => $"Custom clock · {(string.IsNullOrWhiteSpace(Label) ? "custom value" : Label)} · {ClockVerb}",
-        MacroActionKind.ClockMessage => Math.Clamp(Value, 0, 2) switch
+        MacroActionKind.ClockMessage => Math.Clamp(Value, 0, 3) switch
         {
             1 => "Clock message · Final",
             2 => "Clock message · End of regulation",
+            3 => "Clock message · Halftime",
             _ => "Clock message · the time"
         },
         MacroActionKind.MediaVolume => Mute

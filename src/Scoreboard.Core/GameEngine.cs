@@ -21,7 +21,9 @@ public enum GameClockMessage
 {
     Clock,
     Final,
-    EndOfRegulation
+    EndOfRegulation,
+    /// <summary>The clock prints Halftime; an element's all-caps setting prints HALFTIME.</summary>
+    Halftime
 }
 
 public sealed record SportDefinition(string Id, string Name, string Unit, int Periods, int PeriodSeconds, int[] ScoringOptions, bool HasShotClock = false, bool CountUp = false, int Timeouts = 5)
@@ -66,10 +68,22 @@ public sealed record GameStat(
     int ClockSeconds = 0,
     int ClockStartSeconds = 0,
     bool ClockCountsUp = false,
-    bool ClockRunning = false)
+    bool ClockRunning = false,
+    /// <summary>True keeps a count-down clock running past 0:00 and prints the negative overrun.</summary>
+    bool ClockOverrun = false,
+    /// <summary>Seconds since midnight this clock counts down to, or -1 for an ordinary clock.</summary>
+    int ClockTargetSeconds = -1,
+    /// <summary>The next real-world moment this clock counts down to, or null for an ordinary clock.</summary>
+    DateTime? ClockTargetAt = null)
 {
     /// <summary>What the graphic and the report show: a clock, the typed text, or the number.</summary>
-    public string Display => IsClock ? ClockFormat.Format(ClockSeconds) : !string.IsNullOrWhiteSpace(Text) ? Text : Value.ToString();
+    public string Display => IsClock
+        ? (ClockSeconds < 0 || ClockOverrun ? ClockFormat.FormatSigned(ClockSeconds) : ClockFormat.Format(ClockSeconds))
+        : !string.IsNullOrWhiteSpace(Text) ? Text : Value.ToString();
+
+    /// <summary>True when this clock counts down to a real-world time instead of a fixed length.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasClockTarget => IsClock && !ClockCountsUp && ClockTargetSeconds is >= 0 and < 86400;
 
     /// <summary>True when the stat holds a plain number, so +/− may step it.</summary>
     public bool IsNumber => !IsClock && string.IsNullOrWhiteSpace(Text);
@@ -323,6 +337,7 @@ public sealed class GameState
     {
         GameClockMessage.Final => GameEngine.FinalClockText(this),
         GameClockMessage.EndOfRegulation => "END OF REG.",
+        GameClockMessage.Halftime => "Halftime",
         _ => GameEngine.FormatClock(ClockSeconds, ClockStyle.Padded)
     };
 
@@ -450,77 +465,113 @@ public sealed class GameEngine
     /// <summary>What a flag can be for. Free text is not offered: a penalty is picked, never typed.</summary>
     public static readonly string[] PenaltyTypes =
     [
-        "Offside", "False start", "Encroachment", "Neutral zone infraction", "Delay of game",
-        "Illegal formation", "Illegal shift", "Illegal motion", "Ineligible receiver downfield",
-        "Illegal block", "Holding", "Illegal use of hands", "Face mask", "Horse-collar tackle",
-        "Personal foul", "Roughing the passer", "Roughing the kicker", "Running into the kicker",
-        "Pass interference", "Defensive holding", "Illegal contact", "Intentional grounding",
-        "Chop block", "Clipping", "Tripping", "Targeting", "Helmet-to-helmet",
-        "Unnecessary roughness", "Unsportsmanlike conduct", "Taunting", "Too many men on the field",
-        "Illegal substitution", "Kick catch interference", "Fair catch interference", "Leaping", "Other"
+        "Offside", "False Start", "Encroachment", "Neutral Zone Infraction", "Delay of Game",
+        "Illegal Formation", "Illegal Shift", "Illegal Motion", "Ineligible Receiver Downfield",
+        "Illegal Block", "Holding", "Illegal Use of Hands", "Face Mask", "Horse-Collar Tackle",
+        "Personal Foul", "Roughing the Passer", "Roughing the Kicker", "Running Into the Kicker",
+        "Pass Interference", "Defensive Holding", "Illegal Contact", "Intentional Grounding",
+        "Chop Block", "Clipping", "Tripping", "Targeting", "Helmet-to-Helmet",
+        "Unnecessary Roughness", "Unsportsmanlike Conduct", "Taunting", "Too Many Men on the Field",
+        "Illegal Substitution", "Kick Catch Interference", "Fair Catch Interference", "Leaping", "Other"
     ];
 
     /// <summary>Flags offered for a sport, from that sport's own rulebook; empty when it has none.</summary>
     public static string[] PenaltyTypesFor(string? sportId) =>
         sportId is not null && PenaltyTypesBySport.TryGetValue(sportId, out var types) ? types : [];
 
+    /// <summary>
+    /// Capitalizes each word of a flag name, leaving the rest of the letters alone. It also lifts a
+    /// flag saved before the lists were capitalized, so the graphic never prints sentence case.
+    /// </summary>
+    public static string TitleCasePenalty(string? value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return "";
+        // Small joining words stay lower inside a flag name ("Hit by Pitch", "Back of Stick"), so
+        // the list and anything retyped or loaded from an old save come out the same way.
+        var small = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or", "the", "to", "with" };
+        var words = text.Split(' ');
+        for (var wordIndex = 0; wordIndex < words.Length; wordIndex++)
+        {
+            var word = words[wordIndex];
+            if (word.Length == 0) continue;
+            var parts = word.Split('-');
+            for (var partIndex = 0; partIndex < parts.Length; partIndex++)
+            {
+                var part = parts[partIndex];
+                if (part.Length == 0) continue;
+                if ((wordIndex > 0 || partIndex > 0) && small.Contains(part)) { parts[partIndex] = part.ToLowerInvariant(); continue; }
+                var chars = part.ToCharArray();
+                for (var index = 0; index < chars.Length; index++)
+                {
+                    if (char.IsLetter(chars[index])) { chars[index] = char.ToUpperInvariant(chars[index]); break; }
+                    if (char.IsDigit(chars[index])) break;
+                }
+                parts[partIndex] = new string(chars);
+            }
+            words[wordIndex] = string.Join('-', parts);
+        }
+        return string.Join(' ', words);
+    }
+
     static readonly Dictionary<string, string[]> PenaltyTypesBySport = new(StringComparer.OrdinalIgnoreCase)
     {
         ["football"] = PenaltyTypes,
         ["australian-football"] =
         [
-            "Holding the ball", "Throw", "Deliberate out of bounds", "Push in the back", "High tackle",
-            "Rough conduct", "Interference", "50-metre penalty", "Reportable offence", "Other"
+            "Holding the Ball", "Throw", "Deliberate Out of Bounds", "Push in the Back", "High Tackle",
+            "Rough Conduct", "Interference", "50-Metre Penalty", "Reportable Offence", "Other"
         ],
         ["baseball"] =
         [
-            "Balk", "Catcher's interference", "Batter interference", "Runner interference", "Obstruction",
-            "Illegal pitch", "Hit by pitch", "Unsportsmanlike conduct", "Ejection", "Other"
+            "Balk", "Catcher's Interference", "Batter Interference", "Runner Interference", "Obstruction",
+            "Illegal Pitch", "Hit by Pitch", "Unsportsmanlike Conduct", "Ejection", "Other"
         ],
         ["basketball"] =
         [
-            "Personal foul", "Shooting foul", "Offensive foul", "Team foul", "Technical foul",
-            "Flagrant foul", "Defensive three seconds", "Delay of game", "Unsportsmanlike conduct", "Other"
+            "Personal Foul", "Shooting Foul", "Offensive Foul", "Team Foul", "Technical Foul",
+            "Flagrant Foul", "Defensive Three Seconds", "Delay of Game", "Unsportsmanlike Conduct", "Other"
         ],
         ["cricket"] =
         [
-            "No-ball", "Wide", "Bye", "Leg bye", "Dead ball", "Obstruction", "Hit wicket",
-            "Time wasting", "Dangerous play", "Unsportsmanlike conduct", "Other"
+            "No-Ball", "Wide", "Bye", "Leg Bye", "Dead Ball", "Obstruction", "Hit Wicket",
+            "Time Wasting", "Dangerous Play", "Unsportsmanlike Conduct", "Other"
         ],
         ["hockey"] =
         [
-            "Green card", "Yellow card", "Red card", "Penalty corner", "Penalty stroke", "Obstruction",
-            "Stick tackle", "Back of stick", "Foot", "Dangerous play", "Other"
+            "Green Card", "Yellow Card", "Red Card", "Penalty Corner", "Penalty Stroke", "Obstruction",
+            "Stick Tackle", "Back of Stick", "Foot", "Dangerous Play", "Other"
         ],
         ["lacrosse"] =
         [
-            "Slash", "Tripping", "Cross-check", "Illegal body check", "Holding", "Push", "Interference",
-            "Offside", "Unsportsmanlike conduct", "Ejection", "Other"
+            "Slash", "Tripping", "Cross-Check", "Illegal Body Check", "Holding", "Push", "Interference",
+            "Offside", "Unsportsmanlike Conduct", "Ejection", "Other"
         ],
         ["rugby"] =
         [
-            "High tackle", "Offside", "Not releasing", "Not rolling away", "Scrum infringement",
-            "Lineout infringement", "Dangerous play", "Foul play", "Deliberate knock-on", "Dissent", "Other"
+            "High Tackle", "Offside", "Not Releasing", "Not Rolling Away", "Scrum Infringement",
+            "Lineout Infringement", "Dangerous Play", "Foul Play", "Deliberate Knock-on", "Dissent", "Other"
         ],
         ["soccer"] =
         [
-            "Foul", "Offside", "Handball", "Penalty kick", "Free kick", "Throw-in", "Corner", "Goal kick",
-            "Yellow card", "Red card", "Simulation", "Dissent", "Other"
+            "Foul", "Offside", "Handball", "Penalty Kick", "Free Kick", "Throw-in", "Corner", "Goal Kick",
+            "Yellow Card", "Red Card", "Simulation", "Dissent", "Other"
         ],
         ["tennis"] =
         [
-            "Code violation", "Warning", "Point penalty", "Game penalty", "Default", "Hindrance",
-            "Coaching", "Racquet abuse", "Unsportsmanlike conduct", "Other"
+            "Code Violation", "Warning", "Point Penalty", "Game Penalty", "Default", "Hindrance",
+            "Coaching", "Racquet Abuse", "Unsportsmanlike Conduct", "Other"
         ],
         ["volleyball"] =
         [
-            "Double hit", "Lift", "Net touch", "Foot fault", "Rotation fault", "Delay",
-            "Unsportsmanlike conduct", "Red card", "Other"
+            "Double Hit", "Lift", "Net Touch", "Foot Fault", "Rotation Fault", "Delay",
+            "Unsportsmanlike Conduct", "Red Card", "Other"
         ],
         ["wrestling"] =
         [
-            "Stalling", "Fleeing", "Illegal hold", "Caution", "Injury time", "Blood time",
-            "Unsportsmanlike conduct", "Other"
+            "Stalling", "Fleeing", "Illegal Hold", "Caution", "Injury Time", "Blood Time",
+            "Unsportsmanlike Conduct", "Other"
         ]
     };
 
@@ -585,9 +636,16 @@ public sealed class GameEngine
     /// <summary>When on, a final after the scheduled periods reads FINAL/OT instead of FINAL.</summary>
     public static bool OvertimeFinalLabelEnabled { get; set; }
 
-    /// <summary>The final clock label, including overtime when the game went past its last period.</summary>
-    public static string FinalClockText(GameState state) =>
-        OvertimeFinalLabelEnabled && state.Period > state.TotalPeriods ? "FINAL/OT" : "FINAL";
+    /// <summary>
+    /// The final clock label, including overtime when the game went past its last period. The word
+    /// is always capitalised; <paramref name="caps"/> follows an element's all-caps setting, so a
+    /// graphic that prints lower-case words can still read "Final" instead of "FINAL".
+    /// </summary>
+    public static string FinalClockText(GameState state, bool caps = false)
+    {
+        var label = OvertimeFinalLabelEnabled && state.Period > state.TotalPeriods ? "Final/OT" : "Final";
+        return caps ? label.ToUpperInvariant() : label;
+    }
 
     public SportDefinition Sport => Sports.Find(State.SportId) ?? SportDefinition.BuiltIns[^1];
 
@@ -848,7 +906,7 @@ public sealed class GameEngine
         // Take the stopwatch up to the moment of the press first. Without it the fraction since the
         // last tick was thrown away, so every pause quietly gave the clock back a little time.
         Tick(); SaveUndo("Clock"); State.ClockRunning = !State.ClockRunning; _lastTick = _watch.ElapsedTicks;
-        if (State.ClockRunning && State.ClockMessage == GameClockMessage.EndOfRegulation && State.ClockSeconds > 0)
+        if (State.ClockRunning && State.ClockMessage is GameClockMessage.EndOfRegulation or GameClockMessage.Halftime && State.ClockSeconds > 0)
             State.ClockMessage = GameClockMessage.Clock;
         Log("Clock", State.ClockRunning ? "Clock started" : $"Clock stopped at {FormatClock(State.ClockSeconds)}"); Changed?.Invoke();
         Audit?.Record(State.ClockRunning ? "Clock started" : "Clock stopped", FormatClock(State.ClockSeconds), "clock");
@@ -857,7 +915,7 @@ public sealed class GameEngine
     public void SetClock(int seconds)
     {
         Tick(); SaveUndo("Clock correction"); State.ClockSeconds = Math.Max(0, seconds); _gameClockCarry = 0; State.ClockFraction = 0; _lastTick = _watch.ElapsedTicks;
-        if (State.ClockSeconds > 0 && State.ClockMessage == GameClockMessage.EndOfRegulation)
+        if (State.ClockSeconds > 0 && State.ClockMessage is GameClockMessage.EndOfRegulation or GameClockMessage.Halftime)
             State.ClockMessage = GameClockMessage.Clock;
         Log("Clock", $"Clock set to {FormatClock(State.ClockSeconds)}"); Changed?.Invoke();
     }
@@ -998,10 +1056,29 @@ public sealed class GameEngine
                 {
                     var stat = State.Stats[index];
                     if (!stat.IsClock || !stat.ClockRunning) continue;
+                    // A real-world target follows the wall clock, not the stopwatch: it stays correct
+                    // after a pause, a sleep or a long UI stall.
+                    if (stat.ClockTargetAt is { } targetAt && !stat.ClockCountsUp)
+                    {
+                        var remaining = Math.Max(0, (int)Math.Ceiling((targetAt - DateTime.Now).TotalSeconds));
+                        if (remaining == stat.ClockSeconds && remaining > 0) continue;
+                        var targetRunning = remaining > 0;
+                        State.Stats[index] = stat with
+                        {
+                            ClockSeconds = remaining,
+                            ClockRunning = targetRunning,
+                            ClockTargetAt = targetRunning ? targetAt : null
+                        };
+                        changed = true;
+                        continue;
+                    }
+                    // An overrun count-down clock keeps running past 0:00 and prints the negative time.
                     var next = stat.ClockCountsUp
                         ? (int)Math.Min(359999L, (long)stat.ClockSeconds + seconds)
-                        : (int)Math.Max(0L, (long)stat.ClockSeconds - seconds);
-                    var running = stat.ClockCountsUp ? next < 359999 : next > 0;
+                        : stat.ClockOverrun
+                            ? (int)Math.Max(-359999L, (long)stat.ClockSeconds - seconds)
+                            : (int)Math.Max(0L, (long)stat.ClockSeconds - seconds);
+                    var running = stat.ClockCountsUp ? next < 359999 : stat.ClockOverrun ? next > -359999 : next > 0;
                     State.Stats[index] = stat with { ClockSeconds = next, ClockRunning = running };
                     changed = true;
                 }
@@ -1194,7 +1271,7 @@ public sealed class GameEngine
         if (State.SportId != "soccer") State.ClockSeconds = State.PeriodSeconds;
         State.ClockRunning = false;
         // A tie held at the end of regulation becomes a running clock again as overtime begins.
-        if (State.ClockMessage == GameClockMessage.EndOfRegulation) State.ClockMessage = GameClockMessage.Clock;
+        if (State.ClockMessage is GameClockMessage.EndOfRegulation or GameClockMessage.Halftime) State.ClockMessage = GameClockMessage.Clock;
         _gameClockCarry = 0;
         Log("Period", $"{State.PeriodLabel} {State.Period}"); Changed?.Invoke();
     }
@@ -1204,7 +1281,7 @@ public sealed class GameEngine
         var value = Math.Clamp(period, 1, 99);
         if (State.Period == value) return;
         SaveUndo("Period"); State.Period = value;
-        if (State.ClockMessage == GameClockMessage.EndOfRegulation) State.ClockMessage = GameClockMessage.Clock;
+        if (State.ClockMessage is GameClockMessage.EndOfRegulation or GameClockMessage.Halftime) State.ClockMessage = GameClockMessage.Clock;
         Log("Period", $"{State.PeriodLabel} {State.Period}"); Changed?.Invoke();
     }
 
@@ -1214,7 +1291,7 @@ public sealed class GameEngine
         SaveUndo("Period"); State.Period--;
         if (State.SportId != "soccer") State.ClockSeconds = State.PeriodSeconds;
         State.ClockRunning = false;
-        if (State.ClockMessage == GameClockMessage.EndOfRegulation) State.ClockMessage = GameClockMessage.Clock;
+        if (State.ClockMessage is GameClockMessage.EndOfRegulation or GameClockMessage.Halftime) State.ClockMessage = GameClockMessage.Clock;
         _gameClockCarry = 0;
         Log("Period", $"{State.PeriodLabel} {State.Period}"); Changed?.Invoke();
     }
@@ -1255,6 +1332,7 @@ public sealed class GameEngine
         {
             GameClockMessage.Final => "Clock reads Final",
             GameClockMessage.EndOfRegulation => "Clock reads End of Reg.",
+            GameClockMessage.Halftime => "Clock reads Halftime",
             _ => $"Clock reads {GameEngine.FormatClock(State.ClockSeconds)}"
         });
         Changed?.Invoke();
@@ -1416,6 +1494,9 @@ public sealed class GameEngine
         if (types.Length == 0) return;
         type = (type ?? "").Trim();
         if (type.Length == 0) type = types[0];
+        // Every flag prints in title case, whichever sport's list or old save it came from.
+        type = types.FirstOrDefault(candidate => string.Equals(candidate, type, StringComparison.OrdinalIgnoreCase))
+            ?? TitleCasePenalty(type);
         if (State.PenaltyActive == active && string.Equals(State.PenaltyType, type, StringComparison.Ordinal) && State.PenaltyHome == home) return;
         SaveUndo("Penalty");
         var was = State.PenaltyActive;
@@ -1443,19 +1524,35 @@ public sealed class GameEngine
     public void AddSoccerShot(bool home) { if(State.SportId!="soccer")return;SaveUndo("Shot");if(home)State.HomeShots++;else State.AwayShots++;Log("Shot",$"{(home?State.HomeTeam:State.AwayTeam)} shot");Changed?.Invoke(); }
     public void AddSoccerCorner(bool home) { if(State.SportId!="soccer")return;SaveUndo("Corner");if(home)State.HomeCorners++;else State.AwayCorners++;Log("Corner",$"{(home?State.HomeTeam:State.AwayTeam)} corner");Changed?.Invoke(); }
 
-    public GameStat AddStat(string name, bool clock = false, bool countsUp = false, int startSeconds = 0, bool pinned = false)
+    public GameStat AddStat(string name, bool clock = false, bool countsUp = false, int startSeconds = 0, bool pinned = false, bool overrun = false, int targetSeconds = -1)
     {
         var trimmed = name.Trim();
         var existing = State.Stats.FirstOrDefault(s => string.Equals(s.Name, trimmed, StringComparison.OrdinalIgnoreCase));
         if (existing is not null) return existing;
         SaveUndo("Stat");
-        var seconds = Math.Clamp(startSeconds, 0, 359999);
+        var target = clock && !countsUp && targetSeconds is >= 0 and < 86400 ? targetSeconds : -1;
+        var targetAt = target >= 0 ? NextTargetAt(target, DateTime.Now) : (DateTime?)null;
+        var seconds = targetAt is { } at
+            ? Math.Max(0, (int)Math.Ceiling((at - DateTime.Now).TotalSeconds))
+            : Math.Clamp(startSeconds, 0, 359999);
         var stat = new GameStat(Guid.NewGuid().ToString("N"), trimmed.Length == 0 ? "Stat" : trimmed,
             Pinned: pinned, IsClock: clock, ClockSeconds: seconds, ClockStartSeconds: seconds,
-            ClockCountsUp: countsUp);
+            ClockCountsUp: countsUp, ClockOverrun: clock && !countsUp && target < 0 && overrun,
+            ClockTargetSeconds: target, ClockTargetAt: targetAt);
         State.Stats.Add(stat);
-        Log("Stat", clock ? $"Added clock {stat.Name}" : $"Added stat {stat.Name}");
+        Log("Stat", clock
+            ? target >= 0
+                ? $"Added clock {stat.Name} counting to {ClockFormat.FormatTimeOfDay(target)}"
+                : $"Added clock {stat.Name}"
+            : $"Added stat {stat.Name}");
         Changed?.Invoke(); return stat;
+    }
+
+    /// <summary>The next time of day at or after now, so a 4:30 PM timer added at 5 PM waits for tomorrow.</summary>
+    static DateTime NextTargetAt(int targetSeconds, DateTime now)
+    {
+        var target = now.Date.AddSeconds(Math.Clamp(targetSeconds, 0, 86399));
+        return target < now ? target.AddDays(1) : target;
     }
 
     public void RemoveStat(string id)
@@ -1470,7 +1567,14 @@ public sealed class GameEngine
         SaveUndo(stat.Name); var index = State.Stats.IndexOf(stat);
         if (stat.IsClock)
         {
-            var updatedClock = stat with { ClockSeconds = Math.Clamp(stat.ClockSeconds + delta, 0, 359999) };
+            var floor = stat.ClockOverrun ? -359999 : 0;
+            var updatedClock = stat with
+            {
+                ClockSeconds = Math.Clamp(stat.ClockSeconds + delta, floor, 359999),
+                // A manual step is an ordinary clock again; the real-world target is cleared.
+                ClockTargetSeconds = -1,
+                ClockTargetAt = null
+            };
             State.Stats[index] = updatedClock;
             Log(stat.Name, $"{updatedClock.Name}: {updatedClock.Display}"); Changed?.Invoke(); return;
         }
@@ -1484,12 +1588,12 @@ public sealed class GameEngine
     public void SetStat(string id, int value)
     {
         var stat = State.Stats.FirstOrDefault(s => s.Id == id); if (stat is null) return;
-        var clamped = Math.Max(0, value);
+        var clamped = stat.IsClock && stat.ClockOverrun ? Math.Clamp(value, -359999, 359999) : Math.Max(0, value);
         if (stat.IsClock)
         {
-            if (stat.ClockSeconds == clamped) return;
+            if (stat.ClockSeconds == clamped && !stat.HasClockTarget) return;
             SaveUndo(stat.Name); var clockIndex = State.Stats.IndexOf(stat);
-            var updatedClock = stat with { ClockSeconds = Math.Clamp(clamped, 0, 359999), Text = null };
+            var updatedClock = stat with { ClockSeconds = clamped, Text = null, ClockTargetSeconds = -1, ClockTargetAt = null };
             State.Stats[clockIndex] = updatedClock;
             Log(stat.Name, $"{updatedClock.Name}: {updatedClock.Display}"); Changed?.Invoke(); return;
         }
@@ -1511,9 +1615,11 @@ public sealed class GameEngine
         if (stat.IsClock)
         {
             if (!ClockFormat.TryParse(trimmed, out var clockSeconds)) return;
-            if (stat.ClockSeconds == clockSeconds) return;
+            var floor = stat.ClockOverrun ? -359999 : 0;
+            clockSeconds = Math.Clamp(clockSeconds, floor, 359999);
+            if (stat.ClockSeconds == clockSeconds && !stat.HasClockTarget) return;
             SaveUndo(stat.Name); var clockIndex = State.Stats.IndexOf(stat);
-            var updatedClock = stat with { ClockSeconds = Math.Clamp(clockSeconds, 0, 359999), Text = null };
+            var updatedClock = stat with { ClockSeconds = clockSeconds, Text = null, ClockTargetSeconds = -1, ClockTargetAt = null };
             State.Stats[clockIndex] = updatedClock;
             Log(stat.Name, $"{stat.Name}: {updatedClock.Display}"); Changed?.Invoke(); return;
         }
@@ -1552,10 +1658,21 @@ public sealed class GameEngine
         stat = State.Stats.FirstOrDefault(s => s.Id == id);
         if (stat is null) return;
         SaveUndo($"{stat.Name} clock"); var index = State.Stats.IndexOf(stat);
-        // Starting an expired count-down clock reloads it, just like the game and play clocks.
-        var seconds = Math.Max(0, stat.ClockSeconds);
-        if (!stat.ClockRunning && !stat.ClockCountsUp && seconds == 0) seconds = Math.Max(1, stat.ClockStartSeconds);
-        var updated = stat with { ClockRunning = !stat.ClockRunning, ClockSeconds = seconds };
+        // Starting an expired count-down clock reloads it, just like the game and play clocks. An
+        // overrun clock keeps its negative reading and continues down from where it stopped.
+        var seconds = stat.ClockCountsUp || !stat.ClockOverrun ? Math.Max(0, stat.ClockSeconds) : stat.ClockSeconds;
+        if (!stat.ClockRunning && !stat.ClockCountsUp && !stat.ClockOverrun && seconds == 0) seconds = Math.Max(1, stat.ClockStartSeconds);
+        DateTime? targetAt = stat.ClockTargetAt;
+        if (!stat.ClockRunning && stat.HasClockTarget)
+        {
+            // Starting a target timer re-arms the next occurrence, so a 4:30 PM timer started at
+            // 5 PM counts to tomorrow's 4:30 PM instead of sitting at 0:00.
+            targetAt = stat.ClockTargetAt is { } at && at > DateTime.Now
+                ? at
+                : NextTargetAt(stat.ClockTargetSeconds, DateTime.Now);
+            seconds = Math.Max(0, (int)Math.Ceiling((targetAt.Value - DateTime.Now).TotalSeconds));
+        }
+        var updated = stat with { ClockRunning = !stat.ClockRunning, ClockSeconds = seconds, ClockTargetAt = targetAt };
         State.Stats[index] = updated;
         _lastTick = _watch.ElapsedTicks;
         Log(stat.Name, updated.ClockRunning ? $"{updated.Name} clock started at {updated.Display}" : $"{updated.Name} clock stopped at {updated.Display}");
@@ -1566,10 +1683,10 @@ public sealed class GameEngine
     public void SetStatClock(string id, int seconds)
     {
         var stat = State.Stats.FirstOrDefault(s => s.Id == id); if (stat is null || !stat.IsClock) return;
-        seconds = Math.Clamp(seconds, 0, 359999);
-        if (stat.ClockSeconds == seconds) return;
+        seconds = Math.Clamp(seconds, stat.ClockOverrun ? -359999 : 0, 359999);
+        if (stat.ClockSeconds == seconds && !stat.HasClockTarget) return;
         SaveUndo($"{stat.Name} clock"); var index = State.Stats.IndexOf(stat);
-        State.Stats[index] = stat with { ClockSeconds = seconds, Text = null };
+        State.Stats[index] = stat with { ClockSeconds = seconds, Text = null, ClockTargetSeconds = -1, ClockTargetAt = null };
         Changed?.Invoke();
     }
 
@@ -1578,6 +1695,23 @@ public sealed class GameEngine
     {
         var stat = State.Stats.FirstOrDefault(s => s.Id == id); if (stat is null || !stat.IsClock) return;
         SaveUndo($"{stat.Name} clock reset"); var index = State.Stats.IndexOf(stat);
+        if (stat.HasClockTarget)
+        {
+            var targetAt = NextTargetAt(stat.ClockTargetSeconds, DateTime.Now);
+            var remaining = Math.Max(0, (int)Math.Ceiling((targetAt - DateTime.Now).TotalSeconds));
+            State.Stats[index] = stat with
+            {
+                ClockSeconds = remaining,
+                ClockStartSeconds = remaining,
+                ClockRunning = false,
+                ClockTargetAt = targetAt,
+                Text = null
+            };
+            _statClockCarry = 0;
+            Log(stat.Name, $"{stat.Name} clock reset to count to {ClockFormat.FormatTimeOfDay(stat.ClockTargetSeconds)}");
+            Changed?.Invoke();
+            return;
+        }
         State.Stats[index] = stat with
         {
             ClockSeconds = stat.ClockStartSeconds,
@@ -1914,6 +2048,10 @@ public sealed class GameEngine
         // Older saves could hold a spot past midfield; bring it back into the 0–50 range.
         State.YardsToGoal = Math.Clamp(State.YardsToGoal, 0, 50);
         NormalizeFootballTimeouts();
+        // A flag saved in sentence case prints in title case like the sport's own list.
+        State.PenaltyType = string.IsNullOrWhiteSpace(State.PenaltyType)
+            ? TitleCasePenalty("Holding")
+            : TitleCasePenalty(State.PenaltyType);
         // A file written before sport values existed keeps the current profile's control list, so
         // the console still has balls, bases and power play to work with.
         State.SportValues ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -1975,7 +2113,8 @@ public sealed class GameEngine
     /// <summary>What the graphic reads from a selected player, compared by the live publish.</summary>
     public static string PlayerSignature(SelectedPlayer? player) => player is null
         ? "-"
-        : $"{player.PlayerId}:{player.Number}:{player.Name}:{player.Position}:" +
+        // The class is part of the reading, so a class-only edit repaints the graphic.
+        : $"{player.PlayerId}:{player.Number}:{player.Name}:{player.Position}:{player.Class}:" +
           string.Join(",", player.Stats.Select(x => $"{x.Name}={x.Display}"));
 
     /// <summary>
@@ -2095,6 +2234,16 @@ public sealed class GameEngine
             if (State.Outs != outs) { State.Outs = outs; changed = true; }
         }
 
+        // Hardware owns the clock, score and period. A software Final, End of Reg. or Halftime
+        // message must not survive a controller frame that carries live values, or the graphic
+        // would keep showing the software word while the hardware clock runs underneath it.
+        var hardwareLive = snapshot.ClockSeconds is not null || snapshot.ClockRunning is not null
+            || snapshot.HomeScore is not null || snapshot.AwayScore is not null || snapshot.Period is not null;
+        if (hardwareLive && State.ClockMessage != GameClockMessage.Clock)
+        {
+            State.ClockMessage = GameClockMessage.Clock;
+            changed = true;
+        }
         if (!changed) return false;
         if (notable)
             Log("Hardware", $"{snapshot.Source ?? "Controller"}: {State.AwayAbbreviation} {State.AwayScore} · {State.HomeAbbreviation} {State.HomeScore} · {FormatClock(State.ClockSeconds)} · {PeriodDisplay.Format(State)}");
@@ -2210,7 +2359,8 @@ public sealed class GameEngine
     }
 
     static string CustomClockSignature(GameState state) => string.Join("|",
-        state.Stats.Where(stat => stat.IsClock).Select(stat => $"{stat.Id}:{stat.ClockSeconds}:{stat.ClockRunning}"));
+        state.Stats.Where(stat => stat.IsClock).Select(stat =>
+            $"{stat.Id}:{stat.ClockSeconds}:{stat.ClockRunning}:{stat.ClockTargetSeconds}:{stat.ClockTargetAt:O}"));
 
     /// <summary>Custom clocks publish live with the game clock; ordinary custom values stay staged.</summary>
     void CopyCustomClocks(GameState source)
@@ -2221,7 +2371,13 @@ public sealed class GameEngine
             if (!target.IsClock) continue;
             var live = source.Stats.FirstOrDefault(stat => stat.IsClock && string.Equals(stat.Id, target.Id, StringComparison.OrdinalIgnoreCase));
             if (live is null) continue;
-            State.Stats[index] = target with { ClockSeconds = live.ClockSeconds, ClockRunning = live.ClockRunning };
+            State.Stats[index] = target with
+            {
+                ClockSeconds = live.ClockSeconds,
+                ClockRunning = live.ClockRunning,
+                ClockTargetSeconds = live.ClockTargetSeconds,
+                ClockTargetAt = live.ClockTargetAt
+            };
         }
     }
 

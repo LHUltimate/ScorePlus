@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -48,6 +50,14 @@ public sealed class ReplaySwitchWindow : Window
     DateTime _autoUpdateAt;
     bool _disposed;
 
+    // Pages: the desk holds several prepared looks, so an operator can build a touchdown page and
+    // a coach-cam page and step between them. A page is only what is being prepared — switching it
+    // never takes anything to air and never stops a replay that is already rolling.
+    const int MaxPages = 8;
+    readonly List<SavedPage> _pages = [];
+    readonly WrapPanel _pageStrip = new() { VerticalAlignment = VerticalAlignment.Center };
+    int _page;
+
     /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
     sealed class Fill
     {
@@ -86,6 +96,36 @@ public sealed class ReplaySwitchWindow : Window
     }
 
     sealed record TransitionChoice(string Key, string Label) { public override string ToString() => Label; }
+
+    /// <summary>The order of the hand-over list, so a saved page can pick its row again.</summary>
+    static readonly string[] TransitionKeys = ["Cut", "Fade", "Slide", "Zoom", "Camera"];
+
+    /// <summary>One fill as a page remembers it: the angle, the start point, the tag and the rate.</summary>
+    sealed class SavedFill
+    {
+        public int Camera { get; set; } = -1;
+        public string Label { get; set; } = "";
+        public double Rewind { get; set; } = 6;
+        public string Tag { get; set; } = ReplaySelection.DefaultTag;
+        public string Transition { get; set; } = "Cut";
+        public double Speed { get; set; } = 1;
+    }
+
+    /// <summary>One page of the desk: both fills and which one the wall loads into.</summary>
+    sealed class SavedPage
+    {
+        public List<SavedFill> Fills { get; set; } = [];
+        public int Target { get; set; }
+    }
+
+    /// <summary>The file the desk keeps its pages in, beside the other show files.</summary>
+    sealed class SavedDesk
+    {
+        public int Page { get; set; }
+        public List<SavedPage> Pages { get; set; } = [];
+    }
+
+    static string DeskPath => AppPaths.Combine("replay-switch.json");
 
     /// <summary>
     /// The rewind bar's own look: a rounded dark track, a filled part in the accent, and a round
@@ -197,12 +237,16 @@ public sealed class ReplaySwitchWindow : Window
         Loaded += (_, _) =>
         {
             Background = Solid("#050505");
+            LoadDesk();
             RefreshWall();
+            // The saved page is what the desk opens on, so the fills come back as they were left.
+            LoadPage(_page);
+            RebuildPageStrip();
             RefreshFills();
-            SelectTarget(0);
         };
         Closed += (_, _) =>
         {
+            SaveDesk();
             _disposed = true;
             DetachWall();
             foreach (var fill in _fills) ClosePreview(fill);
@@ -250,6 +294,7 @@ public sealed class ReplaySwitchWindow : Window
             Text = "Every replay camera on one wall · pick a camera into a fill · rewind it to the moment · TAKE it on that fill's own transition",
             FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
+        titles.Children.Add(BuildPageStrip());
         header.Children.Add(titles);
         Grid.SetRow(header, 0);
         return header;
@@ -470,10 +515,13 @@ public sealed class ReplaySwitchWindow : Window
         };
         transition.SelectionChanged += (_, _) =>
         {
+            // A page load sets the list itself; that must not write the page's own choice back.
+            if (_syncingFills) return;
             if (transition.SelectedItem is TransitionChoice choice) fill.TransitionKey = choice.Key;
         };
         tag.SelectionChanged += (_, _) =>
         {
+            if (_syncingFills) return;
             if (tag.SelectedItem is MediaTagChoice choice)
             {
                 fill.Tag = string.IsNullOrWhiteSpace(choice.Tag) ? ReplaySelection.DefaultTag : choice.Tag;
@@ -941,6 +989,245 @@ public sealed class ReplaySwitchWindow : Window
         fill.TagBox.ItemsSource = choices;
         fill.TagBox.SelectedItem = choices.FirstOrDefault(choice =>
             string.Equals(choice.Tag, fill.Tag, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+    }
+
+    /// <summary>Points the tag list at the fill's tag after a page load, without rebuilding it.</summary>
+    void SyncTagBox(Fill fill)
+    {
+        RefreshTagBox(fill);
+        if (fill.TagBox.ItemsSource is not IEnumerable<MediaTagChoice> choices) return;
+        fill.TagBox.SelectedItem = choices.FirstOrDefault(choice =>
+            string.Equals(choice.Tag, fill.Tag, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+    }
+
+    // ---- Pages -------------------------------------------------------------------------------
+
+    /// <summary>The page strip: one button per page, then + and −. It wraps, so it fits the window
+    /// at its smallest size instead of pushing the take panel off the edge.</summary>
+    UIElement BuildPageStrip()
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true };
+        var label = new TextBlock
+        {
+            Text = "PAGE", FontSize = 9, Foreground = Solid("#7C8A9C"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0)
+        };
+        DockPanel.SetDock(label, Dock.Left);
+        row.Children.Add(label);
+        row.Children.Add(_pageStrip);
+        RebuildPageStrip();
+        return row;
+    }
+
+    void RebuildPageStrip()
+    {
+        _pageStrip.Children.Clear();
+        for (var index = 0; index < _pages.Count; index++)
+        {
+            var number = index;
+            var button = new Button
+            {
+                Content = $"{index + 1}", MinWidth = 34, MinHeight = 26, FontSize = 10,
+                Margin = new Thickness(0, 0, 4, 0),
+                ToolTip = index == _page
+                    ? $"Page {index + 1} is on the desk"
+                    : $"Show page {index + 1}: the fills change, nothing goes to air"
+            };
+            // The current page carries the accent, so the desk reads at a glance.
+            button.SetResourceReference(Control.BackgroundProperty, index == _page ? "Accent" : "OperatorSurfaceBrush");
+            button.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+            button.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+            button.Click += (_, _) => SwitchPage(number);
+            _pageStrip.Children.Add(button);
+        }
+        var add = new Button
+        {
+            Content = "+", MinWidth = 30, MinHeight = 26, FontSize = 11, Margin = new Thickness(4, 0, 4, 0),
+            ToolTip = "Add a page: it starts empty"
+        };
+        add.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        add.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        add.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        add.Click += (_, _) => AddPage();
+        _pageStrip.Children.Add(add);
+        var remove = new Button
+        {
+            Content = "−", MinWidth = 30, MinHeight = 26, FontSize = 11,
+            ToolTip = "Remove this page"
+        };
+        remove.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        remove.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        remove.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        remove.Click += (_, _) => RemovePage();
+        _pageStrip.Children.Add(remove);
+    }
+
+    /// <summary>
+    /// True while a replay this desk took is on air. A page switch would change the cards under a
+    /// picture the audience is watching, so the desk asks for CLEAR or RETURN TO LIVE first and
+    /// never stops the replay itself.
+    /// </summary>
+    bool ReplayOnAir => _onAirFill >= 0 && _session is { IsReplaying: true };
+
+    void SwitchPage(int index)
+    {
+        if (index < 0 || index >= _pages.Count || index == _page) return;
+        if (ReplayOnAir)
+        {
+            _status.Text = "A replay is on air. CLEAR or RETURN TO LIVE before changing pages.";
+            return;
+        }
+        SavePage(_page);
+        _page = index;
+        LoadPage(_page);
+        RebuildPageStrip();
+        SaveDesk();
+        _status.Text = $"Page {_page + 1} on the desk · nothing went to air.";
+    }
+
+    void AddPage()
+    {
+        if (_pages.Count >= MaxPages)
+        {
+            _status.Text = $"The desk holds {MaxPages} pages. Remove one before adding another.";
+            return;
+        }
+        if (ReplayOnAir)
+        {
+            _status.Text = "A replay is on air. CLEAR or RETURN TO LIVE before adding a page.";
+            return;
+        }
+        SavePage(_page);
+        _pages.Add(NewPage());
+        _page = _pages.Count - 1;
+        LoadPage(_page);
+        RebuildPageStrip();
+        SaveDesk();
+        _status.Text = $"Page {_page + 1} added · it starts empty.";
+    }
+
+    void RemovePage()
+    {
+        if (_pages.Count <= 1)
+        {
+            _status.Text = "The desk keeps at least one page.";
+            return;
+        }
+        if (ReplayOnAir)
+        {
+            _status.Text = "A replay is on air. CLEAR or RETURN TO LIVE before removing a page.";
+            return;
+        }
+        _pages.RemoveAt(_page);
+        // A removed page falls back to the first page, so the desk is never left with no page.
+        _page = Math.Clamp(_page, 0, _pages.Count - 1);
+        LoadPage(_page);
+        RebuildPageStrip();
+        SaveDesk();
+        _status.Text = $"Page removed · page {_page + 1} is on the desk.";
+    }
+
+    static SavedPage NewPage() => new() { Fills = [new SavedFill(), new SavedFill()], Target = 0 };
+
+    /// <summary>Copies both fills into the page they belong to, so a switch keeps what was set.</summary>
+    void SavePage(int index)
+    {
+        if (index < 0 || index >= _pages.Count || _fills.Count == 0) return;
+        var page = _pages[index];
+        page.Fills = _fills.Select(fill => new SavedFill
+        {
+            Camera = fill.CameraIndex,
+            Label = fill.CameraLabel,
+            Rewind = fill.RewindSeconds,
+            Tag = fill.Tag,
+            Transition = fill.TransitionKey,
+            Speed = fill.Speed.Value
+        }).ToList();
+        page.Target = _target;
+    }
+
+    /// <summary>
+    /// Puts one page on the desk. Nothing is on air when this runs, so each fill's own decoder can
+    /// be replaced with the page's angle; the session, the programme and the replay rate are left
+    /// exactly as they were.
+    /// </summary>
+    void LoadPage(int index)
+    {
+        if (_pages.Count == 0) _pages.Add(NewPage());
+        index = Math.Clamp(index, 0, _pages.Count - 1);
+        var page = _pages[index];
+        _syncingFills = true;
+        try
+        {
+            for (var step = 0; step < _fills.Count; step++)
+            {
+                var fill = _fills[step];
+                var saved = step < page.Fills.Count && page.Fills[step] is { } stored ? stored : new SavedFill();
+                ClosePreview(fill);
+                fill.Playing = false;
+                fill.CameraIndex = saved.Camera;
+                fill.CameraLabel = saved.Label ?? "";
+                fill.RewindSeconds = Math.Max(0, saved.Rewind);
+                fill.Tag = string.IsNullOrWhiteSpace(saved.Tag) ? ReplaySelection.DefaultTag : saved.Tag;
+                fill.TransitionKey = TransitionKeys.Contains(saved.Transition) ? saved.Transition : "Cut";
+                var depth = Math.Max(1, Depth(fill.CameraIndex));
+                fill.Rewind.Maximum = depth;
+                fill.RewindSeconds = Math.Clamp(fill.RewindSeconds, 0, depth);
+                fill.Rewind.Value = fill.RewindSeconds;
+                fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+                fill.Speed.Value = Math.Clamp(saved.Speed <= 0 ? 1 : saved.Speed, 0.1, 2);
+                fill.SpeedValue.Text = $"{fill.Speed.Value:0.0}×";
+                fill.Transition.SelectedIndex = Math.Max(0, Array.IndexOf(TransitionKeys, fill.TransitionKey));
+                SyncTagBox(fill);
+                fill.Preview.Source = fill.Ready && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live ? live : null;
+            }
+        }
+        finally { _syncingFills = false; }
+        // The session's replay was opened by the old page, so the next play opens this one's angle.
+        _transportFill = -1;
+        SelectTarget(page.Target);
+        foreach (var fill in _fills) if (fill.Ready) ShowRewound(fill);
+        RefreshFills();
+    }
+
+    void SaveDesk()
+    {
+        if (_fills.Count == 0 || _pages.Count == 0) return;
+        SavePage(_page);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
+            File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages }));
+        }
+        catch { }
+    }
+
+    void LoadDesk()
+    {
+        _pages.Clear();
+        var page = 0;
+        try
+        {
+            if (File.Exists(DeskPath))
+            {
+                var saved = JsonSerializer.Deserialize<SavedDesk>(File.ReadAllText(DeskPath));
+                if (saved?.Pages is { Count: > 0 })
+                {
+                    foreach (var stored in saved.Pages.Take(MaxPages))
+                    {
+                        if (stored is null) continue;
+                        stored.Fills ??= [];
+                        while (stored.Fills.Count < 2) stored.Fills.Add(new SavedFill());
+                        _pages.Add(stored);
+                    }
+                    page = saved.Page;
+                }
+            }
+        }
+        catch { }
+        if (_pages.Count == 0) _pages.Add(NewPage());
+        // A file that names a page the desk no longer has falls back to the first page.
+        _page = Math.Clamp(page, 0, _pages.Count - 1);
     }
 
     /// <summary>

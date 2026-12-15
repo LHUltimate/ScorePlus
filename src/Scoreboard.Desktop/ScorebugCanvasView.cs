@@ -118,6 +118,9 @@ public sealed class ScorebugCanvasView : Grid
     // The logic rule that was in force on each element last tick, so the exit action runs once when
     // a condition clears instead of every frame.
     readonly Dictionary<string, ElementLogicRule?> _logicRule = [];
+    // The host transform each shaking element had before its logic Shake began, so clearing the
+    // condition puts the element back exactly where it was.
+    readonly Dictionary<string, Transform?> _logicShakeOriginal = [];
     readonly Dictionary<string,(string Target, System.Windows.Threading.DispatcherTimer Timer)> _pendingText = [];
     bool _flushDelay;
     // The game's replay counter as this view last drew it. A change means an action asked for its
@@ -164,15 +167,18 @@ public sealed class ScorebugCanvasView : Grid
         // A decimal column ticks many times a second; only the clock text follows that event.
         _engine.FractionsChanged+=UpdateFractionValues;
         _blendTimer.Tick+=(_,_)=>{_blendTimer.Stop();ApplyBlending();};
-        // A timecode prints frames, so it runs at 25 pictures a second; plain time and date text
-        // still cost one tick a second.
-        _wallClock.Tick+=(_,_)=>{
-            var wanted=UsesTimecode()?TimeSpan.FromMilliseconds(1):TimeSpan.FromSeconds(1);
-            if(_wallClock.Interval!=wanted)_wallClock.Interval=wanted;
-            // A timecode prints frames, but it must not redraw the whole graphic ten times a
-            // second: only the clock text changes, so only the clock text is written.
+                // A timecode changes at 25 frames a second, so it runs at 40 ms per tick; plain time and
+        // date text still cost one tick a second. It used to tick every millisecond (1000 times a
+        // second per view), which starved the dispatcher and made the studio lag.
+        _wallClock.Tick+=(_,_) =>{
+            SyncWallClockRate();
+            // A timecode prints frames, but only the clock text changes, so only the clock text is
+            // written, and only when its words actually changed.
             if(UsesTimecode())UpdateWallClockText();
             else if(UsesWallClock())UpdateValues();};
+        // Pick the rate straight away: a view built on a timecode layout must not wait a whole
+        // second before its first 40 ms tick, or the timecode reads late after every layout change.
+        SyncWallClockRate();
         _wallClock.Start();
         _timelineClock.Tick+=(_,_)=>ApplyTimelineToVisuals();
         _layoutChain.Add(Layout.Id);
@@ -291,6 +297,10 @@ public sealed class ScorebugCanvasView : Grid
         var previousVisuals=new Dictionary<string,(FrameworkElement Host, FrameworkElement Content)>(_visuals);
         foreach(var (id,_) in _pendingText) CancelPending(id);
         _videoSurfaces.Clear();_htmlSurfaces.Clear();_visuals.Clear();_animations.Clear();_backgrounds.Clear();_transparentStates.Clear();_borders.Clear();_shownText.Clear();
+        // The rebuilt hosts are new objects; let the logic pass apply its rules to them fresh
+        // instead of believing the previous hosts already did.
+        _logicRule.Clear();_logicShakeOriginal.Clear();
+        SyncWallClockRate();
         var layout = incoming;
         // A layout that prints a decimal column needs the engine to wake the show ten times a
         // second; a show without one keeps the cheaper whole-second notifications.
@@ -392,6 +402,14 @@ public sealed class ScorebugCanvasView : Grid
             copy.Transition=motion.Clip is not null?LayoutTransition.Fade:motion.Transition;
             copy.TransitionSeconds=motion.Clip is { } clip?clip.TotalSeconds:Math.Clamp(motion.Seconds,0,5);
             copy.TransitionClip=motion.Clip?.Snapshot();
+            // A pair or storyboard video is a take property. Apply it to this copy only, so the
+            // layout's own video stays available for the next take.
+            copy.TransitionVideoPath=motion.VideoPath;
+            copy.TransitionVideoStartSeconds=motion.VideoStartSeconds;
+            copy.TransitionVideoCutSeconds=motion.VideoCutSeconds;
+            copy.TransitionVideoChromaKeys=motion.VideoChromaKeys.Select(key=>key.Copy()).ToList();
+            copy.TransitionVideoChromaKeyColor=motion.VideoChromaKeyColor;
+            copy.TransitionVideoChromaKeyTolerance=motion.VideoChromaKeyTolerance;
             return copy;
         }
         catch{return layout;}
@@ -1344,6 +1362,12 @@ public sealed class ScorebugCanvasView : Grid
     }
 
     /// <summary>True when an element prints a timecode, which has to tick at the frame rate.</summary>
+    void SyncWallClockRate()
+    {
+        var wanted=UsesTimecode()?TimeSpan.FromMilliseconds(40):TimeSpan.FromSeconds(1);
+        if(Math.Abs((_wallClock.Interval-wanted).TotalMilliseconds)>0.5)_wallClock.Interval=wanted;
+    }
+
     bool UsesTimecode()
     {
         foreach(var item in Layout.Elements)
@@ -1565,13 +1589,16 @@ public sealed class ScorebugCanvasView : Grid
             _logicRule.TryGetValue(item.Id, out var previous);
             if(ReferenceEquals(previous, matched))
             {
-                if(matched is not null && matched.Enter is ElementLogicAction.Pulse or ElementLogicAction.Flash) continue;
+                if(matched is not null && matched.Enter is ElementLogicAction.Pulse or ElementLogicAction.Flash or ElementLogicAction.Shake) continue;
                 if(matched is null) continue;
             }
             _logicRule[item.Id] = matched;
             var action = matched?.Enter ?? previous?.Exit ?? ElementLogicAction.None;
             host.BeginAnimation(OpacityProperty, null);
             host.Opacity = Math.Clamp(item.Opacity, 0, 1);
+            // Any action other than a running Shake takes the shake off first, so an element that
+            // stops matching really stops moving.
+            StopLogicShake(item.Id, host);
             switch(action)
             {
                 case ElementLogicAction.Hide:
@@ -1591,11 +1618,43 @@ public sealed class ScorebugCanvasView : Grid
                     };
                     host.BeginAnimation(OpacityProperty, animation);
                     break;
+                case ElementLogicAction.Shake:
+                    host.Visibility = item.Visible ? Visibility.Visible : Visibility.Collapsed;
+                    StartLogicShake(item.Id, host, item);
+                    break;
                 default:
                     host.Visibility = item.Visible ? Visibility.Visible : Visibility.Collapsed;
                     break;
             }
         }
+    }
+
+    /// <summary>Shakes an element left and right while its logic condition stays matched.</summary>
+    void StartLogicShake(string id, FrameworkElement host, ScorebugElement item)
+    {
+        var original = host.RenderTransform;
+        _logicShakeOriginal[id] = original;
+        var translate = new TranslateTransform();
+        var group = new TransformGroup();
+        if (original is not null && original != Transform.Identity) group.Children.Add(original);
+        group.Children.Add(translate);
+        host.RenderTransformOrigin = new Point(0.5, 0.5);
+        host.RenderTransform = group;
+        // A small shake scaled to the element's own width reads on a score plate and on a label.
+        var distance = Math.Clamp(Math.Max(item.Width, 40) * 0.03, 3, 14);
+        var duration = TimeSpan.FromMilliseconds(110);
+        var shake = new DoubleAnimationUsingKeyFrames { Duration = duration, RepeatBehavior = RepeatBehavior.Forever };
+        shake.KeyFrames.Add(new EasingDoubleKeyFrame(distance, KeyTime.FromPercent(0.25), new CubicEase { EasingMode = EasingMode.EaseOut }));
+        shake.KeyFrames.Add(new EasingDoubleKeyFrame(-distance, KeyTime.FromPercent(0.75), new CubicEase { EasingMode = EasingMode.EaseInOut }));
+        shake.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromPercent(1), new CubicEase { EasingMode = EasingMode.EaseIn }));
+        translate.BeginAnimation(TranslateTransform.XProperty, shake);
+    }
+
+    /// <summary>Stops a logic shake and puts the element's own transform back.</summary>
+    void StopLogicShake(string id, FrameworkElement host)
+    {
+        if (!_logicShakeOriginal.Remove(id, out var original)) return;
+        host.RenderTransform = original ?? Transform.Identity;
     }
 
     void UpdateClockValues()
@@ -1831,21 +1890,31 @@ public sealed class ScorebugCanvasView : Grid
         }
         if(clip is null||clip.IsEmpty)return;
         LastScoreMotionName=clip.Name ?? "";
+        // The layer the operator aimed this motion at, or empty for the automatic choice. A rule
+        // with a target moves that layer only; every other layer stays exactly where it is.
+        var targetId=Layout.ScoreMotionTargetFor(amount);
         // A score event has its own name, so it uses the clip's normal take. Triggered takes remain
         // available for per-value flourishes, but they cannot accidentally replace the event clip.
         var phase=clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty&&!candidate.IsTriggered)
             ??clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty);
         if(phase is null)return;
-        // The clip's score-speed table sets how long this celebration runs: a +6 can finish twice
-        // as fast as a +3 at the same authored length, and a minus can have its own timing.
-        var speed=clip.SpeedForScore(amount,phase.Seconds);
+        // The row's own time wins over the clip's score-speed table: a +6 can finish twice as fast
+        // as a +3 at the same authored length, and a minus can have its own timing.
+        var speed=clip.SpeedForScore(amount,phase.Seconds,fromRule?Layout.ScoreAnimationSecondsFor(amount):null);
         ClearScoreAnimation();
         var steps=new List<(string Id,Action Play,Action? Hold)>();
         // A preset clip carries plain keys with no piece id. They belong on the layer whose value
         // changed, never on the canvas: the canvas-scoped keys are the ones that faded the whole
         // layout out and back in.
         var targets=ScoreTargets();
-        var canvasPhase=fromRule?null:ScoreCanvasPhase(phase);
+        if(targetId.Length>0)
+        {
+            var aimed=ScoreTargetsFor(targetId);
+            if(aimed.Count>0)targets=aimed;
+        }
+        // A motion aimed at one layer never runs on the canvas, or the whole graphic would move
+        // with it and the target would read as "the default" again.
+        var canvasPhase=fromRule||targetId.Length>0?null:ScoreCanvasPhase(phase);
         if(canvasPhase is not null)
         {
             _scoreCanvasAnimated=true;
@@ -1854,6 +1923,8 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var item in Layout.Elements)
         {
             if(!item.Visible||!_visuals.TryGetValue(item.Id,out var visual))continue;
+            // A target that was chosen in the studio owns the motion: the other layers keep still.
+            if(targetId.Length>0&&!targets.Contains(item.Id))continue;
             var itemPhase=ScoreItemPhase(phase,item.Id,includePlain:targets.Contains(item.Id));
             if(itemPhase is null)continue;
             // The celebration takes over the host and can cancel a value transition before its
@@ -1962,6 +2033,24 @@ public sealed class ScorebugCanvasView : Grid
                 ids.Add(element.Id);
         if(ids.Count==0)
             foreach(var id in _valueChanged)ids.Add(id);
+        return ids;
+    }
+
+    /// <summary>
+    /// The layers a chosen target covers: the element itself and every element in its groups, so a
+    /// plate and its labels move together. Empty when the target is gone from the layout.
+    /// </summary>
+    HashSet<string> ScoreTargetsFor(string targetId)
+    {
+        var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var chosen=Layout.Elements.FirstOrDefault(item=>
+            string.Equals(item.Id,targetId,StringComparison.OrdinalIgnoreCase));
+        if(chosen is null)return ids;
+        ids.Add(chosen.Id);
+        var groups=chosen.AllGroups.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(groups.Count>0)
+            foreach(var item in Layout.Elements)
+                if(item.AllGroups.Any(groups.Contains))ids.Add(item.Id);
         return ids;
     }
 

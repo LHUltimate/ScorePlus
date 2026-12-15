@@ -251,7 +251,7 @@
                of the timing column below, which is what clipped the play clock. -->
           <DockPanel x:Name="PenaltyStrip" Grid.Row="3" Margin="0,4,0,0">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-              <ToggleButton x:Name="PenaltyActiveToggle" Content="No flag" MinHeight="32" Width="104"
+              <ToggleButton x:Name="PenaltyActiveToggle" Content="No Flag" MinHeight="32" Width="104"
                             HorizontalContentAlignment="Center" Padding="10,2"
                             Checked="Penalty_Changed" Unchecked="Penalty_Changed"
                             ToolTip="Whether a flag is down at all"/>
@@ -264,7 +264,7 @@
             </StackPanel>
             <TextBlock x:Name="PenaltyHint" Style="{StaticResource Caption}" VerticalAlignment="Center"
                        Margin="8,0,0,0" TextTrimming="CharacterEllipsis"
-                       Text="No flag down. Update Output puts one on air."/>
+                       Text="No Flag Down. Update Output puts one on air."/>
           </DockPanel>
 
         </Grid>
@@ -280,9 +280,9 @@
           <DockPanel>
             <ContentControl x:Name="QuarterHost" DockPanel.Dock="Right" VerticalAlignment="Center"/>
             <!-- The audience-clock message lives in the header, not over the clock value. -->
-            <!-- Two buttons instead of a drop-down: the clock either shows the time or FINAL, and
-                 two labelled choices are one click each. End of Reg. is not offered here; the
-                 engine still holds a tied regulation game there on its own. -->
+            <!-- Three buttons instead of a drop-down: the clock shows the time, FINAL or Halftime,
+                 and each labelled choice is one click. End of Reg. is not offered here; the engine
+                 still holds a tied regulation game there on its own. -->
             <StackPanel x:Name="ClockShowsPanel" Orientation="Horizontal" DockPanel.Dock="Right"
                         Margin="8,0,24,0" VerticalAlignment="Center">
               <RadioButton x:Name="ClockShowsGameButton" Content="Game Clock" Tag="Clock"
@@ -294,6 +294,11 @@
                            VerticalAlignment="Center"
                            Checked="ClockShows_Changed"
                            ToolTip="The graphic prints FINAL instead of the time"/>
+              <RadioButton x:Name="ClockShowsHalftimeButton" Content="Halftime" Tag="Halftime"
+                           GroupName="ClockShows" FontSize="11" Margin="10,0,0,0"
+                           VerticalAlignment="Center"
+                           Checked="ClockShows_Changed"
+                           ToolTip="The graphic prints Halftime instead of the time"/>
             </StackPanel>
             <TextBlock Text="CLOCK SHOWS" DockPanel.Dock="Right" Style="{StaticResource Caption}"
                        Margin="10,0,6,0"/>

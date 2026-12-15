@@ -248,6 +248,7 @@ public partial class MacroDock : UserControl
             new KindChoice(MacroActionKind.LayoutState, "State — take a saved layout look"),
             new KindChoice(MacroActionKind.PenaltyFlag, "Flag — put a flag down or clear it"),
             new KindChoice(MacroActionKind.RosterStat, "Roster stat — change any player's stat"),
+            new KindChoice(MacroActionKind.PlayerOnAir, "Player — put a chosen player on air"),
             new KindChoice(MacroActionKind.Control, "Console button — run any control action"),
             new KindChoice(MacroActionKind.SportValue, "Sport value — set any counter or flag"),
             new KindChoice(MacroActionKind.SetFootballDistance, "Football — set distance to go"),
@@ -258,7 +259,7 @@ public partial class MacroDock : UserControl
             new KindChoice(MacroActionKind.Wait, "Wait — pause before the next step"),
             new KindChoice(MacroActionKind.ClockControl, "Clock — start, stop, toggle or reset a clock"),
             new KindChoice(MacroActionKind.CustomClock, "Custom clock — start, stop, toggle or reset a custom value clock"),
-            new KindChoice(MacroActionKind.ClockMessage, "Clock message — the time, Final or End of Reg."),
+            new KindChoice(MacroActionKind.ClockMessage, "Clock message — the time, Final, End of Reg. or Halftime"),
             new KindChoice(MacroActionKind.MediaVolume, "Level — set a clip's level, or mute a speaker bus"),
             new KindChoice(MacroActionKind.TickerNews, "Ticker — replace the news headlines"),
             new KindChoice(MacroActionKind.RunMacro, "Run macro — chain another macro's steps"),
@@ -294,7 +295,7 @@ public partial class MacroDock : UserControl
         ClockActionBox.SelectedIndex = 0;
         CustomClockActionBox.ItemsSource = new[] { "Start", "Stop", "Toggle", "Reset" };
         CustomClockActionBox.SelectedIndex = 0;
-        ClockMessageBox.ItemsSource = new[] { "The time", "Final", "End of regulation" };
+        ClockMessageBox.ItemsSource = new[] { "The time", "Final", "End of regulation", "Halftime" };
         ClockMessageBox.SelectedIndex = 0;
         VolumeModeBox.ItemsSource = new[] { "Set level", "Mute", "Unmute" };
         VolumeModeBox.SelectedIndex = 0;
@@ -1300,7 +1301,7 @@ public partial class MacroDock : UserControl
     {
         var kind = SelectedKind;
         SidePanel.Visibility = kind is MacroActionKind.Score or MacroActionKind.SetTimeouts
-            or MacroActionKind.RosterStat or MacroActionKind.SetPossession or MacroActionKind.PenaltyFlag
+            or MacroActionKind.RosterStat or MacroActionKind.PlayerOnAir or MacroActionKind.SetPossession or MacroActionKind.PenaltyFlag
             ? Visibility.Visible : Visibility.Collapsed;
         AmountPanel.Visibility = kind is MacroActionKind.Score or MacroActionKind.ClockControl
             ? Visibility.Visible : Visibility.Collapsed;
@@ -1314,7 +1315,10 @@ public partial class MacroDock : UserControl
             or MacroActionKind.SetFootballDistance or MacroActionKind.SetFootballBallSpot
             ? Visibility.Visible : Visibility.Collapsed;
         WaitPanel.Visibility = kind == MacroActionKind.Wait ? Visibility.Visible : Visibility.Collapsed;
-        RosterPanel.Visibility = kind == MacroActionKind.RosterStat ? Visibility.Visible : Visibility.Collapsed;
+        RosterPanel.Visibility = kind is MacroActionKind.RosterStat or MacroActionKind.PlayerOnAir
+            ? Visibility.Visible : Visibility.Collapsed;
+        // A player-on-air step names a player but changes no stat, so the stat row is hidden.
+        StatRow.Visibility = kind == MacroActionKind.RosterStat ? Visibility.Visible : Visibility.Collapsed;
         var mediaStep = kind is MacroActionKind.PlayVideo or MacroActionKind.PutOnAir or MacroActionKind.TakeOffAir;
         VideoPanel.Visibility = mediaStep ? Visibility.Visible : Visibility.Collapsed;
         FlagPanel.Visibility = kind == MacroActionKind.PenaltyFlag ? Visibility.Visible : Visibility.Collapsed;
@@ -1365,7 +1369,7 @@ public partial class MacroDock : UserControl
             MacroActionKind.CustomValue => "VALUE (OR AMOUNT TO ADD)",
             _ => "VALUE"
         };
-        if (kind is MacroActionKind.RosterStat) SyncRoster();
+        if (kind is MacroActionKind.RosterStat or MacroActionKind.PlayerOnAir) SyncRoster();
         if (kind is MacroActionKind.Control) RefreshCommandChoices();
         if (kind is MacroActionKind.SportValue) RefreshSportValueChoices();
         if (kind is MacroActionKind.CustomValue) RefreshCustomValueChoices();
@@ -1394,7 +1398,7 @@ public partial class MacroDock : UserControl
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
         or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
-        or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
+        or MacroActionKind.VenueMoment or MacroActionKind.VenueSend or MacroActionKind.PlayerOnAir;
 
     /// <summary>The step path for each entry in the replay action picker.</summary>
     static string ReplayPath(int index) => Math.Clamp(index, 0, 4) switch
@@ -1602,8 +1606,12 @@ public partial class MacroDock : UserControl
         var roster = RosterStore.Book.Find(rosterId);
         var previous = (PlayerBox.SelectedItem as PlayerChoice)?.Id;
         // An empty id is the on-air player: the step follows whoever the desk has live for that
-        // side instead of naming one player that a substitution would leave behind.
-        var choices = new List<PlayerChoice> { new("", "On-air player") };
+        // side instead of naming one player that a substitution would leave behind. A player-on-air
+        // step needs a real name, so its empty row asks for one instead.
+        var choices = new List<PlayerChoice>
+        {
+            new("", SelectedKind == MacroActionKind.PlayerOnAir ? "Choose a player" : "On-air player")
+        };
         choices.AddRange((roster?.Players ?? []).Select(player => new PlayerChoice(player.Id, player.Record)));
         PlayerBox.ItemsSource = choices;
         if (previous is not null) PlayerBox.SelectedItem = choices.FirstOrDefault(choice => choice.Id == previous);
@@ -2284,7 +2292,7 @@ public partial class MacroDock : UserControl
 
     void Side_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_syncing && SelectedKind == MacroActionKind.RosterStat) SyncRoster();
+        if (!_syncing && SelectedKind is MacroActionKind.RosterStat or MacroActionKind.PlayerOnAir) SyncRoster();
     }
 
     void BrowseVideo_Click(object sender, RoutedEventArgs e)
@@ -2322,7 +2330,7 @@ public partial class MacroDock : UserControl
         if (kind == MacroActionKind.PenaltyFlag) value = ClearFlagBox.IsChecked == true ? 0 : 1;
         if (kind == MacroActionKind.ClockControl) value = Math.Clamp(ClockActionBox.SelectedIndex, 0, 3);
         if (kind == MacroActionKind.CustomClock) value = Math.Clamp(CustomClockActionBox.SelectedIndex, 0, 3);
-        if (kind == MacroActionKind.ClockMessage) value = Math.Clamp(ClockMessageBox.SelectedIndex, 0, 2);
+        if (kind == MacroActionKind.ClockMessage) value = Math.Clamp(ClockMessageBox.SelectedIndex, 0, 3);
         if (kind == MacroActionKind.MediaVolume)
             value = Math.Clamp(int.TryParse(VolumePercentBox.Text, out var percent) ? percent : 100, 0, 100);
         if (kind == MacroActionKind.LayerEffect) value = effectIndex;
@@ -2407,7 +2415,7 @@ public partial class MacroDock : UserControl
                 : layerKind ? layerLayout?.LayoutId ?? "" : "",
             PlayerId = (PlayerBox.SelectedItem as PlayerChoice)?.Id ?? "",
             PlayerName = (PlayerBox.SelectedItem as PlayerChoice)?.Label ?? "",
-            StatName = StatBox.Text.Trim(),
+            StatName = kind == MacroActionKind.RosterStat ? StatBox.Text.Trim() : "",
             BypassOutput = AlwaysDirect(kind) || BypassOutputBox.IsChecked == true,
             WaitSeconds = kind == MacroActionKind.Replay ? replaySeconds
                 : double.TryParse(WaitSecondsBox.Text, out var waitSeconds) ? waitSeconds : 1,
@@ -2512,7 +2520,7 @@ public partial class MacroDock : UserControl
                 CopySourceBox.SelectedItem = CopySourceBox.Items.OfType<ValueSourceChoice>()
                     .FirstOrDefault(choice => string.Equals(choice.Source.Token, action.Text, StringComparison.OrdinalIgnoreCase));
             }
-            if (action.Kind == MacroActionKind.RosterStat)
+            if (action.Kind is MacroActionKind.RosterStat or MacroActionKind.PlayerOnAir)
             {
                 SyncRoster();
                 PlayerBox.SelectedItem = PlayerBox.Items.OfType<PlayerChoice>().FirstOrDefault(choice => choice.Id == action.PlayerId);
@@ -2587,7 +2595,7 @@ public partial class MacroDock : UserControl
                 CustomClockActionBox.SelectedIndex = Math.Clamp(action.Value, 0, 3);
             }
             if (action.Kind == MacroActionKind.ClockMessage)
-                ClockMessageBox.SelectedIndex = Math.Clamp(action.Value, 0, 2);
+                ClockMessageBox.SelectedIndex = Math.Clamp(action.Value, 0, 3);
             if (action.Kind == MacroActionKind.MediaVolume)
             {
                 RefreshVolumeChoices();

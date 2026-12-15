@@ -486,12 +486,17 @@ internal sealed class AddStatDialog : Window
     readonly CheckBox _clock = new();
     readonly ComboBox _direction = new();
     readonly TextBox _start = new();
+    readonly CheckBox _targetClock = new();
+    readonly TextBox _targetTime = new();
+    readonly CheckBox _overrun = new();
     readonly CheckBox _pin = new();
 
     public string StatName { get; private set; } = "";
     public bool IsClock { get; private set; }
     public bool ClockCountsUp { get; private set; }
     public int ClockSeconds { get; private set; }
+    public int ClockTargetSeconds { get; private set; } = -1;
+    public bool ClockOverrun { get; private set; }
     public bool Pinned { get; private set; }
 
     public AddStatDialog(IReadOnlyCollection<string> existing)
@@ -523,12 +528,49 @@ internal sealed class AddStatDialog : Window
         _start.Margin = new Thickness(4, 0, 0, 0);
         _start.IsEnabled = false;
         panel.Children.Add(_start);
+        _targetClock.Content = "Count down to a real-world time";
+        _targetClock.Foreground = Brushes.White;
+        _targetClock.Margin = new Thickness(4, 10, 0, 0);
+        _targetClock.IsEnabled = false;
+        _targetClock.ToolTip = "Count down to 4:30 PM, 4:22:05 PM or any time of day instead of a fixed length";
+        panel.Children.Add(_targetClock);
+        var targetLabel = new TextBlock
+        {
+            Text = "Target time (for example 4:30 pm or 4:22:05 pm)",
+            Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
+            Margin = new Thickness(4, 6, 0, 4)
+        };
+        panel.Children.Add(targetLabel);
+        _targetTime.Tag = "ClockTarget";
+        _targetTime.ToolTip = "The real-world time this timer counts down to, for example 4:30 pm or 4:22:05 pm";
+        _targetTime.Margin = new Thickness(4, 0, 0, 0);
+        _targetTime.IsEnabled = false;
+        panel.Children.Add(_targetTime);
+        _overrun.Content = "Keep counting past 0:00 (overrun)";
+        _overrun.Foreground = Brushes.White;
+        _overrun.Margin = new Thickness(4, 10, 0, 0);
+        _overrun.IsEnabled = false;
+        _overrun.ToolTip = "A count-down clock that goes on past 0:00 into negative time instead of stopping";
+        panel.Children.Add(_overrun);
         _pin.Content = "Pin to the first page";
         _pin.Foreground = Brushes.White;
         _pin.Margin = new Thickness(4, 10, 0, 0);
         panel.Children.Add(_pin);
-        _clock.Checked += (_, _) => { _direction.IsEnabled = _start.IsEnabled = true; };
-        _clock.Unchecked += (_, _) => { _direction.IsEnabled = _start.IsEnabled = false; };
+        void SyncOverrun()
+        {
+            var clock = _clock.IsChecked == true;
+            var down = _direction.SelectedIndex == 0;
+            _targetClock.IsEnabled = clock && down;
+            if (!_targetClock.IsEnabled) _targetClock.IsChecked = false;
+            _targetTime.IsEnabled = _targetClock.IsEnabled && _targetClock.IsChecked == true;
+            _start.IsEnabled = clock && _targetClock.IsChecked != true;
+            _overrun.IsEnabled = clock && down && _targetClock.IsChecked != true;
+        }
+        _clock.Checked += (_, _) => { _direction.IsEnabled = true; SyncOverrun(); };
+        _clock.Unchecked += (_, _) => { _direction.IsEnabled = false; SyncOverrun(); };
+        _direction.SelectionChanged += (_, _) => SyncOverrun();
+        _targetClock.Checked += (_, _) => SyncOverrun();
+        _targetClock.Unchecked += (_, _) => SyncOverrun();
         var error = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(255, 114, 114)), Margin = new Thickness(4, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(error);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -541,16 +583,26 @@ internal sealed class AddStatDialog : Window
             if (name.Length == 0) { error.Text = "Choose a value or type a name."; return; }
             if (existing.Contains(name, StringComparer.OrdinalIgnoreCase)) { error.Text = "That value already exists."; return; }
             var clock = _clock.IsChecked == true;
+            var countsUp = _direction.SelectedIndex == 1;
+            var target = -1;
+            if (clock && !countsUp && _targetClock.IsChecked == true
+                && !ClockFormat.TryParseTimeOfDay(_targetTime.Text, out target))
+            {
+                error.Text = "Use a real-world time such as 4:30 pm or 4:22:05 pm.";
+                return;
+            }
             var seconds = 0;
-            if (clock && !ClockFormat.TryParse(_start.Text, out seconds))
+            if (clock && target < 0 && !ClockFormat.TryParse(_start.Text, out seconds))
             {
                 error.Text = "Use MM:SS or a whole number of seconds for the starting time.";
                 return;
             }
             StatName = name;
             IsClock = clock;
-            ClockCountsUp = _direction.SelectedIndex == 1;
+            ClockCountsUp = countsUp;
             ClockSeconds = Math.Clamp(seconds, 0, 359999);
+            ClockTargetSeconds = target;
+            ClockOverrun = clock && !countsUp && target < 0 && _overrun.IsChecked == true;
             Pinned = _pin.IsChecked == true;
             DialogResult = true;
             Close();

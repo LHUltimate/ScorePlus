@@ -333,6 +333,12 @@ public sealed class MotionMakerWindow : Window
                 .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
     }
 
+    void OpenTransitionManager()
+    {
+        var manager = new TransitionManagerWindow(_catalog, _engine, _theme) { Owner = this };
+        manager.ShowDialog();
+    }
+
     // ---------- layout ----------
 
     bool _timelineLoading;
@@ -356,6 +362,9 @@ public sealed class MotionMakerWindow : Window
         // the end of the timeline: one press opens the small window and the saved clip joins every
         // transition list in the app.
         if (_kind == MotionKind.Transition) actions.Children.Add(ActionButton("＋ New video transition", NewVideoTransition));
+        // The manager opens every layout, state and video transition in one window, so pairs can be
+        // created as A → B instead of setting a Transition in on every layout one by one.
+        if (_kind == MotionKind.Transition) actions.Children.Add(ActionButton("Transition Manager", OpenTransitionManager));
         actions.Children.Add(ActionButton("How it works", ShowHelp));
         actions.Children.Add(ActionButton("Save clip", SaveToLibrary));
         actions.Children.Add(ActionButton("Import " + Extension(), Import));

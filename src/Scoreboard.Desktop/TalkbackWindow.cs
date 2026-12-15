@@ -29,7 +29,8 @@ public sealed class TalkbackWindow : Window
 
     /// <summary>
     /// The saved file. The three old fields are kept so a talkback.json written before lines
-    /// existed still loads: that old single setting becomes line 1.
+    /// existed still loads: that old single setting becomes line 1. A file written before pages
+    /// existed keeps its single set of lines as page 1.
     /// </summary>
     sealed class SavedSettings
     {
@@ -37,6 +38,15 @@ public sealed class TalkbackWindow : Window
         public string? Output { get; set; }
         public double Volume { get; set; } = 1;
         public List<LineSettings>? Lines { get; set; }
+        public List<SavedPage>? Pages { get; set; }
+        public int Page { get; set; }
+    }
+
+    /// <summary>One page of talkback: its own three lines, each with its own microphone and target.</summary>
+    sealed class SavedPage
+    {
+        public string Name { get; set; } = "";
+        public List<LineSettings> Lines { get; set; } = [];
     }
 
     sealed class Line
@@ -54,10 +64,19 @@ public sealed class TalkbackWindow : Window
 
     const int LineCount = 3;
 
+    /// <summary>How many pages the window can hold. Each page is three lines, so eight is plenty.</summary>
+    const int MaxPages = 8;
+
     static TalkbackWindow? _open;
 
     readonly List<Line> _lines = [];
     readonly TextBlock _hint = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+    readonly TextBlock _pageHint = new() { TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new Thickness(0, 0, 0, 12) };
+    readonly WrapPanel _pageStrip = new() { VerticalAlignment = VerticalAlignment.Center };
+    // Pages: a stage-manager page, a referee page and a commentator page each keep their own
+    // microphones and targets, so a show does not re-patch three lines between calls.
+    List<SavedPage> _pages = [];
+    int _page;
     int _activeLine = -1;
 
     public TalkbackWindow()
@@ -143,6 +162,10 @@ public sealed class TalkbackWindow : Window
                    + "and comes back the moment you let go.";
         _hint.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         panel.Children.Add(_hint);
+
+        panel.Children.Add(BuildPageStrip());
+        _pageHint.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        panel.Children.Add(_pageHint);
 
         for (var index = 0; index < LineCount; index++) panel.Children.Add(BuildLine(index));
 
@@ -423,7 +446,8 @@ public sealed class TalkbackWindow : Window
 
     void LoadSettings()
     {
-        var lines = Enumerable.Range(0, LineCount).Select(_ => new LineSettings()).ToList();
+        var pages = new List<SavedPage>();
+        var page = 0;
         try
         {
             if (File.Exists(SettingsPath))
@@ -431,47 +455,100 @@ public sealed class TalkbackWindow : Window
                 var saved = JsonSerializer.Deserialize<SavedSettings>(File.ReadAllText(SettingsPath));
                 if (saved is not null)
                 {
-                    if (saved.Lines is { Count: > 0 })
+                    if (saved.Pages is { Count: > 0 })
                     {
-                        for (var index = 0; index < LineCount && index < saved.Lines.Count; index++)
-                            lines[index] = Normalise(saved.Lines[index]);
+                        foreach (var stored in saved.Pages.Take(MaxPages))
+                        {
+                            if (stored is null) continue;
+                            pages.Add(new SavedPage { Name = stored.Name ?? "", Lines = NormalisePage(stored.Lines) });
+                        }
+                        page = saved.Page;
+                    }
+                    else if (saved.Lines is { Count: > 0 })
+                    {
+                        // A file from before pages: its lines become page 1.
+                        pages.Add(new SavedPage { Lines = NormalisePage(saved.Lines) });
                     }
                     else if (saved.Microphone >= 0 || saved.Output is not null)
                     {
                         // A file from before the three lines: the single setting becomes line 1.
+                        var lines = NormalisePage(null);
                         lines[0] = Normalise(new LineSettings
                         {
                             Microphone = saved.Microphone,
                             Output = saved.Output,
                             Volume = saved.Volume
                         });
+                        pages.Add(new SavedPage { Lines = lines });
                     }
                 }
             }
         }
         catch { }
-        _settings = lines;
+        if (pages.Count == 0) pages.Add(NewPage());
+        _pages = pages;
+        // A file that names a page the window no longer has falls back to the first page.
+        _page = Math.Clamp(page, 0, _pages.Count - 1);
+        _settings = _pages[_page].Lines;
     }
 
-    static LineSettings Normalise(LineSettings line) => new()
+    /// <summary>Exactly three lines, whatever the file held: a short or long list is padded or cut.</summary>
+    static List<LineSettings> NormalisePage(List<LineSettings>? lines)
     {
-        Microphone = line.Microphone,
-        Output = line.Output,
-        Volume = Math.Clamp(double.IsFinite(line.Volume) ? line.Volume : 1, 0, 1)
+        var result = Enumerable.Range(0, LineCount).Select(_ => new LineSettings()).ToList();
+        if (lines is null) return result;
+        for (var index = 0; index < LineCount && index < lines.Count; index++)
+            if (lines[index] is not null) result[index] = Normalise(lines[index]);
+        return result;
+    }
+
+    static SavedPage NewPage() => new()
+    {
+        Lines = Enumerable.Range(0, LineCount).Select(_ => new LineSettings()).ToList()
     };
+
+    static LineSettings Normalise(LineSettings? line)
+    {
+        var volume = line?.Volume ?? 1;
+        return new LineSettings
+        {
+            Microphone = line?.Microphone ?? -1,
+            Output = line?.Output,
+            Volume = Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1)
+        };
+    }
 
     List<LineSettings> _settings = [];
 
+    /// <summary>
+    /// Copies the built lines into the page they belong to. The lines hold the page's own settings
+    /// objects, so a control change is already in the page; this keeps the list in step.
+    /// </summary>
+    void CaptureCurrentPage()
+    {
+        if (_lines.Count != LineCount || _page < 0 || _page >= _pages.Count) return;
+        _pages[_page].Lines = _lines.Select(line => line.Settings).ToList();
+    }
+
     void SaveSettings()
     {
-        var lines = _lines.Count == LineCount
-            ? _lines.Select(line => Normalise(line.Settings)).ToList()
-            : _settings.Select(Normalise).ToList();
+        CaptureCurrentPage();
+        var pages = _pages.Select(page => new SavedPage
+        {
+            Name = page.Name,
+            Lines = page.Lines.Select(Normalise).ToList()
+        }).ToList();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new SavedSettings { Lines = lines },
-                new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new SavedSettings
+            {
+                // The current page is also written to the old field, so a build without pages still
+                // opens on the lines the operator was using.
+                Lines = pages[Math.Clamp(_page, 0, pages.Count - 1)].Lines,
+                Pages = pages,
+                Page = _page
+            }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
         }
         catch { }
     }
@@ -481,6 +558,129 @@ public sealed class TalkbackWindow : Window
     {
         for (var index = 0; index < _lines.Count && index < _settings.Count; index++)
             _lines[index].Settings = _settings[index];
+    }
+
+    // ---- Pages -------------------------------------------------------------------------------
+
+    /// <summary>The page strip: one button per page, then + and −. It wraps, so it fits the window
+    /// at its smallest size instead of pushing the lines off the bottom.</summary>
+    UIElement BuildPageStrip()
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10), LastChildFill = true };
+        var label = Label("PAGE");
+        DockPanel.SetDock(label, Dock.Left);
+        row.Children.Add(label);
+        row.Children.Add(_pageStrip);
+        RebuildPageStrip();
+        return row;
+    }
+
+    void RebuildPageStrip()
+    {
+        _pageStrip.Children.Clear();
+        for (var index = 0; index < _pages.Count; index++)
+        {
+            var number = index;
+            var button = new Button
+            {
+                Content = $"{index + 1}", MinWidth = 34, MinHeight = 28, FontSize = 11,
+                Margin = new Thickness(0, 0, 4, 0),
+                ToolTip = index == _page
+                    ? $"Page {index + 1} is on the desk"
+                    : $"Show page {index + 1}: its own three lines"
+            };
+            // The current page carries the accent, so the desk reads at a glance.
+            button.SetResourceReference(Control.BackgroundProperty, index == _page ? "Accent" : "OperatorSurfaceBrush");
+            button.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+            button.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+            button.Click += (_, _) => SwitchPage(number);
+            _pageStrip.Children.Add(button);
+        }
+        var add = new Button
+        {
+            Content = "+", MinWidth = 30, MinHeight = 28, FontSize = 12, Margin = new Thickness(4, 0, 4, 0),
+            ToolTip = "Add a page: it starts empty"
+        };
+        add.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        add.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        add.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        add.Click += (_, _) => AddPage();
+        _pageStrip.Children.Add(add);
+        var remove = new Button
+        {
+            Content = "−", MinWidth = 30, MinHeight = 28, FontSize = 12,
+            ToolTip = "Remove this page"
+        };
+        remove.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        remove.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        remove.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        remove.Click += (_, _) => RemovePage();
+        _pageStrip.Children.Add(remove);
+        _pageHint.Text = $"Page {_page + 1} of {_pages.Count} · each page keeps its own three lines and its own routing.";
+    }
+
+    void SwitchPage(int index)
+    {
+        if (index < 0 || index >= _pages.Count || index == _page) return;
+        // A held button belongs to the page it was pressed on. Changing the page under it would
+        // point the open microphone at another page's speaker, so the desk asks for the release
+        // first and never closes a live line by itself.
+        if (IsTalking)
+        {
+            _pageHint.Text = "Release the talk button before changing pages.";
+            return;
+        }
+        CaptureCurrentPage();
+        _page = index;
+        _settings = _pages[_page].Lines;
+        ApplySettings();
+        FillDevices();
+        RebuildPageStrip();
+        SaveSettings();
+    }
+
+    void AddPage()
+    {
+        if (_pages.Count >= MaxPages)
+        {
+            _pageHint.Text = $"The window holds {MaxPages} pages. Remove one before adding another.";
+            return;
+        }
+        if (IsTalking)
+        {
+            _pageHint.Text = "Release the talk button before adding a page.";
+            return;
+        }
+        CaptureCurrentPage();
+        _pages.Add(NewPage());
+        _page = _pages.Count - 1;
+        _settings = _pages[_page].Lines;
+        ApplySettings();
+        FillDevices();
+        RebuildPageStrip();
+        SaveSettings();
+    }
+
+    void RemovePage()
+    {
+        if (_pages.Count <= 1)
+        {
+            _pageHint.Text = "The window keeps at least one page.";
+            return;
+        }
+        if (IsTalking)
+        {
+            _pageHint.Text = "Release the talk button before removing a page.";
+            return;
+        }
+        _pages.RemoveAt(_page);
+        // A removed page falls back to the first page, so the window is never left with no page.
+        _page = Math.Clamp(_page, 0, _pages.Count - 1);
+        _settings = _pages[_page].Lines;
+        ApplySettings();
+        FillDevices();
+        RebuildPageStrip();
+        SaveSettings();
     }
 
     /// <summary>Talkback sent to another machine, so the window can close it on release.</summary>

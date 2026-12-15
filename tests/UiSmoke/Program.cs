@@ -1522,8 +1522,9 @@ internal static class Program
                         ]
                     };
                     RunMacro(new MacroRunner(extendedEngine, extendedSession, catalog: macroCatalog, publishOutput: () => { }), boxMacro);
-                    var publishedBox = macroCatalog.PublishedLayout.TransitionClip;
-                    if (publishedBox is null || publishedBox.Pieces.Count != 0)
+                    var publishedBox = macroCatalog.PublishedLayout.PublishedMotion?.Clip;
+                    if (publishedBox is null || publishedBox.Pieces.Count != 0
+                        || macroCatalog.PublishedLayout.TransitionClip is not null)
                         throw new Exception($"FAIL: a scene published a retired video box ({publishedBox?.Pieces.Count} pieces)");
                     Console.WriteLine("PASS: a scene publishes no video box, and its hand-over still runs");
 
@@ -3486,17 +3487,18 @@ internal static class Program
                 if (ballSideBounds.Bottom > ballStepTop - 0.5)
                     throw new Exception($"FAIL: the ball-side switch clips into the Ball On step arrows ({ballSideBounds.Bottom:0.#} vs {ballStepTop:0.#})");
                 var clockValue = (FrameworkElement)view.FindName("ClockValue")!;
-                // CLOCK SHOWS is two buttons now, not a drop-down, and End of Reg. is not offered.
+                // CLOCK SHOWS is three buttons now, not a drop-down, and End of Reg. is not offered.
                 var clockShows = (FrameworkElement)view.FindName("ClockShowsPanel")!;
                 AssertInsideCard(clockValue, "ClockValue");
                 AssertInsideCard(clockShows, "ClockShowsPanel");
                 if (Bounds(clockValue).IntersectsWith(Bounds(clockShows)))
                     throw new Exception("FAIL: the clock-shows buttons overlap the game-clock value");
                 var clockButtons = FindAll<RadioButton>(clockShows).ToList();
-                if (clockButtons.Count != 2
+                if (clockButtons.Count != 3
                     || clockButtons[0].Content as string != "Game Clock"
-                    || clockButtons[1].Content as string != "Final")
-                    throw new Exception("FAIL: the clock-shows control is not the Game Clock and Final buttons");
+                    || clockButtons[1].Content as string != "Final"
+                    || clockButtons[2].Content as string != "Halftime")
+                    throw new Exception("FAIL: the clock-shows control is not the Game Clock, Final and Halftime buttons");
                 var quarter = (FrameworkElement)view.FindName("QuarterHost")!;
                 var clockGap = Bounds(quarter).Left - Bounds(clockShows).Right;
                 if (clockGap < 16)
@@ -4709,37 +4711,61 @@ internal static class Program
                 throw new Exception("FAIL: the audience annotation toolbar did not open");
             if (!annotateOutput.Title.StartsWith("Operator Draw Window", StringComparison.Ordinal))
                 throw new Exception($"FAIL: the draw window is titled {annotateOutput.Title}");
-            var arrowTool = FindAll<Button>(annotateOutput).FirstOrDefault(button => (button.Content as string) == "Arrow")
-                ?? throw new Exception("FAIL: the drawing tools have no arrow tool");
+            var arrowEnd = FindAll<Button>(annotateOutput).FirstOrDefault(button => (button.Content as string) == "Arrow End")
+                ?? throw new Exception("FAIL: the drawing tools have no Arrow End toggle");
+            if (FindAll<Button>(annotateOutput).Any(button => (button.Content as string) == "Arrow"))
+                throw new Exception("FAIL: the removed Arrow tool still appears in the draw window");
+            if (FindAll<TextBlock>(annotateOutput).Any(text => text.Text == "Colour"))
+                throw new Exception("FAIL: the draw window still spells Colour instead of Color");
+            var colorButton = FindAll<Button>(annotateOutput).FirstOrDefault(button =>
+                button.Content is StackPanel stack && stack.Children.OfType<TextBlock>().Any(text => text.Text == "Color"))
+                ?? throw new Exception("FAIL: the drawing toolbar has no Color button");
             var lineTool = FindAll<Button>(annotateOutput).FirstOrDefault(button => (button.Content as string) == "Line")
                 ?? throw new Exception("FAIL: the drawing tools have no line tool");
             var penTool = FindAll<Button>(annotateOutput).FirstOrDefault(button => (button.Content as string) == "Pen")
                 ?? throw new Exception("FAIL: the drawing tools have no pen tool");
-            if (arrowTool.ActualHeight < 32 || arrowTool.FontSize < 13)
-                throw new Exception($"FAIL: drawing tools are too small ({arrowTool.ActualHeight:0}px, {arrowTool.FontSize:0}pt)");
+            if (lineTool.ActualHeight < 32 || lineTool.FontSize < 13)
+                throw new Exception($"FAIL: drawing tools are too small ({lineTool.ActualHeight:0}px, {lineTool.FontSize:0}pt)");
+            // Arrow End is a stroke setting beside Color, not one of the tools.
+            if (VisualTreeHelper.GetParent(arrowEnd) is not WrapPanel arrowPanel || !ReferenceEquals(VisualTreeHelper.GetParent(colorButton), arrowPanel)
+                || Math.Abs(arrowPanel.Children.IndexOf(arrowEnd) - arrowPanel.Children.IndexOf(colorButton)) != 1)
+                throw new Exception("FAIL: Arrow End is not next to the Color button");
             bool ToolSelected(Button button) => button.BorderBrush is SolidColorBrush brush
                 && brush.Color == Color.FromRgb(56, 215, 163);
-            arrowTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            lineTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             annotateOutput.UpdateLayout();
-            if (!ToolSelected(arrowTool) || ToolSelected(lineTool))
-                throw new Exception("FAIL: the arrow tool does not show that it is selected");
+            if (!ToolSelected(lineTool) || ToolSelected(penTool))
+                throw new Exception("FAIL: the line tool does not show that it is selected");
             if (FindAll<TextBlock>(annotateOutput).Any(text => text.Text.StartsWith("PEN ·", StringComparison.Ordinal)))
                 throw new Exception("FAIL: the drawing toolbar still prints its status beside Done");
             penTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             annotateOutput.UpdateLayout();
-            if (!ToolSelected(penTool) || ToolSelected(arrowTool))
-                throw new Exception("FAIL: selecting the pen does not clear the arrow selection");
-            // The arrow must survive a completed stroke, ready for the next one.
-            arrowTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!ToolSelected(penTool) || ToolSelected(lineTool))
+                throw new Exception("FAIL: selecting the pen does not clear the line selection");
+            // Arrow End toggles on its own and survives a tool change.
+            arrowEnd.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            annotateOutput.UpdateLayout();
+            if (!ToolSelected(arrowEnd) || !ToolSelected(penTool))
+                throw new Exception("FAIL: Arrow End does not show as a toggle beside the active tool");
+            lineTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            annotateOutput.UpdateLayout();
+            if (!ToolSelected(arrowEnd) || !ToolSelected(lineTool))
+                throw new Exception("FAIL: Arrow End turned off when the tool changed");
+            arrowEnd.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            annotateOutput.UpdateLayout();
+            if (ToolSelected(arrowEnd))
+                throw new Exception("FAIL: Arrow End could not be turned off");
+            // The selected tool must survive a completed stroke, ready for the next one.
+            lineTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             typeof(OutputWindow).GetField("_drawingStroke", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(annotateOutput, true);
             typeof(OutputWindow).GetMethod("FinishLiveStroke", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(annotateOutput, null);
             if (typeof(OutputWindow).GetField("_annotationMode", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .GetValue(annotateOutput)?.ToString() != "Arrow")
-                throw new Exception("FAIL: drawing one arrow reset the tool back to the pen");
+                    .GetValue(annotateOutput)?.ToString() != "Line")
+                throw new Exception("FAIL: drawing one line reset the tool back to the pen");
             penTool.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            DependencyObject toolbarOwner = arrowTool;
+            DependencyObject toolbarOwner = lineTool;
             while (toolbarOwner is not null and not Border) toolbarOwner = VisualTreeHelper.GetParent(toolbarOwner);
             if (toolbarOwner is not Border annotationBar || annotationBar.VerticalAlignment != VerticalAlignment.Bottom)
                 throw new Exception("FAIL: the drawing tools are not at the bottom of the audience window");
@@ -5840,7 +5866,7 @@ internal static class Program
                     || layoutMain.Scorebug.Layouts[0].ScoreAnimations.Count != 0)
                     throw new Exception("FAIL: a score animation leaked onto the display's other layout");
                 var motionsButton = FindAll<Button>(layoutStudio).First(button =>
-                    string.Equals(button.Content?.ToString(), "Layout Settings…", StringComparison.Ordinal));
+                    string.Equals(button.Content?.ToString(), "Layout Settings", StringComparison.Ordinal));
                 motionsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Pump(TimeSpan.FromMilliseconds(150));
                 var motionWindow = Application.Current.Windows.OfType<Window>()
@@ -9666,6 +9692,7 @@ internal static class Program
             }
 
             Stage8Smoke.Run();
+            B13Smoke.Run();
 
             Console.WriteLine("ALL UI SMOKE CHECKS PASSED");
 

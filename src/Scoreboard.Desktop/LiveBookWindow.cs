@@ -36,10 +36,6 @@ public sealed class LiveBookWindow : Window
     // behind whatever the window is doing; the render loop now runs on the frame clock, which is
     // what the delivered stream was missing.
     long _lastVsyncTicks;
-    // The delivered width is trimmed when the machine cannot rasterise the picture at the frame
-    // rate the operator wants. A softer sixty frames a second reads far better than a sharp
-    // thirty-five, and the shape never changes: only the number of pixels in the wire picture.
-    int _wireWidth = 1920;
     // Frames are still painted while the studio is idle at a sixth of the rate, so a page opened
     // before Go live shows the picture instead of sitting on CONNECTING TO THE PROGRAMME.
     int _idleTick;
@@ -575,7 +571,8 @@ public sealed class LiveBookWindow : Window
             }
         }
         _pushState.Text = $"ffmpeg ready · {ffmpeg}";
-        if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, ffmpeg))
+        var (pushWidth, pushHeight) = StreamFrameSize(stream.DisplayId);
+        if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, ffmpeg, pushWidth, pushHeight))
         {
             _pushButton.Content = "Stop provider push";
             _pushState.Text = "PUSHING · " + stream.Provider + " · programme audio";
@@ -947,15 +944,9 @@ public sealed class LiveBookWindow : Window
                 _lastRender = now;
                 _renderMs = Math.Round(clock.Elapsed.TotalMilliseconds, 1);
                 _headend.NoteRender(_renderMs);
-                // Keep the frame inside a fifty-a-second budget by trimming the wire width, and give
-                // the detail back as soon as the render is comfortably fast again. The step and the
-                // two thresholds stop it flapping between sizes while the picture is on air.
-                // A frame that cannot be rasterised inside the thirty-a-second slot gives up a little
-                // width, but never goes below 720p: a soft picture on a television was worse than a
-                // slightly lower rate.
-                var budget = 1000.0 / 24;
-                if (_renderMs > budget && _wireWidth > 1280) _wireWidth = Math.Max(1280, _wireWidth - 160);
-                else if (_renderMs < budget * 0.55 && _wireWidth < 1920) _wireWidth = Math.Min(1920, _wireWidth + 160);
+                // The wire picture follows the display's raster, including 4K. The operator asked
+                // for the full picture even when it costs more processing, so there is no silent
+                // 1080p cap here; the render time is reported instead.
                 _stats.Text = $"{width}×{height} · {_renderMs:0.0} ms render\n"
                     + $"{_frames} display frames · {_dropped} dropped · {_encodeDropped} encode skips\n"
                     + $"display {_catalog.FindDisplayOfLayout(CurrentLayout().Id)?.Name ?? _catalog.ActiveDisplay.Name}\n"
@@ -1146,9 +1137,9 @@ public sealed class LiveBookWindow : Window
     }
 
     /// <summary>
-    /// Paints every stream after the first from its own layout, at the same 1920×1080 shape as the
-    /// main stage. A cached stage is reused until its layout changes, so a second stream costs one
-    /// render a frame rather than a new visual tree.
+    /// Paints every stream after the first from its own layout, at that display's raster (up to 4K).
+    /// A cached stage is reused until its layout changes, so a second stream costs one render a
+    /// frame rather than a new visual tree.
     /// </summary>
     void RenderExtraStreams(List<BroadcastDestination> streams)
     {
@@ -1211,43 +1202,16 @@ public sealed class LiveBookWindow : Window
     }
 
     /// <summary>
-    /// The frame size one stream carries. The width is capped at 1920 and the height follows the
-    /// display's own ratio, so the picture keeps its exact shape. A 4K display used to be rendered
-    /// and JPEG-encoded at 3840 × 2160 thirty times a second on the UI thread — about 50 ms of work
-    /// per frame — for a picture the provider then scaled back to 1920 anyway. A smaller display is
-    /// never upscaled, and odd sizes are made even for the encoder.
+    /// The frame size one stream carries: the display's chosen raster, raised to the layout's own
+    /// size when the artwork is larger. A 4K display therefore streams at 3840 × 2160, and a 4K
+    /// layout is not reduced to 1080p. The shape is the display's or the artwork's own, and odd
+    /// sizes are made even for the encoder.
     /// </summary>
     (int Width, int Height) StreamFrameSize(string? displayId)
     {
-        if (displayId is null)
-        {
-            var fallback = _catalog.ActiveDisplay?.Broadcast?.Raster;
-            var fallbackWidth = Math.Clamp(fallback?.Width ?? 1920, 320, 3840);
-            var fallbackHeight = Math.Clamp(fallback?.Height ?? 1080, 180, 2160);
-            return Capped(fallbackWidth, fallbackHeight);
-        }
-        var display = _catalog.FindDisplay(displayId) ?? _catalog.ActiveDisplay;
-        var raster = display?.Broadcast?.Raster;
-        return Capped(Math.Clamp(raster?.Width ?? 1920, 320, 3840),
-            Math.Clamp(raster?.Height ?? 1080, 180, 2160));
-    }
-
-    /// <summary>
-    /// Caps the wire picture at the rate budget's width, never above 1920, keeping the raster's own
-    /// ratio. The wire width only shrinks when the machine could not rasterise at the frame rate, so
-    /// a still, simple layout keeps every pixel and a heavy one stays smooth.
-    /// </summary>
-    (int Width, int Height) Capped(int width, int height)
-    {
-        // Never below 720p. The old floor was 960, so a busy machine halved the picture and a
-        // television showed it blown up and blocky.
-        var limit = Math.Clamp(_wireWidth, 1280, 1920);
-        if (width > limit)
-        {
-            height = (int)Math.Round(limit * (double)height / width);
-            width = limit;
-        }
-        return (width & ~1, height & ~1);
+        var display = displayId is null ? _catalog.ActiveDisplay : _catalog.FindDisplay(displayId) ?? _catalog.ActiveDisplay;
+        var layout = display is null ? CurrentLayout() : _catalog.PublishedCompositeOf(display.Id);
+        return BroadcastStandards.FrameSize(display?.Broadcast, layout);
     }
 
     /// <summary>Paints a card with the same brushes the rest of the operator chrome uses.</summary>

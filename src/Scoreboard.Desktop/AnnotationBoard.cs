@@ -1,6 +1,24 @@
+using System.Windows;
 using System.Windows.Ink;
+using System.Windows.Media;
 
 namespace Scoreboard.Desktop;
+
+/// <summary>The two area marks the drawing desk can fill.</summary>
+public enum AnnotationZoneKind
+{
+    /// <summary>A cone from the press point to the drag point, tinted in the middle.</summary>
+    Wedge,
+    /// <summary>A ring of full colour around a tinted middle.</summary>
+    Spot
+}
+
+/// <summary>
+/// One filled mark in the scorebug's design space. A Stroke is a single colour along a line, so a
+/// tinted zone with solid ends cannot be one: it is kept here beside the ink and drawn by every
+/// audience window for the display.
+/// </summary>
+public sealed record AnnotationZone(AnnotationZoneKind Kind, Point Start, Point End, Color Colour, double Width);
 
 /// <summary>
 /// The ink shared by every audience window for one display. The operator draws on one window and
@@ -11,6 +29,43 @@ namespace Scoreboard.Desktop;
 public sealed class AnnotationBoard
 {
     public StrokeCollection Strokes { get; } = new();
+
+    /// <summary>The filled area marks, in the order they were drawn.</summary>
+    public List<AnnotationZone> Zones { get; } = new();
+
+    /// <summary>True while anything is on screen, so Clear and the hold timer see both kinds.</summary>
+    public bool HasMarks => Strokes.Count > 0 || Zones.Count > 0;
+
+    public event Action? ZonesChanged;
+
+    public void AddZone(AnnotationZone zone)
+    {
+        Zones.Add(zone);
+        ZonesChanged?.Invoke();
+    }
+
+    /// <summary>Replaces the newest mark: the area tools redraw their preview on every pointer move.</summary>
+    public void ReplaceLastZone(AnnotationZone zone)
+    {
+        if (Zones.Count == 0) Zones.Add(zone);
+        else Zones[^1] = zone;
+        ZonesChanged?.Invoke();
+    }
+
+    public bool RemoveLastZone()
+    {
+        if (Zones.Count == 0) return false;
+        Zones.RemoveAt(Zones.Count - 1);
+        ZonesChanged?.Invoke();
+        return true;
+    }
+
+    public void ClearZones()
+    {
+        if (Zones.Count == 0) return;
+        Zones.Clear();
+        ZonesChanged?.Invoke();
+    }
 
     /// <summary>Zero means permanent; otherwise at least half a second.</summary>
     public TimeSpan Hold { get; private set; } = TimeSpan.FromSeconds(1);
@@ -60,7 +115,7 @@ public sealed class AnnotationBoard
     public void Dismiss()
     {
         if (IsDrawing) EndStroke();
-        if (!IsOpen && Strokes.Count == 0) return;
+        if (!IsOpen && !HasMarks) return;
         IsOpen = false;
         Dismissed?.Invoke();
     }

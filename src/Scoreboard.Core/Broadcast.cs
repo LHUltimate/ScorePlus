@@ -24,6 +24,27 @@ public static class BroadcastStandards
 
     public static string Normalize(string? key) => Resolve(key).Key;
 
+    /// <summary>
+    /// The picture a stream or output window should carry: the display's chosen raster, raised to
+    /// the layout's own size when the artwork is larger. A 4K display therefore streams and opens
+    /// at 4K even when its layout was designed on a smaller canvas, and a 4K layout is never
+    /// silently reduced to 1080p. Odd sizes are made even for the encoder.
+    /// </summary>
+    public static (int Width, int Height) FrameSize(BroadcastProfile? profile, ScorebugLayout? layout)
+    {
+        var raster = profile?.Raster ?? All[0];
+        var width = raster.Width;
+        var height = raster.Height;
+        if (layout is { Width: > 0, Height: > 0 } && (layout.Width > width || layout.Height > height))
+        {
+            width = layout.Width;
+            height = layout.Height;
+        }
+        width = Math.Clamp(width, 320, 3840);
+        height = Math.Clamp(height, 180, 2160);
+        return (width & ~1, height & ~1);
+    }
+
     public static IEnumerable<string> Keys => All.Select(standard => standard.Key);
 
     public static IEnumerable<string> Labels => All.Select(standard => standard.Label);

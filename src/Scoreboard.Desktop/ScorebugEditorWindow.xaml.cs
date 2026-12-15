@@ -70,6 +70,9 @@ public partial class ScorebugEditorWindow : Window
     // whole canvas (and the video surfaces with it). RefreshAllVisuals repaints in place instead.
     bool _skipRebuild;
     readonly System.Windows.Threading.DispatcherTimer _wallClock = new() { Interval=TimeSpan.FromSeconds(1) };
+    // The last time/date/timecode text written for each element, so the 25 fps timecode tick
+    // only touches the elements that print it and only writes words that actually changed.
+    readonly Dictionary<string,string> _wallText = [];
     bool _canvasLoading;
     bool _layoutLoading;
     // Layout pictures for the strip above the canvas, keyed by layout: the signature is the
@@ -333,6 +336,20 @@ public partial class ScorebugEditorWindow : Window
         _catalog.Update(layout=>layout.TransitionVideoPath=path);
         SyncTransitionVideo();
         LoadProperties();
+    }
+
+    /// <summary>
+    /// The show's saved video hand-overs in one list: use one for this layout, edit it, or delete
+    /// it. This is where a custom video transition is removed.
+    /// </summary>
+    void TransitionVideoLibrary_Click(object sender,RoutedEventArgs e)
+    {
+        VideoTransitionWindow.Manage(this,_catalog,transition=>
+        {
+            _catalog.ApplyVideoTransitionToLayout(_catalog.Layout.Id,transition);
+            SyncTransitionVideo();
+            LoadProperties();
+        });
     }
 
     void TransitionVideoClear_Click(object sender,RoutedEventArgs e)
@@ -738,9 +755,13 @@ public partial class ScorebugEditorWindow : Window
     /// back into that state, so switching chips never carries one look's text, colour or position
     /// into another and the states stay individual without pressing Update after each edit.
     /// </summary>
+    // True while a state hand-over picker writes the layout: that is not an artwork edit, so the
+    // selected state's look must not be captured back at the same time.
+    bool _stateTransitionEditing;
+
     void AutoSaveSelectedState()
     {
-        if (_applyingState || _stateAutoSaving || _stateLoading || _loading) return;
+        if (_applyingState || _stateAutoSaving || _stateLoading || _loading || _stateTransitionEditing) return;
         if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)) return;
         if (SelectedLayoutState is null) return;
         _stateAutoSaving = true;
@@ -785,8 +806,12 @@ public partial class ScorebugEditorWindow : Window
             default:
                 return;
         }
-        _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId, transition,
-            state?.Seconds ?? layout.TransitionSeconds, clip);
+        // Choosing the hand-over must never look like an artwork edit and autosave the look back
+        // over the state, or the state's own hand-over and its saved look fight each other.
+        _stateTransitionEditing = true;
+        try { _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId, transition,
+            state?.Seconds ?? layout.TransitionSeconds, clip); }
+        finally { _stateTransitionEditing = false; }
         _stateSignature = "";
         RefreshStates();
     }
@@ -797,8 +822,10 @@ public partial class ScorebugEditorWindow : Window
         if (!double.TryParse(StateTransitionSecondsInput.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)) return;
         var layout = _catalog.Layout;
         var state = SelectedLayoutState;
-        _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId,
-            state?.Transition ?? layout.Transition, seconds, state?.TransitionClip);
+        _stateTransitionEditing = true;
+        try { _catalog.SetLayoutStateTransition(layout.Id, _stateSelectionId,
+            state?.Transition ?? layout.Transition, seconds, state?.TransitionClip); }
+        finally { _stateTransitionEditing = false; }
         _stateSignature = "";
     }
 
@@ -812,7 +839,7 @@ public partial class ScorebugEditorWindow : Window
         var layout=_catalog.Layout;
         var rules=(layout.ScoreAnimations??[]).Where(rule=>!rule.IsEmpty).ToArray();
         var signature=layout.Id+"|"+string.Join(";",rules.Select(rule=>
-            $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}"));
+            $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}:{rule.TargetId}:{rule.Seconds?.ToString("0.###",CultureInfo.InvariantCulture) ?? "auto"}"));
         _scoreAnimationLoading=true;
         try
         {
@@ -855,16 +882,54 @@ public partial class ScorebugEditorWindow : Window
         line.Children.Add(amountLabel);
         var picker=new ComboBox
         {
-            Width=280,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,6,0),Tag=amount,
+            Width=230,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,6,0),Tag=amount,
             ToolTip="The motion this score change plays"
         };
-        var choices=ScoreAnimationChoices().ToArray();
+        var choices=ScoreAnimationChoices().ToList();
         picker.ItemsSource=choices;
-        picker.SelectedItem=choices.FirstOrDefault(choice=>choice.Clip is not null
-            && (string.Equals(choice.Clip.Id,rule.Clip?.Id,StringComparison.OrdinalIgnoreCase)
-                || string.Equals(choice.Clip.Name,rule.Clip?.Name,StringComparison.OrdinalIgnoreCase)));
+        // Match the stored motion exactly: by clip id first, then the saved clip or ready-made preset
+        // of that name. A motion the library no longer holds is listed as Current instead of the row
+        // silently falling back to None or to a preset that looks similar.
+        var selected=FindScoreAnimationChoice(choices,rule.Clip)
+            ??new ScoreAnimationChoice($"Current · {(string.IsNullOrWhiteSpace(rule.Clip?.Name)?"Motion":rule.Clip!.Name)}",rule.Clip?.Snapshot());
+        if(!choices.Contains(selected))
+        {
+            choices.Add(selected);
+            picker.ItemsSource=null;
+            picker.ItemsSource=choices;
+        }
+        picker.SelectedItem=selected;
         picker.SelectionChanged+=ScoreAnimationChoice_Changed;
         line.Children.Add(picker);
+        // Which layer the motion moves. Whole frame keeps the automatic choice: the layer that
+        // printed the score, or every score layer when the value does not name one.
+        var target=new ComboBox
+        {
+            Width=160,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,6,0),Tag=amount,
+            ToolTip="The layer this score motion moves"
+        };
+        SyncLayerChoices(target,rule.TargetId);
+        target.SelectionChanged+=ScoreAnimationTarget_Changed;
+        line.Children.Add(target);
+        // How long this score change's motion runs. Auto keeps the clip's authored length; a
+        // number overrides it, so +3 can be a quick pop while +6 takes its time.
+        var time=new TextBox
+        {
+            Text=rule.Seconds?.ToString("0.##",CultureInfo.InvariantCulture)??"Auto",
+            Width=54,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,3,0),Tag=amount,
+            TextAlignment=TextAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center,
+            ToolTip="Seconds this score motion runs, or Auto for the clip's own length"
+        };
+        time.LostKeyboardFocus+=(_,_)=>CommitScoreAnimationTime(time,amount);
+        time.KeyDown+=(_,e)=>{
+            if(e.Key!=Key.Enter)return;
+            CommitScoreAnimationTime(time,amount);
+            e.Handled=true;
+        };
+        line.Children.Add(time);
+        var secondsLabel=new TextBlock{Text="s",FontSize=10,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,4,0)};
+        secondsLabel.SetResourceReference(TextBlock.ForegroundProperty,"OperatorTextBrush");
+        line.Children.Add(secondsLabel);
         line.Children.Add(SmallScoreVideoButton("Remove",amount,ScoreAnimationRemove_Click,
             "Remove this score animation"));
         row.Child=line;
@@ -881,6 +946,25 @@ public partial class ScorebugEditorWindow : Window
             yield return new ScoreAnimationChoice($"Score · {name}",MotionClip.ScoreAnimationPreset(name));
         foreach(var clip in _catalog.Animations)
             yield return new ScoreAnimationChoice($"Saved · {clip.Name}",clip.Snapshot());
+    }
+
+    /// <summary>
+    /// The choice that shows one stored score motion: its exact clip id first, then the saved
+    /// library clip of that name, then the ready-made preset of that name (older saves carried a
+    /// random id on a preset). Null when the motion is not in the list any more.
+    /// </summary>
+    static ScoreAnimationChoice? FindScoreAnimationChoice(IEnumerable<ScoreAnimationChoice> choices,MotionClip? clip)
+    {
+        if(clip is null||clip.IsEmpty)return null;
+        var list=choices.ToList();
+        return list.FirstOrDefault(choice=>choice.Clip is not null
+                &&string.Equals(choice.Clip.Id,clip.Id,StringComparison.OrdinalIgnoreCase))
+            ??list.FirstOrDefault(choice=>choice.Clip is not null
+                &&choice.Label.StartsWith("Saved · ",StringComparison.Ordinal)
+                &&string.Equals(choice.Clip.Name,clip.Name,StringComparison.OrdinalIgnoreCase))
+            ??list.FirstOrDefault(choice=>choice.Clip is not null
+                &&choice.Label.StartsWith("Score · ",StringComparison.Ordinal)
+                &&string.Equals(choice.Clip.Name,clip.Name,StringComparison.OrdinalIgnoreCase));
     }
 
     void ScoreAnimationAdd_Click(object sender,RoutedEventArgs e)
@@ -902,7 +986,8 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_loading||_scoreAnimationLoading)return;
         if(sender is not ComboBox{Tag:int amount} picker)return;
-        if(picker.SelectedItem is not ScoreAnimationChoice choice)return;
+        // A transient null while the list is rebuilt must never write "None" over a live rule.
+        if(picker.SelectedIndex<0||picker.SelectedItem is not ScoreAnimationChoice choice)return;
         _catalog.ApplyScoreAnimationToLayout(amount,choice.Clip);
         SyncScoreAnimations();
     }
@@ -911,6 +996,80 @@ public partial class ScorebugEditorWindow : Window
     {
         if(sender is not FrameworkElement{Tag:int amount})return;
         _catalog.ApplyScoreAnimationToLayout(amount,null);
+        SyncScoreAnimations();
+    }
+
+    /// <summary>Commits the per-row time box. Auto or an empty box keeps the clip's own length.</summary>
+    void CommitScoreAnimationTime(TextBox box,int amount)
+    {
+        if(_loading||_scoreAnimationLoading)return;
+        var text=(box.Text??"").Trim();
+        double? seconds=null;
+        if(text.Length>0&&!string.Equals(text,"Auto",StringComparison.OrdinalIgnoreCase))
+        {
+            if(!double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out var parsed)
+                ||!double.IsFinite(parsed)||parsed<=0)
+            {
+                var current=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
+                box.Text=current?.Seconds?.ToString("0.##",CultureInfo.InvariantCulture)??"Auto";
+                return;
+            }
+            seconds=Math.Clamp(parsed,0.05,30);
+        }
+        var existing=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
+        if(existing?.Seconds==seconds)return;
+        _catalog.ApplyScoreAnimationSecondsToLayout(amount,seconds);
+        _scoreAnimationSignature="";
+        SyncScoreAnimations();
+    }
+
+    /// <summary>One layer a score motion can be aimed at. An empty id is the automatic choice.</summary>
+    sealed record LayerChoice(string Id,string Label){public override string ToString()=>Label;}
+
+    string _layerChoiceSignature="";
+
+    /// <summary>Every layer of this layout, with its group names, plus the automatic choice.</summary>
+    List<LayerChoice> LayerChoices()
+    {
+        var layout=_catalog.Layout;
+        var choices=new List<LayerChoice>{new("","Whole frame (automatic)")};
+        foreach(var element in layout.Elements)
+        {
+            var groups=element.AllGroups.Select(layout.GroupNameOf)
+                .Where(name=>!string.IsNullOrWhiteSpace(name)).ToArray();
+            choices.Add(new LayerChoice(element.Id,groups.Length==0
+                ?element.Name
+                :$"{element.Name} · {string.Join(", ",groups)}"));
+        }
+        return choices;
+    }
+
+    /// <summary>
+    /// Fills a layer picker without rebuilding it on every sync, so an open list is not closed under
+    /// the operator's hand. The stored id is selected, or the automatic choice when it is gone.
+    /// </summary>
+    void SyncLayerChoices(ComboBox box,string? selectedId)
+    {
+        var layout=_catalog.Layout;
+        var signature=layout.Id+"|"+string.Join(";",layout.Elements.Select(element=>
+            $"{element.Id}:{element.Name}:{string.Join(",",element.AllGroups)}"));
+        if(!string.Equals(signature,_layerChoiceSignature)||box.ItemsSource is null)
+        {
+            _layerChoiceSignature=signature;
+            box.ItemsSource=LayerChoices();
+        }
+        var layers=(List<LayerChoice>)box.ItemsSource;
+        box.SelectedItem=layers.FirstOrDefault(choice=>
+            string.Equals(choice.Id,(selectedId??"").Trim(),StringComparison.OrdinalIgnoreCase))??layers[0];
+    }
+
+    void ScoreAnimationTarget_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_loading||_scoreAnimationLoading)return;
+        if(sender is not ComboBox{Tag:int amount} picker)return;
+        if(picker.SelectedIndex<0||picker.SelectedItem is not LayerChoice choice)return;
+        _catalog.ApplyScoreAnimationTargetToLayout(amount,choice.Id);
+        _scoreAnimationSignature="";
         SyncScoreAnimations();
     }
 
@@ -953,17 +1112,28 @@ public partial class ScorebugEditorWindow : Window
         try
         {
             var choices=ScoreAnimationChoices().ToList();
+            var current=layout.DefaultScoreAnimation;
+            var selected=FindScoreAnimationChoice(choices,current);
+            if(current is not null&&!current.IsEmpty&&selected is null)
+            {
+                selected=new ScoreAnimationChoice($"Current · {current.Name}",current.Snapshot());
+                choices.Add(selected);
+            }
             var labels=string.Join("|",choices.Select(choice=>choice.Label));
-            if(!string.Equals(labels,_defaultChoiceLabels))
+            if(!string.Equals(labels,_defaultChoiceLabels)||DefaultScoreAnimationBox.ItemsSource is not IEnumerable<ScoreAnimationChoice>)
             {
                 _defaultChoiceLabels=labels;
                 DefaultScoreAnimationBox.ItemsSource=choices;
             }
-            var current=layout.DefaultScoreAnimation;
-            DefaultScoreAnimationBox.SelectedItem=current is null
-                ?choices[0]
-                :choices.FirstOrDefault(choice=>choice.Clip is not null
-                    &&string.Equals(choice.Clip.Name,current.Name,StringComparison.OrdinalIgnoreCase))??choices[0];
+            // Select the instance inside the box's own list: a freshly built choice is a different
+            // object, and WPF clears the selection when it cannot find the item it was handed.
+            var boxChoices=(DefaultScoreAnimationBox.ItemsSource as IEnumerable<ScoreAnimationChoice>)?.ToList()??choices;
+            var boxSelected=FindScoreAnimationChoice(boxChoices,current)??boxChoices[0];
+            DefaultScoreAnimationBox.SelectedItem=current is null||current.IsEmpty
+                ?boxChoices[0]
+                :boxSelected;
+            if(DefaultScoreAnimationTargetBox is not null)
+                SyncLayerChoices(DefaultScoreAnimationTargetBox,layout.DefaultScoreAnimationTargetId);
             if(DefaultScoreAnimationHintText is not null)
                 DefaultScoreAnimationHintText.Text=current is null
                     ?"Any score change with no row of its own prints with no motion."
@@ -975,13 +1145,25 @@ public partial class ScorebugEditorWindow : Window
     void DefaultScoreAnimation_Changed(object sender,SelectionChangedEventArgs e)
     {
         if(_loading||_defaultScoreLoading)return;
-        if(DefaultScoreAnimationBox.SelectedItem is not ScoreAnimationChoice choice)return;
-        _catalog.Update(layout=>layout.DefaultScoreAnimation=choice.Clip is null||choice.Clip.IsEmpty
-            ?null:choice.Clip.Snapshot());
+        if(DefaultScoreAnimationBox.SelectedIndex<0||DefaultScoreAnimationBox.SelectedItem is not ScoreAnimationChoice choice)return;
+        // The layer the default motion was aimed at is kept when only the motion changes.
+        var target=_catalog.Layout.DefaultScoreAnimationTargetId;
+        _catalog.Update(layout=>layout.SetDefaultScoreAnimation(choice.Clip,target));
         if(DefaultScoreAnimationHintText is not null)
             DefaultScoreAnimationHintText.Text=choice.Clip is null
                 ?"Any score change with no row of its own prints with no motion."
                 :$"Any score change with no row of its own plays {choice.Label}.";
+    }
+
+    void DefaultScoreAnimationTarget_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_loading||_defaultScoreLoading)return;
+        if(DefaultScoreAnimationTargetBox?.SelectedItem is not LayerChoice choice)return;
+        _catalog.ApplyDefaultScoreAnimationTargetToLayout(choice.Id);
+        if(DefaultScoreAnimationHintText is not null)
+            DefaultScoreAnimationHintText.Text=choice.Id.Length==0
+                ?"Any score change with no row of its own plays on the layer that changed."
+                :$"Any score change with no row of its own plays on {choice.Label}.";
     }
 
     static string SoundLabel(string? path)=>
@@ -1117,6 +1299,10 @@ public partial class ScorebugEditorWindow : Window
             ??picks[Math.Min(1,picks.Count-1)];
         var rules=layout.StateTransitions??[];
         StateTransitionRows.Children.Clear();
+        // Building a row selects its clip, which must not be read back as a new choice.
+        _stateClipLoading=true;
+        try
+        {
         foreach(var rule in rules)
         {
             var pair=new StatePair(rule.FromStateId,rule.ToStateId);
@@ -1131,6 +1317,19 @@ public partial class ScorebugEditorWindow : Window
             build.Click+=StateTransitionBuild_Click;
             DockPanel.SetDock(build,Dock.Right);
             row.Children.Add(build);
+            // Which animation this pair plays: a built-in hand-over, a clip saved in the Transition
+            // Builder, or the arriving state's own hand-over.
+            var clipPicker=new ComboBox
+            {
+                Width=230,FontSize=10,MinHeight=26,Margin=new Thickness(6,0,0,0),Tag=pair,
+                ToolTip="Which animation this state change plays"
+            };
+            var options=StateTransitionChoices(rule.Clip);
+            clipPicker.ItemsSource=options;
+            clipPicker.SelectedItem=options.FirstOrDefault(option=>option.Matches(rule.Clip))??options[0];
+            clipPicker.SelectionChanged+=StateTransitionClip_Changed;
+            DockPanel.SetDock(clipPicker,Dock.Right);
+            row.Children.Add(clipPicker);
             row.Children.Add(new TextBlock
             {
                 Text=$"{StateNameOf(layout,rule.FromStateId)}  →  {StateNameOf(layout,rule.ToStateId)}   ·   {rule.Clip?.Name??"no clip"}",
@@ -1139,9 +1338,13 @@ public partial class ScorebugEditorWindow : Window
             });
             StateTransitionRows.Children.Add(row);
         }
+        }
+        finally{_stateClipLoading=false;}
         if(StateTransitionEmptyText is not null)
             StateTransitionEmptyText.Visibility=rules.Count==0&&_showHints?Visibility.Visible:Visibility.Collapsed;
     }
+
+    bool _stateClipLoading;
 
     void StateTransitionAdd_Click(object sender,RoutedEventArgs e)
     {
@@ -1186,6 +1389,51 @@ public partial class ScorebugEditorWindow : Window
         SyncScoreSettings();
     }
 
+    /// <summary>One animation a state pair can play. A null clip means the state's own hand-over.</summary>
+    sealed record StateClipChoice(string Label,MotionClip? Clip)
+    {
+        public override string ToString()=>Label;
+
+        public bool Matches(MotionClip? clip)=>clip is null
+            ?Clip is null
+            :Clip is not null&&(string.Equals(Clip.Id,clip.Id,StringComparison.OrdinalIgnoreCase)
+                ||string.Equals(Clip.Name,clip.Name,StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The animations a state pair can be given: the built-in hand-overs, every clip saved in the
+    /// Transition Builder and every saved animation. A clip the pair already holds is listed too, so
+    /// a designed hand-over is never shown as "none".
+    /// </summary>
+    List<StateClipChoice> StateTransitionChoices(MotionClip? current)
+    {
+        var options=new List<StateClipChoice>{new("State's own hand-over",null)};
+        foreach(var name in MotionClip.TransitionPresets)
+            options.Add(new StateClipChoice($"Preset · {name}",MotionClip.TransitionPreset(name)));
+        foreach(var clip in _catalog.Transitions)
+            if(clip is not null&&!clip.IsEmpty)options.Add(new StateClipChoice($"Saved · {clip.Name}",clip.Snapshot()));
+        foreach(var clip in _catalog.Animations)
+            if(clip is not null&&!clip.IsEmpty)options.Add(new StateClipChoice($"Animation · {clip.Name}",clip.Snapshot()));
+        if(current is not null&&!options.Any(option=>option.Matches(current)))
+            options.Add(new StateClipChoice($"Current · {current.Name}",current.Snapshot()));
+        return options;
+    }
+
+    void StateTransitionClip_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_loading||_stateLoading||_stateClipLoading)return;
+        if(sender is not ComboBox{Tag:StatePair pair} picker)return;
+        if(picker.SelectedItem is not StateClipChoice choice)return;
+        _stateTransitionEditing = true;
+        try { _catalog.Update(layout=>layout.SetStateTransition(pair.From,pair.To,choice.Clip)); }
+        finally { _stateTransitionEditing = false; }
+        var current=_catalog.Layout;
+        StateTransitionHintText.Text=choice.Clip is null
+            ?$"Cleared. {StateNameOf(current,pair.From)} → {StateNameOf(current,pair.To)} uses the arriving state's own hand-over."
+            :$"Saved · {choice.Label} joins {StateNameOf(current,pair.From)} → {StateNameOf(current,pair.To)}.";
+        SyncScoreSettings();
+    }
+
     /// <summary>Where the value sits inside its box, offered beside the text content.</summary>
         sealed record AlignOption(ScorebugTextAlign Align, string Label) { public override string ToString() => Label; }
     sealed record ScoreAnimationChoice(string Label, MotionClip? Clip) { public override string ToString() => Label; }
@@ -1211,9 +1459,9 @@ public partial class ScorebugEditorWindow : Window
 
     static readonly TimecodeOption[] TimecodeOptions =
     [
-        new(null, "HH:MM:SS:TM (full time of day)"),
         new("Seconds", "HH:MM:SS"),
-        new("Minutes", "HH:MM")
+        new("Minutes", "HH:MM"),
+        new(null, "HH:MM:SS:MS")
     ];
 
     static readonly ColorSourceOption[] ColorSources =
@@ -1329,7 +1577,13 @@ public partial class ScorebugEditorWindow : Window
         _catalog.Changed += CaptureLayoutHistory;
         _catalog.Changed += AutoSaveSelectedState;
         _engine.Changed += RefreshBoundText;
-        _wallClock.Tick+=(_,_)=>{if(UsesWallClock())RefreshBoundText();};
+        // A timecode changes 25 times a second; plain time and date text needs one tick a second.
+        // The old one-second tick made a timecode in the studio jump once a second.
+        _wallClock.Tick+=(_,_)=>{
+            var wanted=UsesTimecode()?TimeSpan.FromMilliseconds(40):TimeSpan.FromSeconds(1);
+            if(Math.Abs((_wallClock.Interval-wanted).TotalMilliseconds)>0.5)_wallClock.Interval=wanted;
+            if(UsesTimecode())RefreshWallClockText();
+            else if(UsesWallClock())RefreshBoundText();};
         _wallClock.Start();
         // Every text field in the property panel commits on Enter. The window handler below also
         // covers Enter, but wiring the boxes themselves means a field always settles even when it
@@ -1372,6 +1626,35 @@ public partial class ScorebugEditorWindow : Window
         foreach(var item in _catalog.Layout.Elements)
             if(item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase)||item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))return true;
         return false;
+    }
+
+    /// <summary>True when any element prints a timecode, which changes 25 times a second.</summary>
+    bool UsesTimecode()
+    {
+        foreach(var item in _catalog.Layout.Elements)
+            if(item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))return true;
+        return false;
+    }
+
+    /// <summary>Writes only the time, date and timecode text, and only when the words changed, so
+    /// a timecode in the studio preview never redraws the whole layout 25 times a second.</summary>
+    void RefreshWallClockText()
+    {
+        if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(RefreshWallClockText);return;}
+        if(_dragElement is not null)return;
+        foreach(var item in _catalog.Layout.Elements)
+        {
+            if(!item.Content.Contains("{{",StringComparison.Ordinal))continue;
+            if(!item.Content.Contains("{{TIME}}",StringComparison.OrdinalIgnoreCase)
+                &&!item.Content.Contains("{{DATE}}",StringComparison.OrdinalIgnoreCase)
+                &&!item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))continue;
+            if(!_visuals.TryGetValue(item.Id,out var visual))continue;
+            var text=ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+            if(_wallText.TryGetValue(item.Id,out var written)&&string.Equals(written,text,StringComparison.Ordinal))continue;
+            _wallText[item.Id]=text;
+            if(visual.Content is ScorebugTextBlock block)block.UpdateText(text,ScorebugTransition.Cut,0);
+            else ScorebugRender.ApplyToContent(visual.Content,item,_engine.State,text);
+        }
     }
 
     // The Logic page lives below the element properties: one list of rules, plus the controls that
@@ -2044,7 +2327,9 @@ public partial class ScorebugEditorWindow : Window
             else if(visual.Content is ScorebugTextBlock block)
             {
                 block.ApplyStyle(item,_engine.State);
-                block.UpdateText(ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat),item.Transition,item.TransitionSeconds);
+                var bound=ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+                _wallText[item.Id]=bound;
+                block.UpdateText(bound,item.Transition,item.TransitionSeconds);
             }
             else if(visual.Content is TickerView tickerView)
                 tickerView.Update(item,_engine.State);
@@ -2707,7 +2992,7 @@ public partial class ScorebugEditorWindow : Window
         if(sender==TransitionDownInput)
         {
             if(TransitionDownInput.SelectedItem is ScorebugTransition specialDown
-                &&specialDown is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap
+                &&specialDown is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut
                 &&double.TryParse(TransitionDownSpeedInput.Text,out var configuredDownSpeed)&&configuredDownSpeed<=0.201)
                 TransitionDownSpeedInput.Text=ScorebugElement.ReadableSpecialTransitionSeconds.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
             SaveProperties();UpdatePropertyVisibility();RefreshAllVisuals();return;
@@ -2747,7 +3032,7 @@ public partial class ScorebugEditorWindow : Window
             // chosen preset starts at a readable one second. A speed the operator typed earlier is
             // left alone; only the untouched 0.2 default is promoted.
             if(sender==TransitionInput&&TransitionInput.SelectedItem is ScorebugTransition special
-                &&special is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap
+                &&special is ScorebugTransition.ShrinkWheel or ScorebugTransition.JumpFlip or ScorebugTransition.HoldSwap or ScorebugTransition.HoldCut
                 &&double.TryParse(TransitionSpeedInput.Text,out var configuredSpeed)&&configuredSpeed<=0.201)
                 TransitionSpeedInput.Text=ScorebugElement.ReadableSpecialTransitionSeconds.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
             // Shape/font/animation changes need fresh geometry or a new face.
@@ -4342,7 +4627,7 @@ public partial class ScorebugEditorWindow : Window
         panel.Children.Add(new TextBlock { Text = "LOGIC", Style = (Style)FindResource("SectionTitle") });
         panel.Children.Add(new TextBlock
         {
-            Text = "While every condition matches, the enter action runs. When it stops matching, the exit action runs once. Pulse and Flash loop only while matched.",
+            Text = "While every condition matches, the enter action runs. When it stops matching, the exit action runs once. Pulse, Flash and Shake loop only while matched.",
             Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
             FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 0, 10, 6)
         });
@@ -4420,6 +4705,7 @@ public partial class ScorebugEditorWindow : Window
         ElementLogicAction.Hide => "Hide",
         ElementLogicAction.Pulse => "Pulse",
         ElementLogicAction.Flash => "Flash",
+        ElementLogicAction.Shake => "Shake (while matched)",
         _ => action.ToString()
     };
 

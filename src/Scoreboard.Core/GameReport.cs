@@ -168,6 +168,7 @@ public static class GameReport
     {
         GameClockMessage.Final => "FINAL",
         GameClockMessage.EndOfRegulation => "END OF REG.",
+        GameClockMessage.Halftime => "Halftime",
         _ => "Clock"
     };
 
@@ -315,12 +316,12 @@ public static class GameReport
             html.AppendLine("<p class=\"empty\">This roster has no players yet.</p></div>");
             return;
         }
-        html.AppendLine("<div class=\"scroller\"><table><thead><tr><th>#</th><th>Player</th><th>Position</th>");
+        html.AppendLine("<div class=\"scroller\"><table><thead><tr><th>#</th><th>Player</th><th>Position</th><th>Class</th>");
         foreach (var column in columns) html.AppendLine($"<th>{E(column)}</th>");
         html.AppendLine("</tr></thead><tbody>");
         foreach (var player in roster.Players)
         {
-            html.AppendLine($"<tr><td class=\"num\">{player.Number}</td><td>{E(player.Name)}</td><td>{E(player.Position)}</td>");
+            html.AppendLine($"<tr><td class=\"num\">{player.Number}</td><td>{E(player.Name)}</td><td>{E(player.Position)}</td><td>{E(player.Class)}</td>");
             foreach (var column in columns)
             {
                 // A stat the player never entered is a real zero on the report, not a blank cell.
@@ -341,6 +342,7 @@ public static class GameReport
         body.AppendLine($"{E(team)}");
         body.AppendLine($"#{player.Number} {E(player.Name)}".Trim());
         if (!string.IsNullOrWhiteSpace(player.Position)) body.AppendLine($"Position: {E(player.Position)}");
+        if (!string.IsNullOrWhiteSpace(player.Class)) body.AppendLine($"Class: {E(player.Class)}");
         foreach (var stat in player.Stats) body.AppendLine($"{E(stat.Name)}: {E(stat.Display)}");
         return $"<div class=\"card\"><b>{E(side)}</b>{body.ToString().TrimEnd().Replace("\r\n", "<br/>").Replace("\n", "<br/>")}</div>";
     }

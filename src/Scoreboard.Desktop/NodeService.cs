@@ -99,6 +99,7 @@ public sealed class NodeService : IDisposable
                 Transitions = _catalog.Transitions,
                 Animations = _catalog.Animations,
                 VideoTransitions = _catalog.VideoTransitions,
+                LayoutTransitions = _catalog.LayoutTransitions,
                 Brand = _catalog.Brand,
                 Storyboard = _catalog.Storyboard,
                 Sponsors = _catalog.Sponsors
@@ -496,6 +497,7 @@ public sealed class NodeService : IDisposable
             Transitions = _catalog.Transitions,
             Animations = _catalog.Animations,
             VideoTransitions = _catalog.VideoTransitions,
+            LayoutTransitions = _catalog.LayoutTransitions,
             Brand = _catalog.Brand,
             Storyboard = _catalog.Storyboard,
             Sponsors = _catalog.Sponsors
@@ -555,6 +557,9 @@ public sealed class NodeService : IDisposable
             foreach (var layout in display.Layouts)
             {
                 if (!string.IsNullOrWhiteSpace(layout.TransitionVideoPath)) yield return layout.TransitionVideoPath;
+                // A pair or storyboard take can name its own video. It is not in the layout's design
+                // fields, so it needs its own entry or the node would receive a path it cannot open.
+                if (!string.IsNullOrWhiteSpace(layout.PublishedMotion?.VideoPath)) yield return layout.PublishedMotion.VideoPath;
                 // A take can carry a sound, so a node plays the same cue as the show machine.
                 if (!string.IsNullOrWhiteSpace(layout.SwitchSoundPath)) yield return layout.SwitchSoundPath;
                 foreach (var state in (layout.States ?? []).Append(layout.MainState))
@@ -574,6 +579,9 @@ public sealed class NodeService : IDisposable
         // A hand-over made from a media clip travels with the show, so the node can play it too.
         foreach (var video in _catalog.VideoTransitions)
             if (!string.IsNullOrWhiteSpace(video.Path)) yield return video.Path;
+        // A pair saved in the Transition Manager can point at a file that is not in the library.
+        foreach (var rule in _catalog.LayoutTransitions)
+            if (!string.IsNullOrWhiteSpace(rule.VideoPath)) yield return rule.VideoPath;
         foreach (var item in _venue.Store.State.Playlists.SelectMany(playlist => playlist.Items))
             if (!string.IsNullOrWhiteSpace(item.MediaPath)) yield return item.MediaPath;
         if (!string.IsNullOrWhiteSpace(_engine.State.HomeLogoPath)) yield return _engine.State.HomeLogoPath;

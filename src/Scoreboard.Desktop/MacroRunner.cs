@@ -182,6 +182,8 @@ public sealed class MacroRunner
                 return true;
             case MacroActionKind.RosterStat:
                 return ChangeRosterStat(action);
+            case MacroActionKind.PlayerOnAir:
+                return PutPlayerOnAir(action);
             case MacroActionKind.Control:
                 if (_executeControl is null || string.IsNullOrWhiteSpace(action.Path)) return false;
                 _executeControl(action.Path);
@@ -208,7 +210,7 @@ public sealed class MacroRunner
             case MacroActionKind.CustomClock:
                 return ControlCustomClock(action);
             case MacroActionKind.ClockMessage:
-                _engine.SetClockMessage((GameClockMessage)Math.Clamp(action.Value, 0, 2));
+                _engine.SetClockMessage((GameClockMessage)Math.Clamp(action.Value, 0, 3));
                 return true;
             case MacroActionKind.MediaVolume:
                 return SetMediaVolume(action);
@@ -574,6 +576,25 @@ public sealed class MacroRunner
         // The graphic prints a snapshot of the selected player. With automatic stat updates off,
         // the change waits for Update Output like every other roster edit on the desk.
         _engine.ReloadSelectedPlayer(action.Home, publish: _engine.PlayerStatsLive);
+        return true;
+    }
+
+    /// <summary>
+    /// Puts one chosen roster player on the graphic for a side. This is the same cue as clicking
+    /// the player in Rosters, so the player's name, number and stats print at once.
+    /// </summary>
+    bool PutPlayerOnAir(MacroAction action)
+    {
+        var playerId = (action.PlayerId ?? "").Trim();
+        // A step with no player chosen does nothing: it must never clear the graphic by accident.
+        if (playerId.Length == 0) return false;
+        var state = _engine.State;
+        var roster = RosterStore.Book.Find(action.Home ? state.HomeRosterId : state.AwayRosterId);
+        if (roster is null) return false;
+        var player = roster.Players.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, playerId, StringComparison.OrdinalIgnoreCase));
+        if (player is null) return false;
+        _engine.SelectPlayer(action.Home, player.Id);
         return true;
     }
 

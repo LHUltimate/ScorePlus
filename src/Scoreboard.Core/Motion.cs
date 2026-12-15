@@ -578,9 +578,11 @@ public sealed class MotionClip
     /// The playback rate that turns a take's authored length into the length picked for this score.
     /// A +6 with a two-second take and a one-second rule plays at 2× so the celebration still fits.
     /// </summary>
-    public double SpeedForScore(int amount, double authoredSeconds)
+    public double SpeedForScore(int amount, double authoredSeconds, double? secondsOverride = null)
     {
-        var wanted = SecondsForScore(amount);
+        var wanted = secondsOverride is { } chosen && double.IsFinite(chosen)
+            ? Math.Clamp(chosen, 0.05, 30)
+            : SecondsForScore(amount);
         if (wanted is null || authoredSeconds < 0.001) return 1;
         return Math.Clamp(authoredSeconds / wanted.Value, 0.1, 8);
     }
@@ -818,6 +820,9 @@ public sealed class MotionClip
     public static MotionClip ScoreAnimationPreset(string name)
     {
         var clip = NewAnimation(name);
+        // A ready-made score motion keeps one stable id, so a saved rule, its picker row and a
+        // rebuilt studio always identify the same motion instead of a fresh random clip each time.
+        clip.Id = "score-preset-" + (name ?? "").Trim().ToLowerInvariant().Replace(' ', '-');
         clip.Loop = false;
         var phase = clip.Phases[0];
         switch (name)

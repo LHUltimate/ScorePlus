@@ -169,6 +169,7 @@ public sealed class LeagueCloudUpload
     {
         var status = state.GameEnded ? "final"
             : state.ClockMessage == GameClockMessage.EndOfRegulation ? "end_of_reg"
+            : state.ClockMessage == GameClockMessage.Halftime ? "halftime"
             : "live";
         return new LeagueCloudUpload
         {

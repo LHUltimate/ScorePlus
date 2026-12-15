@@ -93,6 +93,7 @@ public static class GameDataExport
                 Add(group, "Number", player.Number.ToString(CultureInfo.InvariantCulture));
                 Add(group, "Name", player.Name);
                 Add(group, "Position", player.Position);
+                Add(group, "Class", player.Class);
                 Add(group, "Group", player.Group);
                 foreach (var stat in player.Stats)
                     Add(group, stat.Name, stat.Display);
@@ -112,6 +113,7 @@ public static class GameDataExport
         rows.Add(new Row(group, "Number", player.Number.ToString(CultureInfo.InvariantCulture)));
         rows.Add(new Row(group, "Name", player.Name));
         rows.Add(new Row(group, "Position", player.Position));
+        rows.Add(new Row(group, "Class", player.Class));
         foreach (var stat in player.Stats)
             rows.Add(new Row(group, stat.Name, stat.Display));
     }

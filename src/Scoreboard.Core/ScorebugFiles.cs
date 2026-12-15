@@ -56,10 +56,14 @@ public static class ScorebugFiles
         public string Product { get; set; } = "ScorePlus";
         public string SavedBy { get; set; } = ProductVersion();
         public DateTimeOffset SavedAt { get; set; } = DateTimeOffset.Now;
+        public string Id { get; set; } = "";
         public string Name { get; set; } = "Display";
+        public DisplayKind Kind { get; set; } = DisplayKind.Show;
         public int ActiveIndex { get; set; }
         public int PublishedIndex { get; set; }
         public List<string> PinnedLayoutIds { get; set; } = [];
+        public List<AutomationRule> Automations { get; set; } = [];
+        public BroadcastProfile Broadcast { get; set; } = new();
         public List<ScorebugLayout> Layouts { get; set; } = [];
     }
 
@@ -115,10 +119,14 @@ public static class ScorebugFiles
 
     public static string SerializeDisplay(ScorebugDisplay display) => JsonSerializer.Serialize(new DisplayFile
     {
+        Id = display.Id,
         Name = display.Name,
+        Kind = display.Kind,
         ActiveIndex = display.ActiveIndex,
         PublishedIndex = display.PublishedIndex,
         PinnedLayoutIds = display.PinnedLayoutIds,
+        Automations = display.Automations,
+        Broadcast = display.Broadcast,
         Layouts = display.Layouts
     }, Write);
 
@@ -131,15 +139,21 @@ public static class ScorebugFiles
             if (file is null) return null;
             var layouts = (file.Layouts ?? []).Where(layout => layout is not null && layout.Elements is not null).ToList();
             if (layouts.Count == 0) return null;
+            var broadcast = file.Broadcast ?? new BroadcastProfile();
+            broadcast.Normalize();
             return new ScorebugDisplay
             {
+                Id = string.IsNullOrWhiteSpace(file.Id) ? Guid.NewGuid().ToString("N") : file.Id.Trim(),
                 Name = string.IsNullOrWhiteSpace(file.Name) ? "Imported display" : file.Name.Trim(),
+                Kind = Enum.IsDefined(file.Kind) ? file.Kind : DisplayKind.Show,
                 Layouts = layouts,
                 ActiveIndex = Math.Clamp(file.ActiveIndex, 0, layouts.Count - 1),
                 PublishedIndex = Math.Clamp(file.PublishedIndex, 0, layouts.Count - 1),
                 PinnedLayoutIds = (file.PinnedLayoutIds ?? [])
                     .Where(id => layouts.Any(layout => string.Equals(layout.Id, id, StringComparison.OrdinalIgnoreCase)))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                Automations = AutomationRules.Normalize(file.Automations),
+                Broadcast = broadcast
             };
         }
         catch { return null; }

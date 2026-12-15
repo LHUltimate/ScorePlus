@@ -92,16 +92,22 @@ file. The `.spg` is only needed to move the *game* to a second control desk.
 ## How a game travels between people
 
 A **`.spg`** file is the show. **Save Game** writes one document holding the game state, the design
-(every display and layout it was using) and the venue document (devices, fixtures, cues, moments,
-zones, wayfinding boards, timecode and integrations). Opening it on another machine restores that
-game, that artwork and that venue — which is exactly how a game is sent to somebody else: send them
-the `.spg`, they press **Open Game**, and they are looking at your show.
+(every display and layout it was using, including the transition and video-transition libraries,
+layout-pair videos, per-score animation timing and the brand, storyboard and sponsors) and the venue
+document (devices, fixtures, cues, moments, zones, wayfinding boards, timecode and integrations).
+Opening it on another machine restores that game, that artwork and that venue — which is exactly how
+a game is sent to somebody else: send them the `.spg`, they press **Open Game**, and they are looking
+at your show. A `.spl` carries one layout and a `.spd` carries one display (its layouts, automation
+rules and broadcast raster).
 
 What does **not** travel in a `.spg`:
 
 - **Operations settings** (failover token, backups, rollouts, the audit trail) and the **media
   library**. Those are per-machine files; copy them deliberately when you are setting up a second
-  machine, not by accident.
+  machine, not by accident. The `.spg` keeps the paths to referenced images, videos and sounds. A
+  **node** receives those files automatically in its content package; a second **control desk**
+  needs the media library copied, or the same files at the same paths, before the artwork can play
+them.
 
 So: send the `.spg` to move the show to another control desk, or add that desk as a **node** if it
 only needs to render the displays. There is nobody to log in: opening the game is the whole step.
