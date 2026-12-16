@@ -48,6 +48,13 @@ public static class ScoreboardTemplates
             return player?.Field(field) ?? string.Empty;
         });
 
+    static string FormatDivisionRecord(string? division, bool parentheses)
+    {
+        var clean = (division ?? "").Trim();
+        if (clean.Length == 0) return string.Empty;
+        return parentheses ? $"({clean})" : clean;
+    }
+
     static string ReplaceFixed(string content, GameState state, string? periodFormat, bool downCaps, bool playClockColon, bool gameClockLeadingZero, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null) => content
         // Team names render exactly as the operator typed them: full text, original case.
         .Replace("{{HOME_TEAM}}", state.HomeTeam)
@@ -59,10 +66,11 @@ public static class ScoreboardTemplates
         .Replace("{{AWAY_MASCOT}}", state.AwayMascot)
         // Season record from team details, e.g. 8-2. A division record is optional per element,
         // so the default record item prints just 8-2 and the operator can ask for 8-2 (2-1).
-        .Replace("{{HOME_RECORD}}", recordIncludesDivision ? state.HomeRecordDisplay : state.HomeRecord)
-        .Replace("{{AWAY_RECORD}}", recordIncludesDivision ? state.AwayRecordDisplay : state.AwayRecord)
-        .Replace("{{HOME_DIVISION_RECORD}}", state.HomeDivisionRecord)
-        .Replace("{{AWAY_DIVISION_RECORD}}", state.AwayDivisionRecord)
+        // When only the division record is set it prints 3-3 or (3-3), never an empty record.
+        .Replace("{{HOME_RECORD}}", recordIncludesDivision ? state.HomeRecordDisplay : state.HomeRecordPlain)
+        .Replace("{{AWAY_RECORD}}", recordIncludesDivision ? state.AwayRecordDisplay : state.AwayRecordPlain)
+        .Replace("{{HOME_DIVISION_RECORD}}", FormatDivisionRecord(state.HomeDivisionRecord, recordIncludesDivision))
+        .Replace("{{AWAY_DIVISION_RECORD}}", FormatDivisionRecord(state.AwayDivisionRecord, recordIncludesDivision))
         .Replace("{{HOME_RANKING}}", state.HomeRanking)
         .Replace("{{AWAY_RANKING}}", state.AwayRanking)
         .Replace("{{HOME_SCORE}}", state.HomeScore.ToString())

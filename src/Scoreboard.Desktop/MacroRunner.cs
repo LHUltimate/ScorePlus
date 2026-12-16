@@ -53,7 +53,7 @@ public sealed class MacroRunner
         var skipped = scope.Skipped;
         var result = skipped == 0
             ? $"MACRO · {macro.Label} · {completed} step{(completed == 1 ? "" : "s")} run{waiting}"
-            : $"MACRO · {macro.Label} · {completed} run, {skipped} skipped (missing player, source or macro){waiting}";
+            : $"MACRO · {macro.Label} · {completed} run, {skipped} skipped (missing player, source, macro or layout condition){waiting}";
         // Every macro press belongs in the show record, including how many steps it actually ran.
         _engine.RecordEvent("Macro", result);
         return result;
@@ -69,7 +69,8 @@ public sealed class MacroRunner
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
         or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
-        or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
+        or MacroActionKind.LayoutData
+        or MacroActionKind.ClockMessage or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
 
     async Task RunStepsAsync(IEnumerable<MacroAction> steps, RunScope scope, int depth)
     {
@@ -173,6 +174,8 @@ public sealed class MacroRunner
                 return ApplyLayoutGroup(action);
             case MacroActionKind.LayoutState:
                 return ApplyLayoutState(action);
+            case MacroActionKind.LayoutData:
+                return ApplyLayoutData(action);
             case MacroActionKind.VenueMoment:
                 return _venueControl?.FireMoment(action.Path) == true;
             case MacroActionKind.VenueSend:
@@ -232,7 +235,7 @@ public sealed class MacroRunner
 
     // The chroma a conditional's own media take put on the boxes showing it, so the saved design
     // can go back to its own key when the clip leaves the air.
-    readonly Dictionary<string, List<(string LayoutId, string ElementId, string Colour, double Tolerance, List<ChromaKeySpec> Keys)>>
+    readonly Dictionary<string, List<(string LayoutId, string ElementId, string Color, double Tolerance, List<ChromaKeySpec> Keys)>>
         _conditionalKeys = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -240,12 +243,12 @@ public sealed class MacroRunner
     /// rule's chroma key. The key goes on the video boxes that show that tag and comes off again when
     /// the clip leaves the air, so the design itself is never rewritten.
     /// </summary>
-    public bool RunConditionalMedia(string path, string? tag, double startSeconds, string? chromaColour, double chromaTolerance)
+    public bool RunConditionalMedia(string path, string? tag, double startSeconds, string? chromaColor, double chromaTolerance)
     {
         var entry = FindMedia(path);
         if (entry is null) return false;
         RestoreConditionalKeys(path);
-        var keyed = ApplyConditionalChroma(path, entry, tag, chromaColour, chromaTolerance);
+        var keyed = ApplyConditionalChroma(path, entry, tag, chromaColor, chromaTolerance);
         _session.Play(entry, string.IsNullOrWhiteSpace(tag) ? null : tag,
             Math.Max(0, double.IsFinite(startSeconds) ? startSeconds : 0));
         if (keyed) RestoreWhenOffAir(entry, path);
@@ -253,11 +256,11 @@ public sealed class MacroRunner
     }
 
     /// <summary>Puts the rule's key on every video box that shows the clip's tag.</summary>
-    bool ApplyConditionalChroma(string path, MediaEntry entry, string? tag, string? chromaColour, double chromaTolerance)
+    bool ApplyConditionalChroma(string path, MediaEntry entry, string? tag, string? chromaColor, double chromaTolerance)
     {
         if (_catalog is null) return false;
-        var colour = (chromaColour ?? "").Trim();
-        if (!ChromaKeySpec.IsUsableColor(colour)) return false;
+        var color = (chromaColor ?? "").Trim();
+        if (!ChromaKeySpec.IsUsableColor(color)) return false;
         var wanted = MediaLibrary.NormalizeTag(string.IsNullOrWhiteSpace(tag) ? entry.Tag : tag);
         var tolerance = Math.Clamp(double.IsFinite(chromaTolerance) ? chromaTolerance : 0.16, 0.01, 1);
         var saved = new List<(string, string, string, double, List<ChromaKeySpec>)>();
@@ -277,9 +280,9 @@ public sealed class MacroRunner
                         if (!string.Equals(MediaLibrary.NormalizeTag(element.MediaTag), wanted, StringComparison.OrdinalIgnoreCase)) continue;
                         saved.Add((layoutId, element.Id, element.ChromaKeyColor, element.ChromaKeyTolerance,
                             (element.ChromaKeys ?? []).Select(key => key.Copy()).ToList()));
-                        element.ChromaKeyColor = colour;
+                        element.ChromaKeyColor = color;
                         element.ChromaKeyTolerance = tolerance;
-                        element.ChromaKeys = [new ChromaKeySpec { Color = colour, Tolerance = tolerance }];
+                        element.ChromaKeys = [new ChromaKeySpec { Color = color, Tolerance = tolerance }];
                     }
                 });
             }
@@ -298,12 +301,12 @@ public sealed class MacroRunner
             var layoutId = group.Key;
             _catalog.UpdateLayout(layoutId, edit =>
             {
-                foreach (var (_, elementId, colour, tolerance, keys) in group)
+                foreach (var (_, elementId, color, tolerance, keys) in group)
                 {
                     var element = edit.Elements.FirstOrDefault(item =>
                         string.Equals(item.Id, elementId, StringComparison.OrdinalIgnoreCase));
                     if (element is null) continue;
-                    element.ChromaKeyColor = colour;
+                    element.ChromaKeyColor = color;
                     element.ChromaKeyTolerance = tolerance;
                     element.ChromaKeys = (keys ?? []).Select(key => key.Copy()).ToList();
                 }
@@ -383,22 +386,43 @@ public sealed class MacroRunner
         return _catalog.PublishedLayoutOf(string.IsNullOrWhiteSpace(action.DisplayId) ? null : action.DisplayId)?.Id;
     }
 
+    /// <summary>
+    /// True when a layout step has no layout guard, or when its guarded layout is on air for the
+    /// display that owns it. A merely staged layout does not satisfy the guard.
+    /// </summary>
+    bool LayoutGuardMatches(MacroAction action)
+    {
+        var guardId = (action.OnlyIfLayoutId ?? "").Trim();
+        if (guardId.Length == 0) return true;
+        if (_catalog is null) return false;
+        var display = _catalog.FindDisplayOfLayout(guardId);
+        if (display is null) return false;
+        return _catalog.PublishedLayoutsOf(display.Id).Any(layout =>
+            string.Equals(layout.Id, guardId, StringComparison.OrdinalIgnoreCase));
+    }
+
     bool ApplyLayoutLayer(MacroAction action)
     {
-        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path)) return false;
+        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
         return _catalog.SetElementVisible(LayerTargetLayout(action), action.Path, action.Home);
     }
 
     bool ApplyLayoutGroup(MacroAction action)
     {
-        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path)) return false;
+        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
         return _catalog.SetGroupVisible(LayerTargetLayout(action), action.Path, action.Home);
     }
 
     bool ApplyLayoutState(MacroAction action)
     {
-        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path)) return false;
+        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
         return _catalog.ApplyLayoutState(LayerTargetLayout(action), action.Path);
+    }
+
+    bool ApplyLayoutData(MacroAction action)
+    {
+        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
+        return _catalog.SetDataLayersVisible(action.LayoutId, action.Path, action.Home);
     }
 
     bool SwitchLayout(MacroAction action)

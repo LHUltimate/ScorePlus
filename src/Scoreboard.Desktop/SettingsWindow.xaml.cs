@@ -66,7 +66,7 @@ public partial class SettingsWindow : Window
             : "This copy runs from a folder, so it does not check for updates. Install ScorePlus to enable updates.";
     }
 
-    // ---------- interface colours ----------
+    // ---------- interface colors ----------
 
     void PaintSwatches()
     {
@@ -74,7 +74,7 @@ public partial class SettingsWindow : Window
         Accent2Swatch.Background = new System.Windows.Media.SolidColorBrush(UiPalette.Parse(_draft.AccentColor2, System.Windows.Media.Color.FromRgb(0x0B, 0x6B, 0x50)));
     }
 
-    /// <summary>A typed hex value is used as soon as it is a real colour; half-typed text waits.</summary>
+    /// <summary>A typed hex value is used as soon as it is a real color; half-typed text waits.</summary>
     void Accent_Changed(object sender, TextChangedEventArgs e)
     {
         if (_loading || AccentInput is null || Accent2Input is null) return;

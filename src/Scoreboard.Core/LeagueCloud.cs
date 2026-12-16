@@ -143,7 +143,7 @@ public sealed class LeagueCloudUpload
     public string HomeRecord { get; set; } = "";
     public string AwayRecord { get; set; } = "";
     // Team identity and the rest of the board travel with the score, so a cloud viewer shows the
-    // same crests, colours, clocks and custom values as the venue screens.
+    // same crests, colors, clocks and custom values as the venue screens.
     public string HomeLogo { get; set; } = "";
     public string AwayLogo { get; set; } = "";
     public string HomePrimaryColor { get; set; } = "";

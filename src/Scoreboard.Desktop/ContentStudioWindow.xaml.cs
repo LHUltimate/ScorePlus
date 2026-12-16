@@ -159,13 +159,13 @@ public partial class ContentStudioWindow : Window
         _refreshing = false;
     }
 
-    static StackPanel Header(string text, string colour)
+    static StackPanel Header(string text, string color)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         panel.Children.Add(new Border
         {
             Width = 3, Height = 12, CornerRadius = new CornerRadius(2),
-            Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colour)), Margin = new Thickness(0, 0, 7, 0)
+            Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)), Margin = new Thickness(0, 0, 7, 0)
         });
         panel.Children.Add(new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold });
         return panel;
@@ -799,7 +799,7 @@ public partial class ContentStudioWindow : Window
         _previewLayout = ContentTemplateCatalog.Build(ScorebugPresets.Stadium, _catalog.Brand);
         PreviewTitle.Text = "Brand kit";
         PreviewMeta.Text = "   applied to the selected template";
-        PreviewDescription.Text = "Colours, fonts, logo, wordmark and safe margin shared by every template and marked layout.";
+        PreviewDescription.Text = "Colors, fonts, logo, wordmark and safe margin shared by every template and marked layout.";
         SlotBadgeText.Text = "BRAND";
         RefreshPreview();
     }
@@ -1199,7 +1199,12 @@ public partial class ContentStudioWindow : Window
         options.AddRange(_catalog.VideoTransitions
             .Where(video => video is not null && !string.IsNullOrWhiteSpace(video.Path))
             .Select(video => new TransitionChoice(LayoutTransition.Fade,
-                string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
+                $"Video · {video.Name} · {VideoTransitionWindow.AttachmentLabel(video, _catalog)}",
+                null, video)));
+        options.AddRange(_catalog.VideoAnimations
+            .Where(video => video is not null && !string.IsNullOrWhiteSpace(video.Path))
+            .Select(video => new TransitionChoice(LayoutTransition.Fade,
+                $"Video animation · {video.Name} · {VideoTransitionWindow.AttachmentLabel(video, _catalog)}",
                 null, video)));
         return options;
     }

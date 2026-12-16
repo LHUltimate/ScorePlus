@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -22,6 +23,7 @@ public partial class OutputWindow : Window
     // is ever drawn here, so two screens can be on air with completely different designs.
     readonly string _displayId;
     readonly AnnotationBoard _annotationBoard;
+    readonly MediaPlayback? _playback;
     string _broadcastTheme;
     // Annotation tools live above the graphic, so a pen stroke never edits or moves the layout.
     // Camera Switch can send one camera straight to this display. The picture sits above the
@@ -37,15 +39,25 @@ public partial class OutputWindow : Window
     Grid? _annotationSurface;
     Border? _annotationToolbar;
     Border? _annotationColorSwatch;
+    Border? _annotationShadowSwatch;
+    Button? _annotationShadowButton;
+    TextBox? _annotationShadowSizeBox;
+    bool _settingAnnotationShadowSize;
     TextBox? _annotationWidthBox;
     ComboBox? _annotationFadePicker;
     Button? _penToolButton, _highlighterToolButton, _lineToolButton, _rectangleToolButton, _ellipseToolButton, _eraserToolButton;
     Button? _diamondToolButton, _zoneToolButton, _spotToolButton, _arrowEndButton;
-    // Filled area marks cannot be a Stroke (a stroke is one colour along a line), so they live on a
+    // Filled area marks cannot be a Stroke (a stroke is one color along a line), so they live on a
     // canvas of their own under the ink and are shared through the same board as the strokes.
     Canvas? _zoneCanvas;
     // The ink and the area marks fade together, so the opacity animation runs on this host.
     Grid? _inkHost;
+    // Frame-anchored drawings saved beside a clip or replay are drawn over the output picture.
+    Grid? _clipAnnotationLayer;
+    Viewbox? _clipAnnotationViewbox;
+    ClipAnnotationHost? _clipAnnotationHost;
+    DispatcherTimer? _clipAnnotationTimer;
+    int _clipAnnotationFrame = -1;
     DispatcherTimer? _annotationFadeTimer;
     bool _highlighter;
     bool _eraser;
@@ -73,9 +85,10 @@ public partial class OutputWindow : Window
     bool IsAreaTool => _annotationMode is AnnotationToolMode.Wedge or AnnotationToolMode.Spot;
     public OutputWindow(GameEngine engine, ScorebugCatalog catalog,string broadcastTheme="Dark",MediaPlayback? playback=null,string? displayId=null, AutomationRuntime? automation=null, bool annotations=false, AnnotationBoard? annotationBoard=null)
     {
-        InitializeComponent(); _broadcastTheme=broadcastTheme; _engine = engine; _catalog=catalog; _displayState=engine.CloneState();
+        InitializeComponent(); _broadcastTheme=broadcastTheme; _engine = engine; _catalog=catalog; _playback = playback; _displayState=engine.CloneState();
         _displayId=(catalog.FindDisplay(displayId)??catalog.Displays[0]).Id;
         var saved = PreferencesStore.Load();
+        PenShadowSettings.Apply(saved);
         _annotationWidth = Math.Clamp(double.IsFinite(saved.AnnotationWidth) ? saved.AnnotationWidth : 3, 1, 24);
         _annotationBoard = annotationBoard ?? new AnnotationBoard(AnnotationHoldFromSeconds(saved.AnnotationFadeSeconds));
         Title = $"ScorePlus — {DisplayName} Audience Output";
@@ -83,9 +96,20 @@ public partial class OutputWindow : Window
         _scorebugView=new ScorebugCanvasView(catalog,engine,()=>_displayState,playback,muteVideo:false,layoutProvider:()=>_catalog.PublishedCompositeOf(_displayId),displayId:_displayId,automation:automation);
         ScorebugHost.Children.Add(_scorebugView); _engine.Changed+=Update; _engine.Changed+=_scorebugView.Refresh; _catalog.Changed+=Publish; Update();
         BuildRoutedCameraLayer();
+        BuildClipAnnotationLayer();
         ApplyRoutedCamera();
         CameraRouting.Changed += ApplyRoutedCamera;
-        Closed += (_, _) => { CameraRouting.Changed -= ApplyRoutedCamera; DetachRoutedCamera(); };
+        if (_playback is not null) _playback.Changed += PlaybackChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
+        PenShadowSettings.Changed += PenShadowChanged;
+        Closed += (_, _) =>
+        {
+            CameraRouting.Changed -= ApplyRoutedCamera;
+            if (_playback is not null) _playback.Changed -= PlaybackChanged;
+            PreviewSync.Changed -= SharedPreviewChanged;
+            _clipAnnotationTimer?.Stop();
+            DetachRoutedCamera();
+        };
         BuildAnnotationLayer();
         if(annotations)OpenAnnotationTools();
     }
@@ -107,6 +131,8 @@ public partial class OutputWindow : Window
         SetAnnotationTool(highlighter: false);
         SyncAnnotationWidthBox();
         SyncAnnotationFadePicker();
+        SyncAnnotationShadowControls();
+        ApplyAnnotationShadow();
         UpdateAnnotationTitle();
     }
 
@@ -141,6 +167,11 @@ public partial class OutputWindow : Window
     /// <summary>The pen width shown in the toolbar; also lets the checks verify typing a width.</summary>
     public double AnnotationWidth => _annotationWidth;
 
+    /// <summary>The broadcast pen shadow shown in the toolbar; shared by every pen surface.</summary>
+    public bool AnnotationShadowEnabled => PenShadowSettings.Enabled;
+    public string AnnotationShadowColor => PenShadowSettings.Hex;
+    public double AnnotationShadowSize => PenShadowSettings.Size;
+
     /// <summary>The design space the pen draws in; it follows the on-air layout.</summary>
     public Size AnnotationSurfaceSize => _annotationSurface is null
         ? Size.Empty
@@ -155,6 +186,102 @@ public partial class OutputWindow : Window
         if (Content is not Grid root) return;
         Panel.SetZIndex(_routedCamera, 1);
         if (!root.Children.Contains(_routedCamera)) root.Children.Add(_routedCamera);
+    }
+
+    /// <summary>Builds the transparent layer that shows a saved clip's frame-anchored drawing.</summary>
+    void BuildClipAnnotationLayer()
+    {
+        if (_clipAnnotationLayer is not null || Content is not Grid root) return;
+        _clipAnnotationHost = new ClipAnnotationHost
+        {
+            IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        _clipAnnotationViewbox = new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+            Child = _clipAnnotationHost
+        };
+        _clipAnnotationLayer = new Grid { Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+        _clipAnnotationLayer.Children.Add(_clipAnnotationViewbox);
+        // The routed camera sits above the layout, the saved drawing above both, and live ink above that.
+        Panel.SetZIndex(_clipAnnotationLayer, 2);
+        root.Children.Add(_clipAnnotationLayer);
+        _clipAnnotationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        _clipAnnotationTimer.Tick += (_, _) => RefreshClipAnnotation();
+        _clipAnnotationTimer.Start();
+        RefreshClipAnnotation();
+    }
+
+    void PlaybackChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(PlaybackChanged); return; }
+        RefreshClipAnnotation();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        SyncClipAnnotationSurface();
+        RefreshClipAnnotation();
+        Update();
+        _scorebugView.Refresh();
+    }
+
+    /// <summary>Redraws the saved drawing for the current playback frame, or hides it when no clip has a drawing.</summary>
+    void RefreshClipAnnotation()
+    {
+        if (_clipAnnotationLayer is null || _clipAnnotationHost is null) return;
+        var document = _playback?.CurrentAnnotations;
+        var clipPath = _playback?.AnnotationClipPath ?? "";
+        var nowPath = _playback?.NowPlaying?.Path ?? "";
+        var active = document is not null && _playback is not null
+            && (string.IsNullOrWhiteSpace(clipPath)
+                || string.Equals(clipPath, nowPath, StringComparison.OrdinalIgnoreCase));
+        // An audience window only shows a saved drawing while the clip is on air; a preview surface
+        // passes the staged cue through the same playback object and gets the same marks.
+        if (document is not null && string.IsNullOrWhiteSpace(clipPath) && string.IsNullOrWhiteSpace(nowPath)) active = true;
+        if (!active || document is null || _playback is null)
+        {
+            if (_clipAnnotationLayer.Visibility != Visibility.Collapsed) _clipAnnotationLayer.Visibility = Visibility.Collapsed;
+            _clipAnnotationFrame = -1;
+            _clipAnnotationHost.Document = null;
+            _clipAnnotationHost.Refresh();
+            return;
+        }
+        SyncClipAnnotationSurface();
+        var rate = _playback.AnnotationFrameRate > 0 ? _playback.AnnotationFrameRate : 60;
+        var seconds = _playback.LivePosition > 0.001 ? _playback.LivePosition : _playback.Position;
+        if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
+        var frame = Math.Max(0, (int)Math.Floor(seconds * rate + 0.0001));
+        _clipAnnotationHost.Document = document;
+        _clipAnnotationHost.Frame = frame;
+        _clipAnnotationHost.Width = Math.Max(1, _clipAnnotationHost.Width);
+        _clipAnnotationHost.Height = Math.Max(1, _clipAnnotationHost.Height);
+        if (_clipAnnotationFrame != frame || _clipAnnotationLayer.Visibility != Visibility.Visible
+            || _clipAnnotationHost.NeedsRefresh)
+        {
+            _clipAnnotationFrame = frame;
+            _clipAnnotationLayer.Visibility = Visibility.Visible;
+            _clipAnnotationHost.Refresh();
+        }
+    }
+
+    /// <summary>Keeps saved drawings on the scorebug's design aspect, like the live ink layer.</summary>
+    void SyncClipAnnotationSurface()
+    {
+        if (_clipAnnotationHost is null) return;
+        var layout = _scorebugView.Layout;
+        var width = Math.Max(1, layout.Width);
+        var height = Math.Max(1, layout.Height);
+        if (Math.Abs(_clipAnnotationHost.Width - width) < 0.5 && Math.Abs(_clipAnnotationHost.Height - height) < 0.5) return;
+        _clipAnnotationHost.Width = width;
+        _clipAnnotationHost.Height = height;
+        _clipAnnotationHost.Refresh();
     }
 
     /// <summary>
@@ -220,6 +347,8 @@ public partial class OutputWindow : Window
         _inkHost.Children.Add(_zoneCanvas);
         _inkHost.Children.Add(_ink);
         _annotationSurface.Children.Add(_inkHost);
+        // Broadcast pen look: a crisp configurable shadow sits under the colored ink.
+        ApplyAnnotationShadow();
         _annotationBoard.ZonesChanged += RenderZones;
         RenderZones();
         // The board owns the stroke collection, so every audience window for this display draws the
@@ -280,7 +409,7 @@ public partial class OutputWindow : Window
         _rectangleToolButton = ToolbarButton("Box", (_, _) => SetAnnotationShape(AnnotationToolMode.Rectangle), "Rectangle outline");
         _ellipseToolButton = ToolbarButton("Ellipse", (_, _) => SetAnnotationShape(AnnotationToolMode.Ellipse), "Ellipse outline");
         _diamondToolButton = ToolbarButton("Diamond", (_, _) => SetAnnotationShape(AnnotationToolMode.Diamond), "Diamond outline for marking a spot");
-        _zoneToolButton = ToolbarButton("Zone", (_, _) => SetAnnotationArea(AnnotationZoneKind.Wedge), "Press one point and drag: a tinted cone with full-colour ends");
+        _zoneToolButton = ToolbarButton("Zone", (_, _) => SetAnnotationArea(AnnotationZoneKind.Wedge), "Press one point and drag: a tinted cone with full-color ends");
         _spotToolButton = ToolbarButton("Spot", (_, _) => SetAnnotationArea(AnnotationZoneKind.Spot), "Press one point and drag: a tinted ring that marks a player");
         _eraserToolButton = ToolbarButton("Eraser", (_, _) => SetAnnotationEraser(), "Rub out a stroke");
         panel.Children.Add(_penToolButton);
@@ -294,19 +423,19 @@ public partial class OutputWindow : Window
         panel.Children.Add(_eraserToolButton);
         panel.Children.Add(ToolbarSeparator());
 
-        var colour = ToolbarButton("Color", (_, _) => ChooseAnnotationColour());
+        var color = ToolbarButton("Color", (_, _) => ChooseAnnotationColor());
         _annotationColorSwatch = new Border
         {
             Width = 16, Height = 16, CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(_annotationColor),
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 3, 0)
         };
-        colour.Content = new StackPanel
+        color.Content = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Children = { _annotationColorSwatch, new TextBlock { Text = "Color", VerticalAlignment = VerticalAlignment.Center } }
         };
-        panel.Children.Add(colour);
+        panel.Children.Add(color);
         // The arrowhead lives beside the color it draws with: it is a stroke setting, not a tool.
         panel.Children.Add(_arrowEndButton);
         panel.Children.Add(ToolbarButton("−", (_, _) => ChangeAnnotationWidth(-1)));
@@ -340,6 +469,60 @@ public partial class OutputWindow : Window
         };
         panel.Children.Add(_annotationWidthBox);
         panel.Children.Add(ToolbarButton("+", (_, _) => ChangeAnnotationWidth(1)));
+        panel.Children.Add(ToolbarSeparator());
+        // Broadcast pen shadow controls: on/off, color and size. Every pen surface follows
+        // these settings, so the same look reaches the review desks and burn-in export.
+        _annotationShadowButton = ToolbarButton(PenShadowSettings.Enabled ? "Shadow: On" : "Shadow: Off",
+            (_, _) => ToggleAnnotationShadow(), "Broadcast shadow behind every pen mark (Shared by every pen surface)");
+        panel.Children.Add(_annotationShadowButton);
+        _annotationShadowSwatch = new Border
+        {
+            Width = 16, Height = 16, CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(PenShadowSettings.Color),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(147, 160, 178)), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 3, 0)
+        };
+        var shadowColor = ToolbarButton("Shadow Color", (_, _) => ChooseAnnotationShadowColor(),
+            "Choose the shadow color behind every pen mark");
+        shadowColor.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Children = { _annotationShadowSwatch, new TextBlock { Text = "Shadow Color", VerticalAlignment = VerticalAlignment.Center } }
+        };
+        panel.Children.Add(shadowColor);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Shadow size", Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
+            FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 4, 0)
+        });
+        _annotationShadowSizeBox = new TextBox
+        {
+            Text = PenShadowSettings.Size.ToString("0.#", CultureInfo.InvariantCulture),
+            Width = 42, MinWidth = 42, MaxWidth = 42, Height = 32,
+            FontSize = 13, Padding = new Thickness(2, 0, 2, 0),
+            Margin = new Thickness(2, 0, 2, 0), TextAlignment = TextAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Color.FromRgb(11, 17, 24)),
+            Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+            ToolTip = "Shadow size 0–10 (0 turns it off); follows every pen mark"
+        };
+        _annotationShadowSizeBox.TextChanged += (_, _) =>
+        {
+            if (_settingAnnotationShadowSize) return;
+            if (!double.TryParse(_annotationShadowSizeBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var size)
+                || size < 0 || size > 10) return;
+            PenShadowSettings.Update(PenShadowSettings.Enabled, PenShadowSettings.Color, size);
+            ApplyAnnotationShadow();
+            SaveAnnotationPreferences();
+        };
+        _annotationShadowSizeBox.LostFocus += (_, _) => CommitAnnotationShadowSize();
+        _annotationShadowSizeBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitAnnotationShadowSize();
+            e.Handled = true;
+        };
+        panel.Children.Add(_annotationShadowSizeBox);
         panel.Children.Add(ToolbarSeparator());
         panel.Children.Add(new TextBlock
         {
@@ -375,6 +558,8 @@ public partial class OutputWindow : Window
         RefreshToolButtonSelection();
         _annotationLayer.Children.Add(bar);
         SyncAnnotationSurface();
+        // Live ink sits above the routed camera and any saved clip drawing.
+        Panel.SetZIndex(_annotationLayer, 3);
         root.Children.Add(_annotationLayer);
     }
 
@@ -721,10 +906,10 @@ public partial class OutputWindow : Window
         if (_ink is null) return;
         var scale = AnnotationScale;
         var pen = _annotationWidth / scale;
-        var colour = _highlighter ? Color.FromArgb(0x66, _annotationColor.R, _annotationColor.G, _annotationColor.B) : _annotationColor;
+        var color = _highlighter ? Color.FromArgb(0x66, _annotationColor.R, _annotationColor.G, _annotationColor.B) : _annotationColor;
         _ink.DefaultDrawingAttributes = new DrawingAttributes
         {
-            Color = colour,
+            Color = color,
             Width = _highlighter ? Math.Max(12 / scale, pen * 5) : pen,
             Height = _highlighter ? Math.Max(12 / scale, pen * 5) : pen,
             StylusTip = StylusTip.Ellipse,
@@ -798,9 +983,106 @@ public partial class OutputWindow : Window
             preferences.AnnotationFadeSeconds = _annotationBoard.Hold <= TimeSpan.Zero
                 ? 0
                 : _annotationBoard.Hold.TotalSeconds;
+            preferences.AnnotationShadowEnabled = PenShadowSettings.Enabled;
+            preferences.AnnotationShadowColor = PenShadowSettings.Hex;
+            preferences.AnnotationShadowSize = PenShadowSettings.Size;
             PreferencesStore.Save(preferences);
         }
         catch { /* the drawing toolbar must keep working even if preferences cannot be written */ }
+    }
+
+    /// <summary>Applies the shared broadcast shadow to the live ink and the filled area marks.</summary>
+    void ApplyAnnotationShadow()
+    {
+        if (_ink is null && _zoneCanvas is null) return;
+        var enabled = PenShadowSettings.Enabled && PenShadowSettings.Size > 0;
+        if (!enabled)
+        {
+            if (_ink is not null) _ink.Effect = null;
+            if (_zoneCanvas is not null) _zoneCanvas.Effect = null;
+            return;
+        }
+        var size = PenShadowSettings.Size;
+        DropShadowEffect MakeShadow() => new()
+        {
+            Color = PenShadowSettings.Color,
+            BlurRadius = Math.Max(1.5, size * 1.8),
+            ShadowDepth = Math.Max(1, size * 1.25),
+            Direction = 315,
+            Opacity = 1.0,
+            RenderingBias = RenderingBias.Performance
+        };
+        if (_ink is not null) _ink.Effect = MakeShadow();
+        if (_zoneCanvas is not null) _zoneCanvas.Effect = MakeShadow();
+    }
+
+    void PenShadowChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(PenShadowChanged)); return; }
+        ApplyAnnotationShadow();
+        SyncAnnotationShadowControls();
+        if (_clipAnnotationHost is not null)
+        {
+            _clipAnnotationHost.Refresh();
+            if (_clipAnnotationLayer?.Visibility == Visibility.Visible) RefreshClipAnnotation();
+        }
+    }
+
+    void SyncAnnotationShadowControls()
+    {
+        if (_annotationShadowButton is not null)
+            _annotationShadowButton.Content = PenShadowSettings.Enabled ? "Shadow: On" : "Shadow: Off";
+        if (_annotationShadowSwatch is not null)
+            _annotationShadowSwatch.Background = new SolidColorBrush(PenShadowSettings.Color);
+        if (_annotationShadowSizeBox is not null && !_annotationShadowSizeBox.IsKeyboardFocused)
+        {
+            _settingAnnotationShadowSize = true;
+            try { _annotationShadowSizeBox.Text = PenShadowSettings.Size.ToString("0.#", CultureInfo.InvariantCulture); }
+            finally { _settingAnnotationShadowSize = false; }
+        }
+    }
+
+    void ToggleAnnotationShadow()
+    {
+        var next = !PenShadowSettings.Enabled;
+        var size = PenShadowSettings.Size;
+        if (next && size <= 0.01) size = 2.5;
+        PenShadowSettings.Update(next, PenShadowSettings.Color, size);
+        ApplyAnnotationShadow();
+        SyncAnnotationShadowControls();
+        SaveAnnotationPreferences();
+    }
+
+    void ChooseAnnotationShadowColor()
+    {
+        var current = PenShadowSettings.Color;
+        var chosen = ColorPickerWindow.Pick(this, $"#{current.A:X2}{current.R:X2}{current.G:X2}{current.B:X2}");
+        if (chosen is null) return;
+        try
+        {
+            if (ColorConverter.ConvertFromString(chosen) is Color color)
+                PenShadowSettings.Update(PenShadowSettings.Enabled, color, PenShadowSettings.Size);
+        }
+        catch { return; }
+        ApplyAnnotationShadow();
+        SyncAnnotationShadowControls();
+        SaveAnnotationPreferences();
+    }
+
+    void CommitAnnotationShadowSize()
+    {
+        if (_annotationShadowSizeBox is null) return;
+        if (double.TryParse(_annotationShadowSizeBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var size))
+        {
+            size = Math.Clamp(size, 0, 10);
+            PenShadowSettings.Update(PenShadowSettings.Enabled, PenShadowSettings.Color, size);
+            SaveAnnotationPreferences();
+        }
+        _settingAnnotationShadowSize = true;
+        try { _annotationShadowSizeBox.Text = PenShadowSettings.Size.ToString("0.#", CultureInfo.InvariantCulture); }
+        finally { _settingAnnotationShadowSize = false; }
+        ApplyAnnotationShadow();
+        SyncAnnotationShadowControls();
     }
 
     void SetAnnotationEraser() => SetAnnotationTool(highlighter: false, eraser: true);
@@ -834,9 +1116,9 @@ public partial class OutputWindow : Window
 
     /// <summary>
     /// Draws one area mark in the scorebug's design space. A zone is a cone from the press point to
-    /// the drag point: both ends carry the full colour and the middle only a tint of it, so the eye
+    /// the drag point: both ends carry the full color and the middle only a tint of it, so the eye
     /// reads the direction and the picture underneath stays readable. A spot is the same idea as a
-    /// ring: full colour at the rim, a tint in the middle.
+    /// ring: full color at the rim, a tint in the middle.
     /// </summary>
     Shape? ZoneElement(AnnotationZone zone)
     {
@@ -844,8 +1126,8 @@ public partial class OutputWindow : Window
         var dy = zone.End.Y - zone.Start.Y;
         var length = Math.Sqrt(dx * dx + dy * dy);
         if (length < 1) return null;
-        var full = Color.FromArgb((byte)Math.Round(zone.Colour.A * 0.85), zone.Colour.R, zone.Colour.G, zone.Colour.B);
-        var tint = Color.FromArgb((byte)Math.Round(zone.Colour.A * 0.22), zone.Colour.R, zone.Colour.G, zone.Colour.B);
+        var full = Color.FromArgb((byte)Math.Round(zone.Color.A * 0.85), zone.Color.R, zone.Color.G, zone.Color.B);
+        var tint = Color.FromArgb((byte)Math.Round(zone.Color.A * 0.22), zone.Color.R, zone.Color.G, zone.Color.B);
         var edge = new SolidColorBrush(full);
         var thickness = Math.Max(1, zone.Width);
         if (zone.Kind == AnnotationZoneKind.Wedge)
@@ -892,17 +1174,17 @@ public partial class OutputWindow : Window
     /// <summary>The ink and its area marks, faded as one picture.</summary>
     FrameworkElement? InkSurface => (FrameworkElement?)_inkHost ?? _ink;
 
-    void ChooseAnnotationColour()
+    void ChooseAnnotationColor()
     {
         var chosen = ColorPickerWindow.Pick(this, $"#{_annotationColor.A:X2}{_annotationColor.R:X2}{_annotationColor.G:X2}{_annotationColor.B:X2}");
         if (chosen is null) return;
         try
         {
-            if (ColorConverter.ConvertFromString(chosen) is Color colour)
+            if (ColorConverter.ConvertFromString(chosen) is Color color)
             {
-                _annotationColor = colour;
-                if (_annotationColorSwatch is not null) _annotationColorSwatch.Background = new SolidColorBrush(colour);
-                // The colour is a setting, not a tool change: keep Line or Arrow selected.
+                _annotationColor = color;
+                if (_annotationColorSwatch is not null) _annotationColorSwatch.Background = new SolidColorBrush(color);
+                // The color is a setting, not a tool change: keep Line or Arrow selected.
                 ApplyAnnotationDrawingAttributes();
                 RefreshToolButtonSelection();
             }
@@ -1042,7 +1324,7 @@ public partial class OutputWindow : Window
     public string DisplayName => _catalog.FindDisplay(_displayId)?.Name ?? "Program";
 
     void UpdateAnnotationTitle() => Title = AnnotationToolsOpen
-        ? $"Operator Draw Window — {DisplayName}"
+        ? $"Telestrator Window — {DisplayName}"
         : $"ScorePlus — {DisplayName} Audience Output";
     public void Publish(){_displayState=_engine.CloneState();Update();_scorebugView.Refresh();}
     /// <summary>Opens a staged layout's hand-over video before the layout is sent to air.</summary>
@@ -1145,6 +1427,7 @@ public partial class OutputWindow : Window
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(Update); return; }
         SyncAnnotationSurface();
+        SyncClipAnnotationSurface();
         var s = _displayState;
         Background=ColorBrush(ThemeManager.Resolve(_broadcastTheme)=="Light"?"#FFF3F5F8":"#FF000000");
         HomeLabel.Text = s.HomeTeam; AwayLabel.Text = s.AwayTeam;
@@ -1226,6 +1509,7 @@ public partial class OutputWindow : Window
     }
     protected override void OnClosed(EventArgs e)
     {
+        PenShadowSettings.Changed -= PenShadowChanged;
         FinishLiveStroke();
         _annotationFadeTimer?.Stop();
         if (AnnotationToolsOpen) _annotationBoard.Dismiss();
@@ -1238,5 +1522,48 @@ public partial class OutputWindow : Window
         _engine.Changed-=Update; _engine.Changed-=_scorebugView.Refresh; _catalog.Changed-=Publish;
         _scorebugView.Dispose();
         base.OnClosed(e);
+    }
+
+    /// <summary>Draws the saved clip drawing as vectors in the output's own coordinate space.</summary>
+    sealed class ClipAnnotationHost : FrameworkElement
+    {
+        AnnotationDocument? _document;
+        int _frame;
+        int _cameraIndex = -1;
+        bool _dirty = true;
+
+        public AnnotationDocument? Document
+        {
+            get => _document;
+            set { if (!ReferenceEquals(_document, value)) { _document = value; _dirty = true; } }
+        }
+
+        public int Frame
+        {
+            get => _frame;
+            set { if (_frame != value) { _frame = value; _dirty = true; } }
+        }
+
+        public int CameraIndex
+        {
+            get => _cameraIndex;
+            set { if (_cameraIndex != value) { _cameraIndex = value; _dirty = true; } }
+        }
+
+        public bool NeedsRefresh => _dirty;
+
+        public void Refresh()
+        {
+            _dirty = false;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            _dirty = false;
+            if (_document is null || ActualWidth <= 0 || ActualHeight <= 0) return;
+            AnnotationRenderer.Draw(dc, _document, _frame, _cameraIndex, ActualWidth, ActualHeight,
+                includeShadow: true, backdrop: null);
+        }
     }
 }

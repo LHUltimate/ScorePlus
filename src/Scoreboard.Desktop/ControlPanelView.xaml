@@ -185,9 +185,9 @@
                  formed a second row, and the two together were taller than this card, so they
                  were the part that got clipped. -->
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="NewSeriesButton" Style="{StaticResource Tiny}" Content="New series" Tag="football.series.new" Click="Action_Click"/>
-              <Button x:Name="RecallDownButton" Style="{StaticResource Tiny}" Content="↺ Last down" Tag="football.down.recall" Click="Action_Click"
-                      ToolTip="Put the down, distance and ball spot back where they were before the last change"/>
+              <Button x:Name="NewSeriesButton" Style="{StaticResource Tiny}" Content="New Series" Tag="football.series.new" Click="Action_Click"/>
+              <Button x:Name="RecallDownButton" Style="{StaticResource Tiny}" Content="↺ Last Down" Tag="football.down.recall" Click="Action_Click"
+                      ToolTip="Put the down, distance, possession and ball spot back where they were before the last change"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Border Style="{StaticResource AccentBar}"/>

@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace Scoreboard.Core;
 
-/// <summary>One stop in a gradient: where it sits (0–1) and the colour it holds.</summary>
+/// <summary>One stop in a gradient: where it sits (0–1) and the color it holds.</summary>
 public sealed class GradientStopModel
 {
     public double Offset { get; set; }
@@ -122,7 +122,7 @@ public sealed class ScorebugTexture
     public double Roughness { get; set; } = 0.45;
     /// <summary>How broad and bright the reflected highlight is.</summary>
     public double Glossiness { get; set; } = 0.3;
-    /// <summary>The colour the surface picks up from its surroundings.</summary>
+    /// <summary>The color the surface picks up from its surroundings.</summary>
     public double Ambience { get; set; } = 0.35;
     /// <summary>A narrow specular streak across the surface.</summary>
     public double Shine { get; set; } = 0.25;
@@ -136,7 +136,7 @@ public sealed class ScorebugTexture
     public double Bevel { get; set; } = 0.08;
     /// <summary>A broad, soft sheen with no hard edge, like satin.</summary>
     public double Satin { get; set; } = 0.1;
-    /// <summary>A colour shift across the surface, like an oil slick or hologram.</summary>
+    /// <summary>A color shift across the surface, like an oil slick or hologram.</summary>
     public double Iridescence { get; set; }
     /// <summary>How much of the finish is laid over the paint at all.</summary>
     public double Opacity { get; set; } = 0.5;
@@ -146,7 +146,7 @@ public sealed class ScorebugTexture
     public double Contrast { get; set; } = 0.1;
     /// <summary>Direction the light comes from, in degrees.</summary>
     public double Angle { get; set; } = 135;
-    /// <summary>An optional colour cast over the surface.</summary>
+    /// <summary>An optional color cast over the surface.</summary>
     public string Tint { get; set; } = "#FFFFFFFF";
     public double TintAmount { get; set; }
 

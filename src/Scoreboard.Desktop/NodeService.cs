@@ -99,6 +99,7 @@ public sealed class NodeService : IDisposable
                 Transitions = _catalog.Transitions,
                 Animations = _catalog.Animations,
                 VideoTransitions = _catalog.VideoTransitions,
+                VideoAnimations = _catalog.VideoAnimations,
                 LayoutTransitions = _catalog.LayoutTransitions,
                 Brand = _catalog.Brand,
                 Storyboard = _catalog.Storyboard,
@@ -497,6 +498,7 @@ public sealed class NodeService : IDisposable
             Transitions = _catalog.Transitions,
             Animations = _catalog.Animations,
             VideoTransitions = _catalog.VideoTransitions,
+            VideoAnimations = _catalog.VideoAnimations,
             LayoutTransitions = _catalog.LayoutTransitions,
             Brand = _catalog.Brand,
             Storyboard = _catalog.Storyboard,
@@ -577,7 +579,7 @@ public sealed class NodeService : IDisposable
         foreach (var sponsor in _catalog.Sponsors ?? [])
             if (!string.IsNullOrWhiteSpace(sponsor.AssetPath)) yield return sponsor.AssetPath;
         // A hand-over made from a media clip travels with the show, so the node can play it too.
-        foreach (var video in _catalog.VideoTransitions)
+        foreach (var video in _catalog.VideoTransitions.Concat(_catalog.VideoAnimations))
             if (!string.IsNullOrWhiteSpace(video.Path)) yield return video.Path;
         // A pair saved in the Transition Manager can point at a file that is not in the library.
         foreach (var rule in _catalog.LayoutTransitions)

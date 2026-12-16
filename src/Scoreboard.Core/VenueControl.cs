@@ -104,7 +104,7 @@ public sealed class VenueDevice
 /// <summary>The channel map a fixture uses. Custom keeps the channel count the operator typed.</summary>
 public enum LightingProfile { Dimmer, Rgb, Rgbw, Rgba, MovingHead, Custom }
 
-/// <summary>A lighting intensity/colour sent to one fixture. Channels are DMX values, 0–255.</summary>
+/// <summary>A lighting intensity/color sent to one fixture. Channels are DMX values, 0–255.</summary>
 public sealed class LightingFixture
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");

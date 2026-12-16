@@ -29,6 +29,8 @@ public partial class GameControlWindow : Window
     bool _tabHook;
     bool _displaySync;
     bool _outputSync;
+    bool _previewSyncReady;
+    bool _applyingSharedPreview;
     ConsoleTab _tab = ConsoleTab.Control;
 
     /// <summary>The desks a control window can carry; the main window also hosts Macros.</summary>
@@ -107,6 +109,7 @@ public partial class GameControlWindow : Window
         Panel = new ControlPanelView(engine, host);
         PanelHost.Content = Panel;
         Program.Changed += ProgramChanged;
+        PreviewSync.Changed += ApplySharedPreview;
         catalog.Changed += CatalogChanged;
         _engine.Changed += MeterChanged;
         if (!ReferenceEquals(previewEngine, engine)) previewEngine.Changed += MeterChanged;
@@ -131,6 +134,9 @@ public partial class GameControlWindow : Window
         ApplyTheme(theme);
         SyncDisplayPicker();
         ProgramChanged();
+        _previewSyncReady = true;
+        if (!string.IsNullOrWhiteSpace(PreviewSync.Shared.MainDisplayId) || PreviewSync.Shared.MainStaged.Count > 0)
+            ApplySharedPreview();
         ShowTab(ConsoleTab.Control);
     }
 
@@ -158,7 +164,8 @@ public partial class GameControlWindow : Window
         MediaControl.ApplyTheme(theme);
         RosterControl.ApplyTheme(theme);
         _macroDock?.ApplyTheme(theme);
-        _quickLayouts?.Refresh();
+        _quickMedia?.ApplyTheme(theme);
+        _quickLayouts?.ApplyTheme(theme);
         // In a tab the dock has the full panel width, so its buttons are the size of the console's.
         MediaControl.SetLargeMode(true);
     }
@@ -208,6 +215,26 @@ public partial class GameControlWindow : Window
         _preview?.Rebuild();
         Panel.Refresh();
         RefreshMeterStatus();
+        if (_previewSyncReady && !PreviewSync.Updating && !_applyingSharedPreview)
+            PreviewSync.Update(() => PreviewSync.CaptureMain(Program));
+    }
+
+    /// <summary>Applies the shared preview selection from the main window or another machine.</summary>
+    void ApplySharedPreview()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ApplySharedPreview); return; }
+        if (Program is null) return;
+        var shared = PreviewSync.Shared.Copy();
+        if (shared.MainDisplayId.Length == 0 && shared.MainOutputDisplayId.Length == 0 && shared.MainStaged.Count == 0) return;
+        _applyingSharedPreview = true;
+        try
+        {
+            Program.ApplyPreviewState(shared.MainDisplayId, shared.MainOutputDisplayId, shared.MainStaged);
+            SyncDisplayPicker();
+            ProgramChanged();
+            _audience?.Refresh();
+        }
+        finally { _applyingSharedPreview = false; }
     }
 
     /// <summary>Keeps the panel's meter line in step with the game as it is played.</summary>
@@ -225,7 +252,7 @@ public partial class GameControlWindow : Window
         for (var index = 0; index < _meterBars.Length; index++)
         {
             var fraction = (index + 1) / (double)_meterBars.Length;
-            var colour = fraction > 0.92 ? Color.FromRgb(0xFF, 0x6B, 0x6B)
+            var color = fraction > 0.92 ? Color.FromRgb(0xFF, 0x6B, 0x6B)
                 : fraction > 0.78 ? Color.FromRgb(0xE8, 0xB2, 0x3A)
                 : Color.FromRgb(0x38, 0xD7, 0xA3);
             var bar = new Border
@@ -235,7 +262,7 @@ public partial class GameControlWindow : Window
                 Margin = new Thickness(1, 0, 1, 0),
                 ToolTip = fraction > 0.92 ? "Full scale — the output is clipping" : null
             };
-            bar.Tag = colour;
+            bar.Tag = color;
             ThemeManager.SetSkipTheme(bar, true);
             _meterBars[index] = bar;
             SoundMeterSegments.Children.Add(bar);
@@ -405,6 +432,7 @@ public partial class GameControlWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        PreviewSync.Changed -= ApplySharedPreview;
         if (Program is not null)
         {
             Program.Changed -= ProgramChanged;

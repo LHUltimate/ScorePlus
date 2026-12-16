@@ -214,13 +214,17 @@ public sealed class TransitionManagerWindow : Window
 
         // ---------- video transitions ----------
         body.Children.Add(Section("VIDEO TRANSITIONS — MARK IN, CUT AND KEYS"));
-        body.Children.Add(Caption("A video hand-over plays full frame over the outgoing picture. Edit its mark in, the beat the new layout cuts in underneath and its chroma keys in the video transition editor."));
+        body.Children.Add(Caption("A video hand-over plays over the outgoing picture. Attach it to the whole frame, a specific object, or a tag; edit its mark in, the beat the new layout cuts in underneath and its chroma keys in the video transition editor."));
         var videoButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         var newVideo = ButtonAction("New video transition…", (_, _) =>
         {
             if (VideoTransitionWindow.Create(this, _catalog)) RefreshRows();
         });
         videoButtons.Children.Add(newVideo);
+        videoButtons.Children.Add(ButtonAction("New video animation…", (_, _) =>
+        {
+            if (VideoTransitionWindow.CreateAnimation(this, _catalog)) RefreshRows();
+        }));
         body.Children.Add(videoButtons);
         body.Children.Add(_videoRows);
 
@@ -313,7 +317,13 @@ public sealed class TransitionManagerWindow : Window
         foreach (var clip in _catalog.Transitions)
             if (clip is { IsEmpty: false }) choices.Add(new TransitionPick(LayoutTransition.Fade, clip, null, $"Saved · {clip.Name}"));
         foreach (var video in _catalog.VideoTransitions)
-            if (video is not null) choices.Add(new TransitionPick(LayoutTransition.Fade, null, video, $"Video · {video.Name}"));
+            if (video is not null)
+                choices.Add(new TransitionPick(LayoutTransition.Fade, null, video,
+                    $"Video · {video.Name} · {VideoTransitionWindow.AttachmentLabel(video, _catalog)}"));
+        foreach (var video in _catalog.VideoAnimations)
+            if (video is not null)
+                choices.Add(new TransitionPick(LayoutTransition.Fade, null, video,
+                    $"Video animation · {video.Name} · {VideoTransitionWindow.AttachmentLabel(video, _catalog)}"));
         return choices;
     }
 
@@ -369,6 +379,20 @@ public sealed class TransitionManagerWindow : Window
         return "(removed layout)";
     }
 
+    string PairAttachmentLabel(LayoutTransitionRule rule)
+    {
+        if (rule.VideoAttachment == VideoAttachmentKind.Tag && !string.IsNullOrWhiteSpace(rule.VideoTargetTag))
+            return $" · tag {rule.VideoTargetTag}";
+        if (rule.VideoAttachment == VideoAttachmentKind.Object && !string.IsNullOrWhiteSpace(rule.VideoTargetElementId))
+        {
+            var layout = _catalog.FindLayout(rule.VideoTargetLayoutId);
+            var element = layout?.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, rule.VideoTargetElementId, StringComparison.OrdinalIgnoreCase));
+            return $" · object {element?.Name ?? rule.VideoTargetElementId}";
+        }
+        return " · whole frame";
+    }
+
     static string StateNameOf(ScorebugLayout layout, string? stateId)
     {
         if (string.IsNullOrWhiteSpace(stateId) || string.Equals(stateId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase))
@@ -409,6 +433,10 @@ public sealed class TransitionManagerWindow : Window
             rule.VideoChromaKeys = video.ChromaKeys.Select(key => key.Copy()).ToList();
             rule.VideoChromaKeyColor = video.ChromaKeyColor;
             rule.VideoChromaKeyTolerance = video.ChromaKeyTolerance;
+            rule.VideoAttachment = video.Attachment;
+            rule.VideoTargetLayoutId = video.TargetLayoutId;
+            rule.VideoTargetElementId = video.TargetElementId;
+            rule.VideoTargetTag = video.Tag;
         }
         if (_pairEditing && (!string.Equals(_pairEditFrom, from.Id, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(_pairEditTo, to.Id, StringComparison.OrdinalIgnoreCase)))
@@ -478,8 +506,9 @@ public sealed class TransitionManagerWindow : Window
         foreach (var rule in rules)
         {
             var label = rule.Clip is { } clip ? $"Saved · {clip.Name}"
-                : !string.IsNullOrWhiteSpace(rule.VideoPath) ? $"Video · {Path.GetFileName(rule.VideoPath)}"
-                : LayoutMotion.PresetLabel(rule.Transition);
+                : !string.IsNullOrWhiteSpace(rule.VideoPath)
+                    ? $"Video · {Path.GetFileName(rule.VideoPath)}" + PairAttachmentLabel(rule)
+                    : LayoutMotion.PresetLabel(rule.Transition);
             var seconds = rule.Clip is { } timed ? timed.TotalSeconds : rule.Seconds;
             var captured = rule;
             _pairRows.Children.Add(Row(
@@ -654,7 +683,7 @@ public sealed class TransitionManagerWindow : Window
             var keys = entry.ChromaKeys?.Count(key => key is not null && key.IsKeyed) ?? 0;
             _videoRows.Children.Add(Row(
                 captured.Name,
-                $"{captured.FileLabel} · mark in {captured.MarkInSeconds:0.##}s · cut {captured.CutSeconds:0.##}s · {keys} chroma key{(keys == 1 ? "" : "s")}",
+                $"{captured.FileLabel} · mark in {captured.MarkInSeconds:0.##}s · cut {captured.CutSeconds:0.##}s · {keys} chroma key{(keys == 1 ? "" : "s")} · {VideoTransitionWindow.AttachmentLabel(captured, _catalog)}",
                 ("Edit mark in, cut, keys…", () =>
                 {
                     if (VideoTransitionWindow.Create(this, _catalog, null, captured)) RefreshRows();

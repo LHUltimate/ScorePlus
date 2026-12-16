@@ -5,30 +5,60 @@
         WindowStartupLocation="CenterScreen" Background="#050607" Foreground="#F4F7FB"
         FontFamily="Segoe UI" ShowInTaskbar="True">
   <Window.Resources>
-    <Style x:Key="LaunchPrimary" TargetType="Button">
+    <!-- Every launcher button owns its template: the stock WPF template lights up pale blue on
+         hover, which does not match this dark launch box. The hover and press states soften the
+         button's own fill instead of replacing it with the system highlight. -->
+    <Style x:Key="LauncherButton" TargetType="Button">
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="6" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"
+                                TextElement.Foreground="{TemplateBinding Foreground}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Chrome" Property="Opacity" Value="0.86"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Opacity" Value="0.7"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.45"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="LaunchPrimary" TargetType="Button" BasedOn="{StaticResource LauncherButton}">
       <Setter Property="Width" Value="236"/>
       <Setter Property="Height" Value="70"/>
+      <Setter Property="Padding" Value="12,8"/>
       <Setter Property="FontSize" Value="17"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Margin" Value="0,0,14,0"/>
       <Setter Property="Background" Value="#0B6B50"/>
       <Setter Property="BorderBrush" Value="#14A67C"/>
       <Setter Property="Foreground" Value="White"/>
-      <Setter Property="Cursor" Value="Hand"/>
     </Style>
     <Style x:Key="LaunchSecondary" TargetType="Button" BasedOn="{StaticResource LaunchPrimary}">
       <Setter Property="Background" Value="#161C24"/>
       <Setter Property="BorderBrush" Value="#2E3B4A"/>
       <Setter Property="Margin" Value="0"/>
     </Style>
-    <Style x:Key="LoadButton" TargetType="Button">
+    <Style x:Key="LoadButton" TargetType="Button" BasedOn="{StaticResource LauncherButton}">
       <Setter Property="Padding" Value="18,9"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Background" Value="#161C24"/>
       <Setter Property="BorderBrush" Value="#2E3B4A"/>
       <Setter Property="Foreground" Value="#D6DCE5"/>
-      <Setter Property="Cursor" Value="Hand"/>
     </Style>
     <!-- The autosave card shares its row with two lines of text, so its buttons stay compact. -->
     <Style x:Key="AutosaveButton" TargetType="Button" BasedOn="{StaticResource LoadButton}">

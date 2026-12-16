@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -5,6 +6,7 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
@@ -84,6 +86,32 @@ public sealed class LiveClipsWindow : Window
     readonly TextBlock?[] _markLength = new TextBlock?[2];
     bool _markSyncing;
 
+    // Stage 2: frame-anchored telestration over the preview monitor. The layer lives in a fixed
+    // 16:9 stage, so a resize never moves a mark off the picture.
+    const double DrawFps = 60;
+    readonly TelestrationLayer _drawLayer = new()
+    {
+        Visibility = Visibility.Collapsed, DrawEnabled = false,
+        HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch
+    };
+    readonly Image _stillImage = new()
+    {
+        Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed, IsHitTestVisible = false
+    };
+    readonly DispatcherTimer _drawWatch = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    TelestrationToolbar? _drawToolbar;
+    Button? _drawToggle;
+    Button? _exportDraw;
+    MediaEntry? _drawEntry;
+    MediaEntry? _stillEntry;
+    BitmapSource? _stillBitmap;
+    string _drawKey = "";
+    string _drawPublished = "";
+    int _drawFrame = -1;
+    bool _drawOn;
+    bool _drawLoading;
+    bool _drawPublishedRemote;
+
     static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
 
     public LiveClipsWindow(MediaSession? session, MediaPlayback? playback, VenueStore venue,
@@ -126,14 +154,20 @@ public sealed class LiveClipsWindow : Window
         _cardB = ChannelCard("FILL B", _channelB, _cameraB, _channelBStatus, 1);
         Content = BuildChrome();
         ThemeManager.SetSkipTheme(this, true);
+        Panel.SetZIndex(_drawLayer, 20);
+        _drawLayer.Status += message => _status.Text = message;
+        _drawLayer.Changed += DrawChanged;
         _channelA.Changed += ChannelChanged;
         _channelB.Changed += ChannelChanged;
         _session?.StateChanged += SessionChanged;
         _session?.ThumbnailReady += ThumbnailReady;
         if (_catalog is not null) _catalog.Changed += CatalogChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
+        _drawWatch.Tick += (_, _) => UpdateDrawSurface();
+        _drawWatch.Start();
         _watch.Tick += (_, _) => RefreshProduction();
         _watch.Start();
-        Loaded += (_, _) => { RefreshChoices(); SelectTarget(0); UpdateOutputSection(); };
+        Loaded += (_, _) => { RefreshChoices(); SelectTarget(0); UpdateOutputSection(); UpdateDrawSurface(); };
         Closed += (_, _) => Shutdown();
         RefreshChoices();
         SelectTarget(0);
@@ -287,24 +321,56 @@ public sealed class LiveClipsWindow : Window
         });
         section.Children.Add(head);
         var monitors = new UniformGrid { Columns = 2 };
-        monitors.Children.Add(OutputMonitor(_previewLabel, _previewHost, "#2B7A62"));
+        // The still picture and the shared drawing layer sit in the preview stage with the
+        // scorebug preview, so a still or a drawing never disturbs the audience monitor.
+        var stage = new Grid { Width = 320, Height = 180, Background = Brushes.Black };
+        stage.Children.Add(_previewHost);
+        stage.Children.Add(_stillImage);
+        stage.Children.Add(_drawLayer);
+        monitors.Children.Add(OutputMonitor(_previewLabel, stage, "#2B7A62"));
         monitors.Children.Add(OutputMonitor(_audienceLabel, _audienceHost, "#7A2B2B"));
         section.Children.Add(monitors);
+        section.Children.Add(BuildDrawBar());
         section.Children.Add(_outputChoices);
         return section;
     }
 
-    static Border OutputMonitor(TextBlock label, ContentControl host, string accent)
+    UIElement BuildDrawBar()
+    {
+        var stack = new StackPanel { Margin = new Thickness(2, 6, 2, 0) };
+        var row = new WrapPanel();
+        _drawToggle = SmallButton("DRAW: OFF", ToggleDraw);
+        _drawToggle.ToolTip = "Draw frame-anchored marks over the loaded clip, replay or still";
+        row.Children.Add(_drawToggle);
+        var still = SmallButton("STILL…", ChooseStill);
+        still.ToolTip = "Open a still picture to draw on and export";
+        row.Children.Add(still);
+        _exportDraw = SmallButton("EXPORT ANNOTATED", ExportAnnotated);
+        _exportDraw.ToolTip = "Burn the drawing into the clip or still and save the drawing beside it";
+        _exportDraw.IsEnabled = false;
+        row.Children.Add(_exportDraw);
+        stack.Children.Add(row);
+        _drawToolbar = new TelestrationToolbar(_drawLayer)
+        {
+            Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        _drawToolbar.Status += message => _status.Text = message;
+        stack.Children.Add(new ScrollViewer
+        {
+            Content = _drawToolbar, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 84
+        });
+        return stack;
+    }
+
+    static Border OutputMonitor(TextBlock label, UIElement host, string accent)
     {
         var picture = new Border
         {
             Background = Brushes.Black, BorderBrush = Solid(accent), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(5), ClipToBounds = true,
-            Child = new Viewbox
-            {
-                Stretch = Stretch.Uniform,
-                Child = new Grid { Width = 320, Height = 180, Background = Brushes.Black, Children = { host } }
-            }
+            Child = new Viewbox { Stretch = Stretch.Uniform, Child = host }
         };
         var caption = new Border
         {
@@ -345,6 +411,275 @@ public sealed class LiveClipsWindow : Window
         }
         _previewLabel.Text = "PREVIEW · " + OutputName(preview: true);
         _audienceLabel.Text = "AUDIENCE · " + OutputName(preview: false);
+    }
+
+    // ---------- Stage 2: telestration on clips, replays and stills ----------
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        _outputSignature = "";
+        UpdateOutputSection();
+        _previewView?.Rebuild();
+        _audienceView?.Rebuild();
+    }
+
+    MediaEntry? CurrentDrawEntry()
+    {
+        if (_stillEntry is not null) return _stillEntry;
+        var entry = _target == 0 ? (_channelA.Entry ?? _entryA) : (_channelB.Entry ?? _entryB);
+        if (entry is not null && !entry.IsCamera && !entry.IsMicrophone && !entry.IsSpeaker) return entry;
+        if (_session?.Current is { } current && !current.IsCamera && !current.IsMicrophone && !current.IsSpeaker) return current;
+        return _session?.Selected is { } selected && !selected.IsCamera && !selected.IsMicrophone && !selected.IsSpeaker ? selected : null;
+    }
+
+    static string DrawKeyFor(MediaEntry entry) => $"{entry.Path}|{(entry.IsCamera ? entry.CameraIndex : -1)}";
+
+    static string DrawDocumentPath(MediaEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(entry.Path) && !entry.IsCamera && !entry.IsMicrophone && !entry.IsSpeaker && !entry.IsScreen)
+            return AnnotationStore.PathForClip(entry.Path);
+        var kind = entry.IsCamera ? "camera" : entry.IsMicrophone ? "microphone" : entry.IsSpeaker ? "speaker" : "screen";
+        return AppPaths.Combine("annotations", $"liveclips-{kind}-{entry.CameraIndex}.annotations.json");
+    }
+
+    void ToggleDraw()
+    {
+        UpdateDrawSurface();
+        if (_drawEntry is null)
+        {
+            _status.Text = "TELESTRATION · load a clip, replay or still first";
+            return;
+        }
+        _drawOn = !_drawOn;
+        _drawLayer.DrawEnabled = _drawOn;
+        if (_drawToolbar is not null) _drawToolbar.Visibility = _drawOn ? Visibility.Visible : Visibility.Collapsed;
+        if (_drawToggle is not null)
+        {
+            _drawToggle.Content = _drawOn ? "DRAW: ON" : "DRAW: OFF";
+            _drawToggle.Background = _drawOn ? Solid("#10231D") : Solid("#1D2A38");
+        }
+        _status.Text = _drawOn
+            ? $"TELESTRATION ON · {_drawEntry.Label} · frame {Math.Max(0, _drawFrame)} · draw over the picture"
+            : "TELESTRATION OFF · marks stay on their frames";
+        if (_drawOn) _drawLayer.Focus();
+    }
+
+    void ChooseStill()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose a still picture",
+            Filter = "Pictures|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp|All files|*.*"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try
+        {
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.UriSource = new Uri(dialog.FileName);
+            bitmap.EndInit();
+            bitmap.Freeze();
+            SaveDrawDocument();
+            _stillBitmap = bitmap;
+            _stillEntry = new MediaEntry(dialog.FileName, "General", Name: Path.GetFileName(dialog.FileName));
+            _stillImage.Source = bitmap;
+            _stillImage.Visibility = Visibility.Visible;
+            _previewHost.Visibility = Visibility.Collapsed;
+            _drawKey = "";
+            UpdateDrawSurface();
+            _status.Text = $"STILL · {Path.GetFileName(dialog.FileName)} · frame 0 · draw or export";
+        }
+        catch (Exception ex) { _status.Text = "STILL COULD NOT OPEN · " + ex.Message; }
+    }
+
+    void ClearStillPreview()
+    {
+        if (_stillEntry is null && _stillImage.Visibility != Visibility.Visible) return;
+        SaveDrawDocument();
+        _stillBitmap = null;
+        _stillEntry = null;
+        _stillImage.Source = null;
+        _stillImage.Visibility = Visibility.Collapsed;
+        _previewHost.Visibility = Visibility.Visible;
+        _drawKey = "";
+    }
+
+    void UpdateDrawSurface()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(UpdateDrawSurface); return; }
+        var entry = CurrentDrawEntry();
+        if (entry is null)
+        {
+            if (_drawEntry is not null)
+            {
+                SaveDrawDocument();
+                _drawEntry = null;
+                _drawKey = "";
+                _drawFrame = -1;
+                _drawLayer.Visibility = Visibility.Collapsed;
+                _drawLayer.DrawEnabled = false;
+                if (_exportDraw is not null) _exportDraw.IsEnabled = false;
+                if (_drawPublishedRemote) { AnnotationRemote.Clear(); _drawPublishedRemote = false; }
+                _drawPublished = "";
+            }
+            return;
+        }
+        var key = DrawKeyFor(entry);
+        if (!string.Equals(key, _drawKey, StringComparison.OrdinalIgnoreCase) || !ReferenceEquals(entry, _drawEntry))
+        {
+            SaveDrawDocument();
+            _drawKey = key;
+            _drawEntry = entry;
+            _drawLoading = true;
+            try
+            {
+                _drawLayer.CameraIndex = entry.IsCamera ? entry.CameraIndex : -1;
+                _drawLayer.Load(DrawDocumentPath(entry));
+                _drawLayer.Visibility = Visibility.Visible;
+                _drawLayer.DrawEnabled = _drawOn;
+            }
+            finally { _drawLoading = false; }
+            _drawFrame = -1;
+            _drawPublished = "";
+            if (_exportDraw is not null) _exportDraw.IsEnabled = true;
+        }
+        var frame = 0;
+        var duration = 0.0;
+        var fps = DrawFps;
+        if (_stillEntry is null)
+        {
+            var player = _target == 0 ? _channelA : _channelB;
+            if (ReferenceEquals(player.Entry, entry))
+            {
+                duration = player.Duration;
+                frame = (int)Math.Round(Math.Max(0, player.Position) * fps);
+            }
+            else if (_session?.Current is { } current && string.Equals(current.Path, entry.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                duration = _session.Duration;
+                if (_session.IsReplaying)
+                {
+                    var back = Math.Max(0, _session.ReplayBack);
+                    frame = (int)Math.Round(Math.Max(0, _session.ReplayDepth - back) * fps);
+                }
+                else frame = (int)Math.Round(Math.Max(0, _session.Position) * fps);
+            }
+            else if (entry.IsVideo)
+            {
+                // The fill may not have reported its length yet; a loaded clip still anchors to 0.
+                frame = 0;
+            }
+        }
+        if (_stillEntry is null && entry.IsImage) frame = 0;
+        if (_drawLayer.Frame != frame)
+        {
+            _drawLayer.Frame = frame;
+            _drawFrame = frame;
+        }
+        PublishDrawRemote(entry, frame, duration, fps, force: false);
+    }
+
+    void DrawChanged()
+    {
+        if (_drawLoading || _drawEntry is null) return;
+        PublishDrawRemote(_drawEntry, _drawLayer.Frame, CurrentDrawDuration(_drawEntry), DrawFps, force: true);
+    }
+
+    double CurrentDrawDuration(MediaEntry entry)
+    {
+        if (_stillEntry is not null || entry.IsImage) return 0;
+        var player = _target == 0 ? _channelA : _channelB;
+        if (ReferenceEquals(player.Entry, entry) && player.Duration > 0) return player.Duration;
+        if (_session?.Current is { } current && string.Equals(current.Path, entry.Path, StringComparison.OrdinalIgnoreCase))
+            return _session.Duration;
+        return 0;
+    }
+
+    void PublishDrawRemote(MediaEntry entry, int frame, double duration, double fps, bool force)
+    {
+        var presenterName = string.IsNullOrWhiteSpace(_drawLayer.Presenter) ? "Operator" : _drawLayer.Presenter.Trim();
+        var presenter = new AnnotationPresenter { Name = presenterName, Color = _drawLayer.ColorHex };
+        var signature = $"{entry.Path}|{frame}|{_drawLayer.ActiveSetId}|{_drawLayer.ActiveSet?.Marks.Count ?? 0}|{presenterName}|{_drawLayer.ColorHex}|{_drawLayer.Document.Sets.Sum(set => set.Marks.Count)}";
+        if (!force && string.Equals(signature, _drawPublished, StringComparison.Ordinal)) return;
+        _drawPublished = signature;
+        AnnotationRemoteClip? clip = null;
+        if (!entry.IsImage && !entry.IsCamera && !string.IsNullOrWhiteSpace(entry.Path) && File.Exists(entry.Path) && duration > 0.05)
+            clip = new AnnotationRemoteClip
+            {
+                Path = entry.Path, Name = entry.Label, StartFrame = 0,
+                EndFrame = Math.Max(1, (int)Math.Round(duration * fps)), FrameRate = fps, DurationSeconds = duration
+            };
+        byte[]? jpeg = null;
+        if (_stillBitmap is { } still) jpeg = EncodeDrawFrame(still);
+        else if (_session?.Thumbnail(entry) is BitmapSource thumb) jpeg = EncodeDrawFrame(thumb);
+        AnnotationRemote.PublishDocument(_drawLayer.Document, frame, entry.IsCamera ? entry.CameraIndex : -1,
+            entry.Label, _drawLayer.ActiveSetId, presenter, [presenter], jpeg, clip);
+        _drawPublishedRemote = true;
+    }
+
+    static byte[]? EncodeDrawFrame(BitmapSource bitmap)
+    {
+        try
+        {
+            var encoder = new JpegBitmapEncoder { QualityLevel = 78 };
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var memory = new MemoryStream();
+            encoder.Save(memory);
+            return memory.ToArray();
+        }
+        catch { return null; }
+    }
+
+    void SaveDrawDocument()
+    {
+        if (_drawEntry is null || string.IsNullOrWhiteSpace(_drawLayer.DocumentPath)) return;
+        if (_drawLayer.Document.Sets.All(set => set.Marks.Count == 0)) return;
+        _drawLayer.Save();
+    }
+
+    void ExportAnnotated()
+    {
+        UpdateDrawSurface();
+        var entry = _drawEntry ?? CurrentDrawEntry();
+        if (entry is null) { _status.Text = "EXPORT · load a clip, replay or still first"; return; }
+        if (_stillEntry is not null || entry.IsImage)
+        {
+            BitmapSource? source = _stillBitmap;
+            if (source is null && File.Exists(entry.Path))
+            {
+                try
+                {
+                    var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.UriSource = new Uri(entry.Path); bitmap.EndInit(); bitmap.Freeze(); source = bitmap;
+                }
+                catch { source = null; }
+            }
+            if (source is null) { _status.Text = "EXPORT · the still picture could not be read"; return; }
+            var dialog = new SaveFileDialog
+            {
+                Title = "Export annotated still", Filter = "PNG picture|*.png",
+                FileName = Path.GetFileNameWithoutExtension(entry.Path) + "-annotated.png"
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            var result = AnnotationExport.ExportStill(source, dialog.FileName, _drawLayer.Document, 0, -1);
+            _status.Text = result.Message;
+            if (result.Success) _drawPublished = "";
+            return;
+        }
+        if (!File.Exists(entry.Path)) { _status.Text = "EXPORT · the clip file was not found"; return; }
+        var duration = CurrentDrawDuration(entry);
+        if (duration <= 0.05) { _status.Text = "EXPORT · play or load the clip so its length is known"; return; }
+        var clipDialog = new SaveFileDialog
+        {
+            Title = "Export annotated clip", Filter = "MP4 video|*.mp4",
+            FileName = Path.GetFileNameWithoutExtension(entry.Path) + "-annotated.mp4"
+        };
+        if (clipDialog.ShowDialog(this) != true) return;
+        var clipResult = AnnotationExport.ExportClip(entry.Path, clipDialog.FileName, _drawLayer.Document,
+            0, 0, duration, DrawFps, entry.IsCamera ? entry.CameraIndex : -1);
+        _status.Text = clipResult.Message;
     }
 
     string OutputName(bool preview)
@@ -743,6 +1078,8 @@ public sealed class LiveClipsWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         _outputSignature = "";
         UpdateOutputSection();
+        _previewView?.Rebuild();
+        _audienceView?.Rebuild();
     }
 
     void ThumbnailReady(string path)
@@ -896,14 +1233,14 @@ public sealed class LiveClipsWindow : Window
         return tile;
     }
 
-    void SetBadge(int channel, string text, string colour, string background)
+    void SetBadge(int channel, string text, string color, string background)
     {
         var badge = channel == 0 ? _badgeA : _badgeB;
         var label = channel == 0 ? _badgeAText : _badgeBText;
         if (badge is null || label is null) return;
         label.Text = text;
-        label.Foreground = Solid(colour);
-        badge.BorderBrush = Solid(colour);
+        label.Foreground = Solid(color);
+        badge.BorderBrush = Solid(color);
         badge.Background = Solid(background);
     }
 
@@ -956,6 +1293,7 @@ public sealed class LiveClipsWindow : Window
 
     void LoadClip(MediaEntry entry, int channel)
     {
+        ClearStillPreview();
         var player = channel == 0 ? _channelA : _channelB;
         var camera = channel == 0 ? _cameraA : _cameraB;
         if (FillIsLive(channel))
@@ -983,11 +1321,13 @@ public sealed class LiveClipsWindow : Window
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, _session?.Thumbnail(entry));
         RefreshTagBox(channel);
         SyncTransport(channel);
+        UpdateDrawSurface();
         _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
     void LoadCamera(MediaEntry entry, int channel)
     {
+        ClearStillPreview();
         if (FillIsLive(channel))
         {
             // Same rule as a clip: the live picture stays until TAKE.
@@ -1046,6 +1386,7 @@ public sealed class LiveClipsWindow : Window
 
     void Clear(int channel)
     {
+        ClearStillPreview();
         var player = channel == 0 ? _channelA : _channelB;
         var camera = channel == 0 ? _cameraA : _cameraB;
         player.Open(null);
@@ -1145,6 +1486,11 @@ public sealed class LiveClipsWindow : Window
     void Shutdown()
     {
         _watch.Stop();
+        _drawWatch.Stop();
+        SaveDrawDocument();
+        if (_drawPublishedRemote) { AnnotationRemote.Clear(); _drawPublishedRemote = false; }
+        PreviewSync.Changed -= SharedPreviewChanged;
+        _drawLayer.Changed -= DrawChanged;
         foreach (var (feed, handler) in _cameraHandlers) feed.FrameReady -= handler;
         _cameraHandlers.Clear();
         if (_channelCameraA.Handler is { } channelA) _channelCameraA.Feed?.FrameReady -= channelA;

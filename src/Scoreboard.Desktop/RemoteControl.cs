@@ -57,7 +57,7 @@ public sealed class RemoteControlServer : IDisposable
 
     /// <summary>
     /// The program graphic as a PNG, rendered by the app's own scorebug view. <c>/watch</c> used to
-    /// rebuild the layout in HTML, which lost the real fonts, the palette colours and the made
+    /// rebuild the layout in HTML, which lost the real fonts, the palette colors and the made
     /// icons; a picture of the actual graphic cannot drift from what the audience sees.
     /// The number is a version the page watches so it only downloads a frame that changed.
     /// </summary>
@@ -81,7 +81,7 @@ public sealed class RemoteControlServer : IDisposable
 
     /// <summary>
     /// The wall board page. It shows one picture of the program graphic and swaps that picture when
-    /// the version changes, so nothing is rebuilt in the browser and no font or colour can be lost.
+    /// the version changes, so nothing is rebuilt in the browser and no font or color can be lost.
     /// </summary>
     const string WatchPage = """
         <!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -312,7 +312,7 @@ public sealed class RemoteControlServer : IDisposable
         if (request.Path == "/watch.png" && request.Method == "GET")
         {
             // The picture itself, drawn by the app's own scorebug view. This is what makes the wall
-            // board look like the broadcast: real fonts, real palette colours, real logos.
+            // board look like the broadcast: real fonts, real palette colors, real logos.
             var query = Form(request.Query);
             var width = int.TryParse(query.GetValueOrDefault("w"), out var requested) ? Math.Clamp(requested, 160, 3840) : 0;
             var frame = WatchImage?.Invoke(query.GetValueOrDefault("display"), width);
@@ -427,6 +427,127 @@ public sealed class RemoteControlServer : IDisposable
             await Write(stream, ok ? 200 : 400, "application/json; charset=utf-8", JsonSerializer.Serialize(new { ok }));
             return;
         }
+        if (request.Path == "/api/annotations/current" && request.Method == "GET")
+        {
+            var query = Form(request.Query);
+            int? frame = int.TryParse(query.GetValueOrDefault("frame", string.Empty), out var requestedFrame)
+                ? Math.Max(0, requestedFrame) : null;
+            await Write(stream, 200, "application/json; charset=utf-8", AnnotationRemote.BuildCurrentJson(frame));
+            return;
+        }
+        if (request.Path == "/api/annotations/clip" && request.Method == "GET")
+        {
+            await Write(stream, 200, "application/json; charset=utf-8", AnnotationRemote.BuildClipJson());
+            return;
+        }
+        if (request.Path == "/api/annotations/frame" && request.Method == "GET")
+        {
+            var picture = AnnotationRemote.FrameJpeg;
+            if (picture is null || picture.Length == 0)
+            {
+                await Write(stream, 404, "text/plain; charset=utf-8", "No annotated frame yet.");
+                return;
+            }
+            var contentType = picture.Length >= 2 && picture[0] == 0xFF && picture[1] == 0xD8 ? "image/jpeg" : "image/png";
+            await WriteBytes(stream, 200, contentType, picture);
+            return;
+        }
+        if (request.Path == "/api/annotations/video" && request.Method == "GET")
+        {
+            var clip = AnnotationRemote.ClipFile;
+            if (clip is null)
+            {
+                await Write(stream, 404, "text/plain; charset=utf-8", "No annotated clip yet.");
+                return;
+            }
+            await WriteFile(stream, clip, request.Headers.TryGetValue("Range", out var range) ? range : null);
+            return;
+        }
+        if (request.Path == "/api/plays" && request.Method == "GET")
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null)
+            {
+                await Write(stream, 200, "application/json; charset=utf-8", "{\"gameId\":\"\",\"plays\":[]}");
+                return;
+            }
+            var document = hub.Snapshot();
+            var payload = new
+            {
+                gameId = string.IsNullOrWhiteSpace(document.GameId) ? hub.GameId : document.GameId,
+                plays = document.Plays
+            };
+            await Write(stream, 200, "application/json; charset=utf-8", JsonSerializer.Serialize(payload));
+            return;
+        }
+        if (request.Path == "/api/plays/log" && request.Method == "POST")
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null)
+            {
+                await Write(stream, 503, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "The play log is not open on the desktop yet." }));
+                return;
+            }
+            if (!TryParseJsonObject(request.Body, out var body))
+            {
+                await Write(stream, 400, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "Send the play as a JSON object." }));
+                return;
+            }
+            var play = hub.LogCurrent();
+            ApplyPlayFields(body, play);
+            var saved = hub.UpdatePlay(play) ?? play;
+            await Write(stream, 200, "application/json; charset=utf-8", JsonSerializer.Serialize(saved));
+            return;
+        }
+        if (request.Path == "/api/plays/update" && request.Method == "POST")
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null)
+            {
+                await Write(stream, 503, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "The play log is not open on the desktop yet." }));
+                return;
+            }
+            if (!TryParseJsonObject(request.Body, out var body))
+            {
+                await Write(stream, 400, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "Send the play as a JSON object." }));
+                return;
+            }
+            var id = JsonText(body, "id");
+            var existing = string.IsNullOrWhiteSpace(id) ? null : hub.Snapshot().FindPlay(id);
+            if (existing is null)
+            {
+                await Write(stream, 404, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "That play is no longer in the log." }));
+                return;
+            }
+            var play = existing.Copy();
+            ApplyPlayFields(body, play);
+            var saved = hub.UpdatePlay(play) ?? play;
+            await Write(stream, 200, "application/json; charset=utf-8", JsonSerializer.Serialize(saved));
+            return;
+        }
+        if ((request.Path == "/api/plays/delete" && request.Method == "POST")
+            || (request.Path == "/api/plays/delete" && request.Method == "DELETE"))
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null)
+            {
+                await Write(stream, 503, "application/json; charset=utf-8",
+                    JsonSerializer.Serialize(new { ok = false, message = "The play log is not open on the desktop yet." }));
+                return;
+            }
+            string id;
+            if (TryParseJsonObject(request.Body, out var body)) id = JsonText(body, "id");
+            else id = Form(request.Body).GetValueOrDefault("id", string.Empty);
+            var ok = !string.IsNullOrWhiteSpace(id) && hub.DeletePlay(id);
+            await Write(stream, ok ? 200 : 404, "application/json; charset=utf-8",
+                JsonSerializer.Serialize(new { ok, message = ok ? string.Empty : "That play is no longer in the log." }));
+            return;
+        }
         if (request.Path == "/api/action" && request.Method == "POST")
         {
             var form = Form(request.Body);
@@ -533,16 +654,16 @@ public sealed class RemoteControlServer : IDisposable
                     }
                     case "team.color":
                     {
-                        var colour = form.GetValueOrDefault("value", string.Empty).Trim();
-                        if (colour.Length == 0) return (false, "Enter a hex colour.");
-                        if (!colour.StartsWith('#')) colour = "#" + colour;
+                        var color = form.GetValueOrDefault("value", string.Empty).Trim();
+                        if (color.Length == 0) return (false, "Enter a hex color.");
+                        if (!color.StartsWith('#')) color = "#" + color;
                         // Both #RRGGBB and #AARRGGBB are accepted; the graphic stores either.
-                        if (colour.Length is not (7 or 9) || !colour[1..].All(Uri.IsHexDigit)) return (false, "Use a colour like #38D7A3.");
+                        if (color.Length is not (7 or 9) || !color[1..].All(Uri.IsHexDigit)) return (false, "Use a color like #38D7A3.");
                         var s0 = _engine.State;
                         _engine.SetTeamIdentity(side, side ? s0.HomeTeam : s0.AwayTeam,
                             side ? s0.HomeAbbreviation : s0.AwayAbbreviation,
                             side ? s0.HomeLogoPath : s0.AwayLogoPath,
-                            colour,
+                            color,
                             side ? s0.HomeSecondaryColor : s0.AwaySecondaryColor);
                         return (true, string.Empty);
                     }
@@ -649,6 +770,7 @@ public sealed class RemoteControlServer : IDisposable
             staged = _host.HasStagedChanges,
             live = _host.LiveScoreClock,
             cue = CueElement(),
+            annotations = AnnotationRemote.SummaryElement(),
             locked = LockState?.Invoke() == true
         };
         return JsonSerializer.Serialize(state);
@@ -665,7 +787,7 @@ public sealed class RemoteControlServer : IDisposable
         catch { return JsonDocument.Parse("{}").RootElement.Clone(); }
     }
 
-    /// <summary>#RRGGBB for a browser field and a colour swatch: WPF stores #AARRGGBB, CSS does not.</summary>
+    /// <summary>#RRGGBB for a browser field and a color swatch: WPF stores #AARRGGBB, CSS does not.</summary>
     static string Hex(string? value)
     {
         var text = (value ?? string.Empty).Trim();
@@ -712,6 +834,135 @@ public sealed class RemoteControlServer : IDisposable
             else
                 _attempts[ip] = (1, DateTimeOffset.UtcNow);
         }
+    }
+
+    static bool TryParseJsonObject(string? body, out JsonElement root)
+    {
+        root = default;
+        var text = (body ?? string.Empty).Trim();
+        if (text.Length == 0) return false;
+        try
+        {
+            using var parsed = JsonDocument.Parse(text);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Object) return false;
+            root = parsed.RootElement.Clone();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    static bool TryJson(JsonElement body, string name, out JsonElement value)
+    {
+        foreach (var property in body.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            value = property.Value;
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    static string JsonText(JsonElement body, string name, string fallback = "")
+    {
+        if (!TryJson(body, name, out var value)) return fallback;
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? fallback,
+            JsonValueKind.Number => value.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => fallback
+        };
+    }
+
+    static int JsonInt(JsonElement body, string name, int fallback)
+    {
+        if (!TryJson(body, name, out var value)) return fallback;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)) return number;
+        return value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out var parsed) ? parsed : fallback;
+    }
+
+    static double JsonDouble(JsonElement body, string name, double fallback)
+    {
+        if (!TryJson(body, name, out var value)) return fallback;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number)) return number;
+        return value.ValueKind == JsonValueKind.String
+            && double.TryParse(value.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : fallback;
+    }
+
+    static bool JsonBool(JsonElement body, string name, bool fallback)
+    {
+        if (!TryJson(body, name, out var value)) return fallback;
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => value.TryGetInt32(out var number) && number != 0,
+            JsonValueKind.String => value.GetString()?.Trim().ToLowerInvariant() switch
+            {
+                "true" or "1" or "yes" or "on" => true,
+                "false" or "0" or "no" or "off" => false,
+                _ => fallback
+            },
+            _ => fallback
+        };
+    }
+
+    static List<string> JsonStrings(JsonElement body, string name)
+    {
+        if (!TryJson(body, name, out var value)) return [];
+        var list = new List<string>();
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+            {
+                var text = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                if (!string.IsNullOrWhiteSpace(text)) list.Add(text.Trim());
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.String)
+        {
+            list.AddRange((value.GetString() ?? "").Split([',', ';', '|'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+        return list;
+    }
+
+    /// <summary>Copies the editable play fields present in a remote JSON body onto one play record.</summary>
+    static void ApplyPlayFields(JsonElement body, PlayRecord play)
+    {
+        if (TryJson(body, "playType", out var playType))
+        {
+            if (playType.ValueKind == JsonValueKind.String
+                && Enum.TryParse<PlayType>(playType.GetString(), ignoreCase: true, out var parsedType)) play.PlayType = parsedType;
+            else if (playType.ValueKind == JsonValueKind.Number && playType.TryGetInt32(out var number)
+                && Enum.IsDefined(typeof(PlayType), number)) play.PlayType = (PlayType)number;
+        }
+        if (TryJson(body, "result", out _)) play.Result = JsonText(body, "result");
+        if (TryJson(body, "yards", out _)) play.Yards = JsonInt(body, "yards", play.Yards);
+        if (TryJson(body, "success", out _)) play.Success = JsonBool(body, "success", play.Success);
+        if (TryJson(body, "team", out _)) play.Team = JsonText(body, "team");
+        if (TryJson(body, "opponent", out _)) play.Opponent = JsonText(body, "opponent");
+        if (TryJson(body, "playerName", out _)) play.PlayerName = JsonText(body, "playerName");
+        if (TryJson(body, "teammates", out _)) play.Teammates = JsonStrings(body, "teammates");
+        if (TryJson(body, "formation", out _)) play.Formation = JsonText(body, "formation");
+        if (TryJson(body, "pressure", out _)) play.Pressure = JsonText(body, "pressure");
+        if (TryJson(body, "hash", out _)) play.Hash = JsonText(body, "hash");
+        if (TryJson(body, "direction", out _)) play.Direction = JsonText(body, "direction");
+        if (TryJson(body, "fieldZone", out _)) play.FieldZone = JsonText(body, "fieldZone");
+        if (TryJson(body, "notes", out _)) play.Notes = JsonText(body, "notes");
+        if (TryJson(body, "rating", out _)) play.Rating = JsonInt(body, "rating", play.Rating);
+        if (TryJson(body, "tags", out _)) play.Tags = JsonStrings(body, "tags");
+        if (TryJson(body, "down", out _)) play.Down = JsonInt(body, "down", play.Down);
+        if (TryJson(body, "distance", out _)) play.Distance = JsonInt(body, "distance", play.Distance);
+        if (TryJson(body, "markInBack", out _)) play.MarkInBack = JsonDouble(body, "markInBack", play.MarkInBack);
+        if (TryJson(body, "markOutBack", out _)) play.MarkOutBack = JsonDouble(body, "markOutBack", play.MarkOutBack);
+        if (TryJson(body, "cameraIndex", out _)) play.CameraIndex = JsonInt(body, "cameraIndex", play.CameraIndex);
+        if (TryJson(body, "clipPath", out _)) play.ClipPath = JsonText(body, "clipPath");
+        if (TryJson(body, "annotationSetId", out _)) play.AnnotationSetId = JsonText(body, "annotationSetId");
+        play.Normalize();
     }
 
     static Dictionary<string, string> Form(string body)
@@ -763,9 +1014,81 @@ public sealed class RemoteControlServer : IDisposable
         await stream.FlushAsync();
     }
 
+    /// <summary>Streams a published review clip with Range support so browsers can play and seek it.</summary>
+    static async Task WriteFile(NetworkStream stream, string path, string? rangeHeader)
+    {
+        FileInfo info;
+        try
+        {
+            info = new FileInfo(path);
+            if (!info.Exists) { await Write(stream, 404, "text/plain; charset=utf-8", "No annotated clip yet."); return; }
+        }
+        catch { await Write(stream, 404, "text/plain; charset=utf-8", "No annotated clip yet."); return; }
+        long start = 0, end = Math.Max(0, info.Length - 1);
+        var status = 200;
+        var requested = (rangeHeader ?? string.Empty).Trim();
+        if (requested.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) && info.Length > 0)
+        {
+            var spec = requested[6..].Split(',')[0].Trim();
+            var dash = spec.IndexOf('-');
+            if (dash >= 0)
+            {
+                var fromText = spec[..dash].Trim();
+                var toText = spec[(dash + 1)..].Trim();
+                if (fromText.Length == 0 && long.TryParse(toText, out var suffix))
+                    start = Math.Max(0, info.Length - Math.Max(0, suffix));
+                else if (long.TryParse(fromText, out var from))
+                {
+                    start = Math.Clamp(from, 0, Math.Max(0, info.Length - 1));
+                    if (toText.Length > 0 && long.TryParse(toText, out var to))
+                        end = Math.Clamp(to, start, Math.Max(0, info.Length - 1));
+                }
+                status = 206;
+            }
+        }
+        var length = Math.Max(0, end - start + 1);
+        var contentType = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            ".mkv" => "video/x-matroska",
+            ".avi" => "video/x-msvideo",
+            ".mp3" => "audio/mpeg",
+            ".wav" => "audio/wav",
+            _ => "application/octet-stream"
+        };
+        var head = new StringBuilder()
+            .Append($"HTTP/1.1 {status} {(status == 206 ? "Partial Content" : "OK")}\r\n")
+            .Append($"Content-Type: {contentType}\r\n")
+            .Append($"Content-Length: {length}\r\n")
+            .Append("Accept-Ranges: bytes\r\n")
+            .Append("Cache-Control: no-store\r\n")
+            .Append("X-Content-Type-Options: nosniff\r\n")
+            .Append("Connection: close\r\n");
+        if (status == 206) head.Append($"Content-Range: bytes {start}-{end}/{info.Length}\r\n");
+        head.Append("\r\n");
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head.ToString()));
+        if (length > 0)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            file.Seek(start, SeekOrigin.Begin);
+            var buffer = new byte[64 * 1024];
+            long left = length;
+            while (left > 0)
+            {
+                var read = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, left)));
+                if (read <= 0) break;
+                await stream.WriteAsync(buffer.AsMemory(0, read));
+                left -= read;
+            }
+        }
+        await stream.FlushAsync();
+    }
+
     static async Task Write(NetworkStream stream, int status, string contentType, string body, string? extraHeaders = null)
     {
-        var reason = status switch { 200 => "OK", 303 => "See Other", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 423 => "Locked", 429 => "Too Many Requests", _ => "OK" };
+        var reason = status switch { 200 => "OK", 303 => "See Other", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 423 => "Locked", 429 => "Too Many Requests", 503 => "Service Unavailable", _ => "OK" };
         var bytes = Encoding.UTF8.GetBytes(body ?? string.Empty);
         var head = new StringBuilder()
             .Append($"HTTP/1.1 {status} {reason}\r\n")
@@ -775,7 +1098,7 @@ public sealed class RemoteControlServer : IDisposable
             .Append("X-Content-Type-Options: nosniff\r\n")
             .Append("X-Frame-Options: DENY\r\n")
             .Append("Referrer-Policy: no-referrer\r\n")
-            .Append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:\r\n")
+            .Append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'\r\n")
             .Append("Connection: close\r\n");
         if (!string.IsNullOrEmpty(extraHeaders)) head.Append($"Set-Cookie: {extraHeaders}\r\n");
         if (status == 303) head.Append("Location: /\r\n");

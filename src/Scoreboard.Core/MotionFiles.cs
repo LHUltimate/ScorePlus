@@ -7,7 +7,7 @@ namespace Scoreboard.Core;
 /// <summary>
 /// The two files the makers trade with other shows and other machines: a ScorePlus Transition
 /// (<c>.spt</c>) holding one hand-over, and a ScorePlus Animation (<c>.spa</c>) holding one piece of
-/// motion. Both are plain, indented JSON with every keyframe, colour key and phase in them, so a
+/// motion. Both are plain, indented JSON with every keyframe, color key and phase in them, so a
 /// layout, a display or a saved game carries its motion without needing anything else. A clip can
 /// also be written and read on its own, which is what an export from a maker does.
 /// </summary>

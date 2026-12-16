@@ -24,9 +24,9 @@ public sealed class PaintTextureWindow : Window
     readonly ListBox _textStops = new() { Height = 78 };
     readonly ListBox _plateStops = new() { Height = 78 };
     readonly TextBox _textOffset = Field("0");
-    readonly TextBox _textColour = Field("#FFFFFFFF");
+    readonly TextBox _textColor = Field("#FFFFFFFF");
     readonly TextBox _plateOffset = Field("0");
-    readonly TextBox _plateColour = Field("#FFFFFFFF");
+    readonly TextBox _plateColor = Field("#FFFFFFFF");
     readonly System.Windows.Threading.DispatcherTimer _apply = new() { Interval = TimeSpan.FromMilliseconds(180) };
     CheckBox? _textPaintOn;
     CheckBox? _platePaintOn;
@@ -185,14 +185,14 @@ public sealed class PaintTextureWindow : Window
         panel.Children.Add(list);
         var stopRow = new WrapPanel();
         var offset = text ? _textOffset : _plateOffset;
-        var colour = text ? _textColour : _plateColour;
+        var color = text ? _textColor : _plateColor;
         stopRow.Children.Add(new TextBlock { Text = "At", FontSize = 10, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
         offset.Width = 52;
         stopRow.Children.Add(offset);
-        colour.Width = 92;
-        stopRow.Children.Add(colour);
+        color.Width = 92;
+        stopRow.Children.Add(color);
         var pick = new Button { Content = "Pick…", MinHeight = 26, Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(4, 2, 0, 2) };
-        pick.Click += (_, _) => { if (ColorPickerWindow.Pick(this, colour.Text) is string picked) { colour.Text = picked; UpdateStop(text); } };
+        pick.Click += (_, _) => { if (ColorPickerWindow.Pick(this, color.Text) is string picked) { color.Text = picked; UpdateStop(text); } };
         stopRow.Children.Add(pick);
         panel.Children.Add(stopRow);
         var stopButtons = new StackPanel { Orientation = Orientation.Horizontal };
@@ -519,7 +519,7 @@ public sealed class PaintTextureWindow : Window
             // nested stop row, so clearing only the column panel would leave those parents in place.
             foreach (var shared in new FrameworkElement[]
             {
-                _preview, _textStops, _plateStops, _textOffset, _textColour, _plateOffset, _plateColour
+                _preview, _textStops, _plateStops, _textOffset, _textColor, _plateOffset, _plateColor
             })
             {
                 if (shared.Parent is Panel parent) parent.Children.Remove(shared);
@@ -550,8 +550,8 @@ public sealed class PaintTextureWindow : Window
     {
         var paint = GradientForEdit(text);
         var offset = Number(text ? _textOffset.Text : _plateOffset.Text, 0.5, 0, 1);
-        var colour = Colour(text ? _textColour.Text : _plateColour.Text);
-        paint.Stops.Add(new GradientStopModel(offset, colour));
+        var color = HexColor(text ? _textColor.Text : _plateColor.Text);
+        paint.Stops.Add(new GradientStopModel(offset, color));
         paint.Normalize();
         RefreshStops(text);
         Touch();
@@ -563,7 +563,7 @@ public sealed class PaintTextureWindow : Window
         var list = text ? _textStops : _plateStops;
         if (paint is null || list.SelectedIndex < 0 || list.SelectedIndex >= paint.Stops.Count) return;
         paint.Stops[list.SelectedIndex].Offset = Number(text ? _textOffset.Text : _plateOffset.Text, paint.Stops[list.SelectedIndex].Offset, 0, 1);
-        paint.Stops[list.SelectedIndex].Color = Colour(text ? _textColour.Text : _plateColour.Text);
+        paint.Stops[list.SelectedIndex].Color = HexColor(text ? _textColor.Text : _plateColor.Text);
         paint.Normalize();
         RefreshStops(text);
         Touch();
@@ -587,7 +587,7 @@ public sealed class PaintTextureWindow : Window
         if (paint is null || list.SelectedIndex < 0 || list.SelectedIndex >= paint.Stops.Count) return;
         var stop = paint.Stops[list.SelectedIndex];
         (text ? _textOffset : _plateOffset).Text = stop.Offset.ToString("0.##", CultureInfo.CurrentCulture);
-        (text ? _textColour : _plateColour).Text = stop.Color;
+        (text ? _textColor : _plateColor).Text = stop.Color;
     }
 
     void RefreshStops(bool text)
@@ -667,7 +667,7 @@ public sealed class PaintTextureWindow : Window
         return Math.Clamp(value, min, max);
     }
 
-    static string Colour(string? text)
+    static string HexColor(string? text)
     {
         var value = (text ?? "").Trim();
         if (value.Length >= 4 && value[0] == '#' && value[1..].Length is 3 or 4 or 6 or 8 && value[1..].All(Uri.IsHexDigit)) return value;

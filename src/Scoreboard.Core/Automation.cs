@@ -62,7 +62,9 @@ public enum AutomationField
     /// set. The object is named in <see cref="AutomationCondition.Key"/> — an element id, or a
     /// layer group id, which reads as on while any member is visible.
     /// </summary>
-    ObjectVisible
+    ObjectVisible,
+    /// <summary>The words the audience clock prints: Clock, Final, End of Reg. or Halftime.</summary>
+    ClockMessage
 }
 
 public enum AutomationOperator
@@ -118,7 +120,9 @@ public enum AutomationActionKind
     /// celebration or a stinger. <see cref="AutomationAction.Value"/> is the clip's path, so an old
     /// rule that never used it reads as an empty path and does nothing.
     /// </summary>
-    PlayMedia
+    PlayMedia,
+    /// <summary>Changes what the audience clock shows: the time, Final, End of Reg. or Halftime.</summary>
+    ClockMessage
 }
 
 /// <summary>When an action runs in a rule whose conditions include a wait-until step.</summary>
@@ -192,10 +196,10 @@ public sealed class AutomationAction
     public string LayoutId { get; set; } = "";
     public string ElementId { get; set; } = "";
 
-    /// <summary>Colour, text, or the layout id when the action is SwitchLayout.</summary>
+    /// <summary>Color, text, or the layout id when the action is SwitchLayout.</summary>
     public string Value { get; set; } = "#FFFF3B30";
 
-    /// <summary>Where a colour action gets its colour: a fixed value or a team palette slot.</summary>
+    /// <summary>Where a color action gets its color: a fixed value or a team palette slot.</summary>
     public ScorebugColorSource ColorSource { get; set; } = ScorebugColorSource.Custom;
 
     /// <summary>The first number: opacity, x, width, and so on.</summary>
@@ -213,10 +217,10 @@ public sealed class AutomationAction
     /// </summary>
     public string MediaTag { get; set; } = "";
 
-    /// <summary>The colour a Play Media action removes from the clip, or blank for no key.</summary>
+    /// <summary>The color a Play Media action removes from the clip, or blank for no key.</summary>
     public string MediaChromaColor { get; set; } = "";
 
-    /// <summary>How far a pixel may be from the key colour and still disappear, 0–1.</summary>
+    /// <summary>How far a pixel may be from the key color and still disappear, 0–1.</summary>
     public double MediaChromaTolerance { get; set; } = 0.16;
 
     public AutomationAction Copy() => new()
@@ -362,7 +366,8 @@ public static class AutomationRules
         (AutomationField.PenaltyHome, "Flag Is On Home Team"),
         (AutomationField.GameEnded, "Game Ended"),
         (AutomationField.RecordSettled, "Result Recorded"),
-        (AutomationField.ObjectVisible, "Object Is On (Live Switch)")
+        (AutomationField.ObjectVisible, "Object Is On (Live Switch)"),
+        (AutomationField.ClockMessage, "Clock Shows")
     ];
 
     public static readonly (AutomationOperator Operator, string Label)[] Operators =
@@ -378,7 +383,7 @@ public static class AutomationRules
         (AutomationOperator.IsFalse, "Is False")
     ];
 
-    /// <summary>Colour choices offered by a colour action, including both teams' palettes.</summary>
+    /// <summary>Color choices offered by a color action, including both teams' palettes.</summary>
     public static readonly (ScorebugColorSource Source, string Label)[] ColorSources =
     [
         (ScorebugColorSource.Custom, "Custom Color"),
@@ -415,7 +420,8 @@ public static class AutomationRules
         (AutomationActionKind.MoveObjects, "Move Objects"),
         (AutomationActionKind.SetBold, "Bold"),
         (AutomationActionKind.SetItalic, "Italic"),
-        (AutomationActionKind.PlayMedia, "Play Media · mark in · chroma")
+        (AutomationActionKind.PlayMedia, "Play Media · mark in · chroma"),
+        (AutomationActionKind.ClockMessage, "Clock Shows")
     ];
 
     /// <summary>Actions that change nothing but dynamic text styling on the target element.</summary>
@@ -427,6 +433,7 @@ public static class AutomationRules
     {
         AutomationField.PossessionSide => ["Home", "Away"],
         AutomationField.PenaltyType => ["False Start", "Holding", "Pass Interference", "Offside", "Delay of Game", "Personal Foul"],
+        AutomationField.ClockMessage => ClockMessageChoices,
         _ => []
     };
 
@@ -434,7 +441,7 @@ public static class AutomationRules
     public static bool IsCommandAction(AutomationActionKind kind) => kind is
         AutomationActionKind.RunMacro or AutomationActionKind.MediaOnAir
         or AutomationActionKind.MediaOffAir or AutomationActionKind.PlayMedia
-        or AutomationActionKind.SwitchLayout;
+        or AutomationActionKind.SwitchLayout or AutomationActionKind.ClockMessage;
 
     /// <summary>True for fields whose value is a game clock, so the editor can show MM:SS.</summary>
     public static bool IsClockField(AutomationField field) => field is
@@ -519,7 +526,38 @@ public static class AutomationRules
         or AutomationField.ObjectVisible;
 
     public static bool IsTextField(AutomationField field) =>
-        field is AutomationField.Sport or AutomationField.PenaltyType or AutomationField.PossessionSide;
+        field is AutomationField.Sport or AutomationField.PenaltyType or AutomationField.PossessionSide
+            or AutomationField.ClockMessage;
+
+    /// <summary>The canonical labels the clock-show condition and action offer.</summary>
+    public static readonly string[] ClockMessageChoices = ["Clock", "Final", "End of Reg.", "Halftime"];
+
+    /// <summary>The audience clock's printed word for a clock message, as the condition reads it.</summary>
+    public static string ClockMessageLabel(GameClockMessage message) => message switch
+    {
+        GameClockMessage.Final => "Final",
+        GameClockMessage.EndOfRegulation => "End of Reg.",
+        GameClockMessage.Halftime => "Halftime",
+        _ => "Clock"
+    };
+
+    /// <summary>Reads a clock-show label written by an operator, an older rule or a remote.</summary>
+    public static GameClockMessage ParseClockMessage(string? value)
+    {
+        var clean = (value ?? "").Trim();
+        if (clean.Length == 0) return GameClockMessage.Clock;
+        if (clean.Equals("Final", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("FINAL", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("Final/OT", StringComparison.OrdinalIgnoreCase)) return GameClockMessage.Final;
+        if (clean.Equals("End of Reg.", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("End of regulation", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("EndOfRegulation", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("End of Reg", StringComparison.OrdinalIgnoreCase)) return GameClockMessage.EndOfRegulation;
+        if (clean.Equals("Halftime", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("Half time", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("HALFTIME", StringComparison.OrdinalIgnoreCase)) return GameClockMessage.Halftime;
+        return GameClockMessage.Clock;
+    }
 
     public static bool IsNumericField(AutomationField field) => !IsBooleanField(field) && !IsTextField(field);
 
@@ -657,6 +695,7 @@ public static class AutomationRules
         AutomationField.Sport => state.SportId,
         AutomationField.PenaltyType => state.PenaltyType,
         AutomationField.PossessionSide => state.HomePossession ? "Home" : "Away",
+        AutomationField.ClockMessage => ClockMessageLabel(state.ClockMessage),
         AutomationField.CustomStat => state.Stats.FirstOrDefault(stat =>
             string.Equals(stat.Name, condition.Key, StringComparison.OrdinalIgnoreCase))?.Display ?? "",
         _ => ""
@@ -707,10 +746,14 @@ public static class AutomationRules
                     or AutomationActionKind.SetBorderColor) && action.ColorSource == ScorebugColorSource.Custom
                     && string.IsNullOrWhiteSpace(action.Value))
                     action.Value = "#FFFF3B30";
-                // A move-objects action names a layer, so a colour left over from another kind must
+                // A move-objects action names a layer, so a color left over from another kind must
                 // go; empty already means the whole board.
                 if (action.Kind == AutomationActionKind.MoveObjects && !IsNamedLayer(action.Value))
                     action.Value = "";
+                // A clock-show action always stores one of the four canonical words, so an old or
+                // hand-edited value cannot make the audience clock fall back to the time.
+                if (action.Kind == AutomationActionKind.ClockMessage)
+                    action.Value = ClockMessageLabel(ParseClockMessage(action.Value));
             }
             normalized.Add(rule);
         }
@@ -718,13 +761,13 @@ public static class AutomationRules
     }
 
     /// <summary>
-    /// True when a move-objects action names a layer. A value that is empty, or still a colour from
+    /// True when a move-objects action names a layer. A value that is empty, or still a color from
     /// a previous kind, is not a name and means the whole board.
     /// </summary>
     public static bool IsNamedLayer(string? value) => !string.IsNullOrWhiteSpace(value)
         && !value.TrimStart().StartsWith('#');
 
-    /// <summary>The colour an action paints, resolving a team palette slot against the current game.</summary>
+    /// <summary>The color an action paints, resolving a team palette slot against the current game.</summary>
     public static string ResolveColor(AutomationAction action, GameState? state) =>
         action.ColorSource == ScorebugColorSource.Custom
             ? action.Value
@@ -760,6 +803,7 @@ public static class AutomationRules
                 $"move {(!IsNamedLayer(action.Value) ? "every object" : action.Value.Trim())} → {action.Number:0.#}, {action.Number2:0.#}",
             AutomationActionKind.SetBold => $"{target} bold → {(action.Number >= 0.5 ? "on" : "off")}",
             AutomationActionKind.SetItalic => $"{target} italic → {(action.Number >= 0.5 ? "on" : "off")}",
+            AutomationActionKind.ClockMessage => $"clock shows → {ClockMessageLabel(ParseClockMessage(action.Value))}",
             _ => action.Kind.ToString()
         };
     }

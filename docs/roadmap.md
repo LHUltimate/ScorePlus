@@ -45,7 +45,7 @@ The plan starts from what the build actually does, so nothing below re-sells exi
 
 - **Display Studio** designs layouts with text, logo, shape, image, video, HTML and clock elements,
   gradients, procedural finishes, imported texture pictures, blend modes and effects.
-- **Transition Builder and Animation Maker** edit a clip's phases, tracks, colour keys, pieces and
+- **Transition Builder and Animation Maker** edit a clip's phases, tracks, color keys, pieces and
   triggers; clips travel with the layout and the show file, and are reused for state hand-overs,
   part motion and score reactions.
 - **Live Switch** owns PROGRAM/PREVIEW, layers, groups, part motion, layout states, multiview,
@@ -185,7 +185,7 @@ makes it part of the file.
   enlarges a circle of the frame, text label with a leader line, angle arc, arrow with a head at
   each end, sequence numbers, hash marks, and a "line of scrimmage / line to gain" preset that snaps
   to the field markings the operator sets once per camera.
-- **Colour and width presets** per operator, plus a high-contrast pair for a bright stadium board.
+- **Color and width presets** per operator, plus a high-contrast pair for a bright stadium board.
 - **Undo and redo** for strokes, with named steps in the existing undo stack; eraser by stroke and
   clear-all guarded by a confirmation.
 - **Telestration while live**: the same tools on the program output, still shared to every audience
@@ -198,7 +198,7 @@ makes it part of the file.
 - **Burn-in export**: render a marked range with its drawing and look into a file, and keep the
   drawing as data next to it so it can be edited later.
 - **Presenter mode**: a second operator can draw while the first keeps the playhead, each with their
-  own colour, and the desk names who drew what.
+  own color, and the desk names who drew what.
 - **Hand-off to the remote**: the remote page shows the annotated frame and can play the annotated
   clip, so the person deciding on the far side sees what the desk sees.
 
@@ -482,7 +482,7 @@ A stage is not finished when the happy path works. These apply to everything it 
 - **Keyboard first**: a shortcut for every command, visible focus, Tab order that follows the screen,
   Escape cancels a drag, Enter commits, shortcuts never fire while typing.
 - **Accessible by default**: contrast checked in both themes, targets at least 32 px, screen-reader
-  names on icon-only buttons, no state carried by colour alone, usable at 200 % scaling.
+  names on icon-only buttons, no state carried by color alone, usable at 200 % scaling.
 - **Consistent language**: the same verb for the same action everywhere (Publish, Take, Mark, Log,
   Export), one icon set, one confirmation shape.
 - **Works offline**: no feature that needs a network fails the show when the network is gone.

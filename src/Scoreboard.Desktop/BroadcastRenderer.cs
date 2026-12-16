@@ -110,7 +110,7 @@ public static class BroadcastRenderer
 
     /// <summary>
     /// Produces external fill and key planes. The key is white where the graphic is opaque and black
-    /// where it is transparent; the fill uses straight (not premultiplied) colour so a keyer can
+    /// where it is transparent; the fill uses straight (not premultiplied) color so a keyer can
     /// multiply it by the matte without making semi-transparent edges too dark.
     /// </summary>
     static (byte[] Fill, byte[] Key) LiftAlpha(BitmapSource source)
@@ -130,7 +130,7 @@ public static class BroadcastRenderer
             var red = pixels[offset + 2];
             if (alpha > 0)
             {
-                // Pbgra32 is premultiplied; 255/alpha turns it back into a straight fill colour.
+                // Pbgra32 is premultiplied; 255/alpha turns it back into a straight fill color.
                 blue = (byte)Math.Min(255, blue * 255 / alpha);
                 green = (byte)Math.Min(255, green * 255 / alpha);
                 red = (byte)Math.Min(255, red * 255 / alpha);

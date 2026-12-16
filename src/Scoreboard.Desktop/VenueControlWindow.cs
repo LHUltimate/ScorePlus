@@ -55,7 +55,7 @@ public sealed class VenueControlWindow : Window
     TextBox _dmxUniverse = new(), _dmxChannel = new(), _dmxValue = new();
     CheckBox _lightingEnabled = new() { Content = "Enabled" };
     readonly ProgressBar _lightPreview = new() { Height = 10, Minimum = 0, Maximum = 1 };
-    // The live lighting desk: every patched fixture in reach, with its own level and colour, so a
+    // The live lighting desk: every patched fixture in reach, with its own level and color, so a
     // light can be aimed without building a cue first.
     readonly ListBox _liveFixtureList = new() { Height = 110 };
     readonly TextBox _liveIntensity = new(), _liveRed = new(), _liveGreen = new(), _liveBlue = new(),
@@ -503,7 +503,7 @@ public sealed class VenueControlWindow : Window
             Button("Black out all", () => _runtime.BlackoutFixtures())));
         fixtures.Children.Add(new TextBlock
         {
-            Text = "Every patched fixture is listed above. Pick one, set its level and colour, then press Set light live: " +
+            Text = "Every patched fixture is listed above. Pick one, set its level and color, then press Set light live: " +
                    "it holds until you change it, a light cue takes the fixture, or you black it out. " +
                    "A fixture shows LIVE once it has a level of its own.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 6, 4, 0), Foreground = Muted
@@ -650,7 +650,7 @@ public sealed class VenueControlWindow : Window
     {
         if (_liveFixtureList.SelectedItem is not LiveFixtureRow row) return;
         // Only a genuinely different fixture loads a fresh set of values. Refreshing the list after
-        // Set light live used to fire this again and wipe the colour the operator had just typed.
+        // Set light live used to fire this again and wipe the color the operator had just typed.
         if (string.Equals(_liveLoadedFixture, row.Fixture.Id, StringComparison.OrdinalIgnoreCase)) return;
         _liveLoadedFixture = row.Fixture.Id;
         _liveIntensity.Text = "100";

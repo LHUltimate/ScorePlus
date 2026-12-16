@@ -67,6 +67,8 @@ public enum MacroActionKind
     LayoutGroup,
     /// <summary>Take a saved layout state, with that state's own hand-over.</summary>
     LayoutState,
+    /// <summary>Show or hide every layer that prints a chosen data field, on one layout or all layouts. Home is true for visible.</summary>
+    LayoutData,
     /// <summary>Fire a venue moment: graphic, lighting, audio and devices on one GO.</summary>
     VenueMoment,
     /// <summary>Send one value to a venue device (OSC, MIDI, DMX, HTTP, serial or IR).</summary>
@@ -109,6 +111,12 @@ public sealed class MacroAction
     /// <summary>The layout a LayerEffect step targets. Empty means the display's published layout.</summary>
     public string LayoutId { get; set; } = "";
 
+    /// <summary>
+    /// When set on a layout layer, group, state or data step, the step runs only while this layout is
+    /// on air for its display. Empty always runs the step.
+    /// </summary>
+    public string OnlyIfLayoutId { get; set; } = "";
+
     /// <summary>How long a Wait step pauses before the next step runs.</summary>
     public double WaitSeconds { get; set; } = 1;
 
@@ -136,6 +144,7 @@ public sealed class MacroAction
         Label = Label,
         DisplayId = DisplayId,
         LayoutId = LayoutId,
+        OnlyIfLayoutId = OnlyIfLayoutId,
         PlayerId = PlayerId,
         PlayerName = PlayerName,
         StatName = StatName,
@@ -152,6 +161,7 @@ public sealed class MacroAction
         Label = (Label ?? "").Trim();
         DisplayId = (DisplayId ?? "").Trim();
         LayoutId = (LayoutId ?? "").Trim();
+        OnlyIfLayoutId = (OnlyIfLayoutId ?? "").Trim();
         PlayerId = (PlayerId ?? "").Trim();
         PlayerName = (PlayerName ?? "").Trim();
         StatName = (StatName ?? "").Trim();
@@ -211,13 +221,17 @@ public sealed class MacroAction
         MacroActionKind.StoryboardScene => $"Storyboard scene · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.LayerEffect => $"Layer effect · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} · " +
             $"{(Value == 1 ? "blur" : Value == 2 ? "glow" : "none")}{ (Value == 0 ? "" : $" {(Math.Clamp(Amount, 0, 100))}%") }",
-        MacroActionKind.LayoutLayer => $"Layer · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}",
-        MacroActionKind.LayoutGroup => $"Group · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}",
-        MacroActionKind.LayoutState => $"State · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
+        MacroActionKind.LayoutLayer => $"Layer · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}{LayoutGuardSuffix}",
+        MacroActionKind.LayoutGroup => $"Group · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}{LayoutGuardSuffix}",
+        MacroActionKind.LayoutState => $"State · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}{LayoutGuardSuffix}",
+        MacroActionKind.LayoutData => $"Data · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}{LayoutGuardSuffix}",
         MacroActionKind.VenueMoment => $"Moment · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.VenueSend => $"Device · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} · {Value}",
         _ => Kind.ToString()
     };
+
+    [JsonIgnore]
+    string LayoutGuardSuffix => string.IsNullOrWhiteSpace(OnlyIfLayoutId) ? "" : " · if on chosen layout";
 
     [JsonIgnore]
     string ClockTitle => (Path ?? "").Trim().ToLowerInvariant() switch
@@ -322,7 +336,7 @@ public sealed class SavedMacro
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Label { get; set; } = "New macro";
-    /// <summary>Optional button colour, stored as a hex string. Empty uses the theme accent.</summary>
+    /// <summary>Optional button color, stored as a hex string. Empty uses the theme accent.</summary>
     public string Color { get; set; } = "";
     /// <summary>Legacy row-break hint for boards saved before explicit grid cells.</summary>
     public bool StartNewRow { get; set; }
@@ -366,7 +380,7 @@ public sealed class SavedMacro
         Label = (Label ?? "").Trim();
         if (Label.Length == 0) Label = "Macro";
         Color = (Color ?? "").Trim();
-        // A malformed colour is not a reason to drop the macro; it just falls back to the accent.
+        // A malformed color is not a reason to drop the macro; it just falls back to the accent.
         if (Color.Length is not (7 or 9) || Color[0] != '#' || !Color[1..].All(char.IsAsciiHexDigit)) Color = "";
         Row = Math.Clamp(Row, -1, 999);
         Column = Math.Clamp(Column, -1, 999);

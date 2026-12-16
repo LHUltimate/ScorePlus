@@ -143,8 +143,10 @@ public sealed class CameraSwitchWindow : Window
 
         _onAir.Text = "PROGRAMME · layout";
         _session?.StateChanged += SessionChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
         // A video hand-over made while this window is open joins the list without a restart.
         if (_catalog is not null) _catalog.Changed += CatalogChanged;
+        if (_venue is not null) _venue.Saved += VenueChanged;
         Loaded += (_, _) =>
         {
             // Keep the neutral black window surface even if another window's theme pass has
@@ -756,12 +758,12 @@ public sealed class CameraSwitchWindow : Window
         return cell;
     }
 
-    static Border Badge(string text, string colour) => new()
+    static Border Badge(string text, string color) => new()
     {
-        Background = Solid("#CC0A0A0A"), BorderBrush = Solid(colour), BorderThickness = new Thickness(1),
+        Background = Solid("#CC0A0A0A"), BorderBrush = Solid(color), BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(3, 0, 0, 0),
         Visibility = Visibility.Collapsed,
-        Child = new TextBlock { Text = text, FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid(colour) }
+        Child = new TextBlock { Text = text, FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid(color) }
     };
 
     void Load(MediaEntry entry, int fill)
@@ -880,6 +882,36 @@ public sealed class CameraSwitchWindow : Window
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         RefreshCameraTransitions();
+        RefreshCameras();
+        RefreshRouteSummary();
+        RefreshOutputTag();
+    }
+
+    void VenueChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(VenueChanged); return; }
+        RefreshRouteSummary();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        RefreshCameras();
+        RefreshRouteSummary();
+        RefreshOutputTag();
+        if (CameraRouting.HasAny)
+        {
+            var camera = CameraRouting.Active.Values.FirstOrDefault();
+            if (_entryA is not null && _entryA.CameraIndex == camera) _onAirFill = 0;
+            else if (_entryB is not null && _entryB.CameraIndex == camera) _onAirFill = 1;
+            _onAir.Text = $"ON AIR · CAMERA {camera + 1} · live from another surface";
+        }
+        else if (_onAirFill >= 0 && _playback?.IsCamera != true)
+        {
+            _onAirFill = -1;
+            _onAir.Text = "PROGRAMME · layout";
+        }
+        RefreshFillChrome();
     }
 
     void RefreshCameraTransitions()
@@ -906,12 +938,15 @@ public sealed class CameraSwitchWindow : Window
                 options.Add(new CameraTransition($"Layout · {layout.Name}",
                     LayoutTransition.Fade, clip));
             }
-            foreach (var video in _catalog.VideoTransitions)
+            foreach (var video in _catalog.VideoTransitions.Concat(_catalog.VideoAnimations))
             {
                 if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
                 if (!seen.Add($"video:{video.Id}")) continue;
+                var kind = _catalog.VideoAnimations.Any(item => string.Equals(item.Id, video.Id, StringComparison.OrdinalIgnoreCase))
+                    ? "Video animation" : "Video";
+                var attachment = VideoTransitionWindow.AttachmentLabel(video, _catalog);
                 options.Add(new CameraTransition(
-                    string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
+                    $"{kind} · {video.Name} · {attachment}",
                     LayoutTransition.Fade, null, video));
             }
         }
@@ -1191,9 +1226,13 @@ public sealed class CameraSwitchWindow : Window
     void Shutdown()
     {
         ClearCameraTransition();
-        CameraRouting.Clear();
+        // Only a take made in this window belongs to this window. Closing it must not clear a
+        // camera that another Work Together machine put on air.
+        if (_onAirFill >= 0) CameraRouting.Clear();
         _session?.StateChanged -= SessionChanged;
+        PreviewSync.Changed -= SharedPreviewChanged;
         if (_catalog is not null) _catalog.Changed -= CatalogChanged;
+        if (_venue is not null) _venue.Saved -= VenueChanged;
         foreach (var (feed, handler) in _wallHandlers) feed.FrameReady -= handler;
         _wallHandlers.Clear();
         DetachFill(0);

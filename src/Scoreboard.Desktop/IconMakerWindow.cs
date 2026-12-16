@@ -26,7 +26,7 @@ public sealed class IconMakerWindow : Window
     {
         Name = "IconColorSwatch", Width = 24, Height = 24, CornerRadius = new CornerRadius(4),
         BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x45, 0x52)),
-        VerticalAlignment = VerticalAlignment.Center, ToolTip = "Glyph colour"
+        VerticalAlignment = VerticalAlignment.Center, ToolTip = "Glyph color"
     };
     readonly TextBox _plate = new() { MinWidth = 100 };
     readonly CheckBox _round = new() { Content = "Round plate" };
@@ -247,12 +247,12 @@ public sealed class IconMakerWindow : Window
 
         var glyphRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         glyphRow.Children.Add(Field("GLYPH", _glyph));
-        glyphRow.Children.Add(Field("COLOUR", _color, _colorSwatch));
+        glyphRow.Children.Add(Field("COLOR", _color, _colorSwatch));
         glyphRow.Children.Add(Field("PLATE", _plate));
         editor.Children.Add(glyphRow);
         editor.Children.Add(new TextBlock
         {
-            Text = "The glyph is one to three characters — ★ ● ▲ ⚑ ⬤ ✚ or a letter. Colours take #RRGGBB or #AARRGGBB; a plate starting #00 is transparent.",
+            Text = "The glyph is one to three characters — ★ ● ▲ ⚑ ⬤ ✚ or a letter. Colors take #RRGGBB or #AARRGGBB; a plate starting #00 is transparent.",
             FontSize = 10, Opacity = 0.65, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0)
         });
         // A photograph can stand in for the glyph, either as the fallback design or for one data
@@ -762,13 +762,13 @@ public sealed class IconMakerWindow : Window
             catch { _previewImage.Source = null; _previewImage.Visibility = Visibility.Collapsed; _previewGlyph.Visibility = Visibility.Visible; }
         }
         var glyph = _glyph.Text.Trim();
-        var colour = _color.Text.Trim();
+        var color = _color.Text.Trim();
         var plate = _plate.Text.Trim();
         _previewGlyph.Text = string.IsNullOrWhiteSpace(glyph) ? "★" : glyph;
-        var glyphBrush = ScorebugRender.ParseBrush(string.IsNullOrWhiteSpace(colour) ? "#FFFFFF" : colour);
+        var glyphBrush = ScorebugRender.ParseBrush(string.IsNullOrWhiteSpace(color) ? "#FFFFFF" : color);
         _previewGlyph.Foreground = glyphBrush;
         _colorSwatch.Background = glyphBrush;
-        _colorSwatch.ToolTip = string.IsNullOrWhiteSpace(colour) ? "Glyph colour: default white" : $"Glyph colour: {colour}";
+        _colorSwatch.ToolTip = string.IsNullOrWhiteSpace(color) ? "Glyph color: default white" : $"Glyph color: {color}";
         _preview.Background = ScorebugRender.ParseBrush(plate);
         _preview.CornerRadius = new CornerRadius(_round.IsChecked == true ? 54 : 16);
         _preview.Opacity = double.TryParse(_opacity.Text, out var opacity) ? Math.Clamp(opacity, 0, 1) : 1;

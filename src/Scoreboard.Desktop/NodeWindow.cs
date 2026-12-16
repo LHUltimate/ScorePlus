@@ -175,13 +175,13 @@ public sealed class NodeWindow : Window
         Grid.SetColumnSpan(background, 3);
         Grid.SetRowSpan(background, 2);
         grid.Children.Add(background);
-        var colours = new[] { "#E63B3B", "#2ECC71", "#3D8FB8" };
-        for (var index = 0; index < colours.Length; index++)
+        var colors = new[] { "#E63B3B", "#2ECC71", "#3D8FB8" };
+        for (var index = 0; index < colors.Length; index++)
         {
             var bar = new Border
             {
-                Background = (Brush)new BrushConverter().ConvertFromString(colours[index])!,
-                Margin = new Thickness(index == 0 ? 0 : 2, 0, index == colours.Length - 1 ? 0 : 2, 0)
+                Background = (Brush)new BrushConverter().ConvertFromString(colors[index])!,
+                Margin = new Thickness(index == 0 ? 0 : 2, 0, index == colors.Length - 1 ? 0 : 2, 0)
             };
             Grid.SetColumn(bar, index);
             grid.Children.Add(bar);

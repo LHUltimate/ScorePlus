@@ -100,7 +100,7 @@ public sealed class SetupWindow : Window
         _folder.BorderThickness = new Thickness(0);
         _folder.Background = Brushes.Transparent;
         // The text, caret and selection have to be set here: a default WPF field picks its own
-        // colours from the Windows theme, which is how its text disappeared on a dark panel.
+        // colors from the Windows theme, which is how its text disappeared on a dark panel.
         _folder.Foreground = Ink;
         _folder.CaretBrush = Ink;
         _folder.SelectionBrush = Frozen(Color.FromRgb(0x14, 0xA6, 0x7C));
@@ -255,7 +255,7 @@ public sealed class SetupWindow : Window
         };
         var template = new ControlTemplate(typeof(Button));
         var chrome = new FrameworkElementFactory(typeof(Border), "Chrome");
-        // Bound, not fixed: the primary button changes colour when the install is done.
+        // Bound, not fixed: the primary button changes color when the install is done.
         chrome.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
         chrome.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
         chrome.SetValue(Border.BorderThicknessProperty, new Thickness(1));

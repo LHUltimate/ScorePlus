@@ -64,7 +64,7 @@ internal static class Program
             GamePersistSyncSmoke.Run();
 
             // The studio's background editor and the per-direction transition, exercised through the
-            // real window: pick a colour on an element that starts with "no background", then tick a
+            // real window: pick a color on an element that starts with "no background", then tick a
             // down transition, and read back both the model and the painted host.
             var smokeCatalogPath = Path.Combine(Path.GetTempPath(), $"smoke-bg-{Guid.NewGuid():N}.json");
             var smokeCatalog = new ScorebugCatalog(smokeCatalogPath);
@@ -91,7 +91,7 @@ internal static class Program
             var smokeHost = smokeCanvas.Children.OfType<Border>().First(border => (border.Tag as ScorebugElement)?.Id == smokeTarget.Id);
             var smokeAlpha = (smokeHost.Background as SolidColorBrush)?.Color.A ?? -1;
             if (smokeTarget.TransparentBackground || smokeTarget.Background != "#FF00FF00" || smokeAlpha <= 0)
-                throw new Exception($"FAIL: a background colour did not paint (transparent={smokeTarget.TransparentBackground}, colour={smokeTarget.Background}, alpha={smokeAlpha})");
+                throw new Exception($"FAIL: a background color did not paint (transparent={smokeTarget.TransparentBackground}, color={smokeTarget.Background}, alpha={smokeAlpha})");
             // Ticker-only controls stay out of an ordinary text element's panel. Turning the ticker
             // on reveals them, and the direction is written through the same save path as the rest.
             var tickerToggle = (CheckBox)smokeEditor.FindName("TickerInput")!;
@@ -363,7 +363,7 @@ internal static class Program
                 if (Math.Abs(editedKey.Time - 0.16) > 0.01)
                     throw new Exception($"FAIL: dragging a delayed key retimed it to {editedKey.Time:0.###}s instead of 0.16s");
 
-                // Colour keys sit below the numeric dots and follow the same delayed clock.
+                // Color keys sit below the numeric dots and follow the same delayed clock.
                 var probeColorList = (ListBox?)typeof(MotionMakerWindow)
                     .GetField("_colorList", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(keyMaker)
                     ?? throw new Exception("FAIL: the keyframe probe has no color key list");
@@ -386,7 +386,7 @@ internal static class Program
                 var editedColor = lateColor.Keys.FirstOrDefault(key => Math.Abs(key.Time - 0.05) < 0.001)
                     ?? throw new Exception("FAIL: updating a color key did not retime it");
                 if (!string.Equals(editedColor.Color, "#FF112233", StringComparison.OrdinalIgnoreCase))
-                    throw new Exception($"FAIL: updating a color key did not apply its colour ({editedColor.Color})");
+                    throw new Exception($"FAIL: updating a color key did not apply its color ({editedColor.Color})");
                 var retimeColor = typeof(MotionMakerWindow).GetMethod("RetimeColorKey", BindingFlags.Instance | BindingFlags.NonPublic)
                     ?? throw new Exception("FAIL: the keyframe probe cannot retime a color key");
                 var colorPoint = new Point((double)xForGlobal.Invoke(keyMaker, [delay + 0.09])!, keyY + 9);
@@ -394,51 +394,51 @@ internal static class Program
                 if (Math.Abs(editedColor.Time - 0.09) > 0.01)
                     throw new Exception($"FAIL: dragging a delayed color key retimed it to {editedColor.Time:0.###}s instead of 0.09s");
 
-                // A colour key must repaint what is actually drawn, including a gradient plate that
-                // cannot hold a single Colour animation. Scrub first, then play, then restore.
-                var colourPhase = new MotionPhase("Colour probe", 0.4);
-                colourPhase.Colors.Add(new ColorTrack(MotionColorRole.Text, (0, "#FF000000"), (0.4, "#FFFF0000")));
-                colourPhase.Colors.Add(new ColorTrack(MotionColorRole.Background, (0, "#FF000000"), (0.4, "#FF00FF00")));
-                var colourText = new TextBlock { Text = "COLOUR", Foreground = new SolidColorBrush(Colors.White), FontSize = 24 };
-                var colourPlate = new Border
+                // A color key must repaint what is actually drawn, including a gradient plate that
+                // cannot hold a single Color animation. Scrub first, then play, then restore.
+                var colorPhase = new MotionPhase("Color probe", 0.4);
+                colorPhase.Colors.Add(new ColorTrack(MotionColorRole.Text, (0, "#FF000000"), (0.4, "#FFFF0000")));
+                colorPhase.Colors.Add(new ColorTrack(MotionColorRole.Background, (0, "#FF000000"), (0.4, "#FF00FF00")));
+                var colorText = new TextBlock { Text = "COLOR", Foreground = new SolidColorBrush(Colors.White), FontSize = 24 };
+                var colorPlate = new Border
                 {
                     Width = 180, Height = 70,
                     Background = new LinearGradientBrush(Colors.Blue, Colors.White, 0),
-                    Child = colourText
+                    Child = colorText
                 };
-                var colourWindow = new TestWindow
+                var colorWindow = new TestWindow
                 {
-                    Content = colourPlate, Width = 220, Height = 110,
+                    Content = colorPlate, Width = 220, Height = 110,
                     WindowStyle = WindowStyle.None, ShowInTaskbar = false,
                     ShowActivated = false, Left = -2000, Top = -2000
                 };
-                ShowForSmoke(colourWindow);
-                colourWindow.UpdateLayout();
+                ShowForSmoke(colorWindow);
+                colorWindow.UpdateLayout();
                 Pump(TimeSpan.FromMilliseconds(50));
                 var playbackType = typeof(MotionMakerWindow).Assembly.GetType("Scoreboard.Desktop.MotionPlayback")
-                    ?? throw new Exception("FAIL: the colour probe cannot find the motion player");
+                    ?? throw new Exception("FAIL: the color probe cannot find the motion player");
                 var applyAt = playbackType.GetMethod("ApplyAt", BindingFlags.Public | BindingFlags.Static)
-                    ?? throw new Exception("FAIL: the colour probe cannot scrub a phase");
+                    ?? throw new Exception("FAIL: the color probe cannot scrub a phase");
                 var playPhase = playbackType.GetMethod("PlayPhase", BindingFlags.Public | BindingFlags.Static)
-                    ?? throw new Exception("FAIL: the colour probe cannot play a phase");
+                    ?? throw new Exception("FAIL: the color probe cannot play a phase");
                 var stopMotion = playbackType.GetMethod("Stop", BindingFlags.Public | BindingFlags.Static)
-                    ?? throw new Exception("FAIL: the colour probe cannot stop a phase");
-                applyAt.Invoke(null, [colourPlate, colourPhase, 0.2, null]);
-                if (colourText.Foreground is not SolidColorBrush scrubbedText || scrubbedText.Color.R < 90 || scrubbedText.Color.G > 40)
-                    throw new Exception($"FAIL: a colour key did not reach the text brush ({colourText.Foreground})");
-                if (colourPlate.Background is not SolidColorBrush scrubbedPlate || scrubbedPlate.Color.G < 90 || scrubbedPlate.Color.R > 40)
-                    throw new Exception($"FAIL: a colour key did not reach a gradient plate ({colourPlate.Background})");
-                stopMotion.Invoke(null, [colourPlate]);
-                if (colourPlate.Background is not LinearGradientBrush)
-                    throw new Exception("FAIL: stopping a colour key did not restore the plate's gradient");
-                playPhase.Invoke(null, [colourPlate, colourPhase, 1.0, null, 1.0, false, false, null, 1.0]);
+                    ?? throw new Exception("FAIL: the color probe cannot stop a phase");
+                applyAt.Invoke(null, [colorPlate, colorPhase, 0.2, null]);
+                if (colorText.Foreground is not SolidColorBrush scrubbedText || scrubbedText.Color.R < 90 || scrubbedText.Color.G > 40)
+                    throw new Exception($"FAIL: a color key did not reach the text brush ({colorText.Foreground})");
+                if (colorPlate.Background is not SolidColorBrush scrubbedPlate || scrubbedPlate.Color.G < 90 || scrubbedPlate.Color.R > 40)
+                    throw new Exception($"FAIL: a color key did not reach a gradient plate ({colorPlate.Background})");
+                stopMotion.Invoke(null, [colorPlate]);
+                if (colorPlate.Background is not LinearGradientBrush)
+                    throw new Exception("FAIL: stopping a color key did not restore the plate's gradient");
+                playPhase.Invoke(null, [colorPlate, colorPhase, 1.0, null, 1.0, false, false, null, 1.0]);
                 Pump(TimeSpan.FromMilliseconds(180));
-                if (colourText.Foreground is not SolidColorBrush playedText || playedText.Color.R < 90 || playedText.Color.G > 60)
-                    throw new Exception($"FAIL: a played colour key did not animate the text ({colourText.Foreground})");
-                stopMotion.Invoke(null, [colourPlate]);
-                colourWindow.Close();
+                if (colorText.Foreground is not SolidColorBrush playedText || playedText.Color.R < 90 || playedText.Color.G > 60)
+                    throw new Exception($"FAIL: a played color key did not animate the text ({colorText.Foreground})");
+                stopMotion.Invoke(null, [colorPlate]);
+                colorWindow.Close();
                 keyMaker.Close();
-                Console.WriteLine("PASS: delayed keyframes and colour keys keep their own times, can be retimed, and accept keyed values");
+                Console.WriteLine("PASS: delayed keyframes and color keys keep their own times, can be retimed, and accept keyed values");
             }
 
             var animationMaker = new MotionMakerWindow(MotionKind.Animation, motionCatalog, motionEngine, "Dark");
@@ -485,7 +485,7 @@ internal static class Program
                     track.Target == MotionTarget.X && track.Keys.Any(key => Math.Abs(key.Value - 120) < 0.01)));
                 if (!remadeHasPosition)
                     throw new Exception("FAIL: a stage drag did not key the item's position");
-                // Every key of the item, motion and colour, is listed in one panel.
+                // Every key of the item, motion and color, is listed in one panel.
                 var keysPanel = (ListBox?)typeof(MotionMakerWindow)
                     .GetField("_allKeys", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(remadeMaker)
                     ?? throw new Exception("FAIL: the timeline has no single keys panel");
@@ -494,14 +494,14 @@ internal static class Program
                     ?.Invoke(remadeMaker, null);
                 var listedKeys = keysPanel.Items.OfType<object>().Select(row => row.ToString() ?? "").ToList();
                 if (!listedKeys.Any(row => row.Contains("= 120")) || !listedKeys.Any(row => row.Contains("#FF101010")))
-                    throw new Exception($"FAIL: one keys panel did not hold both motion and colour keys ({string.Join(" | ", listedKeys)})");
-                var listedColour = keysPanel.Items.OfType<object>().First(row => (row.ToString() ?? "").Contains("#FF101010"));
-                keysPanel.SelectedItem = listedColour;
+                    throw new Exception($"FAIL: one keys panel did not hold both motion and color keys ({string.Join(" | ", listedKeys)})");
+                var listedColor = keysPanel.Items.OfType<object>().First(row => (row.ToString() ?? "").Contains("#FF101010"));
+                keysPanel.SelectedItem = listedColor;
                 Pump(TimeSpan.FromMilliseconds(60));
-                var loadedColour = (TextBox?)typeof(MotionMakerWindow)
+                var loadedColor = (TextBox?)typeof(MotionMakerWindow)
                     .GetField("_colorValue", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(remadeMaker);
-                if (loadedColour is null || !loadedColour.Text.Contains("101010"))
-                    throw new Exception($"FAIL: picking a colour key in the one panel did not load it ({loadedColour?.Text})");
+                if (loadedColor is null || !loadedColor.Text.Contains("101010"))
+                    throw new Exception($"FAIL: picking a color key in the one panel did not load it ({loadedColor?.Text})");
                 // A sideways slide of a row stores that item's own start time.
                 var timelineRows = (System.Collections.IEnumerable?)typeof(MotionMakerWindow)
                     .GetField("_timelineItems", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(remadeMaker);
@@ -568,17 +568,17 @@ internal static class Program
                 typeof(MotionMakerWindow).GetField("_endDragTotal", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .SetValue(remadeMaker, null);
                 Console.WriteLine("PASS: a row start adds take time, the end grip trims a leg and the ruler holds still");
-                Console.WriteLine("PASS: one keys panel lists motion and colour keys, and a row slides to start later");
+                Console.WriteLine("PASS: one keys panel lists motion and color keys, and a row slides to start later");
                 remadeMaker.Close();
                 Console.WriteLine("PASS: the remade timeline has frames, zoom, a graph editor, one keys panel and direct stage keying");
             }
             GameEngine.NewSeriesLiveEnabled = true;
             smokeEngine.NewSeries();
-            if (!smokeEngine.TakePublishRequest()) throw new Exception("FAIL: New series did not ask to publish");
+            if (!smokeEngine.TakePublishRequest()) throw new Exception("FAIL: New Series did not ask to publish");
             GameEngine.NewSeriesLiveEnabled = false;
             smokeEngine.NewSeries();
-            if (smokeEngine.TakePublishRequest()) throw new Exception("FAIL: New series published while the preference was off");
-            Console.WriteLine("PASS: a background colour clears No background and paints; the down transition saves; New series live obeys its preference");
+            if (smokeEngine.TakePublishRequest()) throw new Exception("FAIL: New Series published while the preference was off");
+            Console.WriteLine("PASS: a background color clears No background and paints; the down transition saves; New Series live obeys its preference");
 
             // The exit prompt is the app's own chrome, not a system message box.
             var unsavedPrompt = new UnsavedChangesWindow("Dark", "detail");
@@ -1017,6 +1017,12 @@ internal static class Program
             if (tabShell.FindName("MacrosTab") is not null
                 || FindAll<Button>(tabShell).Any(button => button.Content as string == "SHOW"))
                 throw new Exception("FAIL: the main window still has a SHOW tab");
+            var mainButtons = FindAll<Button>(tabShell).ToList();
+            if (mainButtons.Any(button => button.Content as string == "Review"))
+                throw new Exception("FAIL: the main window still has the old Review header button");
+            if (new[] { "Log Play", "Plays", "Cutups", "Reports" }
+                .Any(label => mainButtons.Any(button => button.Content as string == label)))
+                throw new Exception("FAIL: the main window still carries a Review Library quick button");
             var controlRoomButton = FindAll<Button>(tabShell).First(button => button.Content as string == "Control Room");
             controlRoomButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Pump(TimeSpan.FromMilliseconds(120));
@@ -1881,14 +1887,20 @@ internal static class Program
                 || !FindAll<Button>(booth).Any(button => (button.Content as string) == "Mark OUT")
                 || !FindAll<Button>(booth).Any(button => (button.Content as string) == "Save replay"))
                 throw new Exception("FAIL: the Replay Booth has no mark in/out and save replay controls");
+            if (FindAll<Button>(booth).Any(button => (button.Content as string) == "Log Play"))
+                throw new Exception("FAIL: the Replay Booth still carries the Log Play button");
+            var p1Box = FindAll<TextBox>(booth).FirstOrDefault(box => (box.ToolTip as string) == "Presenter 1 name")
+                ?? throw new Exception("FAIL: the Replay Booth has no P1 presenter name box");
+            if (p1Box.Padding.Top > 3 || p1Box.Padding.Bottom > 3 || p1Box.MinHeight < 32)
+                throw new Exception($"FAIL: the P1 presenter box has clipped padding ({p1Box.Padding}, min height {p1Box.MinHeight})");
             if (!FindAll<Slider>(booth).Any(slider => slider.Minimum == 1 && slider.Maximum == 5)
                 || !FindAll<TextBox>(booth).Any(box => box.Text.Contains("REPLAY", StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("FAIL: the Replay Booth has no replay rating or tag editor");
             // The wall page is the booth's main page, and it carries the shared playback scrubber.
             var wallScrub = FindAll<Slider>(booth).FirstOrDefault(slider => slider.Name == "WallScrub")
                 ?? throw new Exception("FAIL: the booth's wall page has no replay scrubber");
-            if (!wallScrub.IsVisible || wallScrub.ActualWidth < 80)
-                throw new Exception($"FAIL: the wall scrubber is not laid out ({wallScrub.IsVisible}, {wallScrub.ActualWidth:0} px)");
+            if (!wallScrub.IsVisible || wallScrub.ActualWidth < 80 || wallScrub.ActualHeight < 24)
+                throw new Exception($"FAIL: the wall scrubber is not laid out ({wallScrub.IsVisible}, {wallScrub.ActualWidth:0} x {wallScrub.ActualHeight:0} px)");
             if (!FindAll<TextBlock>(booth).Any(text => text.Text is "LIVE" or "LIVE EDGE" || text.Text.EndsWith("s BACK", StringComparison.Ordinal)))
                 throw new Exception("FAIL: the wall scrubber has no live-edge label");
             var editBooth = FindAll<Button>(booth).First(button =>
@@ -2277,7 +2289,7 @@ internal static class Program
                 if (Math.Abs(firstBar.RadiusX) > 0.01) throw new Exception("FAIL: turning round ends off left rounded bars");
                 polishEngine.SetTimeoutCount(true, 1); barsView.Update();
                 // The row keeps its full allotment; used timeouts are drawn in the used-timeout
-                // colour. By default those used bars gather at the right, leaving the remaining
+                // color. By default those used bars gather at the right, leaving the remaining
                 // ones on the left.
                 if (barsPanel.Children.Count != 3)
                     throw new Exception($"FAIL: {barsPanel.Children.Count} timeout bars drawn instead of the full allotment of 3");
@@ -2285,7 +2297,7 @@ internal static class Program
                 var usedBars = barsPanel.Children.OfType<System.Windows.Shapes.Rectangle>()
                     .Count(bar => bar.Fill is SolidColorBrush fill && fill.Color == usedBrush.Color);
                 if (usedBars != 2)
-                    throw new Exception($"FAIL: {usedBars} timeout bars use the used-timeout colour after two were taken");
+                    throw new Exception($"FAIL: {usedBars} timeout bars use the used-timeout color after two were taken");
                 var firstPolishBar = (System.Windows.Shapes.Rectangle)barsPanel.Children[0];
                 if (firstPolishBar.Fill is not SolidColorBrush liveBar || liveBar.Color == usedBrush.Color)
                     throw new Exception("FAIL: the remaining timeout bar is not left of the used ones");
@@ -3681,12 +3693,12 @@ internal static class Program
             iconEngine.Timeout(true);
             iconsView.Update();
             if (FindAll<System.Windows.Shapes.Rectangle>(iconsView).Count() != iconEngine.State.HomeTimeoutLimit)
-                throw new Exception($"FAIL: a used timeout removed its bar instead of recolouring it ({FindAll<System.Windows.Shapes.Rectangle>(iconsView).Count()} of {iconEngine.State.HomeTimeoutLimit})");
+                throw new Exception($"FAIL: a used timeout removed its bar instead of recoloring it ({FindAll<System.Windows.Shapes.Rectangle>(iconsView).Count()} of {iconEngine.State.HomeTimeoutLimit})");
             var usedIconBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(barsItem.IconUsedColor));
             var usedIconBars = FindAll<System.Windows.Shapes.Rectangle>(iconsView)
                 .Count(bar => bar.Fill is SolidColorBrush fill && fill.Color == usedIconBrush.Color);
             if (usedIconBars != 1)
-                throw new Exception($"FAIL: {usedIconBars} bars show the used-timeout colour after one timeout");
+                throw new Exception($"FAIL: {usedIconBars} bars show the used-timeout color after one timeout");
             if (FindAll<System.Windows.Shapes.Rectangle>(iconsView).Any(bar => bar.RadiusX <= 0.01))
                 throw new Exception("FAIL: timeout bars are not rounded by default");
             barsItem.IconRounded = false;
@@ -3877,13 +3889,13 @@ internal static class Program
             var expectedVerticalVisibility = studioIcon is ScorebugIcon.TimeoutBars ? Visibility.Visible : Visibility.Collapsed;
             if (verticalVisibility != expectedVerticalVisibility)
                 throw new Exception($"FAIL: the vertical-bar property visibility is {verticalVisibility} for {studioIcon}");
-            var iconColourSwatch = (Border)iconStudio.FindName("IconColorSwatch")!;
-            if (!iconColourSwatch.IsVisible || iconColourSwatch.ActualWidth < 20)
-                throw new Exception("FAIL: the studio's icon colour row has no visible swatch");
+            var iconColorSwatch = (Border)iconStudio.FindName("IconColorSwatch")!;
+            if (!iconColorSwatch.IsVisible || iconColorSwatch.ActualWidth < 20)
+                throw new Exception("FAIL: the studio's icon color row has no visible swatch");
             ((TextBox)iconStudio.FindName("IconColorInput")!).Text = "#FFFF0000";
             iconStudio.UpdateLayout();
-            if (iconColourSwatch.Background is not SolidColorBrush iconColourBrush || iconColourBrush.Color != Colors.Red)
-                throw new Exception($"FAIL: the studio's icon colour swatch did not follow the typed colour (found={iconColourSwatch.Background})");
+            if (iconColorSwatch.Background is not SolidColorBrush iconColorBrush || iconColorBrush.Color != Colors.Red)
+                throw new Exception($"FAIL: the studio's icon color swatch did not follow the typed color (found={iconColorSwatch.Background})");
             // The vertical checkbox used to be written only through the group-edit list. The next
             // property save (a move or a size change) then restored the old horizontal value.
             // Select the timeout layer explicitly; the top layer is the possession dot.
@@ -3898,7 +3910,7 @@ internal static class Program
                 throw new Exception("FAIL: the studio does not offer the right-to-left timeout direction by default");
             var usedTimeoutPanel = (FrameworkElement)iconStudio.FindName("IconUsedPanel")!;
             if (usedTimeoutPanel.Visibility != Visibility.Visible)
-                throw new Exception("FAIL: the used-timeout colour is hidden for a timeout element");
+                throw new Exception("FAIL: the used-timeout color is hidden for a timeout element");
             verticalBars.IsChecked = true;
             Pump(TimeSpan.FromMilliseconds(450));
             ((TextBox)iconStudio.FindName("XInput")!).Text = "37";
@@ -3960,20 +3972,20 @@ internal static class Program
                     throw new Exception("FAIL: the Icon Creator does not offer .spi import and export");
                 if (!FindAll<Button>(creator).Any(button => (button.Content as string) == "Use photo…"))
                     throw new Exception("FAIL: the Icon Creator does not offer a photo as an icon");
-                var colourInput = FindAll<TextBox>(creator).FirstOrDefault(box => box.Name == "IconColor");
-                var colourSwatch = FindAll<Border>(creator).FirstOrDefault(border => border.Name == "IconColorSwatch");
-                if (colourInput is null || colourSwatch is null)
-                    throw new Exception("FAIL: the Icon Creator has no colour thumbnail beside its colour field");
+                var colorInput = FindAll<TextBox>(creator).FirstOrDefault(box => box.Name == "IconColor");
+                var colorSwatch = FindAll<Border>(creator).FirstOrDefault(border => border.Name == "IconColorSwatch");
+                if (colorInput is null || colorSwatch is null)
+                    throw new Exception("FAIL: the Icon Creator has no color thumbnail beside its color field");
                 // The mark's motion is chosen in the creator and plays in its preview.
                 var animationPicker = FindAll<ComboBox>(creator).FirstOrDefault(box => box.Name == "IconAnimation");
                 if (animationPicker is null || !animationPicker.Items.Contains(CustomIconAnimation.Fade))
                     throw new Exception("FAIL: the Icon Creator has no icon animation picker");
                 animationPicker.SelectedItem = CustomIconAnimation.Fade;
                 creator.UpdateLayout();
-                colourInput.Text = "#FFFF0000";
+                colorInput.Text = "#FFFF0000";
                 creator.UpdateLayout();
-                if (colourSwatch.Background is not SolidColorBrush colourBrush || colourBrush.Color != Colors.Red)
-                    throw new Exception($"FAIL: the Icon Creator colour thumbnail did not follow the typed colour (found={colourSwatch.Background})");
+                if (colorSwatch.Background is not SolidColorBrush colorBrush || colorBrush.Color != Colors.Red)
+                    throw new Exception($"FAIL: the Icon Creator color thumbnail did not follow the typed color (found={colorSwatch.Background})");
                 // Each data state keeps its own glyph; editing the second must not rewrite the first
                 // with the design that happened to be on screen when it was added.
                 var addState = FindAll<Button>(creator).First(button => (button.Content as string) == "Add data state");
@@ -4275,6 +4287,8 @@ internal static class Program
                     throw new Exception($"FAIL: the video clip {surfaceClip.Rect} does not match its box {surface.ActualWidth:0}x{surface.ActualHeight:0}");
 
                 var ad = new MediaEntry(@"C:\media\ad.mp4", "Ads");
+                if (ad.ToString() != "ad.mp4")
+                    throw new Exception($"FAIL: MediaEntry closed picker text is '{ad}' not its label");
                 var highlight = new MediaEntry(@"C:\media\highlight.mp4", "Highlights");
                 var anthem = new MediaEntry(@"C:\media\anthem.mp3", "Ads");
                 playback.Start(ad);
@@ -4700,7 +4714,7 @@ internal static class Program
 
             // The audience window can be opened with its annotation tools already showing, and the
             // toolbar never edits the underlying graphic. The node runtime is checked by applying a
-            // temporary colour and switching a layout without touching the saved artwork.
+            // temporary color and switching a layout without touching the saved artwork.
             var annotateCatalog = new ScorebugCatalog(Path.Combine(appDataPath, $"smoke-annotation-{Guid.NewGuid():N}.json"));
             var annotateEngine = new GameEngine();
             annotateEngine.NewGame("football");
@@ -4709,8 +4723,8 @@ internal static class Program
             annotateOutput.UpdateLayout();
             if (!annotateOutput.AnnotationToolsOpen || annotateOutput.FindName("ScorebugHost") is null)
                 throw new Exception("FAIL: the audience annotation toolbar did not open");
-            if (!annotateOutput.Title.StartsWith("Operator Draw Window", StringComparison.Ordinal))
-                throw new Exception($"FAIL: the draw window is titled {annotateOutput.Title}");
+            if (!annotateOutput.Title.StartsWith("Telestrator Window", StringComparison.Ordinal))
+                throw new Exception($"FAIL: the Telestrator Window is titled {annotateOutput.Title}");
             var arrowEnd = FindAll<Button>(annotateOutput).FirstOrDefault(button => (button.Content as string) == "Arrow End")
                 ?? throw new Exception("FAIL: the drawing tools have no Arrow End toggle");
             if (FindAll<Button>(annotateOutput).Any(button => (button.Content as string) == "Arrow"))
@@ -4828,7 +4842,7 @@ internal static class Program
             var drawWindow = annotationMain.OpenOutputWindow(annotations: true);
             if (audienceWindow is null || secondAudience is null || !ReferenceEquals(audienceWindow, drawWindow)
                 || drawWindow is null || !drawWindow.AnnotationToolsOpen
-                || !drawWindow.Title.StartsWith("Operator Draw Window", StringComparison.Ordinal))
+                || !drawWindow.Title.StartsWith("Telestrator Window", StringComparison.Ordinal))
                 throw new Exception("FAIL: annotation opened a duplicate instead of putting the pen on the audience window");
             if (secondAudience.AnnotationToolsOpen)
                 throw new Exception("FAIL: the second audience window received the operator toolbar");
@@ -5023,7 +5037,7 @@ internal static class Program
                 var effective = runtime.Effective(ruleDisplay.Id, ruleCatalog.PublishedCompositeOf(ruleDisplay.Id));
                 var changed = effective.Elements.First(element => element.Id == ruleTarget.Id);
                 if (changed.Foreground != "#FFFF3B30" || ruleTarget.Foreground == "#FFFF3B30")
-                    throw new Exception("FAIL: a node rule did not recolour the temporary layout without changing the design");
+                    throw new Exception("FAIL: a node rule did not recolor the temporary layout without changing the design");
                 var second = ruleCatalog.AddLayout("Automated layout");
                 var switchRule = new AutomationRule { Name = "Switch" };
                 switchRule.Conditions.Add(new AutomationCondition { Field = AutomationField.PlayClock, Operator = AutomationOperator.Less, Value = 5 });
@@ -5503,10 +5517,10 @@ internal static class Program
                     throw new Exception("FAIL: the studio did not print the element's own quarter style");
                 // The artwork is scaled by a Viewbox, never by a transform the frame can outgrow, so
                 // the whole canvas fits the editing panel and every edge stays draggable.
-                // The gradient's second colour offers every palette slot, not an empty list.
+                // The gradient's second color offers every palette slot, not an empty list.
                 var gradientChoices = (ComboBox)contextEditor.FindName("GradientSourceInput")!;
                 if (gradientChoices.Items.Count < 5)
-                    throw new Exception($"FAIL: the gradient second colour lists {gradientChoices.Items.Count} choices");
+                    throw new Exception($"FAIL: the gradient second color lists {gradientChoices.Items.Count} choices");
                 if (!FindAll<Button>(contextEditor).Any(b => (b.Content as string) == "Move to…") ||
                     !FindAll<Button>(contextEditor).Any(b => (b.Content as string) == "Copy to…"))
                     throw new Exception("FAIL: the studio has no Move to…/Copy to… layout actions");
@@ -5582,7 +5596,7 @@ internal static class Program
             finally { if (File.Exists(videoLabelPath)) File.Delete(videoLabelPath); }
             Console.WriteLine("PASS: an empty video element is labelled in the studio only, never on the audience picture");
 
-            // ---------- fonts, type styles, team colour slots and value animations ----------
+            // ---------- fonts, type styles, team color slots and value animations ----------
             if (FontCatalog.All.Count < 25)
                 throw new Exception($"FAIL: only {FontCatalog.All.Count} fonts are offered; the studio needs at least 25");
             if (FontCatalog.All.Select(f => f.Source).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 25)
@@ -5668,8 +5682,8 @@ internal static class Program
                     layout.Elements.Add(new ScorebugElement
                     {
                         Name = "Styled", Content = "{{HOME_TEAM}}", X = 10, Y = 10, Width = 420, Height = 90, FontSize = 48,
-                        // A team-palette slot with a stale fixed colour underneath it: opening the studio
-                        // has to show the team colour straight away, not wait for a click to repaint it.
+                        // A team-palette slot with a stale fixed color underneath it: opening the studio
+                        // has to show the team color straight away, not wait for a click to repaint it.
                         ForegroundSource = ScorebugColorSource.HomePrimary, Foreground = "#FF000000"
                     });
                 });
@@ -5682,7 +5696,7 @@ internal static class Program
                 var openingText = FindAll<ScorebugTextBlock>((Canvas)styleEditor.FindName("DesignCanvas")!).FirstOrDefault();
                 if (openingText is null) throw new Exception("FAIL: the studio canvas is empty when it opens");
                 if (openingText.Foreground is not SolidColorBrush openingBrush || openingBrush.Color != Color.FromRgb(0x33, 0x66, 0xCC))
-                    throw new Exception($"FAIL: the studio opened without painting the team colour ({openingText.Foreground})");
+                    throw new Exception($"FAIL: the studio opened without painting the team color ({openingText.Foreground})");
                 ((ListBox)styleEditor.FindName("Layers")!).SelectedIndex = 0;
                 styleEditor.UpdateLayout();
                 ((ComboBox)styleEditor.FindName("TransitionInput")!).SelectedItem = ScorebugTransition.WheelUp;
@@ -5696,7 +5710,7 @@ internal static class Program
                 var styled = styleCatalog.Layout.Elements[0];
                 if (styled.Transition != ScorebugTransition.WheelUp || styled.ForegroundSource != ScorebugColorSource.HomePrimary
                     || styled.Bold || !styled.Italic || !styled.Underline || !styled.StrikeThrough)
-                    throw new Exception($"FAIL: the studio did not save type style / colour slot / transition ({styled.Transition}, {styled.ForegroundSource}, bold={styled.Bold})");
+                    throw new Exception($"FAIL: the studio did not save type style / color slot / transition ({styled.Transition}, {styled.ForegroundSource}, bold={styled.Bold})");
                 // An element can still carry a hand-over clip picked in the Transition Builder. If the
                 // operator then chooses a built-in preset again, the picker already shows that preset,
                 // so the write must clear the clip anyway or it keeps playing instead of the preset.
@@ -5715,24 +5729,24 @@ internal static class Program
                 if (styledText.FontStyle != FontStyles.Italic || styledText.TextDecorations is null || styledText.TextDecorations.Count != 2)
                     throw new Exception("FAIL: italic / underline / strike did not reach the canvas text");
                 if (styledText.Foreground is not SolidColorBrush teamBrush || teamBrush.Color != Color.FromRgb(0x33, 0x66, 0xCC))
-                    throw new Exception($"FAIL: the home primary colour did not reach the text ({styledText.Foreground})");
+                    throw new Exception($"FAIL: the home primary color did not reach the text ({styledText.Foreground})");
                 if (((Border)styleEditor.FindName("TextColorSwatch")!).Background is not SolidColorBrush slotSwatch
                     || slotSwatch.Color != Color.FromRgb(0x33, 0x66, 0xCC))
-                    throw new Exception("FAIL: the colour swatch does not show the resolved team colour");
+                    throw new Exception("FAIL: the color swatch does not show the resolved team color");
 
-                // A typed custom colour must show on the canvas and in the swatch.
-                ((ComboBox)styleEditor.FindName("ForegroundSourceInput")!).SelectedIndex = 0; // Custom colour
+                // A typed custom color must show on the canvas and in the swatch.
+                ((ComboBox)styleEditor.FindName("ForegroundSourceInput")!).SelectedIndex = 0; // Custom color
                 ((TextBox)styleEditor.FindName("ColorInput")!).Text = "#FF10C0FF";
                 Pump(TimeSpan.FromMilliseconds(700));
                 styleEditor.UpdateLayout();
-                var recoloured = FindAll<ScorebugTextBlock>((Canvas)styleEditor.FindName("DesignCanvas")!).FirstOrDefault(t => t.Text == "Home Town")
-                    ?? throw new Exception("FAIL: the recoloured text vanished from the canvas");
-                if (recoloured.Foreground is not SolidColorBrush typedBrush || typedBrush.Color != Color.FromRgb(0x10, 0xC0, 0xFF))
-                    throw new Exception($"FAIL: a typed colour did not reach the studio canvas ({recoloured.Foreground})");
+                var recolored = FindAll<ScorebugTextBlock>((Canvas)styleEditor.FindName("DesignCanvas")!).FirstOrDefault(t => t.Text == "Home Town")
+                    ?? throw new Exception("FAIL: the recolored text vanished from the canvas");
+                if (recolored.Foreground is not SolidColorBrush typedBrush || typedBrush.Color != Color.FromRgb(0x10, 0xC0, 0xFF))
+                    throw new Exception($"FAIL: a typed color did not reach the studio canvas ({recolored.Foreground})");
                 if (((Border)styleEditor.FindName("TextColorSwatch")!).Background is not SolidColorBrush typedSwatch
                     || typedSwatch.Color != Color.FromRgb(0x10, 0xC0, 0xFF))
-                    throw new Exception("FAIL: the colour swatch does not follow a typed colour");
-                // A shape pointed at a team colour must repaint when the team's palette changes.
+                    throw new Exception("FAIL: the color swatch does not follow a typed color");
+                // A shape pointed at a team color must repaint when the team's palette changes.
                 styleCatalog.Update(layout => layout.Elements.Add(new ScorebugElement
                 {
                     Name = "Bar", Kind = ScorebugElementKind.Shape, Shape = ScorebugShape.Rectangle,
@@ -5744,15 +5758,15 @@ internal static class Program
                 bool HasFill(Color wanted) => FindAll<System.Windows.Shapes.Shape>(canvasShapes)
                     .Any(s => s.Fill is SolidColorBrush fill && fill.Color == wanted);
                 if (!HasFill(Color.FromRgb(0x22, 0x33, 0x44)))
-                    throw new Exception("FAIL: a team colour slot did not reach the studio shape");
+                    throw new Exception("FAIL: a team color slot did not reach the studio shape");
                 styleEngine.SetTeamIdentity(true, "Home Town", "HT", null, "#FF3366CC", "#FFEE1122");
                 Pump(TimeSpan.FromMilliseconds(400));
                 styleEditor.UpdateLayout();
                 if (!HasFill(Color.FromRgb(0xEE, 0x11, 0x22)) || HasFill(Color.FromRgb(0x22, 0x33, 0x44)))
-                    throw new Exception("FAIL: changing a team colour did not repaint the studio shape");
+                    throw new Exception("FAIL: changing a team color did not repaint the studio shape");
                 styleEditor.Close();
-                Console.WriteLine("PASS: the studio canvas and colour swatch show the element's colour, and team colours repaint shapes live");
-                Console.WriteLine("PASS: fonts, bold/italic/underline/strike, team colour slots and value transitions reach the canvas");
+                Console.WriteLine("PASS: the studio canvas and color swatch show the element's color, and team colors repaint shapes live");
+                Console.WriteLine("PASS: fonts, bold/italic/underline/strike, team color slots and value transitions reach the canvas");
             }
             finally { if (File.Exists(stylePath)) File.Delete(stylePath); }
 
@@ -6074,7 +6088,7 @@ internal static class Program
                     throw new Exception($"FAIL: video crop changes did not reach the brush ({crop})");
                 if (Math.Abs(video.Width / video.Height - video.VideoAspect) > 0.001)
                     throw new Exception("FAIL: the preserved-aspect box does not match its picture");
-                // Chroma key: the selected green disappears, while another colour survives. Rendering
+                // Chroma key: the selected green disappears, while another color survives. Rendering
                 // the shader here catches a missing or uncompiled .ps before a show depends on it.
                 var keyed = new Border
                 {
@@ -6169,7 +6183,7 @@ internal static class Program
             finally { if (File.Exists(chromaVideoPath)) File.Delete(chromaVideoPath); }
             Console.WriteLine("PASS: a video element's chroma key and tolerance save through the studio and survive reopening");
 
-            // ---------- team pop-up: name, abbreviation, logo and colours from the console ----------
+            // ---------- team pop-up: name, abbreviation, logo and colors from the console ----------
             var teamEngine = new GameEngine();
             teamEngine.NewGame("football");
             var teamPanel = new GameControlWindow(teamEngine, () => { }, _ => { }, () => true);
@@ -6187,10 +6201,10 @@ internal static class Program
             if (teamEngine.State.AwayTeam != "VISITORS")
                 throw new Exception($"FAIL: saving unchanged team details changed the team ({teamEngine.State.AwayTeam})");
             teamPanel.Close();
-            Console.WriteLine("PASS: the … beside a team name opens the team details box (name, abbreviation, logo, colours)");
+            Console.WriteLine("PASS: the … beside a team name opens the team details box (name, abbreviation, logo, colors)");
 
-            // Colour slots resolve against the live team palette.
-            var colorPath = Path.Combine(Path.GetTempPath(), $"smoke-colour-{Guid.NewGuid():N}.json");
+            // Color slots resolve against the live team palette.
+            var colorPath = Path.Combine(Path.GetTempPath(), $"smoke-color-{Guid.NewGuid():N}.json");
             try
             {
                 var colorCatalog = new ScorebugCatalog(colorPath);
@@ -6206,18 +6220,18 @@ internal static class Program
                 colorView.Measure(new Size(1280, 720));
                 colorView.Arrange(new Rect(0, 0, 1280, 720));
                 var awayText = FindAll<TextBlock>(colorView).FirstOrDefault(t => t.Text == "Rovers FC")
-                    ?? throw new Exception("FAIL: the team colour element did not render the team name");
+                    ?? throw new Exception("FAIL: the team color element did not render the team name");
                 // Jump Flip lifts the text above its element box. The host must not clip it, or the
                 // top of the glyphs disappears into the artwork background.
                 if (awayText.Parent is Border textHost && textHost.ClipToBounds)
                     throw new Exception("FAIL: a text element still clips its Jump Flip overflow");
                 if (awayText.Foreground is not SolidColorBrush awayBrush || awayBrush.Color != Color.FromArgb(0xFF, 0xAA, 0x11, 0x22))
-                    throw new Exception($"FAIL: the visitors' primary colour did not reach the graphic ({awayText.Foreground})");
+                    throw new Exception($"FAIL: the visitors' primary color did not reach the graphic ({awayText.Foreground})");
                 colorEngine.SetTeamIdentity(false, "Rovers FC", "RFC", null, "#FF00FF00", "#FF223344");
                 colorView.Refresh();
                 colorView.UpdateLayout();
-                if (awayText.Foreground is not SolidColorBrush recoloured || recoloured.Color != Color.FromArgb(0xFF, 0x00, 0xFF, 0x00))
-                    throw new Exception("FAIL: changing a team colour did not recolour the graphic live");
+                if (awayText.Foreground is not SolidColorBrush recolored || recolored.Color != Color.FromArgb(0xFF, 0x00, 0xFF, 0x00))
+                    throw new Exception("FAIL: changing a team color did not recolor the graphic live");
                 // A team logo imported in the console reaches a logo element on the graphic.
                 var logoPath = Path.Combine(Path.GetTempPath(), $"smoke-team-logo-{Guid.NewGuid():N}.png");
                 WritePng(logoPath, Color.FromRgb(0x22, 0x88, 0xFF));
@@ -6469,7 +6483,7 @@ internal static class Program
                         throw new Exception($"FAIL: the fade hold landed at '{fadeBlock.Text}' with opacity {fadeBlock.Opacity:0.00}");
                     fadeHost.Close();
                 }
-                Console.WriteLine("PASS: any colour can point at a team's primary or secondary colour, team logos reach the graphic, and the newest value lands without cutting the crossing");
+                Console.WriteLine("PASS: any color can point at a team's primary or secondary color, team logos reach the graphic, and the newest value lands without cutting the crossing");
             }
             finally { if (File.Exists(colorPath)) File.Delete(colorPath); }
 
@@ -6606,12 +6620,12 @@ internal static class Program
             }
             finally { if (File.Exists(scoreRulePath)) File.Delete(scoreRulePath); }
 
-            // ---------- a whole-graphic colour key paints the backdrop, never every item plate ----------
-            var colourEventPath = Path.Combine(Path.GetTempPath(), $"smoke-score-colour-{Guid.NewGuid():N}.json");
+            // ---------- a whole-graphic color key paints the backdrop, never every item plate ----------
+            var colorEventPath = Path.Combine(Path.GetTempPath(), $"smoke-score-color-{Guid.NewGuid():N}.json");
             try
             {
-                var colourCatalog = new ScorebugCatalog(colourEventPath);
-                colourCatalog.Update(layout =>
+                var colorCatalog = new ScorebugCatalog(colorEventPath);
+                colorCatalog.Update(layout =>
                 {
                     layout.Elements.Clear();
                     layout.Background = "#FF05080C";
@@ -6628,53 +6642,53 @@ internal static class Program
                         BorderThickness = 4, FontSize = 42
                     });
                 });
-                var colourEngine = new GameEngine();
-                colourEngine.NewGame("football");
-                var colourClip = new MotionClip { Name = "Colour probe", Kind = MotionKind.Animation };
-                var colourPhase = new MotionPhase("Motion", 0.7);
-                colourPhase.Colors.Add(new ColorTrack(MotionColorRole.Background, (0, "#FF05080C"), (0.7, "#FF0B6B50")));
-                colourPhase.Colors.Add(new ColorTrack(MotionColorRole.Text, (0, "#FFE0E8F0"), (0.35, "#FF38D7A3"), (0.7, "#FFE0E8F0")));
-                colourClip.Phases.Add(colourPhase);
-                colourClip.Normalize();
-                colourCatalog.ApplyScoreAnimationToLayout(true, colourClip);
-                var colourView = new ScorebugCanvasView(colourCatalog, colourEngine,
-                    stateProvider: () => colourEngine.State, layoutProvider: () => colourCatalog.Layout);
-                var colourWindow = new TestWindow
+                var colorEngine = new GameEngine();
+                colorEngine.NewGame("football");
+                var colorClip = new MotionClip { Name = "Color probe", Kind = MotionKind.Animation };
+                var colorPhase = new MotionPhase("Motion", 0.7);
+                colorPhase.Colors.Add(new ColorTrack(MotionColorRole.Background, (0, "#FF05080C"), (0.7, "#FF0B6B50")));
+                colorPhase.Colors.Add(new ColorTrack(MotionColorRole.Text, (0, "#FFE0E8F0"), (0.35, "#FF38D7A3"), (0.7, "#FFE0E8F0")));
+                colorClip.Phases.Add(colorPhase);
+                colorClip.Normalize();
+                colorCatalog.ApplyScoreAnimationToLayout(true, colorClip);
+                var colorView = new ScorebugCanvasView(colorCatalog, colorEngine,
+                    stateProvider: () => colorEngine.State, layoutProvider: () => colorCatalog.Layout);
+                var colorWindow = new TestWindow
                 {
-                    Width = 960, Height = 540, Content = colourView, WindowStyle = WindowStyle.None,
+                    Width = 960, Height = 540, Content = colorView, WindowStyle = WindowStyle.None,
                     ShowInTaskbar = false, Left = -20000, Top = -20000
                 };
-                ShowForSmoke(colourWindow);
-                colourWindow.UpdateLayout();
-                var colourCanvas = (Canvas)(typeof(ScorebugCanvasView)
-                    .GetField("_canvas", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(colourView)
-                    ?? throw new Exception("FAIL: the colour probe could not find the graphic canvas"));
-                var colourPlates = FindAll<Border>(colourView).Where(border => border.Child is ScorebugTextBlock).ToList();
-                string[] PlateColours() => colourPlates.Select(border => border.Background switch
+                ShowForSmoke(colorWindow);
+                colorWindow.UpdateLayout();
+                var colorCanvas = (Canvas)(typeof(ScorebugCanvasView)
+                    .GetField("_canvas", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(colorView)
+                    ?? throw new Exception("FAIL: the color probe could not find the graphic canvas"));
+                var colorPlates = FindAll<Border>(colorView).Where(border => border.Child is ScorebugTextBlock).ToList();
+                string[] PlateColors() => colorPlates.Select(border => border.Background switch
                 {
                     SolidColorBrush solid => solid.Color.ToString(),
                     _ => "not-solid"
                 }).ToArray();
-                var beforePlates = PlateColours();
-                var beforeBackdrop = (colourCanvas.Background as SolidColorBrush)?.Color.ToString();
-                colourEngine.Score(true, 6);
+                var beforePlates = PlateColors();
+                var beforeBackdrop = (colorCanvas.Background as SolidColorBrush)?.Color.ToString();
+                colorEngine.Score(true, 6);
                 Pump(TimeSpan.FromMilliseconds(350));
-                var duringPlates = PlateColours();
-                var homeText = FindAll<TextBlock>(colourView).FirstOrDefault(text => text.Text == "HOME");
+                var duringPlates = PlateColors();
+                var homeText = FindAll<TextBlock>(colorView).FirstOrDefault(text => text.Text == "HOME");
                 if (homeText?.Foreground is not SolidColorBrush textBrush
                     || textBrush.Color.G < 100 || textBrush.Color.R > 100)
-                    throw new Exception($"FAIL: a whole-graphic text colour key did not reach item text ({homeText?.Foreground})");
-                if ((colourCanvas.Background as SolidColorBrush)?.Color.ToString() == beforeBackdrop)
+                    throw new Exception($"FAIL: a whole-graphic text color key did not reach item text ({homeText?.Foreground})");
+                if ((colorCanvas.Background as SolidColorBrush)?.Color.ToString() == beforeBackdrop)
                     throw new Exception("FAIL: a whole-graphic background key did not reach the layout backdrop");
                 if (!beforePlates.SequenceEqual(duringPlates))
-                    throw new Exception($"FAIL: a celebration recoloured item plates ({string.Join(",", beforePlates)} → {string.Join(",", duringPlates)})");
+                    throw new Exception($"FAIL: a celebration recolored item plates ({string.Join(",", beforePlates)} → {string.Join(",", duringPlates)})");
                 Pump(TimeSpan.FromMilliseconds(800));
-                if (!beforePlates.SequenceEqual(PlateColours()))
-                    throw new Exception("FAIL: item plate colours did not return after the celebration");
-                colourWindow.Close();
+                if (!beforePlates.SequenceEqual(PlateColors()))
+                    throw new Exception("FAIL: item plate colors did not return after the celebration");
+                colorWindow.Close();
                 Console.WriteLine("PASS: a celebration's whole-graphic background key paints the backdrop and leaves every item plate alone");
             }
-            finally { if (File.Exists(colourEventPath)) File.Delete(colourEventPath); }
+            finally { if (File.Exists(colorEventPath)) File.Delete(colorEventPath); }
 
             // ---------- rotation, borders, drift and a configurable transition speed ----------
             var decorPath = Path.Combine(Path.GetTempPath(), $"smoke-decor-{Guid.NewGuid():N}.json");
@@ -6707,7 +6721,7 @@ internal static class Program
                 if (Math.Abs(hollow.StrokeThickness - 6) > 0.01)
                     throw new Exception($"FAIL: the shape border is {hollow.StrokeThickness:0.#}px instead of 6");
                 if (hollow.Stroke is not SolidColorBrush borderBrush || borderBrush.Color != Colors.Red)
-                    throw new Exception($"FAIL: the shape border ignored its own colour ({hollow.Stroke})");
+                    throw new Exception($"FAIL: the shape border ignored its own color ({hollow.Stroke})");
                 if (hollow.Fill is not null && hollow.Fill != Brushes.Transparent)
                     throw new Exception("FAIL: a transparent shape still painted a fill over its background");
                 if (Math.Abs(hollow.RadiusX - 22) > 0.01 || Math.Abs(hollow.RadiusY - 22) > 0.01)
@@ -7108,10 +7122,10 @@ internal static class Program
                     throw new Exception($"FAIL: selecting a player after clearing left {rosterEngine.State.HomePlayer?.Name}");
                 // The desk is black in Dark, with neutral cards and wells rather than navy.
                 var listCard = FindAll<Border>(homePanel).FirstOrDefault(b => b.Background is SolidColorBrush s && s.Color == Color.FromRgb(10, 10, 10))
-                    ?? throw new Exception("FAIL: the roster desk does not use the black surface colour");
+                    ?? throw new Exception("FAIL: the roster desk does not use the black surface color");
                 var inputWell = FindAll<TextBox>(homePanel).FirstOrDefault() ?? throw new Exception("FAIL: the roster desk has no fields");
                 if (inputWell.Background is not SolidColorBrush well || well.Color != Color.FromRgb(5, 5, 5))
-                    throw new Exception($"FAIL: a roster field is not the black input well colour ({inputWell.Background})");
+                    throw new Exception($"FAIL: a roster field is not the black input well color ({inputWell.Background})");
                 if (listCard.ActualHeight <= 0) throw new Exception("FAIL: the roster list column did not lay out");
 
                 // The whole stat sheet is laid out as two compact columns, so it fills the desk
@@ -7270,7 +7284,7 @@ internal static class Program
                     if (backdropCatalog.Layout.Background != "#FF112233")
                         throw new Exception($"FAIL: typing a backdrop left the layout at '{backdropCatalog.Layout.Background}'");
                     if (backdropSwatch.Background is not SolidColorBrush typedSwatch || typedSwatch.Color != Color.FromRgb(0x11, 0x22, 0x33))
-                        throw new Exception("FAIL: the backdrop swatch does not show the chosen colour");
+                        throw new Exception("FAIL: the backdrop swatch does not show the chosen color");
                     FindAll<Button>(backdropStudio).First(b => (b.Content as string) == "Black")
                         .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     backdropStudio.UpdateLayout();
@@ -7612,7 +7626,7 @@ internal static class Program
                 // ---------- interface accents and update version comparison ----------
                 var accentPrefs = new UserPreferences { AccentColor = "#FFFF8800", AccentColor2 = "#FF224466" };
                 if (UiPalette.Accent(accentPrefs) != Color.FromRgb(0xFF, 0x88, 0x00) || UiPalette.Secondary(accentPrefs) != Color.FromRgb(0x22, 0x44, 0x66))
-                    throw new Exception("FAIL: the chosen interface colours were not read");
+                    throw new Exception("FAIL: the chosen interface colors were not read");
                 if (UiPalette.Accent(new UserPreferences { AccentColor = "nonsense" }) != Color.FromRgb(0x38, 0xD7, 0xA3))
                     throw new Exception("FAIL: a bad accent value did not fall back to the shipped green");
                 if (!UpdateChecker.IsNewer("1.2.0", "1.0.0") || UpdateChecker.IsNewer("1.0.0", "1.0.0") || UpdateChecker.IsNewer("0.9.9", "1.0.0"))
@@ -7691,7 +7705,7 @@ internal static class Program
                     if (!FindAll<TextBlock>(setupWindow).Any(t => t.Text.Contains("Alpha ", StringComparison.Ordinal)))
                         throw new Exception("FAIL: the installer does not show its Alpha version");
                     if (setupWindow.Background is not SolidColorBrush setupFace || setupFace.Color.R > 0x20 || setupFace.Color.B > 0x20)
-                        throw new Exception($"FAIL: the installer still paints a coloured (navy) panel ({setupWindow.Background})");
+                        throw new Exception($"FAIL: the installer still paints a colored (navy) panel ({setupWindow.Background})");
                     foreach (var setupButton in FindAll<Button>(setupWindow))
                     {
                         if (setupButton.Foreground is not SolidColorBrush setupInk || setupInk.Color.R < 230)
@@ -7866,7 +7880,7 @@ internal static class Program
                         throw new Exception($"FAIL: timeout bars show {FindAll<System.Windows.Shapes.Rectangle>(barsView).Count()} bars for an allotment of {artEngine.State.HomeTimeoutLimit}");
                     if (FindAll<ScorebugTextBlock>(artCanvas).Any(t => t.Text.Contains("POSSESSION", StringComparison.Ordinal)))
                         throw new Exception("FAIL: the old text is still drawn under the artwork");
-                    // Live: taking a timeout recolours the bar at the right, leaving the remaining
+                    // Live: taking a timeout recolors the bar at the right, leaving the remaining
                     // timeouts on the left.
                     artEngine.SetTimeoutCount(true, 1);
                     Pump(TimeSpan.FromMilliseconds(200));
@@ -7875,7 +7889,7 @@ internal static class Program
                         throw new Exception($"FAIL: {artBars.Length} timeout bars drawn for an allotment of {artEngine.State.HomeTimeoutLimit}");
                     var artUsed = new SolidColorBrush((Color)ColorConverter.ConvertFromString(artCatalog.Layout.Elements[0].IconUsedColor));
                     if (artBars.Count(bar => bar.Fill is SolidColorBrush fill && fill.Color == artUsed.Color) != 2)
-                        throw new Exception("FAIL: the two used timeouts did not take the used-timeout colour");
+                        throw new Exception("FAIL: the two used timeouts did not take the used-timeout color");
                     if (artBars[0].Fill is not SolidColorBrush artLive || artLive.Color == artUsed.Color)
                         throw new Exception("FAIL: the remaining timeout is not the left-hand bar");
                     // Switching to a different icon builds that artwork instead of keeping the bars.
@@ -8213,6 +8227,12 @@ internal static class Program
             // Every fill carries its own transport: a play button, a pause state and a position bar.
             if (FindAll<Button>(replaySwitch).Count(button => (button.Content as string) == "▶") < 2)
                 throw new Exception("FAIL: Replay Switch does not give each fill a play button");
+            if (!new[] { "Log Play", "Plays", "Cutups", "Reports" }
+                .All(label => FindAll<Button>(replaySwitch).Any(button => (button.Content as string) == label)))
+                throw new Exception("FAIL: Replay Switch is missing a Review Library quick button");
+            if (FindAll<Button>(replaySwitch).Any(button => (button.Content as string) is "Draw: Off" or "Draw: On")
+                || FindAll<TextBlock>(replaySwitch).Any(text => text.Text == "TELESTRATION"))
+                throw new Exception("FAIL: Replay Switch still has telestration controls");
             if (replaySliders.Count < 4)
                 throw new Exception($"FAIL: Replay Switch has {replaySliders.Count} bars; each fill needs a start bar and a speed bar");
             // Each fill has one start bar and one speed bar. A second position bar is gone: the
@@ -8408,7 +8428,7 @@ internal static class Program
             var fillPixels = new byte[4];
             DecodeFrame(rendered.FillPng).CopyPixels(new Int32Rect(0, 0, 1, 1), fillPixels, 4, 0);
             if (fillPixels[3] != 255)
-                throw new Exception("FAIL: the fill plane is not an opaque straight-colour PNG");
+                throw new Exception("FAIL: the fill plane is not an opaque straight-color PNG");
             try
             {
                 smokeCatalog.UpdateLayout(renderLayout.Id, layout => layout.Elements.ForEach(element => element.Visible = false));
@@ -8466,6 +8486,8 @@ internal static class Program
             var liveBook = new LiveBookWindow(smokeCatalog, smokeEngine, null, null, liveBookVenue, "Dark");
             ShowForSmoke(liveBook);
             liveBook.UpdateLayout();
+            if (FindAll<TextBlock>(liveBook).All(text => !text.Text.Contains("very broken and should only be used for testing")))
+                throw new Exception("FAIL: Stream Studio is missing its testing disclaimer");
             Pump(TimeSpan.FromMilliseconds(300));
             FindAll<Button>(liveBook).First(button => (button.Content as string) == "Go live")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -8617,34 +8639,34 @@ internal static class Program
                 || !viewingText.Contains("MONITOR ONLY", StringComparison.Ordinal))
                 throw new Exception("FAIL: clicking a Live Channel layout took it to air instead of viewing it");
             var viewedLayoutId = (string)viewedButton.Tag!;
-            var colourMenu = viewedButton.ContextMenu
-                ?? throw new Exception("FAIL: a Live Channel layout has no colour menu");
-            var redChoice = colourMenu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Header as string == "Red")
-                ?? throw new Exception("FAIL: the Live Channel colour menu has no red choice");
+            var colorMenu = viewedButton.ContextMenu
+                ?? throw new Exception("FAIL: a Live Channel layout has no color menu");
+            var redChoice = colorMenu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Header as string == "Red")
+                ?? throw new Exception("FAIL: the Live Channel color menu has no red choice");
             redChoice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            if (!channelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var chosenColour) || chosenColour != "#B52B32")
-                throw new Exception($"FAIL: the Live Channel did not save a layout colour ({chosenColour})");
+            if (!channelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var chosenColor) || chosenColor != "#B52B32")
+                throw new Exception($"FAIL: the Live Channel did not save a layout color ({chosenColor})");
             var reloadedChannelStore = VenueStore.Load(channelFile);
-            if (!reloadedChannelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var savedColour) || savedColour != "#B52B32")
-                throw new Exception("FAIL: the Live Channel layout colour did not persist to the venue store");
-            var colouredSwitch = new LiveSwitchWindow(smokeCatalog, smokeEngine, "Dark", channelStore);
-            ShowForSmoke(colouredSwitch);
-            colouredSwitch.UpdateLayout();
+            if (!reloadedChannelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var savedColor) || savedColor != "#B52B32")
+                throw new Exception("FAIL: the Live Channel layout color did not persist to the venue store");
+            var coloredSwitch = new LiveSwitchWindow(smokeCatalog, smokeEngine, "Dark", channelStore);
+            ShowForSmoke(coloredSwitch);
+            coloredSwitch.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(120));
-            var colouredSources = (WrapPanel)colouredSwitch.FindName("SourcePanel")!;
-            var colouredSource = colouredSources.Children.OfType<Button>()
+            var coloredSources = (WrapPanel)coloredSwitch.FindName("SourcePanel")!;
+            var coloredSource = coloredSources.Children.OfType<Button>()
                 .FirstOrDefault(button => button.Tag is string id && id == viewedLayoutId)
-                ?? throw new Exception("FAIL: Live Switch did not show the venue-coloured layout");
-            if (colouredSource.Background is not SolidColorBrush { Color: var color } || color != Color.FromRgb(0xB5, 0x2B, 0x32))
-                throw new Exception("FAIL: Live Switch did not use the saved layout colour from the venue store");
-            var switchColourMenu = colouredSource.ContextMenu
-                ?? throw new Exception("FAIL: a Live Switch source has no colour menu");
-            var blueChoice = switchColourMenu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Header as string == "Blue")
-                ?? throw new Exception("FAIL: the Live Switch colour menu has no blue choice");
+                ?? throw new Exception("FAIL: Live Switch did not show the venue-colored layout");
+            if (coloredSource.Background is not SolidColorBrush { Color: var color } || color != Color.FromRgb(0xB5, 0x2B, 0x32))
+                throw new Exception("FAIL: Live Switch did not use the saved layout color from the venue store");
+            var switchColorMenu = coloredSource.ContextMenu
+                ?? throw new Exception("FAIL: a Live Switch source has no color menu");
+            var blueChoice = switchColorMenu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Header as string == "Blue")
+                ?? throw new Exception("FAIL: the Live Switch color menu has no blue choice");
             blueChoice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            if (!channelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var switchedColour) || switchedColour != "#2467B3")
-                throw new Exception($"FAIL: Live Switch did not save a layout colour ({switchedColour})");
-            colouredSwitch.Close();
+            if (!channelStore.State.LayoutColors.TryGetValue(viewedLayoutId, out var switchedColor) || switchedColor != "#2467B3")
+                throw new Exception($"FAIL: Live Switch did not save a layout color ({switchedColor})");
+            coloredSwitch.Close();
             var currentOutputs = (StackPanel)liveChannel.FindName("OutputStrip")!;
             var currentChannelTile = currentOutputs.Children.OfType<Button>()
                 .FirstOrDefault(button => button.Tag is string id && id == smokeChannel.Id)
@@ -8678,9 +8700,11 @@ internal static class Program
             var showOpened = false;
             var venueOpened = false;
             var roomMultiviewOpened = false;
+            var reviewOpened = false;
             var controlRoom = new ControlRoomWindow(smokeCatalog, smokeEngine, null, null, "Dark",
                 openShow: _ => showOpened = true, openVenue: _ => venueOpened = true,
-                openMultiview: _ => roomMultiviewOpened = true);
+                openMultiview: _ => roomMultiviewOpened = true,
+                openReviewLibrary: () => reviewOpened = true);
             ShowForSmoke(controlRoom);
             controlRoom.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(120));
@@ -8693,12 +8717,16 @@ internal static class Program
                 || controlRoom.FindName("MultiviewCard") is not Button roomMultiviewCard
                 || controlRoom.FindName("VenueCard") is not Button venueCard
                 || controlRoom.FindName("VenueControlCard") is not Button venueControlCard
-                || controlRoom.FindName("OperationsCard") is not Button)
+                || controlRoom.FindName("OperationsCard") is not Button
+                || controlRoom.FindName("ReviewLibraryCard") is not Button)
                 throw new Exception("FAIL: the Show Control Map is missing one of its surface cards");
+            ((Button)controlRoom.FindName("ReviewLibraryCard")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!reviewOpened)
+                throw new Exception("FAIL: the Control Room Review Library card did not open the library");
             // Every card is one size, so none of them clip into the next.
             var hubCards = FindAll<Button>(controlRoom)
                 .Where(button => button.Name.EndsWith("Card", StringComparison.Ordinal)).ToList();
-            if (hubCards.Count != 17)
+            if (hubCards.Count != 18)
                 throw new Exception($"FAIL: the Control Room lost cards ({hubCards.Count} found)");
             var cardWidth = hubCards[0].ActualWidth;
             var cardHeight = hubCards[0].ActualHeight;

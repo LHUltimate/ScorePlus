@@ -72,9 +72,9 @@ public static class TexturePictures
     // ---------- TGA ----------
 
     /// <summary>
-    /// Targa: uncompressed and run-length true-colour and grayscale images at 8, 15, 16, 24 and
+    /// Targa: uncompressed and run-length true-color and grayscale images at 8, 15, 16, 24 and
     /// 32 bits, honouring the origin flags so a texture painted bottom-up still arrives the right
-    /// way up. Colour-mapped files are refused rather than decoded into the wrong colours.
+    /// way up. Color-mapped files are refused rather than decoded into the wrong colors.
     /// </summary>
     public static TexturePicture? DecodeTga(byte[] data)
     {

@@ -194,6 +194,47 @@ public sealed class ProgramSelection
         }
     }
 
+    /// <summary>The staged layout ids for every display, for Work Together's shared preview.</summary>
+    public Dictionary<string, string> ExportStagedLayouts() =>
+        new(_staged, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Applies the shared preview selection from another machine or panel.</summary>
+    public void ApplyPreviewState(string? displayId, string? outputDisplayId, IReadOnlyDictionary<string, string>? staged)
+    {
+        var changed = false;
+        var display = _catalog.FindDisplay(displayId);
+        if (display is not null && !string.Equals(display.Id, _displayId, StringComparison.OrdinalIgnoreCase))
+        {
+            _displayId = display.Id;
+            changed = true;
+        }
+        var output = _catalog.FindDisplay(outputDisplayId);
+        if (output is not null && !string.Equals(output.Id, _outputDisplayId, StringComparison.OrdinalIgnoreCase))
+        {
+            _outputDisplayId = output.Id;
+            _outputPinned = !string.Equals(_outputDisplayId, _displayId, StringComparison.OrdinalIgnoreCase);
+            changed = true;
+        }
+        if (staged is not null)
+        {
+            foreach (var stale in _staged.Keys.Where(id => _catalog.FindDisplay(id) is null).ToArray())
+                _staged.Remove(stale);
+            foreach (var pair in staged)
+            {
+                var target = _catalog.FindDisplay(pair.Key);
+                if (target is null || target.Layouts.All(layout =>
+                        !string.Equals(layout.Id, pair.Value, StringComparison.OrdinalIgnoreCase))) continue;
+                var layout = target.Layouts.First(candidate =>
+                    string.Equals(candidate.Id, pair.Value, StringComparison.OrdinalIgnoreCase));
+                if (_staged.TryGetValue(target.Id, out var current) &&
+                    string.Equals(current, layout.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                _staged[target.Id] = layout.Id;
+                changed = true;
+            }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
     /// <summary>Drops choices for displays or layouts that no longer exist.</summary>
     public void Sync()
     {

@@ -9,16 +9,16 @@ public enum AnnotationZoneKind
 {
     /// <summary>A cone from the press point to the drag point, tinted in the middle.</summary>
     Wedge,
-    /// <summary>A ring of full colour around a tinted middle.</summary>
+    /// <summary>A ring of full color around a tinted middle.</summary>
     Spot
 }
 
 /// <summary>
-/// One filled mark in the scorebug's design space. A Stroke is a single colour along a line, so a
+/// One filled mark in the scorebug's design space. A Stroke is a single color along a line, so a
 /// tinted zone with solid ends cannot be one: it is kept here beside the ink and drawn by every
 /// audience window for the display.
 /// </summary>
-public sealed record AnnotationZone(AnnotationZoneKind Kind, Point Start, Point End, Color Colour, double Width);
+public sealed record AnnotationZone(AnnotationZoneKind Kind, Point Start, Point End, Color Color, double Width);
 
 /// <summary>
 /// The ink shared by every audience window for one display. The operator draws on one window and

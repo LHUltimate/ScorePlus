@@ -34,6 +34,21 @@
       <Setter Property="Foreground" Value="{DynamicResource MacroAccentTextBrush}"/>
       <Setter Property="FontWeight" Value="Bold"/>
     </Style>
+    <!-- The action row above the macro board: every header button shares one size so the new
+         macro button matches the rest instead of sizing to its shorter label. -->
+    <Style x:Key="MacroHeaderButton" TargetType="Button" BasedOn="{StaticResource MacroAction}">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="12,8"/>
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="MacroHeaderAccent" TargetType="Button" BasedOn="{StaticResource MacroHeaderButton}">
+      <Setter Property="Background" Value="{DynamicResource MacroAccentSoftBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource MacroAccentBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MacroAccentTextBrush}"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
     <Style x:Key="MacroBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Padding" Value="8,6"/>
@@ -265,20 +280,20 @@
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
             <!-- The two controls an operator needs between presses of a macro: publish what the
                  steps staged, and stop or resume the live feed, without leaving this tab. -->
-            <Button x:Name="LiveButton" Style="{StaticResource MacroAction}" Content="Live: ON"
-                    Click="Live_Click" Margin="0,0,6,0" MinWidth="86"
+            <Button x:Name="LiveButton" Style="{StaticResource MacroHeaderButton}" Content="Live: ON"
+                    Click="Live_Click" MinWidth="86"
                     ToolTip="Pause or resume the live score, clock and name feed without leaving the macro board"/>
-            <Button x:Name="UpdateOutputButton" Style="{StaticResource MacroAccent}" Content="Update Output"
-                    Click="UpdateOutput_Click" Margin="0,0,6,0"
+            <Button x:Name="UpdateOutputButton" Style="{StaticResource MacroHeaderAccent}" Content="Update Output"
+                    Click="UpdateOutput_Click"
                     ToolTip="Publish every staged value now, the same button the console has"/>
-            <Button x:Name="ConditionalsButton" Style="{StaticResource MacroAction}" Content="Macro Conditionals"
-                    Click="Conditionals_Click" Margin="0,0,6,0"
+            <Button x:Name="ConditionalsButton" Style="{StaticResource MacroHeaderButton}" Content="Macro Conditionals"
+                    Click="Conditionals_Click"
                     ToolTip="Macro rules only — run a macro at a time, or when a condition is met. Media and layout rules have their own pages"/>
-            <Button x:Name="EditorToggleButton" Style="{StaticResource MacroAction}" Content="Hide editor"
-                    Click="ToggleEditor_Click" Margin="0,0,6,0"
+            <Button x:Name="EditorToggleButton" Style="{StaticResource MacroHeaderButton}" Content="Hide editor"
+                    Click="ToggleEditor_Click"
                     ToolTip="Hide the step editor so more macro buttons fit on screen"/>
-            <Button Style="{StaticResource MacroAccent}" Content="+ New macro"
-                    Click="NewMacro_Click"/>
+            <Button x:Name="NewMacroButton" Style="{StaticResource MacroHeaderAccent}" Content="+ New macro"
+                    MinWidth="116" Click="NewMacro_Click"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Border Width="3" Height="13" CornerRadius="2" Background="{DynamicResource MacroAccentBrush}" Margin="0,0,7,0"/>
@@ -348,11 +363,11 @@
                     CornerRadius="5" BorderBrush="{DynamicResource MacroBorderBrush}" BorderThickness="1"/>
             <TextBox x:Name="ColorBox" Style="{StaticResource MacroBox}" Margin="7,0,0,0"
                      TextChanged="Color_Changed" LostFocus="Color_LostFocus"
-                     ToolTip="A colour code such as #FF6B6B, or choose a swatch below"/>
+                     ToolTip="A color code such as #FF6B6B, or choose a swatch below"/>
           </DockPanel>
           <WrapPanel x:Name="ColorChoices" Margin="0,4,0,0"/>
           <TextBlock Style="{StaticResource MacroHint}" Margin="0,2,0,0"
-                     Text="Optional colour coding for the macro button. Leave it empty for the theme accent."/>
+                     Text="Optional color coding for the macro button. Leave it empty for the theme accent."/>
           <TextBlock Text="TILE SIZE" Style="{StaticResource MacroLabel}" Margin="0,8,0,3"/>
           <ComboBox x:Name="TileSizeBox" Style="{StaticResource MacroCombo}"
                     ToolTip="Resize the tile: a wide tile spans two columns, a tall one two rows">
@@ -507,16 +522,16 @@
             </ComboBox>
             <TextBlock Text="STRENGTH · 0–100" Style="{StaticResource MacroLabel}"/>
             <TextBox x:Name="EffectAmountBox" Style="{StaticResource MacroBox}" Text="50"/>
-            <TextBlock Text="GLOW COLOUR" Style="{StaticResource MacroLabel}"/>
+            <TextBlock Text="GLOW COLOR" Style="{StaticResource MacroLabel}"/>
             <TextBox x:Name="EffectColorBox" Style="{StaticResource MacroBox}" Text="#FF38D7A3"
-                     ToolTip="A colour such as #FF38D7A3. Blur ignores it."/>
+                     ToolTip="A color such as #FF38D7A3. Blur ignores it."/>
             <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
                        Text="These are the effects WPF actually draws: blur and glow. A cue can set one layer or clear it again."/>
           </StackPanel>
           <StackPanel x:Name="LayoutTargetsPanel">
             <TextBlock Text="LAYOUT" Style="{StaticResource MacroLabel}"/>
             <ComboBox x:Name="LayerLayoutBox" Style="{StaticResource MacroCombo}" SelectionChanged="LayerLayout_Changed"
-                      ToolTip="The layout whose layer, group or state this step changes"/>
+                      ToolTip="The layout whose layer, group, state or data layers this step changes. A data-layer step can use All layouts."/>
             <StackPanel x:Name="LayerElementRow">
               <TextBlock Text="LAYER" Style="{StaticResource MacroLabel}"/>
               <ComboBox x:Name="LayerElementBox" Style="{StaticResource MacroCombo}"
@@ -532,10 +547,23 @@
               <ComboBox x:Name="LayerStateBox" Style="{StaticResource MacroCombo}"
                         ToolTip="Every saved look for the chosen layout"/>
             </StackPanel>
-            <CheckBox x:Name="LayerVisibleBox" Content="Visible after this step" IsChecked="True"
+            <StackPanel x:Name="LayerDataRow">
+              <TextBlock Text="DATA FIELD" Style="{StaticResource MacroLabel}"/>
+              <ComboBox x:Name="LayerDataBox" Style="{StaticResource MacroCombo}"
+                        ToolTip="Every layer showing this data field is turned on or off, for example Play clock on all layouts"/>
+            </StackPanel>
+            <StackPanel x:Name="LayerGuardRow" Margin="0,6,0,0">
+              <CheckBox x:Name="LayerOnlyOnLayoutBox" Content="Only run if the display is on this layout"
+                        Foreground="{DynamicResource MacroMutedBrush}" FontSize="10"
+                        Checked="LayerOnlyOnLayout_Changed" Unchecked="LayerOnlyOnLayout_Changed"
+                        ToolTip="The step runs only while the guarded layout is on air for its display. Leave it off to always run the step."/>
+              <ComboBox x:Name="LayerGuardLayoutBox" Style="{StaticResource MacroCombo}" Margin="0,4,0,0"
+                        ToolTip="The layout that must be on air before this step runs"/>
+            </StackPanel>
+            <CheckBox x:Name="LayerVisibleBox" Content="Visible after this step (uncheck to turn off)" IsChecked="True"
                       Foreground="{DynamicResource MacroMutedBrush}" FontSize="10" Margin="0,6,0,0"/>
             <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
-                       Text="A layer or group step turns artwork on or off; a state step takes a whole saved look and its hand-over."/>
+                       Text="A layer or group step turns artwork on or off; a state step takes a whole saved look; a data-layer step turns off every layer showing a chosen field (such as all play clock layers, on one layout or all layouts). The optional layout check only runs the step while that layout is on air."/>
           </StackPanel>
           <StackPanel x:Name="ClockPanel">
             <TextBlock Text="CLOCK" Style="{StaticResource MacroLabel}"/>

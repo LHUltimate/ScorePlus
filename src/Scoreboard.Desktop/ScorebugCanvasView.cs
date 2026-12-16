@@ -410,6 +410,10 @@ public sealed class ScorebugCanvasView : Grid
             copy.TransitionVideoChromaKeys=motion.VideoChromaKeys.Select(key=>key.Copy()).ToList();
             copy.TransitionVideoChromaKeyColor=motion.VideoChromaKeyColor;
             copy.TransitionVideoChromaKeyTolerance=motion.VideoChromaKeyTolerance;
+            copy.TransitionVideoAttachment=motion.VideoAttachment;
+            copy.TransitionVideoTargetLayoutId=motion.VideoTargetLayoutId;
+            copy.TransitionVideoTargetElementId=motion.VideoTargetElementId;
+            copy.TransitionVideoTargetTag=motion.VideoTargetTag;
             return copy;
         }
         catch{return layout;}
@@ -442,7 +446,7 @@ public sealed class ScorebugCanvasView : Grid
         // outgoing still and ends with the new layout showing underneath.
         if(TryPlayVideoSwap(outgoing,incoming))return;
         // A hand-over built in the transition maker replaces the seven presets for this layout:
-        // its exit keys run on the outgoing still and its enter keys (and colour keys) on the new one.
+        // its exit keys run on the outgoing still and its enter keys (and color keys) on the new one.
         if(incoming.TransitionClip is { Kind:MotionKind.Transition } clip && !clip.IsEmpty)
         {
             PlayClipSwap(outgoing,outgoingLayout,incoming,clip);
@@ -456,7 +460,7 @@ public sealed class ScorebugCanvasView : Grid
             return;
         // The smart mode keeps every unchanged item exactly where it is and animates only the
         // items that were added, removed or edited between the two layouts. When nothing changed
-        // (the same take pressed again, or a state that only altered a colour) it must fall
+        // (the same take pressed again, or a state that only altered a color) it must fall
         // through to the full hand-over instead of returning early and appearing to do nothing.
         if(incoming.OnlyAnimateChanges&&outgoingLayout is not null
             &&HasChangedElements(outgoingLayout,incoming))
@@ -729,7 +733,7 @@ public sealed class ScorebugCanvasView : Grid
 
     /// <summary>
     /// Runs a keyframed hand-over: the outgoing frame follows the clip's exit leg and the incoming
-    /// artwork follows its enter leg, with the clip's colour keys repainting the new graphic as it
+    /// artwork follows its enter leg, with the clip's color keys repainting the new graphic as it
     /// arrives. The outgoing frame is a still, so only its movement and opacity are animated.
     /// </summary>
     void PlayClipSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip)
@@ -1047,6 +1051,45 @@ public sealed class ScorebugCanvasView : Grid
         FinishSwap();
         var width=Math.Max(1,_canvas.Width);
         var height=Math.Max(1,_canvas.Height);
+        // An object or tag attachment plays inside its target box; whole frame keeps the full stage.
+        Rect? targetRect=null;
+        if(incoming.TransitionVideoAttachment==VideoAttachmentKind.Object)
+        {
+            var target=incoming.Elements.FirstOrDefault(element=>
+                string.Equals(element.Id,incoming.TransitionVideoTargetElementId,StringComparison.OrdinalIgnoreCase));
+            if(target is null)return false;
+            targetRect=new Rect(target.X,target.Y,Math.Max(1,target.Width),Math.Max(1,target.Height));
+        }
+        else if(incoming.TransitionVideoAttachment==VideoAttachmentKind.Tag)
+        {
+            var tag=(incoming.TransitionVideoTargetTag??"").Trim();
+            if(tag.Length==0)return false;
+            var matches=incoming.Elements.Where(element=>element.Kind==ScorebugElementKind.Video
+                &&(MediaLibrary.IsAnyTag(tag)
+                    ||(!string.IsNullOrWhiteSpace(element.MediaTag)&&MediaLibrary.TagMatches(element.MediaTag,tag)))).ToList();
+            if(matches.Count==0)
+            {
+                matches=incoming.Elements.Where(element=>!string.IsNullOrWhiteSpace(element.MediaTag)
+                    &&MediaLibrary.TagMatches(element.MediaTag,tag)).ToList();
+            }
+            if(matches.Count==0)return false;
+            var left=matches.Min(element=>element.X);
+            var top=matches.Min(element=>element.Y);
+            var right=matches.Max(element=>element.X+Math.Max(1,element.Width));
+            var bottom=matches.Max(element=>element.Y+Math.Max(1,element.Height));
+            targetRect=new Rect(left,top,Math.Max(1,right-left),Math.Max(1,bottom-top));
+        }
+        var videoX=0.0;
+        var videoY=0.0;
+        var videoWidth=width;
+        var videoHeight=height;
+        if(targetRect is { } rect)
+        {
+            videoX=Math.Clamp(rect.X,0,width-1);
+            videoY=Math.Clamp(rect.Y,0,height-1);
+            videoWidth=Math.Clamp(rect.Width,1,width-videoX);
+            videoHeight=Math.Clamp(rect.Height,1,height-videoY);
+        }
         var stack=new Grid{Width=width,Height=height,IsHitTestVisible=false};
         var still=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill};
         var prepared=TakePreparedTransition(path);
@@ -1056,7 +1099,7 @@ public sealed class ScorebugCanvasView : Grid
         // brush stretched it, so the hand-over video covered the layout distorted.
         var drawing=new VideoDrawing{Player=player,Rect=new Rect(0,0,16,9)};
         var brush=new DrawingBrush(drawing){Stretch=Stretch.UniformToFill};
-        void FitVideo(){var videoWidth=player.NaturalVideoWidth;var videoHeight=player.NaturalVideoHeight;if(videoWidth>0&&videoHeight>0)drawing.Rect=new Rect(0,0,videoWidth,videoHeight);}
+        void FitVideo(){var naturalWidth=player.NaturalVideoWidth;var naturalHeight=player.NaturalVideoHeight;if(naturalWidth>0&&naturalHeight>0)drawing.Rect=new Rect(0,0,naturalWidth,naturalHeight);}
         FitVideo();
         // A fresh decoder starts on the operator's mark in too; a prepared one is already parked
         // there, so only a different mark needs another seek.
@@ -1068,13 +1111,21 @@ public sealed class ScorebugCanvasView : Grid
             FitVideo();
             try{player.Position=TimeSpan.FromSeconds(startSeconds);}catch{}
         };
-        var video=new Rectangle{Width=width,Height=height,Fill=brush,IsHitTestVisible=false};
+        var video=new Rectangle{Width=videoWidth,Height=videoHeight,Fill=brush,IsHitTestVisible=false};
         // The hand-over video can be shot against a green screen just like a camera or a replay.
-        // The shader is the same one used by video elements, so the key colour reaches the pixels.
+        // The shader is the same one used by video elements, so the key color reaches the pixels.
         // Several keys stack as nested effect hosts, and a zero tolerance is the off switch: keying
-        // the exact colour still removed pixels.
+        // the exact color still removed pixels.
         var keyedVideo=ChromaKeyStack.Wrap(video,ChromaKeySpec.NormalizeAll(
             incoming.TransitionVideoChromaKeys,incoming.TransitionVideoChromaKeyColor,incoming.TransitionVideoChromaKeyTolerance));
+        if(targetRect is not null)
+        {
+            keyedVideo.HorizontalAlignment=HorizontalAlignment.Left;
+            keyedVideo.VerticalAlignment=VerticalAlignment.Top;
+            keyedVideo.Width=videoWidth;
+            keyedVideo.Height=videoHeight;
+            keyedVideo.Margin=new Thickness(videoX,videoY,0,0);
+        }
         // The incoming layout is already underneath. Hold the outgoing still over it until the
         // video's first frame is ready, then until the operator's chosen cut beat. A keyed clip
         // needs this too: otherwise its transparent pixels reveal the new layout while the media
@@ -1321,12 +1372,12 @@ public sealed class ScorebugCanvasView : Grid
         _animations[item.Id]=(item.Animation,item.Opacity,motion,item.Rotation);
     }
 
-    static bool TryParseColor(string? text,out Color colour)
+    static bool TryParseColor(string? text,out Color color)
     {
-        colour=default;
+        color=default;
         var value=(text??"").Trim();
         if(value.Length<4||value[0]!='#')return false;
-        try{return ColorConverter.ConvertFromString(value) is Color parsed&&(colour=parsed).A>0;}catch{return false;}
+        try{return ColorConverter.ConvertFromString(value) is Color parsed&&(color=parsed).A>0;}catch{return false;}
     }
 
     /// <summary>True when any element prints the date or the time of day.</summary>
@@ -1436,7 +1487,7 @@ public sealed class ScorebugCanvasView : Grid
         }
     }
 
-    /// <summary>True when an element prints the down-and-distance line, the words New series resets.</summary>
+    /// <summary>True when an element prints the down-and-distance line, the words New Series resets.</summary>
     static bool PrintsDownLine(string content) =>
         content.Contains("{{DOWNS}}",StringComparison.OrdinalIgnoreCase)
         ||content.Contains("{{DOWN}}",StringComparison.OrdinalIgnoreCase)
@@ -1740,7 +1791,7 @@ public sealed class ScorebugCanvasView : Grid
                 block.ApplyStyle(item,state);
                 if(replayPulse&&PrintsDownLine(item.Content))
                 {
-                    // New series at 1st & 10 prints the same line, so the ordinary update had
+                    // New Series at 1st & 10 prints the same line, so the ordinary update had
                     // nothing to animate. Cancel any delay and run the crossing on purpose.
                     CancelPending(item.Id);
                     block.Replay(text,item.Transition,item.TransitionSeconds);
@@ -1968,8 +2019,8 @@ public sealed class ScorebugCanvasView : Grid
     }
 
     /// <summary>
-    /// Whole-graphic motion belongs on the canvas once. Its background colour paints the layout
-    /// backdrop, not every item plate. Text and border colours stay item-scoped and are applied
+    /// Whole-graphic motion belongs on the canvas once. Its background color paints the layout
+    /// backdrop, not every item plate. Text and border colors stay item-scoped and are applied
     /// by <see cref="ScoreItemPhase"/> instead.
     /// </summary>
     static MotionPhase? ScoreCanvasPhase(MotionPhase phase)

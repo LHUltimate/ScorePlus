@@ -573,8 +573,477 @@ public static class RemotePage
           } catch (_) { /* the next poll picks the console back up */ }
         }
 
+        // ---------- Stage 2: annotated frame and annotated clip on the remote page ----------
+        var annotationClipState = null;
+        var annotationClipKey = '';
+        var annotationClipVideoKey = '';
+        var annotationClipRaf = 0;
+
+        function annotationShow(show) {
+          var card = $('annotationCard');
+          if (card) card.style.display = show ? '' : 'none';
+        }
+
+        function annotationColor(value, fallback) {
+          var c = String(value || fallback || '#FFFFD400').trim();
+          if (/^#[0-9a-fA-F]{8}$/.test(c)) {
+            var a = parseInt(c.slice(1, 3), 16) / 255;
+            var r = parseInt(c.slice(3, 5), 16), g = parseInt(c.slice(5, 7), 16), b = parseInt(c.slice(7, 9), 16);
+            return 'rgba(' + r + ',' + g + ',' + b + ',' + a.toFixed(3) + ')';
+          }
+          return c;
+        }
+
+        function annotationPoint(point, w, h) {
+          var x = Math.max(0, Math.min(1, Number(point && point.x) || 0));
+          var y = Math.max(0, Math.min(1, Number(point && point.y) || 0));
+          return [x * w, y * h];
+        }
+
+        function annotationArrow(ctx, from, to, size) {
+          var dx = to[0] - from[0], dy = to[1] - from[1], len = Math.hypot(dx, dy);
+          if (len < 1) return;
+          var ux = dx / len, uy = dy / len, head = Math.min(size * 4.5, len * 0.65);
+          if (head < 4) head = 4;
+          var bx = to[0] - ux * head, by = to[1] - uy * head, half = head * 0.42;
+          ctx.beginPath(); ctx.moveTo(bx - uy * half, by + ux * half); ctx.lineTo(to[0], to[1]); ctx.lineTo(bx + uy * half, by - ux * half); ctx.stroke();
+        }
+
+        function annotationDrawMarks(canvas, marks, w, h) {
+          if (!canvas || w <= 0 || h <= 0) return;
+          var dpr = window.devicePixelRatio || 1;
+          var cw = Math.max(1, Math.round(w * dpr)), ch = Math.max(1, Math.round(h * dpr));
+          if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+          var ctx = canvas.getContext('2d');
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+          (marks || []).forEach(function (mark) { annotationDrawMark(ctx, mark, w, h); });
+        }
+
+        function annotationDrawMark(ctx, mark, w, h) {
+          var pts = (mark.points || []).map(function (p) { return annotationPoint(p, w, h); });
+          if (!pts.length) return;
+          var tool = String(mark.tool || 'Pen').toLowerCase();
+          var width = Math.max(1, (Number(mark.width) || 3) * Math.max(w / 1280, 0.5));
+          var color = annotationColor(mark.color);
+          ctx.save();
+          ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+          ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width;
+          function poly(close) {
+            ctx.beginPath();
+            pts.forEach(function (p, i) { if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+            if (close) ctx.closePath();
+          }
+          function bounds() {
+            var xs = pts.map(function (p) { return p[0]; });
+            var ys = pts.map(function (p) { return p[1]; });
+            return { x0: Math.min.apply(null, xs), x1: Math.max.apply(null, xs), y0: Math.min.apply(null, ys), y1: Math.max.apply(null, ys) };
+          }
+          if (tool === 'highlighter') { ctx.globalAlpha = 0.45; ctx.lineWidth = Math.max(8, width * 5); }
+          if (tool === 'pen' || tool === 'highlighter' || tool === 'line') {
+            poly(false); ctx.stroke();
+          } else if (tool === 'arrow') {
+            poly(false); ctx.stroke(); if (pts.length >= 2) annotationArrow(ctx, pts[pts.length - 2], pts[pts.length - 1], width);
+          } else if (tool === 'doublearrow') {
+            poly(false); ctx.stroke();
+            if (pts.length >= 2) { annotationArrow(ctx, pts[1], pts[0], width); annotationArrow(ctx, pts[pts.length - 2], pts[pts.length - 1], width); }
+          } else if (tool === 'rectangle') {
+            var r = bounds(); ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+          } else if (tool === 'diamond') {
+            var ds = bounds(), mx = (ds.x0 + ds.x1) / 2, my = (ds.y0 + ds.y1) / 2;
+            ctx.beginPath(); ctx.moveTo(mx, ds.y0); ctx.lineTo(ds.x1, my); ctx.lineTo(mx, ds.y1); ctx.lineTo(ds.x0, my); ctx.closePath(); ctx.stroke();
+          } else if (tool === 'ellipse') {
+            var es = bounds();
+            ctx.beginPath(); ctx.ellipse((es.x0 + es.x1) / 2, (es.y0 + es.y1) / 2, Math.max(1, (es.x1 - es.x0) / 2), Math.max(1, (es.y1 - es.y0) / 2), 0, 0, Math.PI * 2); ctx.stroke();
+          } else if (tool === 'wedge') {
+            if (pts.length >= 2) {
+              var dx = pts[1][0] - pts[0][0], dy = pts[1][1] - pts[0][1], len = Math.hypot(dx, dy);
+              if (len >= 1) {
+                var ux = dx / len, uy = dy / len, half = len * 0.45;
+                ctx.globalAlpha = 0.3;
+                ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[1][0] - uy * half, pts[1][1] + ux * half); ctx.lineTo(pts[1][0] + uy * half, pts[1][1] - ux * half); ctx.closePath(); ctx.fill();
+                ctx.globalAlpha = 1; ctx.stroke();
+              }
+            }
+          } else if (tool === 'spot' || tool === 'magnifier') {
+            if (pts.length >= 2) {
+              var sdx = pts[1][0] - pts[0][0], sdy = pts[1][1] - pts[0][1], sr = Math.max(8, Math.hypot(sdx, sdy));
+              ctx.beginPath(); ctx.ellipse(pts[0][0], pts[0][1], sr, sr, 0, 0, Math.PI * 2);
+              ctx.globalAlpha = tool === 'spot' ? 0.22 : 0.08; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+              if (tool === 'magnifier') { ctx.beginPath(); ctx.ellipse(pts[0][0], pts[0][1], sr * 0.65, sr * 0.65, 0, 0, Math.PI * 2); ctx.stroke(); }
+            }
+          } else if (tool === 'spotlight') {
+            if (pts.length >= 2) {
+              var ldx = pts[1][0] - pts[0][0], ldy = pts[1][1] - pts[0][1], lr = Math.max(8, Math.hypot(ldx, ldy));
+              ctx.save(); ctx.fillStyle = 'rgba(0,0,0,0.55)';
+              ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.ellipse(pts[0][0], pts[0][1], lr, lr, 0, 0, Math.PI * 2, true); ctx.fill('evenodd'); ctx.restore();
+              ctx.beginPath(); ctx.ellipse(pts[0][0], pts[0][1], lr, lr, 0, 0, Math.PI * 2); ctx.stroke();
+            }
+          } else if (tool === 'label') {
+            var text = String(mark.text || '');
+            if (text) {
+              if (pts.length >= 2) { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]); ctx.stroke(); }
+              var fs = Math.max(13, width * 7);
+              ctx.font = '700 ' + fs + 'px "Segoe UI",Arial,sans-serif'; ctx.textBaseline = 'bottom';
+              var tx = pts[0][0], ty = Math.max(fs + 4, pts[0][1] - 6);
+              var tw = ctx.measureText(text).width;
+              ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(tx, ty - fs - 4, tw + 12, fs + 8);
+              ctx.strokeRect(tx, ty - fs - 4, tw + 12, fs + 8); ctx.fillStyle = color; ctx.fillText(text, tx + 6, ty);
+            }
+          } else if (tool === 'arc') {
+            if (pts.length >= 3) {
+              var a = pts[0], b = pts[Math.floor(pts.length / 2)], c = pts[pts.length - 1];
+              ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(b[0], b[1], c[0], c[1]); ctx.stroke();
+            } else { poly(false); ctx.stroke(); }
+          } else if (tool === 'number') {
+            var n = Number(mark.number) || 1, nr = Math.max(12, width * 4.5);
+            ctx.beginPath(); ctx.arc(pts[0][0], pts[0][1], nr, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#000'; ctx.font = '700 ' + Math.round(nr * 1.2) + 'px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(String(n), pts[0][0], pts[0][1] + 1); ctx.textAlign = 'left';
+          } else if (tool === 'hash') {
+            var hx = pts[0][0], hy = pts[0][1], hr = Math.max(12, width * 4.5);
+            ctx.beginPath();
+            ctx.moveTo(hx - hr, hy - hr * 0.5); ctx.lineTo(hx - hr, hy + hr * 0.5);
+            ctx.moveTo(hx + hr, hy - hr * 0.5); ctx.lineTo(hx + hr, hy + hr * 0.5);
+            ctx.moveTo(hx - hr * 0.8, hy - hr * 0.15); ctx.lineTo(hx + hr * 0.8, hy - hr * 0.15);
+            ctx.moveTo(hx - hr * 0.8, hy + hr * 0.15); ctx.lineTo(hx + hr * 0.8, hy + hr * 0.15);
+            ctx.stroke();
+          } else if (tool === 'lineofscrimmage' || tool === 'linetogain') {
+            poly(false); ctx.stroke();
+            if (pts.length >= 2) {
+              var fmx = (pts[0][0] + pts[1][0]) / 2, fmy = (pts[0][1] + pts[1][1]) / 2;
+              var fl = tool === 'lineofscrimmage' ? 'LOS' : 'LTG';
+              ctx.font = '700 14px Arial'; var fw = ctx.measureText(fl).width + 8;
+              ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(fmx - fw / 2, fmy - 20, fw, 20);
+              ctx.fillStyle = color; ctx.fillText(fl, fmx - fw / 2 + 4, fmy - 5);
+            }
+          } else {
+            poly(false); ctx.stroke();
+          }
+          if (mark.arrowEnd && tool !== 'arrow' && tool !== 'doublearrow' && pts.length >= 2)
+            annotationArrow(ctx, pts[pts.length - 2], pts[pts.length - 1], width);
+          ctx.restore();
+        }
+
+        function annotationClipMarks(data, frame) {
+          if (!data) return [];
+          var marks = [];
+          (data.sets || []).forEach(function (set) {
+            (set.marks || []).forEach(function (mark) {
+              if (mark.frame !== frame) return;
+              if (!set.sharedAcrossAngles && set.cameraIndex >= 0 && mark.cameraIndex >= 0 && mark.cameraIndex !== set.cameraIndex) return;
+              marks.push(mark);
+            });
+          });
+          return marks;
+        }
+
+        function annotationDrawClipFrame() {
+          var video = $('annotationClipVideo'), canvas = $('annotationClipCanvas');
+          if (!video || !canvas || !annotationClipState || !annotationClipState.clip) return;
+          var clip = annotationClipState.clip;
+          var fps = Number(clip.frameRate) > 0 ? Number(clip.frameRate) : 60;
+          var frame = Math.round((Number(clip.startFrame) || 0) + (Number(video.currentTime) || 0) * fps);
+          var marks = annotationClipMarks(annotationClipState, frame);
+          annotationDrawMarks(canvas, marks, video.clientWidth, video.clientHeight);
+          var status = $('annotationClipStatus');
+          if (status) status.textContent = 'frame ' + frame + ' · ' + marks.length + ' mark' + (marks.length === 1 ? '' : 's') + (video.paused ? ' · paused' : ' · playing');
+          var toggle = $('annotationClipToggle');
+          if (toggle) toggle.textContent = video.paused ? 'Play annotated clip' : 'Pause annotated clip';
+        }
+
+        function annotationClipLoop() {
+          annotationClipRaf = 0;
+          annotationDrawClipFrame();
+          var video = $('annotationClipVideo');
+          if (video && !video.paused && !video.ended) annotationClipRaf = requestAnimationFrame(annotationClipLoop);
+        }
+
+        function annotationLoadClip(version, clip) {
+          var key = String(clip.name || '') + '|' + clip.startFrame + '|' + clip.endFrame + '|' + clip.frameRate;
+          if (annotationClipKey === key && annotationClipState) return;
+          annotationClipKey = key;
+          fetch('/api/annotations/clip', { cache: 'no-store', credentials: 'same-origin' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+              annotationClipState = data && data.active ? data : null;
+              var video = $('annotationClipVideo');
+              if (!video) return;
+              var videoKey = String(clip.name || '') + '|' + String(clip.startFrame || 0);
+              if (annotationClipVideoKey !== videoKey) {
+                annotationClipVideoKey = videoKey;
+                video.src = '/api/annotations/video?v=' + encodeURIComponent(String(version || Date.now()));
+              }
+              annotationDrawClipFrame();
+            }).catch(function () {});
+        }
+
+        function annotationRenderPresenters(data) {
+          var host = $('annotationPresenters');
+          if (!host) return;
+          host.innerHTML = '';
+          var list = (data && data.presenters) || [];
+          if (!list.length && data && data.presenterName) list = [{ name: data.presenterName, color: data.presenterColor }];
+          list.forEach(function (p) {
+            var chip = document.createElement('span');
+            chip.style.display = 'inline-flex'; chip.style.alignItems = 'center'; chip.style.gap = '5px'; chip.style.marginRight = '10px';
+            var dot = document.createElement('span'); dot.style.width = '10px'; dot.style.height = '10px'; dot.style.borderRadius = '50%'; dot.style.background = annotationColor(p.color, '#FFFFD400');
+            chip.appendChild(dot); chip.appendChild(document.createTextNode(p.name || 'Presenter'));
+            host.appendChild(chip);
+          });
+        }
+
+        async function annotationPoll() {
+          try {
+            var response = await fetch('/api/annotations/current', { cache: 'no-store', credentials: 'same-origin' });
+            if (!response.ok) { annotationShow(false); return; }
+            var data = await response.json();
+            if (!data || !data.active) { annotationShow(false); return; }
+            annotationShow(true);
+            var marks = data.marks || [];
+            var meta = [];
+            if (data.cameraLabel) meta.push(data.cameraLabel);
+            meta.push('frame ' + data.frame);
+            if (data.setName) meta.push('set ' + data.setName);
+            if (data.presenterName) meta.push('presenter ' + data.presenterName);
+            $('annotationMeta').textContent = meta.join(' · ');
+            $('annotationBadge').textContent = marks.length + ' mark' + (marks.length === 1 ? '' : 's');
+            annotationRenderPresenters(data);
+            var stage = $('annotationStage'), img = $('annotationFrame'), empty = $('annotationEmpty');
+            if (marks.length) {
+              stage.style.display = 'block'; empty.style.display = 'none';
+              var key = String(data.version) + '-' + data.frame;
+              if (img.dataset.key !== key) {
+                img.dataset.key = key;
+                if (data.hasFrame) img.src = '/api/annotations/frame?v=' + encodeURIComponent(data.version) + '&f=' + data.frame;
+                else if (data.cameraIndex >= 0) img.src = '/api/camera-wall/frame?mode=replay&camera=' + data.cameraIndex + '&replay=1&v=' + encodeURIComponent(key);
+              }
+              var draw = function () { annotationDrawMarks($('annotationCanvas'), marks, img.clientWidth, img.clientHeight); };
+              img.onload = draw; draw();
+            } else {
+              stage.style.display = 'none'; empty.style.display = 'block';
+              empty.textContent = 'Frame ' + data.frame + ' has no marks.';
+            }
+            var clipWrap = $('annotationClipWrap');
+            if (data.clip && data.clip.hasVideo) {
+              clipWrap.style.display = 'block';
+              $('annotationClipName').textContent = data.clip.name + (data.clip.hasVideo ? '' : ' · video missing');
+              annotationLoadClip(data.version, data.clip);
+            } else {
+              clipWrap.style.display = 'none';
+            }
+          } catch (_) { /* the next poll picks the annotation back up */ }
+        }
+
+        (function AnnotationControls() {
+          var video = $('annotationClipVideo');
+          if (!video) return;
+          $('annotationClipToggle').onclick = function () {
+            if (video.paused) { video.play().catch(function () {}); } else { video.pause(); }
+          };
+          $('annotationClipRestart').onclick = function () {
+            video.currentTime = 0; annotationDrawClipFrame();
+            video.play().catch(function () {});
+          };
+          video.addEventListener('loadedmetadata', annotationDrawClipFrame);
+          video.addEventListener('timeupdate', annotationDrawClipFrame);
+          video.addEventListener('seeked', annotationDrawClipFrame);
+          video.addEventListener('play', function () { if (!annotationClipRaf) annotationClipRaf = requestAnimationFrame(annotationClipLoop); });
+          video.addEventListener('pause', annotationDrawClipFrame);
+          window.addEventListener('resize', annotationDrawClipFrame);
+        })();
+
+        // ---------- Stage 3: play log on the remote page ----------
+        var playsCache = [];
+        var editingPlayId = '';
+
+        function playField(id) { return $(id); }
+
+        function playSet(id, value) {
+          var field = playField(id);
+          if (!field) return;
+          if (field.type === 'checkbox') field.checked = !!value;
+          else field.value = value === undefined || value === null ? '' : String(value);
+        }
+
+        function collectPlayForm() {
+          var tags = String(playField('playTags').value || '').split(',')
+            .map(function (tag) { return tag.trim(); }).filter(function (tag) { return tag.length > 0; });
+          return {
+            playType: playField('playType').value,
+            result: playField('playResult').value,
+            yards: parseInt(playField('playYards').value, 10) || 0,
+            success: !!playField('playSuccess').checked,
+            playerName: playField('playPlayer').value,
+            formation: playField('playFormation').value,
+            pressure: playField('playPressure').value,
+            hash: playField('playHash').value,
+            direction: playField('playDirection').value,
+            fieldZone: playField('playZone').value,
+            tags: tags,
+            notes: playField('playNotes').value,
+            rating: parseInt(playField('playRating').value, 10) || 3,
+            teammates: []
+          };
+        }
+
+        function fillPlayForm(play) {
+          var p = play || {};
+          playSet('playType', p.playType || 'Other');
+          playSet('playResult', p.result || '');
+          playSet('playYards', p.yards || 0);
+          playSet('playSuccess', !!p.success);
+          playSet('playPlayer', p.playerName || '');
+          playSet('playFormation', p.formation || '');
+          playSet('playPressure', p.pressure || '');
+          playSet('playHash', p.hash || '');
+          playSet('playDirection', p.direction || '');
+          playSet('playZone', p.fieldZone || '');
+          playSet('playTags', (p.tags || []).join(', '));
+          playSet('playNotes', p.notes || '');
+          playSet('playRating', p.rating || 3);
+        }
+
+        function clearPlayForm(keepType) {
+          var previousType = playField('playType').value;
+          editingPlayId = '';
+          fillPlayForm({ playType: keepType ? previousType : 'Other', rating: 3, yards: 0 });
+          var status = playField('playFormStatus');
+          if (status) status.textContent = 'Ready to log the current play.';
+          renderPlays();
+        }
+
+        function postPlayJson(url, body) {
+          return fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(body || {})
+          }).then(function (r) {
+            if (r.status === 401) { location = '/'; return null; }
+            return r.json().catch(function () { return null; }).then(function (data) {
+              if (!r.ok) {
+                flash((data && data.message) || 'The play log could not save that.');
+                return null;
+              }
+              return data;
+            });
+          }).catch(function () { flash('Lost the play log — check the app is running.'); return null; });
+        }
+
+        function loadPlays() {
+          return fetch('/api/plays', { cache: 'no-store', credentials: 'same-origin' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+              if (!data) return;
+              playsCache = Array.isArray(data.plays) ? data.plays : [];
+              renderPlays();
+            }).catch(function () { });
+        }
+
+        function renderPlays() {
+          var host = $('playsList');
+          if (!host) return;
+          host.innerHTML = '';
+          var badge = $('playLogBadge');
+          if (badge) badge.textContent = playsCache.length + ' play' + (playsCache.length === 1 ? '' : 's');
+          if (!playsCache.length) {
+            var empty = document.createElement('div');
+            empty.className = 'muted';
+            empty.textContent = 'No plays logged yet. Press Log Play during the game.';
+            host.appendChild(empty);
+            return;
+          }
+          playsCache.slice().reverse().forEach(function (play) {
+            var row = document.createElement('div');
+            row.className = 'playRow';
+            var head = document.createElement('div');
+            head.className = 'playHead';
+            var title = document.createElement('span');
+            title.style.fontWeight = '700';
+            title.style.fontSize = '12px';
+            title.textContent = play.titleLine || ('Play ' + (play.sequence || ''));
+            var del = document.createElement('button');
+            del.className = 'small minus';
+            del.textContent = 'Delete';
+            del.onclick = function () {
+              if (!confirm('Delete play ' + (play.label || '') + '?')) return;
+              postPlayJson('/api/plays/delete', { id: play.id }).then(function (ok) {
+                if (!ok) return;
+                if (editingPlayId === play.id) clearPlayForm(false);
+                loadPlays();
+              });
+            };
+            var edit = document.createElement('button');
+            edit.className = 'small';
+            edit.textContent = 'Edit';
+            edit.onclick = function () {
+              editingPlayId = play.id;
+              fillPlayForm(play);
+              var status = $('playFormStatus');
+              if (status) status.textContent = 'Editing ' + (play.label || 'play') + ' — press Update selected to save.';
+              renderPlays();
+              if ($('playFormStatus')) $('playFormStatus').scrollIntoView({ block: 'center', behavior: 'smooth' });
+            };
+            head.append(title, edit, del);
+            row.appendChild(head);
+            var meta = document.createElement('div');
+            meta.className = 'muted';
+            var bits = [];
+            if (play.playType && play.playType !== 'Other') bits.push(play.playType);
+            if (play.result) bits.push(play.result);
+            if (play.yards) bits.push((play.yards > 0 ? '+' : '') + play.yards + ' yd');
+            if (play.playerName) bits.push(play.playerName);
+            if (play.periodLabel || play.gameClock) bits.push([play.periodLabel, play.gameClock].filter(Boolean).join(' '));
+            bits.push(new Array((play.rating || 3) + 1).join('★'));
+            meta.textContent = bits.join(' · ');
+            row.appendChild(meta);
+            if (play.tags && play.tags.length) {
+              var tags = document.createElement('div');
+              tags.className = 'muted';
+              tags.textContent = 'Tags: ' + play.tags.join(', ');
+              row.appendChild(tags);
+            }
+            if (play.notes) {
+              var notes = document.createElement('div');
+              notes.className = 'playNotes';
+              notes.textContent = play.notes;
+              row.appendChild(notes);
+            }
+            host.appendChild(row);
+          });
+        }
+
+        (function PlayLogControls() {
+          if (!$('playLogCard')) return;
+          $('playLogButton').onclick = function () {
+            postPlayJson('/api/plays/log', collectPlayForm()).then(function (saved) {
+              if (!saved) return;
+              flash('Play logged · ' + (saved.label || 'saved'));
+              clearPlayForm(true);
+              loadPlays();
+            });
+          };
+          $('playUpdateButton').onclick = function () {
+            if (!editingPlayId) { flash('Choose Edit on a play first.'); return; }
+            var body = collectPlayForm();
+            body.id = editingPlayId;
+            postPlayJson('/api/plays/update', body).then(function (saved) {
+              if (!saved) return;
+              flash('Play updated · ' + (saved.label || 'saved'));
+              clearPlayForm(true);
+              loadPlays();
+            });
+          };
+          $('playClearButton').onclick = function () { clearPlayForm(false); };
+          loadPlays();
+          setInterval(loadPlays, 2500);
+        })();
+
         poll();
         setInterval(poll, 900);
+        annotationPoll();
+        setInterval(annotationPoll, 700);
         """;
 
     const string Body = """
@@ -608,7 +1077,7 @@ public static class RemotePage
               <div class="row">
                 <input class="abbr" id="awayAbbr" data-set="team.abbr" data-side="away" title="Visitors abbreviation"/>
                 <span class="chip" id="awayChip"></span>
-                <input class="color" id="awayColor" data-set="team.color" data-side="away" title="Visitors colour, for example #4EA8FF"/>
+                <input class="color" id="awayColor" data-set="team.color" data-side="away" title="Visitors color, for example #4EA8FF"/>
               </div>
             </div>
 
@@ -641,7 +1110,7 @@ public static class RemotePage
               <div class="row">
                 <input class="abbr" id="homeAbbr" data-set="team.abbr" data-side="home" title="Home abbreviation"/>
                 <span class="chip" id="homeChip"></span>
-                <input class="color" id="homeColor" data-set="team.color" data-side="home" title="Home colour, for example #38D7A3"/>
+                <input class="color" id="homeColor" data-set="team.color" data-side="home" title="Home color, for example #38D7A3"/>
               </div>
             </div>
           </div>
@@ -709,8 +1178,8 @@ public static class RemotePage
           <div class="row">
             <button class="small" data-act="football.down.plus">Next down</button>
             <button class="small" data-act="football.down.previous">Previous down</button>
-            <button class="small" data-act="football.series.new">New series</button>
-            <button class="small" data-act="football.down.recall">Last down</button>
+            <button class="small" data-act="football.series.new">New Series</button>
+            <button class="small" data-act="football.down.recall">Last Down</button>
             <button class="small" id="ballSide" data-act="football.ball.side">◀ VISITORS</button>
           </div>
           <!-- The distance overrides: the graphic prints Goal, Inches, PAT or 2 PT instead of a
@@ -771,6 +1240,94 @@ public static class RemotePage
           </div>
           <div class="row">
             <button class="small" data-act="global.undo">Undo</button>
+          </div>
+        </div>
+
+        <div class="card" id="playLogCard">
+          <div class="title">PLAY LOG <span class="right" id="playLogBadge">—</span></div>
+          <div class="grid">
+            <label class="muted">PLAY TYPE
+              <select id="playType" style="width:100%;margin-top:3px;padding:7px">
+                <option value="Other">Other</option>
+                <option value="Run">Run</option>
+                <option value="Pass">Pass</option>
+                <option value="Kick">Kick</option>
+                <option value="Penalty">Penalty</option>
+                <option value="Turnover">Turnover</option>
+                <option value="Timeout">Timeout</option>
+                <option value="Review">Review</option>
+              </select>
+            </label>
+            <label class="muted">RESULT
+              <input id="playResult" style="width:100%;margin-top:3px;padding:7px" placeholder="e.g. 12 yard pass"/>
+            </label>
+            <label class="muted">YARDS
+              <input id="playYards" type="number" inputmode="numeric" value="0" style="width:100%;margin-top:3px;padding:7px"/>
+            </label>
+            <label class="muted">RATING
+              <select id="playRating" style="width:100%;margin-top:3px;padding:7px">
+                <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid" style="margin-top:6px">
+            <label class="muted">PLAYER
+              <input id="playPlayer" style="width:100%;margin-top:3px;padding:7px" placeholder="Player name"/>
+            </label>
+            <label class="muted">FORMATION / SET
+              <input id="playFormation" style="width:100%;margin-top:3px;padding:7px"/>
+            </label>
+            <label class="muted">PRESSURE
+              <input id="playPressure" style="width:100%;margin-top:3px;padding:7px"/>
+            </label>
+            <label class="muted">HASH
+              <input id="playHash" style="width:100%;margin-top:3px;padding:7px" placeholder="Left, Middle, Right"/>
+            </label>
+            <label class="muted">DIRECTION
+              <input id="playDirection" style="width:100%;margin-top:3px;padding:7px" placeholder="Left, Right, Middle"/>
+            </label>
+            <label class="muted">FIELD ZONE
+              <input id="playZone" style="width:100%;margin-top:3px;padding:7px" placeholder="Red Zone, Midfield"/>
+            </label>
+          </div>
+          <label class="muted" style="display:block;margin-top:6px">TAGS (comma separated)
+            <input id="playTags" style="width:100%;margin-top:3px;padding:7px" placeholder="3rd down, red zone"/>
+          </label>
+          <label class="muted" style="display:block;margin-top:6px">NOTES
+            <textarea id="playNotes" rows="2" style="width:100%;margin-top:3px;padding:7px;background:#0b1118;color:#f4f7fb;border:1px solid #2b394a;border-radius:8px;font-family:inherit;font-size:14px"></textarea>
+          </label>
+          <label class="muted" style="display:inline-flex;align-items:center;gap:6px;margin-top:8px">
+            <input id="playSuccess" type="checkbox" style="min-height:0"/> Successful play
+          </label>
+          <div class="row">
+            <button class="publish small" id="playLogButton" style="flex:2">Log Play</button>
+            <button class="small" id="playUpdateButton">Update selected</button>
+            <button class="small" id="playClearButton">New</button>
+          </div>
+          <div class="muted" id="playFormStatus" style="margin-top:4px">Log the current play from the game state; correct only what the console cannot know.</div>
+          <div id="playsList" style="margin-top:8px"></div>
+        </div>
+
+        <div class="card" id="annotationCard" style="display:none">
+          <div class="title">TELESTRATION <span class="right" id="annotationBadge">—</span></div>
+          <div class="muted" id="annotationMeta">No annotated frame yet.</div>
+          <div class="muted" id="annotationPresenters"></div>
+          <div id="annotationStage" style="position:relative;display:none;background:#000;border:1px solid #223;border-radius:8px;overflow:hidden;margin-top:6px">
+            <img id="annotationFrame" alt="Annotated frame" style="display:block;width:100%;height:auto;max-height:60vh;object-fit:contain;background:#000">
+            <canvas id="annotationCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
+          </div>
+          <div class="muted" id="annotationEmpty" style="margin-top:6px">Nothing annotated on the desk yet.</div>
+          <div id="annotationClipWrap" style="display:none;margin-top:10px">
+            <div class="title" style="margin-top:6px">ANNOTATED CLIP <span class="right" id="annotationClipName"></span></div>
+            <div class="row">
+              <button class="small" id="annotationClipToggle">Play annotated clip</button>
+              <button class="small" id="annotationClipRestart">Restart</button>
+            </div>
+            <div style="position:relative;background:#000;border:1px solid #223;border-radius:8px;overflow:hidden;margin-top:6px">
+              <video id="annotationClipVideo" playsinline controls preload="metadata" style="display:block;width:100%;max-height:60vh;background:#000"></video>
+              <canvas id="annotationClipCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
+            </div>
+            <div class="muted" id="annotationClipStatus"></div>
           </div>
         </div>
 
@@ -869,6 +1426,11 @@ public static class RemotePage
         .mediaRow button{flex:1 1 auto;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .mediaRow button:last-child{flex:0 0 auto}
         .mediaRow button.editing{color:#ffd766;border-color:#ffd766;font-weight:800}
+        .playRow{padding:7px 2px;border-bottom:1px solid #1d2632}
+        .playHead{display:flex;align-items:center;gap:6px}
+        .playHead span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .playHead button{flex:0 0 auto;min-height:32px;padding:5px 9px}
+        .playNotes{font-size:11px;color:#c8d4e2;line-height:1.35;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
         </style>
         <script>
         (function(){

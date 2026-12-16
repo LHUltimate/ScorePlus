@@ -158,7 +158,7 @@
               <TextBlock x:Name="TransitionKeyToleranceLabel" Text="Tol" FontSize="10" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="8,0,3,0"/>
               <TextBox x:Name="TransitionKeyToleranceInput" Width="38" FontSize="10" Padding="4,2" Visibility="Collapsed"
                        TextChanged="TransitionChromaTolerance_Changed"
-                       ToolTip="How different a pixel may be from the key colour and still disappear (0–1)"/>
+                       ToolTip="How different a pixel may be from the key color and still disappear (0–1)"/>
               <TextBlock x:Name="TransitionCaption" Text="  Saved with this layout — every layout can arrive differently." Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </StackPanel>
           </DockPanel>
@@ -171,7 +171,7 @@
               <Button x:Name="TransitionKeyAddButton" DockPanel.Dock="Right" Content="+ Add key" FontSize="10"
                       Padding="8,3" Click="TransitionKeyAdd_Click"
                       ToolTip="Remove another backdrop color from the hand-over video"/>
-              <TextBlock Text="The KEY… colour above is the first key; each row adds one more." FontSize="10"
+              <TextBlock Text="The KEY… color above is the first key; each row adds one more." FontSize="10"
                          Foreground="#5C6B7E" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
             <StackPanel x:Name="TransitionKeyRows" Margin="0,4,0,0"/>
@@ -617,10 +617,13 @@
           </StackPanel>
           <StackPanel x:Name="TeamRecordSection">
             <TextBlock Text="TEAM RECORD" Style="{StaticResource SectionTitle}"/>
-            <CheckBox x:Name="RecordDivisionInput" Content="Include the division record in parentheses" FontSize="11"
-                      Margin="10,2,10,2" Checked="Property_Changed" Unchecked="Property_Changed"
-                      ToolTip="Off prints 8-2. On prints 8-2 (2-1) when a division record is set in team details."/>
-            <TextBlock Text="Off by default. Use on an element that prints {{HOME_RECORD}} or {{AWAY_RECORD}}."
+            <TextBlock Text="Division record on this item" Style="{StaticResource FieldLabel}"/>
+            <ComboBox x:Name="RecordDivisionInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
+                      ToolTip="None prints 8-2, or 3-3 when only the division record is set. Parentheses prints 8-2 (2-1), or (3-3) when only the division record is set.">
+              <ComboBoxItem Content="None"/>
+              <ComboBoxItem Content="Parentheses — 8-2 (2-1)"/>
+            </ComboBox>
+            <TextBlock Text="None is the default. Each item that prints {{HOME_RECORD}}, {{AWAY_RECORD}}, {{HOME_DIVISION_RECORD}} or {{AWAY_DIVISION_RECORD}} chooses its own division record display: 3-3 or (3-3) when only the division record is set."
                        Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,4"/>
           </StackPanel>
           <StackPanel x:Name="DownFormatSection">
@@ -693,7 +696,7 @@
           <TextBlock Text="Shadow color" Style="{StaticResource FieldLabel}"/>
           <DockPanel Margin="0,0,10,2">
             <Button DockPanel.Dock="Right" Content="Pick" Padding="8,3" FontSize="10" Margin="4,0,0,0"
-                    Click="TextShadowColor_Click" ToolTip="Choose a shadow colour"/>
+                    Click="TextShadowColor_Click" ToolTip="Choose a shadow color"/>
             <TextBox x:Name="TextShadowColorInput" Style="{StaticResource FieldBox}" Margin="10,0,0,0" TextChanged="Property_Changed"/>
           </DockPanel>
           <Grid Margin="0,3,0,0">
@@ -828,7 +831,7 @@
             </DockPanel>
           </StackPanel>
           <!-- Which value the icon follows, and where it sits: a flag mark that appears when a
-               flag is down, placed and coloured without touching the text it shares a box with. -->
+               flag is down, placed and colored without touching the text it shares a box with. -->
           <StackPanel x:Name="IconValuePanel">
             <TextBlock Text="Follows a value (optional)" Style="{StaticResource FieldLabel}"/>
             <TextBox x:Name="IconTokenInput" Style="{StaticResource FieldBox}" TextChanged="Property_Changed"
@@ -840,15 +843,15 @@
               <TextBox x:Name="IconOffsetYInput" Width="64" Margin="6,0,0,0" TextChanged="Property_Changed"
                        ToolTip="Move the icon down (positive) or up (negative)"/>
             </DockPanel>
-            <TextBlock Text="Icon colour" Style="{StaticResource FieldLabel}"/>
+            <TextBlock Text="Icon color" Style="{StaticResource FieldLabel}"/>
             <DockPanel Margin="0,0,10,8">
               <Button DockPanel.Dock="Right" Content="Choose…" Margin="4,0,0,0" Click="IconColor_Click"
-                      ToolTip="Pick the icon's own colour"/>
+                      ToolTip="Pick the icon's own color"/>
               <Border x:Name="IconColorSwatch" Width="24" Height="24" CornerRadius="4" Margin="10,0,6,0"
                       BorderBrush="#3A4552" BorderThickness="1" VerticalAlignment="Center"
-                      local:ThemeManager.SkipTheme="True" ToolTip="The colour this icon actually draws"/>
+                      local:ThemeManager.SkipTheme="True" ToolTip="The color this icon actually draws"/>
               <TextBox x:Name="IconColorInput" TextChanged="Property_Changed"
-                       ToolTip="Leave empty to use the element's text colour"/>
+                       ToolTip="Leave empty to use the element's text color"/>
             </DockPanel>
           </StackPanel>
           <StackPanel x:Name="IconLookPanel">
@@ -856,13 +859,13 @@
             <TextBlock Text="Icon border width (px)" Style="{StaticResource FieldLabel}"/>
             <TextBox x:Name="IconBorderWidthInput" Style="{StaticResource FieldBox}" TextChanged="Property_Changed"
                      ToolTip="An outline around the icon itself, separate from the element's box border"/>
-            <TextBlock Text="Icon border colour" Style="{StaticResource FieldLabel}"/>
+            <TextBlock Text="Icon border color" Style="{StaticResource FieldLabel}"/>
             <DockPanel Margin="0,0,10,2">
               <Button DockPanel.Dock="Right" Content="Choose…" Margin="4,0,0,0" Click="IconBorderColor_Click"
-                      ToolTip="Pick the colour of the icon's own outline"/>
+                      ToolTip="Pick the color of the icon's own outline"/>
               <Border x:Name="IconBorderColorSwatch" Width="24" Height="24" CornerRadius="4" Margin="10,0,6,0"
                       BorderBrush="#3A4552" BorderThickness="1" VerticalAlignment="Center"
-                      local:ThemeManager.SkipTheme="True" ToolTip="The icon outline colour"/>
+                      local:ThemeManager.SkipTheme="True" ToolTip="The icon outline color"/>
               <TextBox x:Name="IconBorderColorInput" TextChanged="Property_Changed"/>
             </DockPanel>
             <TextBlock Text="Icon background" Style="{StaticResource FieldLabel}"/>
@@ -871,15 +874,15 @@
                       ToolTip="Fill only the icon's own area, leaving the element plate alone"/>
               <Border x:Name="IconBackgroundSwatch" Width="24" Height="24" CornerRadius="4" Margin="10,0,6,0"
                       BorderBrush="#3A4552" BorderThickness="1" VerticalAlignment="Center"
-                      local:ThemeManager.SkipTheme="True" ToolTip="The icon background colour"/>
+                      local:ThemeManager.SkipTheme="True" ToolTip="The icon background color"/>
               <TextBox x:Name="IconBackgroundInput" TextChanged="Property_Changed"
                        ToolTip="Leave empty for no icon background"/>
             </DockPanel>
             <StackPanel x:Name="IconUsedPanel">
-              <TextBlock Text="Used-timeout colour" Style="{StaticResource FieldLabel}"/>
+              <TextBlock Text="Used-timeout color" Style="{StaticResource FieldLabel}"/>
               <DockPanel Margin="0,0,10,2">
                 <Button DockPanel.Dock="Right" Content="Choose…" Margin="4,0,0,0" Click="IconUsedColor_Click"
-                        ToolTip="The colour of a bar or pip after that timeout has been used"/>
+                        ToolTip="The color of a bar or pip after that timeout has been used"/>
                 <Border x:Name="IconUsedSwatch" Width="24" Height="24" CornerRadius="4" Margin="10,0,6,0"
                         BorderBrush="#3A4552" BorderThickness="1" VerticalAlignment="Center"
                         local:ThemeManager.SkipTheme="True" ToolTip="How a used timeout is drawn"/>
@@ -913,7 +916,7 @@
                       ToolTip="Keep each bar horizontal but stack them down the box instead of across it"/>
             <CheckBox x:Name="IconTimeoutFromRightInput" Content="Remove timeouts from the right" IsChecked="True"
                       Margin="10,2,10,4" Checked="Property_Changed" Unchecked="Property_Changed"
-                      ToolTip="On: used timeouts turn the used-timeout colour at the right and grow leftward, leaving the remaining ones on the left. Off: they grow from the left instead."/>
+                      ToolTip="On: used timeouts turn the used-timeout color at the right and grow leftward, leaving the remaining ones on the left. Off: they grow from the left instead."/>
             <CheckBox x:Name="IconRoundedInput" Content="Round the bar ends" Margin="10,2,10,8"
                       Checked="Property_Changed" Unchecked="Property_Changed"
                       ToolTip="On: round-ended timeout bars. Off: square-edged bars."/>

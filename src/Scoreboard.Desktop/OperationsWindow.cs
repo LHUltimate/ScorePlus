@@ -24,6 +24,7 @@ public sealed class OperationsWindow : Window
     readonly Func<IReadOnlyList<string>>? _snapshotFiles;
     readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Style? _tabStyle;
+    readonly CollabLink? _collab;
     FailoverLink? _link;
     DateTimeOffset _monitorRefreshed = DateTimeOffset.MinValue;
 
@@ -43,6 +44,17 @@ public sealed class OperationsWindow : Window
     readonly CheckBox _failoverOn = new() { Content = "Failover on for this machine", Margin = new Thickness(0, 4, 0, 4) };
     readonly CheckBox _autoPromote = new() { Content = "Backup promotes itself when the lease expires", Margin = new Thickness(0, 0, 0, 4) };
     readonly ListBox _procedureList = new() { Height = 150 };
+    // Work Together
+    readonly TextBlock _collabText = Body("");
+    readonly TextBox _collabMachineBox = Field();
+    readonly TextBox _collabPortBox = Field();
+    readonly TextBox _collabTokenBox = Field();
+    readonly TextBox _collabPeersBox = new()
+    {
+        AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, Margin = new Thickness(0, 0, 6, 4),
+        Padding = new Thickness(6, 4, 6, 4), VerticalContentAlignment = VerticalAlignment.Top
+    };
+    readonly CheckBox _collabOn = new() { Content = "Work Together on for this machine", Margin = new Thickness(0, 4, 0, 4) };
     // Backups
     readonly ListBox _backupList = new() { Height = 210 };
     readonly TextBox _backupLabel = Field("Before the show");
@@ -65,7 +77,7 @@ public sealed class OperationsWindow : Window
     readonly TabControl _tabs = new();
 
     public OperationsWindow(ScorebugCatalog catalog, GameEngine engine, VenueEngine venue, OperationsStore operations,
-        string theme = "Dark", Func<IReadOnlyList<string>>? snapshotFiles = null)
+        string theme = "Dark", Func<IReadOnlyList<string>>? snapshotFiles = null, CollabLink? collaboration = null)
     {
         _catalog = catalog;
         _engine = engine;
@@ -73,6 +85,7 @@ public sealed class OperationsWindow : Window
         _operations = operations;
         _theme = theme;
         _snapshotFiles = snapshotFiles;
+        _collab = collaboration;
         Title = "ScorePlus — Stage 8 Operations";
         Width = 1080;
         Height = 800;
@@ -99,6 +112,8 @@ public sealed class OperationsWindow : Window
         _tick.Start();
         RefreshAudit();
         RefreshFailover();
+        LoadCollaborationFields();
+        RefreshCollaboration();
         RefreshBackups();
         RefreshMonitor();
         RefreshRollouts();
@@ -128,6 +143,7 @@ public sealed class OperationsWindow : Window
             _monitorRefreshed = DateTimeOffset.Now;
             RefreshMonitor();
         }
+        RefreshCollaboration();
         RefreshRehearsal();
     }
 
@@ -157,6 +173,7 @@ public sealed class OperationsWindow : Window
         _tabs.Margin = new Thickness(0, 8, 0, 0);
         _tabs.Items.Add(Tab("Audit", BuildAudit()));
         _tabs.Items.Add(Tab("Failover", BuildFailover()));
+        _tabs.Items.Add(Tab("Work Together", BuildCollaboration()));
         _tabs.Items.Add(Tab("Backups", BuildBackups()));
         _tabs.Items.Add(Tab("Monitor", BuildMonitor()));
         _tabs.Items.Add(Tab("Rollouts", BuildRollouts()));
@@ -386,6 +403,69 @@ public sealed class OperationsWindow : Window
         var sync = _operations.State.Cluster.LastSyncAt is { } at
             ? $" · last show {Math.Max(0, (now - at).TotalSeconds):0}s ago" : " · no show sent yet";
         _failoverText.Text = $"FAILOVER · {state}{sync}" + (_link is { Listening: true } ? $" · link on port {settings.Port}" : "");
+    }
+
+    // ── Work Together ───────────────────────────────────────────────────────────────────────
+
+    UIElement BuildCollaboration()
+    {
+        var panel = new StackPanel { Margin = new Thickness(8) };
+        panel.Children.Add(Caption("WORK TOGETHER · MULTI-MACHINE LIVE SHOW"));
+        panel.Children.Add(_collabText);
+        _collabMachineBox.Width = 190;
+        _collabPortBox.Width = 70;
+        _collabTokenBox.Width = 180;
+        _collabTokenBox.ToolTip = "Every machine in the group must use the same token";
+        _collabPeersBox.Width = 460;
+        panel.Children.Add(Form(
+            ("Machine name", _collabMachineBox),
+            ("Listen port", _collabPortBox),
+            ("Shared token", _collabTokenBox)));
+        panel.Children.Add(Caption("PEERS · one URL per line, for example http://100.64.0.12:8792"));
+        panel.Children.Add(_collabPeersBox);
+        panel.Children.Add(_collabOn);
+        panel.Children.Add(Body("Everything is shared automatically: the game and clock, layouts and displays, the Live Switch and Show page, the venue, the media library and camera routing, and the live camera switch take. An edit on any machine reaches every machine."));
+        panel.Children.Add(Buttons(
+            Button("SAVE SETTINGS", SaveCollaboration),
+            Button("SYNC NOW", () => { _collab?.SyncNow(); RefreshCollaboration(); })));
+        panel.Children.Add(Body("Use Tailscale or any VPN: enter the Tailscale IP address or MagicDNS name with the port, allow the listen port through Windows Firewall, and give every machine the same token. This works across the internet or a VPN, not only on one LAN."));
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    void LoadCollaborationFields()
+    {
+        var settings = _operations.State.Collaboration;
+        _collabMachineBox.Text = settings.MachineName;
+        _collabPortBox.Text = settings.Port.ToString(CultureInfo.CurrentCulture);
+        _collabTokenBox.Text = settings.Token;
+        _collabPeersBox.Text = settings.Peers;
+        _collabOn.IsChecked = settings.Enabled;
+    }
+
+    void SaveCollaboration()
+    {
+        var settings = _operations.State.Collaboration;
+        settings.Enabled = _collabOn.IsChecked == true;
+        settings.MachineName = _collabMachineBox.Text;
+        settings.Port = (int)Number(_collabPortBox.Text, settings.Port, 1024, 65535);
+        settings.Token = _collabTokenBox.Text;
+        settings.Peers = _collabPeersBox.Text;
+        settings.Normalize();
+        _operations.Audit.Record("Work Together settings",
+            $"{settings.MachineName} · port {settings.Port} · {settings.PeerUrls().Count} peer(s) · sharing everything", "show");
+        _operations.Save();
+        _collab?.ApplySettings(settings);
+        _status.Text = settings.Enabled ? "Work Together settings saved." : "Work Together settings saved (off).";
+        RefreshCollaboration();
+    }
+
+    void RefreshCollaboration()
+    {
+        var settings = _operations.State.Collaboration;
+        _collabText.Text = _collab?.LastStatus
+            ?? (settings.Enabled
+                ? $"WORK TOGETHER · on · port {settings.Port} · {settings.PeerUrls().Count} peer(s) · link runs in the main console"
+                : "Work Together off · single machine");
     }
 
     // ── Backups ─────────────────────────────────────────────────────────────────────────────
@@ -663,6 +743,7 @@ public sealed class OperationsWindow : Window
     {
         RefreshAudit();
         RefreshFailover();
+        RefreshCollaboration();
         RefreshBackups();
         RefreshMonitor();
         RefreshRollouts();

@@ -34,7 +34,7 @@
     <Resource Include="Assets\horn-air.mp3" />
     <Resource Include="Assets\horn-buzzer.mp3" />
     <Resource Include="Assets\horn-siren.mp3" />
-    <!-- Compiled PS 2.0 shader: makes the selected chroma-key colour transparent. -->
+    <!-- Compiled PS 2.0 shader: makes the selected chroma-key color transparent. -->
     <Resource Include="Assets\ChromaKey.ps" />
   </ItemGroup>
   <ItemGroup>

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -42,10 +43,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly VenueEngine _venue;
     readonly VenueControlRuntime _venueControl;
     readonly NodeService _nodes;
+    readonly CollabLink _collab;
     readonly DataDock _dataDock;
     LeagueCloudService? _leagueCloud;
     bool _displaySync;
-    bool _outputSync;
     readonly MediaPlayback _playback;
     // Every audience window ever opened this session. Opening the output again adds another one
     // instead of focusing the old window, so a show can spread the graphic over several displays.
@@ -58,6 +59,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly List<MultiviewWindow> _multiviews = [];
     bool _wallSyncHooked;
     ShowWindow? _showWindow;
+    CutupsWindow? _cutupsWindow;
     VenueWindow? _venueWindow;
     VenueControlWindow? _venueControlWindow;
     RemoteControlServer? _remote;
@@ -176,6 +178,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         };
         CameraFeed.ReplayWindowSeconds = Math.Clamp(_preferences.ReplaySeconds, 10, 900);
         _booth = new ReplayBoothController(_session, _engine, _preferences);
+        ReviewHub.Attach(_engine, _session);
         _playback = _session.Playback;
         _hardware = new HardwareService(_engine);
         _hardware.Snapshot += snapshot => Dispatcher.BeginInvoke(new Action(() => ApplyHardware(snapshot)));
@@ -233,6 +236,19 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // new package without the operator pressing Send package again.
         _scorebug.Changed += _nodes.ContentChanged;
         _venue.Store.Saved += _nodes.ContentChanged;
+        // Work Together: other control machines share this show over a LAN, Tailscale or a VPN.
+        _collab = new CollabLink(_operations.State.Collaboration, Dispatcher, CollabSnapshot, ApplyCollabSection,
+            AppPaths.Combine("collab-state.json"));
+        _operations.Saved += EnsureCollaboration;
+        // Send every local edit the moment it is made: game values, graphics, venue, media,
+        // camera routes and preview staging all notify the Work Together link directly.
+        _engine.Changed += _collab.NotifyLocalChange;
+        _scorebug.Changed += _collab.NotifyLocalChange;
+        _venue.Changed += _collab.NotifyLocalChange;
+        _venue.Store.Saved += _collab.NotifyLocalChange;
+        _session.StateChanged += _collab.NotifyLocalChange;
+        CameraRouting.Changed += _collab.NotifyLocalChange;
+        PreviewSync.Changed += _collab.NotifyLocalChange;
         _dataDock = new DataDock(_engine, _preferences.Theme, _leagueCloud)
         {
             OpenLeagueCloudRequested = () => LeagueCloud_Click(this, new RoutedEventArgs()),
@@ -244,6 +260,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _engine.Tick();
             _venue.Tick(DateTimeOffset.Now);
             _venueControl.Tick(DateTimeOffset.Now);
+            _collab.Tick(DateTimeOffset.Now);
         };
         _timer.Start();
         SyncHistory();
@@ -261,8 +278,22 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         ShowHeartbeat.Shared.Tick += BeatShowHealth;
         ShowHeartbeat.Shared.Start();
         Closed += (_, _) => ShowHeartbeat.Shared.Tick -= BeatShowHealth;
+        Closed += (_, _) =>
+        {
+            _operations.Saved -= EnsureCollaboration;
+            _engine.Changed -= _collab.NotifyLocalChange;
+            _scorebug.Changed -= _collab.NotifyLocalChange;
+            _venue.Changed -= _collab.NotifyLocalChange;
+            _venue.Store.Saved -= _collab.NotifyLocalChange;
+            _session.StateChanged -= _collab.NotifyLocalChange;
+            CameraRouting.Changed -= _collab.NotifyLocalChange;
+            PreviewSync.Changed -= _collab.NotifyLocalChange;
+            _program.Changed -= _collab.NotifyLocalChange;
+            _collab.Dispose();
+        };
         _program = new ProgramSelection(_scorebug);
         _program.Changed += ProgramChanged;
+        _program.Changed += _collab.NotifyLocalChange;
         // A drag or resize in the Display Studio moves the artwork before it is saved. The preview
         // follows the box under the mouse instead of waiting for the mouse button to come up.
         _scorebug.LivePreview += PreviewLiveEdit;
@@ -275,6 +306,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // reflection of the audience window rather than another staged preview.
         _audience = new AudiencePreview(_scorebug, _publishedEngine, _playback, _program.OutputDisplayId, _automation);
         AudienceHost.Content = _audience;
+        PreviewSync.Changed += ApplySharedPreview;
+        Closed += (_, _) => PreviewSync.Changed -= ApplySharedPreview;
+        if (!string.IsNullOrWhiteSpace(PreviewSync.Shared.MainDisplayId) || PreviewSync.Shared.MainStaged.Count > 0)
+            ApplySharedPreview();
+        else
+            PreviewSync.Update(() => PreviewSync.CaptureMain(_program));
         RefreshEndGameButton();
         SyncDisplayPicker();
         RefreshLayoutIndicators();
@@ -284,6 +321,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // outline off the already-selected tab until another tab was clicked.
         Loaded += (_, _) =>
         {
+            _collab.ApplySettings(_operations.State.Collaboration);
             ApplyTabVisuals();
             // The referee booth is only useful if the cameras were already rolling when the play
             // happened. Keep the replay buffers alive with the console, even when neither the booth
@@ -711,7 +749,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _engine.PublishStagedPlayers();
         // Update Output is the explicit release for a macro that held its live values back.
         _engine.ClearMacroOutputHold();
-        // Remember the down going to air, so Last down can put back the one before it.
+        // Remember the down going to air, so Last Down can put back the one before it.
         _engine.MarkPublished();
         _publishedEngine.LoadFromState(_engine.CloneState());
         _preview?.Refresh();
@@ -753,6 +791,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             case AutomationActionKind.PlayMedia:
                 runner.RunConditionalMedia(action.Value, action.MediaTag, action.MediaStartSeconds,
                     action.MediaChromaColor, action.MediaChromaTolerance);
+                break;
+            case AutomationActionKind.ClockMessage:
+                _engine.SetClockMessage(AutomationRules.ParseClockMessage(action.Value));
+                PublishGameState();
                 break;
         }
     }
@@ -811,6 +853,25 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // consume the prepared player too.
         PrepareTransitionForStagedLayout();
         _preview?.Rebuild();
+        if (!PreviewSync.Updating && _preview is not null)
+            PreviewSync.Update(() => PreviewSync.CaptureMain(_program));
+    }
+
+    /// <summary>Applies the shared preview selection to this window without echoing it back out.</summary>
+    void ApplySharedPreview()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ApplySharedPreview); return; }
+        if (_program is null) return;
+        var shared = PreviewSync.Shared.Copy();
+        if (shared.MainDisplayId.Length == 0 && shared.MainOutputDisplayId.Length == 0 && shared.MainStaged.Count == 0) return;
+        _program.ApplyPreviewState(shared.MainDisplayId, shared.MainOutputDisplayId, shared.MainStaged);
+        SyncDisplayPicker();
+        _audience?.SelectDisplay(_program.OutputDisplayId);
+        RefreshLayoutIndicators();
+        PrepareTransitionForStagedLayout();
+        _preview?.Rebuild();
+        _audience?.Refresh();
+        _panel?.Refresh();
     }
 
     void PrepareTransitionForStagedLayout()
@@ -827,20 +888,15 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     void SyncDisplayPicker()
     {
         _displaySync = true;
-        _outputSync = true;
         try
         {
             var names = _scorebug.Displays.Select((display, index) => $"{index + 1} · {display.Name}").ToArray();
             if (DisplaySelector.ItemsSource is not IEnumerable<string> existing || !existing.SequenceEqual(names))
                 DisplaySelector.ItemsSource = names;
-            if (OutputSelector.ItemsSource is not IEnumerable<string> outputExisting || !outputExisting.SequenceEqual(names))
-                OutputSelector.ItemsSource = names;
             var index = _scorebug.Displays.FindIndex(display => string.Equals(display.Id, _program.DisplayId, StringComparison.OrdinalIgnoreCase));
             if (index >= 0 && DisplaySelector.SelectedIndex != index) DisplaySelector.SelectedIndex = index;
-            var outputIndex = _scorebug.Displays.FindIndex(display => string.Equals(display.Id, _program.OutputDisplayId, StringComparison.OrdinalIgnoreCase));
-            if (outputIndex >= 0 && OutputSelector.SelectedIndex != outputIndex) OutputSelector.SelectedIndex = outputIndex;
         }
-        finally { _displaySync = false; _outputSync = false; }
+        finally { _displaySync = false; }
     }
 
     void Display_Changed(object sender, SelectionChangedEventArgs e)
@@ -853,23 +909,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         StatusText.Text = _program.OutputFollowsPreview
             ? $"PREVIEW · {_program.Display.Name} · {LayoutLabel}"
             : $"PREVIEW · {_program.Display.Name} · OUTPUT {_program.OutputDisplay.Name} · {_program.LabelFor(_program.OutputDisplayId)}";
-    }
-
-    /// <summary>
-    /// Points Update Output at another display. The preview stays where it is, and the audience
-    /// monitor moves to the chosen display, so the operator can line up one screen and watch what
-    /// the room is being shown on another.
-    /// </summary>
-    void Output_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_outputSync || OutputSelector.SelectedIndex < 0 || OutputSelector.SelectedIndex >= _scorebug.Displays.Count) return;
-        _program.SelectOutputDisplay(_scorebug.Displays[OutputSelector.SelectedIndex].Id);
-        _audience?.SelectDisplay(_program.OutputDisplayId);
-        SyncDisplayPicker();
-        RefreshLayoutIndicators();
-        StatusText.Text = _program.OutputDisplayId == _program.DisplayId
-            ? $"OUTPUT · {_program.OutputDisplay.Name} · {_program.LabelFor(_program.OutputDisplayId)} · Update Output sends this display"
-            : $"OUTPUT · {_program.OutputDisplay.Name} · previewing {_program.Display.Name} · Update Output sends {_program.OutputDisplay.Name}";
     }
 
     void RefreshLayoutIndicators()
@@ -918,7 +957,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// </summary>
     void ApplyTabVisuals()
     {
-        // Active-tab colours follow the operator's accent from Preferences and the active theme.
+        // Active-tab colors follow the operator's accent from Preferences and the active theme.
         var light = ThemeManager.Resolve(_preferences.Theme) == "Light";
         var accent = UiPalette.Accent(_preferences);
         var on = light
@@ -1078,6 +1117,36 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
     void ControlRoom_Click(object sender, RoutedEventArgs e) => OpenControlRoom();
 
+    /// <summary>Opens the shared Stage 3 review library on a chosen tab: 0 Plays, 1 Cutups, 2 Reports.</summary>
+    void OpenCutupsWindow(int tabIndex = 0)
+    {
+        if (_cutupsWindow is { IsVisible: true })
+        {
+            if (_cutupsWindow.WindowState == WindowState.Minimized) _cutupsWindow.WindowState = WindowState.Normal;
+            _cutupsWindow.SelectTab(tabIndex);
+            App.ActivateQuiet(_cutupsWindow);
+            return;
+        }
+        var hub = ReviewHub.Current ?? ReviewHub.Attach(_engine, _session);
+        _cutupsWindow = new CutupsWindow(hub, _preferences.Theme) { Owner = this };
+        _cutupsWindow.SelectTab(tabIndex);
+        _cutupsWindow.Closed += (_, _) => _cutupsWindow = null;
+        App.ShowQuiet(_cutupsWindow);
+    }
+
+    /// <summary>Logs the live play with one key, keeping the Replay Booth range when it is marked.</summary>
+    void LogLivePlay()
+    {
+        try
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null) { StatusText.Text = "PLAY NOT LOGGED · the review log is not ready"; return; }
+            var play = hub.LogCurrent();
+            StatusText.Text = $"PLAY LOGGED · {play.Label} · {play.TitleLine} · open the Review Library to edit or cut it";
+        }
+        catch (Exception ex) { StatusText.Text = "PLAY NOT LOGGED · " + ex.Message; }
+    }
+
     /// <summary>The compact live-book board, shared with the Show window and phone remote.</summary>
     public MacroDock? ShowBoard => _macroDock;
 
@@ -1093,9 +1162,108 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _controlRoom = new ControlRoomWindow(_scorebug, _engine, _playback, _automation, _preferences.Theme,
             _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow,
             OpenVenueControlWindow, _operations,
-            () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath)) { Owner = this };
+            () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath), _collab,
+            openReviewLibrary: () => OpenCutupsWindow(0)) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
         App.ShowQuiet(_controlRoom);
+    }
+
+    static readonly JsonSerializerOptions CollabJson = new() { Converters = { new JsonStringEnumConverter() } };
+
+    void EnsureCollaboration()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(EnsureCollaboration)); return; }
+        _collab.ApplySettings(_operations.State.Collaboration);
+    }
+
+    string CollabSnapshot(string section) => section switch
+    {
+        CollaborationSections.Game => JsonSerializer.Serialize(_engine.State, CollabJson),
+        CollaborationSections.Design => JsonSerializer.Serialize(_scorebug.ExportDocument(), CollabJson),
+        CollaborationSections.Venue => JsonSerializer.Serialize(_venue.Store.State, CollabJson),
+        CollaborationSections.Media => _session.ProductionSnapshot(),
+        CollaborationSections.Camera => JsonSerializer.Serialize(CameraRouting.Active),
+        CollaborationSections.Preview => PreviewSync.Snapshot(),
+        _ => ""
+    };
+
+    /// <summary>Applies a newer shared part from another machine on the UI thread.</summary>
+    void ApplyCollabSection(string section, string json)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ApplyCollabSection(section, json))); return; }
+        switch (section)
+        {
+            case CollaborationSections.Game:
+            {
+                var state = JsonSerializer.Deserialize<GameState>(json, CollabJson);
+                if (state is null) return;
+                _engine.LoadFromState(state);
+                _publishedEngine.LoadFromState(_engine.CloneState());
+                _program.Sync();
+                SyncDisplayPicker();
+                _preview?.Rebuild();
+                _audience?.Refresh();
+                foreach (var output in _outputs) { output.Publish(); output.Rebuild(); }
+                _macroDock?.RefreshView(force: true);
+                _panel.Refresh();
+                PreviewSync.Broadcast();
+                StatusText.Text = "WORK TOGETHER · game updated from another machine";
+                break;
+            }
+            case CollaborationSections.Design:
+            {
+                var design = JsonSerializer.Deserialize<ScorebugDocument>(json, CollabJson);
+                if (design is null) return;
+                _scorebug.ApplyDocument(design);
+                _program.Sync();
+                SyncDisplayPicker();
+                _preview?.Rebuild();
+                _audience?.Refresh();
+                foreach (var output in _outputs) output.Rebuild();
+                RefreshLayoutIndicators();
+                _savedDesignJson = DesignJson();
+                PreviewSync.Broadcast();
+                StatusText.Text = "WORK TOGETHER · graphics updated from another machine";
+                break;
+            }
+            case CollaborationSections.Venue:
+            {
+                var venue = JsonSerializer.Deserialize<VenueState>(json, CollabJson);
+                if (venue is null) return;
+                _venue.Store.Replace(venue);
+                try { _venueControl.Hub.EnsureListeners(_venue.Store.State.Devices); } catch { }
+                PreviewSync.Broadcast();
+                StatusText.Text = "WORK TOGETHER · venue updated from another machine";
+                break;
+            }
+            case CollaborationSections.Media:
+            {
+                if (!_session.ApplyProduction(json)) return;
+                _quickMedia?.Refresh();
+                _quickLayouts?.Refresh();
+                _savedDesignJson = DesignJson();
+                PreviewSync.Broadcast();
+                StatusText.Text = "WORK TOGETHER · media and camera routes updated from another machine";
+                break;
+            }
+            case CollaborationSections.Camera:
+            {
+                Dictionary<string, int>? active;
+                try { active = JsonSerializer.Deserialize<Dictionary<string, int>>(json); }
+                catch { return; }
+                if (active is null) return;
+                CameraRouting.Replace(active);
+                PreviewSync.Broadcast();
+                StatusText.Text = "WORK TOGETHER · live camera switch updated from another machine";
+                break;
+            }
+            case CollaborationSections.Preview:
+            {
+                if (!PreviewSync.ApplySnapshot(json)) return;
+                StatusText.Text = "WORK TOGETHER · preview updated from another machine";
+                break;
+            }
+        }
     }
 
     /// <summary>
@@ -1186,8 +1354,17 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// <summary>Applies a controller reading and, when live publishing is on, sends it to air.</summary>
     void ApplyHardware(DeviceSnapshot snapshot)
     {
-        if (!_engine.ApplyHardwareSnapshot(snapshot) || !_liveScoreClock) return;
-        if (!_publishedEngine.UpdateLiveController(_engine.State)) return;
+        var beforeDown = (_engine.State.Down, _engine.State.YardsToGo, _engine.State.YardsToGoal,
+            _engine.State.BallOnHomeSide, _engine.State.HomePossession);
+        var changed = _engine.ApplyHardwareSnapshot(snapshot);
+        if (!_liveScoreClock) return;
+        if (changed && !_publishedEngine.UpdateLiveController(_engine.State)) return;
+        var afterDown = (_engine.State.Down, _engine.State.YardsToGo, _engine.State.YardsToGoal,
+            _engine.State.BallOnHomeSide, _engine.State.HomePossession);
+        // Hardware goes straight to air while live publishing is on, so record what went out for
+        // Last Down just as Update Output does for the software console.
+        if (!_engine.HasPublishedDown || beforeDown != afterDown) _engine.MarkPublished();
+        if (!changed) return;
         _preview?.Refresh();
         foreach (var output in _outputs.Where(output => output.IsVisible)) output.UpdateLiveController(_engine.State);
     }
@@ -1223,8 +1400,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (dialog.ShowDialog() != true) return; // Cancel discards: nothing is applied or saved.
         // The stats desk follows the new automatic-update choice without a restart.
         RosterControl.ApplyStatsPreference();
-        _quickMedia?.Refresh();
         ThemeManager.Apply(this, _preferences.Theme);
+        _quickMedia?.ApplyTheme(_preferences.Theme);
+        _quickLayouts?.ApplyTheme(_preferences.Theme);
         _leagueCloud?.ApplySettings();
         // The new theme paints buttons as it runs; put the active tab's outline back on top.
         ApplyTabVisuals();
@@ -1373,7 +1551,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
     /// <summary>
     /// The program graphic as a PNG, drawn by the same view the audience window draws. A wall board
-    /// then gets the real fonts, palette colours, logos and made icons, and the page only downloads
+    /// then gets the real fonts, palette colors, logos and made icons, and the page only downloads
     /// a new frame when the artwork or the published game changed.
     /// </summary>
     (byte[] Png, long Version)? WatchImageSnapshot(string? displayKey, string? layoutKey = null, int maxWidth = 0)
@@ -1827,10 +2005,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             {
                 displayId = annotations
                     ? DisplayPickerWindow.Ask(this, _scorebug, _preferences.Theme, _program.DisplayId,
-                        title: "Operator Draw Window",
+                        title: "Telestrator Window",
                         heading: "Which display are you drawing on?",
-                        detail: "The pen and highlighter appear on this display's audience picture. Opening the draw window again reuses an output already showing that display.",
-                        confirm: "Open draw window")
+                        detail: "The pen and highlighter appear on this display's audience picture. Opening the Telestrator Window again reuses an output already showing that display.",
+                        confirm: "Open Telestrator Window")
                     : DisplayPickerWindow.Ask(this, _scorebug, _preferences.Theme, _program.DisplayId);
                 if (displayId is null) return null;
             }
@@ -1945,7 +2123,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // when it happened. Sample here, on the same UI thread as every clock tick and correction.
         ReplayBoothHistory.Sample(_engine.State);
         CheckAutoHorns();
-        // New series can ask to go on air by itself; publish the whole staged state in that case.
+        // New Series can ask to go on air by itself; publish the whole staged state in that case.
         var publishRequested = _engine.TakePublishRequest();
         // A macro step that did not bypass Update Output owns the output until the operator
         // publishes. Consume a queued publish request, but do not let it jump the hold.
@@ -2063,7 +2241,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     void CaptureQuickButtons()
     {
         // A macro edit is part of the game too. Commit the visible editor before writing the file,
-        // otherwise a name, colour or step added since the last Save macro would be left behind.
+        // otherwise a name, color or step added since the last Save macro would be left behind.
         _macroDock?.CommitPendingEdits();
         var preferences = PreferencesStore.Load();
         _engine.State.QuickLayouts = (preferences.QuickLayouts ?? []).Select(binding => new SavedQuickLayout
@@ -2249,6 +2427,13 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             return;
         }
         if (_panel.TryHandleKey(key, Keyboard.Modifiers)) { e.Handled = true; return; }
+        // One key logs the current live play from anywhere on the console, except while typing.
+        if (key == Key.F9 && Keyboard.Modifiers == ModifierKeys.None && Keyboard.FocusedElement is not TextBox)
+        {
+            LogLivePlay();
+            e.Handled = true;
+            return;
+        }
         base.OnPreviewKeyDown(e);
     }
 
@@ -2290,6 +2475,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         try { _booth.Dispose(); } catch { }
         try { _program.Dispose(); } catch { }
         try { _preview?.Dispose(); } catch { }
+        try { if (ReviewHub.Current is { } reviewHub) ReviewHub.Detach(reviewHub); } catch { }
+        try { _cutupsWindow?.Close(); } catch { }
         try { _session.Dispose(); } catch { }
         foreach (var panel in _controlPanels.ToArray()) try { panel.Close(); } catch { }
         foreach (var wall in _multiviews.ToArray()) try { wall.Close(); } catch { }

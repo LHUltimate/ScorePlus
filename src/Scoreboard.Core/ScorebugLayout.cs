@@ -66,7 +66,7 @@ public enum ScorebugJumpDirection
 }
 
 /// <summary>
-/// One colour removed from a picture, and how far a pixel may sit from it and still disappear. A
+/// One color removed from a picture, and how far a pixel may sit from it and still disappear. A
 /// clip can carry several keys, so a shot that crossed a green wall and a blue screen comes out cut
 /// in one pass instead of forcing the operator to choose a single backdrop.
 /// </summary>
@@ -81,7 +81,7 @@ public sealed class ChromaKeySpec
 
     public ChromaKeySpec Copy() => new() { Color = Color, Tolerance = Tolerance };
 
-    /// <summary>A key is real only when it names a colour and reaches at least one pixel.
+    /// <summary>A key is real only when it names a color and reaches at least one pixel.
     /// Zero tolerance is the operator's off switch for that row.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsKeyed => IsUsableColor(Color) && Tolerance > 0;
@@ -104,9 +104,9 @@ public sealed class ChromaKeySpec
         && value.Skip(1).All(Uri.IsHexDigit);
 
     /// <summary>
-    /// Keeps the usable keys, folds a single legacy colour in as the first key, and caps the list.
-    /// Two rows on the same colour become one key with the wider reach, so a file that carried the
-    /// colour twice cannot make the shader run twice for nothing.
+    /// Keeps the usable keys, folds a single legacy color in as the first key, and caps the list.
+    /// Two rows on the same color become one key with the wider reach, so a file that carried the
+    /// color twice cannot make the shader run twice for nothing.
     /// </summary>
     public static List<ChromaKeySpec> NormalizeAll(IEnumerable<ChromaKeySpec>? keys, string? legacyColor, double legacyTolerance)
     {
@@ -144,7 +144,7 @@ public sealed class ScoreVideo
     public string ChromaKeyColor { get; set; } = "";
     public double ChromaKeyTolerance { get; set; } = 0.16;
 
-    /// <summary>Every colour this clip makes transparent. Empty turns keying off.</summary>
+    /// <summary>Every color this clip makes transparent. Empty turns keying off.</summary>
     public List<ChromaKeySpec> ChromaKeys { get; set; } = [];
 
     [System.Text.Json.Serialization.JsonIgnore]
@@ -241,7 +241,7 @@ public sealed class ScoreAnimationRule
 
 public enum ScorebugShape { Rectangle, Circle, Triangle, Parallelogram, Line }
 
-/// <summary>Where an element's colour comes from: a fixed colour, or one of the team palette slots.</summary>
+/// <summary>Where an element's color comes from: a fixed color, or one of the team palette slots.</summary>
 public enum ScorebugColorSource
 {
     Custom,
@@ -281,7 +281,7 @@ public enum ScorebugIcon
     RedCard,
     /// <summary>An American-football flag: a yellow pennant on a short pole.</summary>
     PenaltyFlag,
-    /// <summary>An icon made in the Icon Creator: a glyph, its colour and its plate.</summary>
+    /// <summary>An icon made in the Icon Creator: a glyph, its color and its plate.</summary>
     Custom
 }
 
@@ -367,7 +367,7 @@ public sealed class ScorebugElement
     /// <summary>Strength of <see cref="Effect"/>: 0 is none, 1 is the full effect.</summary>
     public double EffectAmount { get; set; } = 0.5;
 
-    /// <summary>The colour a glow effect uses.</summary>
+    /// <summary>The color a glow effect uses.</summary>
     public string EffectColor { get; set; } = "#FF38D7A3";
 
     /// <summary>When this layer enters on the CONTENT timeline, in seconds from the scene start.</summary>
@@ -493,7 +493,7 @@ public sealed class ScorebugElement
     public bool TickerReverse { get; set; }
 
     /// <summary>
-    /// For video elements: a colour made transparent in the picture, so a green or blue screen
+    /// For video elements: a color made transparent in the picture, so a green or blue screen
     /// can sit over the scorebug. Empty turns the key off.
     /// </summary>
     public string ChromaKeyColor { get; set; } = "";
@@ -505,7 +505,7 @@ public sealed class ScorebugElement
     public double ChromaKeyTolerance { get; set; } = 0.16;
 
     /// <summary>
-    /// Every colour this video box removes. The first entry mirrors ChromaKeyColor, so a box set
+    /// Every color this video box removes. The first entry mirrors ChromaKeyColor, so a box set
     /// before this existed still keys, and a shot with two backdrops is keyed in one picture.
     /// </summary>
     public List<ChromaKeySpec> ChromaKeys { get; set; } = [];
@@ -538,25 +538,25 @@ public sealed class ScorebugElement
     /// <summary>Outline drawn around the element. Zero hides the border entirely.</summary>
     public double BorderThickness { get; set; }
 
-    /// <summary>The outline's fixed colour, used unless <see cref="BorderSource"/> names a team slot.</summary>
+    /// <summary>The outline's fixed color, used unless <see cref="BorderSource"/> names a team slot.</summary>
     public string BorderColor { get; set; } = "#FFFFFFFF";
 
-    /// <summary>Where the border colour comes from. A team slot wins over <see cref="BorderColor"/>.</summary>
+    /// <summary>Where the border color comes from. A team slot wins over <see cref="BorderColor"/>.</summary>
     public ScorebugColorSource BorderSource { get; set; } = ScorebugColorSource.Custom;
 
-    /// <summary>Where the text colour comes from. A team slot wins over <see cref="Foreground"/>.</summary>
+    /// <summary>Where the text color comes from. A team slot wins over <see cref="Foreground"/>.</summary>
     public ScorebugColorSource ForegroundSource { get; set; } = ScorebugColorSource.Custom;
 
     /// <summary>Where the background comes from. A team slot wins over <see cref="Background"/>.</summary>
     public ScorebugColorSource BackgroundSource { get; set; } = ScorebugColorSource.Custom;
 
-    /// <summary>Paint the background as a two-stop gradient instead of one flat colour.</summary>
+    /// <summary>Paint the background as a two-stop gradient instead of one flat color.</summary>
     public bool BackgroundGradient { get; set; }
 
-    /// <summary>The gradient's second colour, used unless <see cref="BackgroundSource2"/> names a team slot.</summary>
+    /// <summary>The gradient's second color, used unless <see cref="BackgroundSource2"/> names a team slot.</summary>
     public string BackgroundColor2 { get; set; } = "#CC101820";
 
-    /// <summary>Where the gradient's second colour comes from. A team slot wins over <see cref="BackgroundColor2"/>.</summary>
+    /// <summary>Where the gradient's second color comes from. A team slot wins over <see cref="BackgroundColor2"/>.</summary>
     public ScorebugColorSource BackgroundSource2 { get; set; } = ScorebugColorSource.Custom;
 
     /// <summary>Gradient direction in degrees: 0 runs left to right, 90 top to bottom.</summary>
@@ -654,12 +654,12 @@ public sealed class ScorebugElement
     public bool IconVisitors { get; set; }
 
     /// <summary>
-    /// For baseball's bases: the colour inside a lit base, independent of the element's outline
-    /// colour. Empty follows the text colour, which is how the diamond looked before it was a setting.
+    /// For baseball's bases: the color inside a lit base, independent of the element's outline
+    /// color. Empty follows the text color, which is how the diamond looked before it was a setting.
     /// </summary>
     public string IconFillColor { get; set; } = "";
 
-    /// <summary>A team palette slot for the base fill, or Custom for the colour above.</summary>
+    /// <summary>A team palette slot for the base fill, or Custom for the color above.</summary>
     public ScorebugColorSource IconFillSource { get; set; } = ScorebugColorSource.Custom;
 
     /// <summary>For the possession dot: mirror it, putting the home side on the left.</summary>
@@ -687,13 +687,13 @@ public sealed class ScorebugElement
     /// </summary>
     public double IconRotation { get; set; }
 
-    /// <summary>The colour of a timeout bar or pip that has already been used.</summary>
+    /// <summary>The color of a timeout bar or pip that has already been used.</summary>
     public string IconUsedColor { get; set; } = "#FF9AA5B2";
 
     /// <summary>Outline drawn around the icon artwork, separate from the element's border.</summary>
     public double IconBorderThickness { get; set; }
 
-    /// <summary>The icon outline's fixed colour.</summary>
+    /// <summary>The icon outline's fixed color.</summary>
     public string IconBorderColor { get; set; } = "#FFFFFFFF";
 
     /// <summary>Fill painted behind the icon artwork, independent of the element's background.</summary>
@@ -713,12 +713,12 @@ public sealed class ScorebugElement
     public double IconOffsetX { get; set; }
     public double IconOffsetY { get; set; }
 
-    /// <summary>The icon's own colour. Empty follows the element's text colour.</summary>
+    /// <summary>The icon's own color. Empty follows the element's text color.</summary>
     public string IconColor { get; set; } = "";
 
     /// <summary>
     /// A gradient painted through the text itself, with any number of stops. Off leaves the text in
-    /// its flat colour; a radial gradient glows out from a centre instead of running in a line.
+    /// its flat color; a radial gradient glows out from a centre instead of running in a line.
     /// </summary>
     public ScorebugGradient? TextGradientPaint { get; set; }
 
@@ -746,7 +746,7 @@ public sealed class ScorebugElement
     /// <summary>A shadow behind the printed value, so lettering stays readable over a busy photo.</summary>
     public bool TextShadow { get; set; }
 
-    /// <summary>The shadow's colour, alpha included. A hard black is the broadcast default.</summary>
+    /// <summary>The shadow's color, alpha included. A hard black is the broadcast default.</summary>
     public string TextShadowColor { get; set; } = "#CC000000";
 
     /// <summary>How far the shadow sits down and to the right of the letters, in design pixels.</summary>
@@ -766,7 +766,7 @@ public sealed class ScorebugElement
 
     /// <summary>
     /// The hand-over a value plays when it changes: how the old value leaves and the new one
-    /// arrives, with its own colour keys. Null follows <see cref="Transition"/> instead.
+    /// arrives, with its own color keys. Null follows <see cref="Transition"/> instead.
     /// </summary>
     public MotionClip? MotionTransition { get; set; }
 
@@ -832,8 +832,8 @@ public sealed class LayoutState
     public List<LayoutStateLayer> Layers { get; set; } = [];
 
     /// <summary>
-    /// The whole artwork as it looked when this state was captured: every element's text, colour,
-    /// font, size and place. A state is a complete look, so changing a score colour or a stat line
+    /// The whole artwork as it looked when this state was captured: every element's text, color,
+    /// font, size and place. A state is a complete look, so changing a score color or a stat line
     /// and updating the state keeps that change with the state instead of every state sharing the
     /// design. Null on states saved before this existed; those still apply their layers.
     /// </summary>
@@ -911,6 +911,10 @@ public sealed class LayoutMotion
     public string VideoChromaKeyColor { get; set; } = "";
     public double VideoChromaKeyTolerance { get; set; } = 0.16;
     public List<ChromaKeySpec> VideoChromaKeys { get; set; } = [];
+    public VideoAttachmentKind VideoAttachment { get; set; } = VideoAttachmentKind.FullFrame;
+    public string VideoTargetLayoutId { get; set; } = "";
+    public string VideoTargetElementId { get; set; } = "";
+    public string VideoTargetTag { get; set; } = "";
 
     public static LayoutMotion Cut() => new() { Transition = LayoutTransition.Cut, Seconds = 0 };
 
@@ -924,7 +928,11 @@ public sealed class LayoutMotion
         VideoCutSeconds = VideoCutSeconds,
         VideoChromaKeyColor = VideoChromaKeyColor,
         VideoChromaKeyTolerance = VideoChromaKeyTolerance,
-        VideoChromaKeys = (VideoChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
+        VideoChromaKeys = (VideoChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList(),
+        VideoAttachment = VideoAttachment,
+        VideoTargetLayoutId = VideoTargetLayoutId,
+        VideoTargetElementId = VideoTargetElementId,
+        VideoTargetTag = VideoTargetTag
     };
 
     public void Normalize()
@@ -943,6 +951,14 @@ public sealed class LayoutMotion
         VideoChromaKeys = ChromaKeySpec.NormalizeAll(VideoChromaKeys, VideoChromaKeyColor, VideoChromaKeyTolerance);
         VideoChromaKeyColor = VideoChromaKeys.FirstOrDefault()?.Color ?? "";
         VideoChromaKeyTolerance = VideoChromaKeys.FirstOrDefault()?.Tolerance ?? 0.16;
+        if (!Enum.IsDefined(VideoAttachment)) VideoAttachment = VideoAttachmentKind.FullFrame;
+        VideoTargetLayoutId = (VideoTargetLayoutId ?? "").Trim();
+        VideoTargetElementId = (VideoTargetElementId ?? "").Trim();
+        VideoTargetTag = (VideoTargetTag ?? "").Trim();
+        if (VideoAttachment == VideoAttachmentKind.Object && VideoTargetElementId.Length == 0)
+            VideoAttachment = VideoAttachmentKind.FullFrame;
+        if (VideoAttachment == VideoAttachmentKind.Tag && VideoTargetTag.Length == 0)
+            VideoAttachment = VideoAttachmentKind.FullFrame;
     }
 
     public string Label => Clip is { } clip ? $"Custom · {clip.Name}" : PresetLabel(Transition);
@@ -984,9 +1000,9 @@ public sealed class ScorebugLayout
     public int Height { get; set; } = 720;
 
     /// <summary>
-    /// The colour behind this layout's artwork — the studio canvas, the previews and the audience
+    /// The color behind this layout's artwork — the studio canvas, the previews and the audience
     /// output all paint it. Broadcast green (#FF00B140) turns the same layout into a chroma-key
-    /// source; black, white or any other colour is set in the studio's canvas bar.
+    /// source; black, white or any other color is set in the studio's canvas bar.
     /// </summary>
     public string Background { get; set; } = "#FF091018";
 
@@ -1179,14 +1195,14 @@ public sealed class ScorebugLayout
     /// </summary>
     public double TransitionVideoStartSeconds { get; set; }
 
-    /// <summary>A colour made transparent in the hand-over video. Empty leaves the clip untouched.
+    /// <summary>A color made transparent in the hand-over video. Empty leaves the clip untouched.
     /// It mirrors the first of <see cref="TransitionVideoChromaKeys"/>.</summary>
     public string TransitionVideoChromaKeyColor { get; set; } = "";
 
-    /// <summary>How far a pixel may be from the hand-over video's first key colour, 0–1.</summary>
+    /// <summary>How far a pixel may be from the hand-over video's first key color, 0–1.</summary>
     public double TransitionVideoChromaKeyTolerance { get; set; } = 0.16;
 
-    /// <summary>Every colour the hand-over video makes transparent, so a clip with two backdrops
+    /// <summary>Every color the hand-over video makes transparent, so a clip with two backdrops
     /// needs no second pass in another program.</summary>
     public List<ChromaKeySpec> TransitionVideoChromaKeys { get; set; } = [];
 
@@ -1197,6 +1213,12 @@ public sealed class ScorebugLayout
     /// </summary>
     public double TransitionVideoCutSeconds { get; set; }
 
+    /// <summary>Whole frame, one layout object, or a tag; saved with this layout's hand-over video.</summary>
+    public VideoAttachmentKind TransitionVideoAttachment { get; set; } = VideoAttachmentKind.FullFrame;
+    public string TransitionVideoTargetLayoutId { get; set; } = "";
+    public string TransitionVideoTargetElementId { get; set; } = "";
+    public string TransitionVideoTargetTag { get; set; } = "";
+
     /// <summary>
     /// Items that opt out of the arrival motion for this layout. Empty means the whole graphic
     /// animates together; any entry lets the operator choose, item by item, what happens as this
@@ -1204,7 +1226,7 @@ public sealed class ScorebugLayout
     /// </summary>
     public List<LayoutHandover> Handover { get; set; } = [];
 
-    /// <summary>True makes the brand kit's background colour the canvas colour for this layout.</summary>
+    /// <summary>True makes the brand kit's background color the canvas color for this layout.</summary>
     public bool UseBrandBackground { get; set; }
 
     public static readonly (string Name, int Width, int Height)[] SizePresets =
@@ -1444,9 +1466,15 @@ public sealed class ScorebugDisplay
 
 /// <summary>What is written to scorebug.json: every display, with its layouts and what is on air.</summary>
 /// <summary>
-/// A hand-over cut from a video file in the media library. It keeps the file, the mark in the
-/// operator chose, the beat the incoming picture cuts in on and the chroma keys painted out, so
-/// one entry can be picked by name from every live surface.
+/// Where a video transition or video animation lands. Whole frame plays over the full stage;
+/// Object plays inside one layout element; Tag plays over the video element(s) carrying that tag.
+/// </summary>
+public enum VideoAttachmentKind { FullFrame, Object, Tag }
+
+/// <summary>
+/// A hand-over or animation cut from a video file in the media library. It keeps the file, the
+/// mark in the operator chose, the beat the incoming picture cuts in on, the attachment target
+/// and the chroma keys painted out, so one entry can be picked by name from every live surface.
 /// </summary>
 public sealed class VideoTransition
 {
@@ -1457,9 +1485,19 @@ public sealed class VideoTransition
 
     /// <summary>
     /// The output tag this hand-over belongs to, so a list can group it. Empty means it follows its
-    /// own name, which is how entries made before tags existed keep working.
+    /// own name, which is how entries made before tags existed keep working. When
+    /// <see cref="Attachment"/> is Tag this is the tag the clip is attached to.
     /// </summary>
     public string Tag { get; set; } = "";
+
+    /// <summary>Whole frame, one specific object, or a tag. Defaults to whole frame.</summary>
+    public VideoAttachmentKind Attachment { get; set; } = VideoAttachmentKind.FullFrame;
+
+    /// <summary>The layout that owns the attached object, for <see cref="VideoAttachmentKind.Object"/>.</summary>
+    public string TargetLayoutId { get; set; } = "";
+
+    /// <summary>The element id the clip is attached to, for <see cref="VideoAttachmentKind.Object"/>.</summary>
+    public string TargetElementId { get; set; } = "";
 
     public string Path { get; set; } = "";
 
@@ -1485,7 +1523,9 @@ public sealed class VideoTransition
 
     public VideoTransition Copy() => new()
     {
-        Id = Id, Name = Name, Tag = Tag, Path = Path, MarkInSeconds = MarkInSeconds,
+        Id = Id, Name = Name, Tag = Tag, Attachment = Attachment,
+        TargetLayoutId = TargetLayoutId, TargetElementId = TargetElementId,
+        Path = Path, MarkInSeconds = MarkInSeconds,
         CutSeconds = CutSeconds, LengthSeconds = LengthSeconds,
         ChromaKeyColor = ChromaKeyColor, ChromaKeyTolerance = ChromaKeyTolerance,
         ChromaKeys = (ChromaKeys ?? []).Where(key => key is not null).Select(key => key.Copy()).ToList()
@@ -1497,6 +1537,13 @@ public sealed class VideoTransition
         if (Name.Length > 60) Name = Name[..60];
         Tag = (Tag ?? "").Trim();
         if (Tag.Length > 40) Tag = Tag[..40];
+        if (!Enum.IsDefined(Attachment)) Attachment = VideoAttachmentKind.FullFrame;
+        TargetLayoutId = (TargetLayoutId ?? "").Trim();
+        TargetElementId = (TargetElementId ?? "").Trim();
+        if (Attachment == VideoAttachmentKind.Object && TargetElementId.Length == 0)
+            Attachment = VideoAttachmentKind.FullFrame;
+        if (Attachment == VideoAttachmentKind.Tag && Tag.Length == 0)
+            Attachment = VideoAttachmentKind.FullFrame;
         Path = (Path ?? "").Trim();
         MarkInSeconds = Math.Clamp(double.IsFinite(MarkInSeconds) ? MarkInSeconds : 0, 0, 3600);
         CutSeconds = Math.Clamp(double.IsFinite(CutSeconds) ? CutSeconds : 0, 0, 30);
@@ -1525,6 +1572,10 @@ public sealed class LayoutTransitionRule
     public string VideoChromaKeyColor { get; set; } = "";
     public double VideoChromaKeyTolerance { get; set; } = 0.16;
     public List<ChromaKeySpec> VideoChromaKeys { get; set; } = [];
+    public VideoAttachmentKind VideoAttachment { get; set; } = VideoAttachmentKind.FullFrame;
+    public string VideoTargetLayoutId { get; set; } = "";
+    public string VideoTargetElementId { get; set; } = "";
+    public string VideoTargetTag { get; set; } = "";
 
     public LayoutTransitionRule Copy() => new()
     {
@@ -1538,7 +1589,11 @@ public sealed class LayoutTransitionRule
         VideoCutSeconds = VideoCutSeconds,
         VideoChromaKeyColor = VideoChromaKeyColor,
         VideoChromaKeyTolerance = VideoChromaKeyTolerance,
-        VideoChromaKeys = VideoChromaKeys.Select(key => key.Copy()).ToList()
+        VideoChromaKeys = VideoChromaKeys.Select(key => key.Copy()).ToList(),
+        VideoAttachment = VideoAttachment,
+        VideoTargetLayoutId = VideoTargetLayoutId,
+        VideoTargetElementId = VideoTargetElementId,
+        VideoTargetTag = VideoTargetTag
     };
 
     public void Normalize()
@@ -1558,6 +1613,14 @@ public sealed class LayoutTransitionRule
         VideoChromaKeys = ChromaKeySpec.NormalizeAll(VideoChromaKeys, VideoChromaKeyColor, VideoChromaKeyTolerance);
         VideoChromaKeyColor = VideoChromaKeys.FirstOrDefault()?.Color ?? "";
         VideoChromaKeyTolerance = VideoChromaKeys.FirstOrDefault()?.Tolerance ?? 0.16;
+        if (!Enum.IsDefined(VideoAttachment)) VideoAttachment = VideoAttachmentKind.FullFrame;
+        VideoTargetLayoutId = (VideoTargetLayoutId ?? "").Trim();
+        VideoTargetElementId = (VideoTargetElementId ?? "").Trim();
+        VideoTargetTag = (VideoTargetTag ?? "").Trim();
+        if (VideoAttachment == VideoAttachmentKind.Object && VideoTargetElementId.Length == 0)
+            VideoAttachment = VideoAttachmentKind.FullFrame;
+        if (VideoAttachment == VideoAttachmentKind.Tag && VideoTargetTag.Length == 0)
+            VideoAttachment = VideoAttachmentKind.FullFrame;
     }
 }
 
@@ -1581,6 +1644,13 @@ public sealed class ScorebugDocument
     /// on and its chroma keys. Every live surface lists them by name.
     /// </summary>
     public List<VideoTransition> VideoTransitions { get; set; } = [];
+
+    /// <summary>
+    /// Video animations made from media clips and managed by the Animation Manager: the same clip,
+    /// mark in, cut beat, chroma keys and attachment choice as a video transition, but selected
+    /// from the animation library.
+    /// </summary>
+    public List<VideoTransition> VideoAnimations { get; set; } = [];
 
     /// <summary>Hand-overs saved per layout pair (A → B), created in the Transition Manager.</summary>
     public List<LayoutTransitionRule> LayoutTransitions { get; set; } = [];
@@ -1635,6 +1705,9 @@ public sealed class ScorebugCatalog
 
     /// <summary>Video hand-overs made from media clips, listed by every live surface.</summary>
     public List<VideoTransition> VideoTransitions { get; private set; } = [];
+
+    /// <summary>Video animations made from media clips, managed by the Animation Manager.</summary>
+    public List<VideoTransition> VideoAnimations { get; private set; } = [];
 
     /// <summary>Hand-overs saved per layout pair (A → B), created in the Transition Manager.</summary>
     public List<LayoutTransitionRule> LayoutTransitions { get; private set; } = [];
@@ -1799,6 +1872,10 @@ public sealed class ScorebugCatalog
             TransitionVideoChromaKeyTolerance = first.TransitionVideoChromaKeyTolerance,
             TransitionVideoChromaKeys = first.TransitionVideoChromaKeys,
             TransitionVideoCutSeconds = first.TransitionVideoCutSeconds,
+            TransitionVideoAttachment = first.TransitionVideoAttachment,
+            TransitionVideoTargetLayoutId = first.TransitionVideoTargetLayoutId,
+            TransitionVideoTargetElementId = first.TransitionVideoTargetElementId,
+            TransitionVideoTargetTag = first.TransitionVideoTargetTag,
             Handover = first.Handover,
             PartOff = first.PartOff,
             PartOn = first.PartOn,
@@ -1970,6 +2047,7 @@ public sealed class ScorebugCatalog
             Transitions = document.Transitions ?? [];
             Animations = document.Animations ?? [];
             VideoTransitions = document.VideoTransitions ?? [];
+            VideoAnimations = document.VideoAnimations ?? [];
             LayoutTransitions = document.LayoutTransitions ?? [];
             Brand = document.Brand ?? new BrandKit();
             Storyboard = document.Storyboard ?? new Storyboard();
@@ -1977,6 +2055,7 @@ public sealed class ScorebugCatalog
             Brand.Normalize();
             Storyboard.Normalize();
             foreach (var transition in VideoTransitions) transition.Normalize();
+            foreach (var animation in VideoAnimations) animation.Normalize();
             foreach (var rule in LayoutTransitions) rule.Normalize();
             foreach (var sponsor in Sponsors) sponsor.Normalize();
             // A v4 file kept one hand-over per display; every layout now carries its own. Each layout
@@ -2044,6 +2123,7 @@ public sealed class ScorebugCatalog
             Transitions = Transitions,
             Animations = Animations,
             VideoTransitions = VideoTransitions,
+            VideoAnimations = VideoAnimations,
             LayoutTransitions = LayoutTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
@@ -2183,6 +2263,14 @@ public sealed class ScorebugCatalog
                     double.IsFinite(layout.TransitionVideoCutSeconds) ? layout.TransitionVideoCutSeconds : 0, 0, 30);
                 layout.TransitionVideoStartSeconds = Math.Clamp(
                     double.IsFinite(layout.TransitionVideoStartSeconds) ? layout.TransitionVideoStartSeconds : 0, 0, 3600);
+                if (!Enum.IsDefined(layout.TransitionVideoAttachment)) layout.TransitionVideoAttachment = VideoAttachmentKind.FullFrame;
+                layout.TransitionVideoTargetLayoutId = (layout.TransitionVideoTargetLayoutId ?? "").Trim();
+                layout.TransitionVideoTargetElementId = (layout.TransitionVideoTargetElementId ?? "").Trim();
+                layout.TransitionVideoTargetTag = (layout.TransitionVideoTargetTag ?? "").Trim();
+                if (layout.TransitionVideoAttachment == VideoAttachmentKind.Object && layout.TransitionVideoTargetElementId.Length == 0)
+                    layout.TransitionVideoAttachment = VideoAttachmentKind.FullFrame;
+                if (layout.TransitionVideoAttachment == VideoAttachmentKind.Tag && layout.TransitionVideoTargetTag.Length == 0)
+                    layout.TransitionVideoAttachment = VideoAttachmentKind.FullFrame;
                 layout.Handover ??= [];
                 layout.Handover = layout.Handover.Where(entry => entry is not null).Take(200).ToList();
                 foreach (var entry in layout.Handover) entry.ElementId = (entry.ElementId ?? "").Trim();
@@ -2295,7 +2383,7 @@ public sealed class ScorebugCatalog
                     item.IconRotation = Math.Clamp(double.IsFinite(item.IconRotation) ? item.IconRotation : 0, -360, 360);
                     if (string.IsNullOrWhiteSpace(item.TextShadowColor)) item.TextShadowColor = "#CC000000";
                     if (string.IsNullOrWhiteSpace(item.BorderColor)) item.BorderColor = "#FFFFFFFF";
-                    // A colour saved as an empty string is not a colour: repairing it here is what
+                    // A color saved as an empty string is not a color: repairing it here is what
                     // makes an older element show its plate again instead of a transparent box.
                     if (!IsColor(item.Background)) item.Background = "#CC141D28";
                     if (!IsColor(item.Foreground)) item.Foreground = "#FFFFFFFF";
@@ -2352,6 +2440,10 @@ public sealed class ScorebugCatalog
         // Layout-pair hand-overs survive only while both layouts exist, and one rule per pair.
         var knownLayouts = Displays.SelectMany(display => display.Layouts)
             .Select(layout => layout.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        VideoTransitions = (VideoTransitions ?? []).Where(video => video is not null).Take(256).ToList();
+        foreach (var video in VideoTransitions) video.Normalize();
+        VideoAnimations = (VideoAnimations ?? []).Where(video => video is not null).Take(256).ToList();
+        foreach (var video in VideoAnimations) video.Normalize();
         LayoutTransitions = (LayoutTransitions ?? [])
             .Where(rule => rule is not null).Take(128).ToList();
         foreach (var rule in LayoutTransitions) rule.Normalize();
@@ -2503,7 +2595,11 @@ public sealed class ScorebugCatalog
                     VideoCutSeconds = taking.TransitionVideoCutSeconds,
                     VideoChromaKeys = taking.TransitionVideoChromaKeys.Select(key => key.Copy()).ToList(),
                     VideoChromaKeyColor = taking.TransitionVideoChromaKeyColor,
-                    VideoChromaKeyTolerance = taking.TransitionVideoChromaKeyTolerance
+                    VideoChromaKeyTolerance = taking.TransitionVideoChromaKeyTolerance,
+                    VideoAttachment = taking.TransitionVideoAttachment,
+                    VideoTargetLayoutId = taking.TransitionVideoTargetLayoutId,
+                    VideoTargetElementId = taking.TransitionVideoTargetElementId,
+                    VideoTargetTag = taking.TransitionVideoTargetTag
                 };
                 taking.PublishedMotion.Normalize();
                 taking.PublishSerial++;
@@ -2763,6 +2859,7 @@ public sealed class ScorebugCatalog
             Transitions = Transitions,
             Animations = Animations,
             VideoTransitions = VideoTransitions,
+            VideoAnimations = VideoAnimations,
             LayoutTransitions = LayoutTransitions,
             Brand = Brand,
             Storyboard = Storyboard,
@@ -2786,6 +2883,7 @@ public sealed class ScorebugCatalog
         Transitions = copy.Transitions ?? [];
         Animations = copy.Animations ?? [];
         VideoTransitions = copy.VideoTransitions ?? [];
+        VideoAnimations = copy.VideoAnimations ?? [];
         LayoutTransitions = copy.LayoutTransitions ?? [];
         Brand = copy.Brand ?? new BrandKit();
         Storyboard = copy.Storyboard ?? new Storyboard();
@@ -2894,6 +2992,10 @@ public sealed class ScorebugCatalog
             motion.VideoChromaKeys = video.ChromaKeys.Select(key => key.Copy()).ToList();
             motion.VideoChromaKeyColor = video.ChromaKeyColor;
             motion.VideoChromaKeyTolerance = video.ChromaKeyTolerance;
+            motion.VideoAttachment = video.Attachment;
+            motion.VideoTargetLayoutId = video.TargetLayoutId;
+            motion.VideoTargetElementId = video.TargetElementId;
+            motion.VideoTargetTag = video.Tag;
         }
         else if (pairVideo && pair is { } matchedVideo)
         {
@@ -2903,6 +3005,10 @@ public sealed class ScorebugCatalog
             motion.VideoChromaKeys = matchedVideo.VideoChromaKeys.Select(key => key.Copy()).ToList();
             motion.VideoChromaKeyColor = matchedVideo.VideoChromaKeyColor;
             motion.VideoChromaKeyTolerance = matchedVideo.VideoChromaKeyTolerance;
+            motion.VideoAttachment = matchedVideo.VideoAttachment;
+            motion.VideoTargetLayoutId = matchedVideo.VideoTargetLayoutId;
+            motion.VideoTargetElementId = matchedVideo.VideoTargetElementId;
+            motion.VideoTargetTag = matchedVideo.VideoTargetTag;
         }
         motion.Normalize();
         // The take's hand-over is recorded with the serial, so every feed animates the take even
@@ -3044,6 +3150,33 @@ public sealed class ScorebugCatalog
         : VideoTransitions.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Stores a video animation, replacing the one with the same id.</summary>
+    public VideoTransition SaveVideoAnimation(VideoTransition animation)
+    {
+        animation.Normalize();
+        var stored = animation.Copy();
+        var index = VideoAnimations.FindIndex(candidate =>
+            string.Equals(candidate.Id, animation.Id, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) VideoAnimations[index] = stored; else VideoAnimations.Add(stored);
+        Save();
+        Changed?.Invoke();
+        return stored;
+    }
+
+    public void RemoveVideoAnimation(string id)
+    {
+        if (VideoAnimations.RemoveAll(candidate =>
+                string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase)) == 0)
+            return;
+        Save();
+        Changed?.Invoke();
+    }
+
+    public VideoTransition? FindVideoAnimation(string? id) => string.IsNullOrWhiteSpace(id)
+        ? null
+        : VideoAnimations.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, id, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The saved hand-over for one layout pair (from → to), or null when the pair has none.</summary>
     public LayoutTransitionRule? FindLayoutTransition(string? fromLayoutId, string? toLayoutId)
     {
@@ -3116,6 +3249,10 @@ public sealed class ScorebugCatalog
             motion.VideoChromaKeys = rule.VideoChromaKeys.Select(key => key.Copy()).ToList();
             motion.VideoChromaKeyColor = rule.VideoChromaKeyColor;
             motion.VideoChromaKeyTolerance = rule.VideoChromaKeyTolerance;
+            motion.VideoAttachment = rule.VideoAttachment;
+            motion.VideoTargetLayoutId = rule.VideoTargetLayoutId;
+            motion.VideoTargetElementId = rule.VideoTargetElementId;
+            motion.VideoTargetTag = rule.VideoTargetTag;
         }
         motion.Normalize();
         // The pair is a property of this take. Writing it to the layout's own video fields made a
@@ -3154,7 +3291,10 @@ public sealed class ScorebugCatalog
                     .Append(layout.Width).Append('x').Append(layout.Height).Append('|')
                     .Append(layout.Elements.Count).Append('|')
                     .Append(layout.Transition).Append('|')
-                    .Append(ClipLabel(layout.TransitionVideoPath)).Append('\n');
+                    .Append(ClipLabel(layout.TransitionVideoPath)).Append('|')
+                    .Append(layout.TransitionVideoAttachment).Append('|')
+                    .Append(layout.TransitionVideoTargetElementId).Append('|')
+                    .Append(layout.TransitionVideoTargetTag).Append('\n');
                 foreach (var element in layout.Elements)
                     text.Append(element.Id).Append('|').Append(element.Name).Append('|').Append(element.Kind)
                         .Append('|').Append(element.Visible).Append('\n');
@@ -3176,8 +3316,19 @@ public sealed class ScorebugCatalog
             videos.Append("V|").Append(video.Id).Append('|').Append(video.Name).Append('|')
                 .Append(ClipLabel(video.Path)).Append('|')
                 .Append(video.MarkInSeconds.ToString("0.###")).Append('|')
-                .Append(video.CutSeconds.ToString("0.###")).Append('\n');
+                .Append(video.CutSeconds.ToString("0.###")).Append('|')
+                .Append(video.Attachment).Append('|').Append(video.TargetLayoutId).Append('|')
+                .Append(video.TargetElementId).Append('|').Append(video.Tag).Append('\n');
         parts.Add(("video transitions", SignatureHash(videos.ToString())));
+        var videoAnimations = new StringBuilder();
+        foreach (var video in VideoAnimations)
+            videoAnimations.Append("A|").Append(video.Id).Append('|').Append(video.Name).Append('|')
+                .Append(ClipLabel(video.Path)).Append('|')
+                .Append(video.MarkInSeconds.ToString("0.###")).Append('|')
+                .Append(video.CutSeconds.ToString("0.###")).Append('|')
+                .Append(video.Attachment).Append('|').Append(video.TargetLayoutId).Append('|')
+                .Append(video.TargetElementId).Append('|').Append(video.Tag).Append('\n');
+        parts.Add(("video animations", SignatureHash(videoAnimations.ToString())));
         var pairs = new StringBuilder();
         foreach (var rule in LayoutTransitions)
             pairs.Append("L|").Append(rule.FromLayoutId).Append('|').Append(rule.ToLayoutId).Append('|')
@@ -3185,6 +3336,9 @@ public sealed class ScorebugCatalog
                 .Append(ClipLabel(rule.VideoPath)).Append('|')
                 .Append(rule.VideoStartSeconds.ToString("0.###")).Append('|')
                 .Append(rule.VideoCutSeconds.ToString("0.###")).Append('|')
+                .Append(rule.VideoAttachment).Append('|')
+                .Append(rule.VideoTargetElementId).Append('|')
+                .Append(rule.VideoTargetTag).Append('|')
                 .Append(string.Join(",", rule.VideoChromaKeys.Select(key => $"{key.Color}:{key.Tolerance:0.###}")))
                 .Append('\n');
         parts.Add(("layout transitions", SignatureHash(pairs.ToString())));
@@ -3350,6 +3504,10 @@ public sealed class ScorebugCatalog
             layout.TransitionVideoChromaKeys = [];
             layout.TransitionVideoChromaKeyColor = "";
             layout.TransitionVideoChromaKeyTolerance = 0.16;
+            layout.TransitionVideoAttachment = VideoAttachmentKind.FullFrame;
+            layout.TransitionVideoTargetLayoutId = "";
+            layout.TransitionVideoTargetElementId = "";
+            layout.TransitionVideoTargetTag = "";
             return Dirty();
         }
         var stored = transition.Copy();
@@ -3360,6 +3518,10 @@ public sealed class ScorebugCatalog
         layout.TransitionVideoChromaKeys = stored.EffectiveKeys().Select(key => key.Copy()).ToList();
         layout.TransitionVideoChromaKeyColor = stored.ChromaKeyColor;
         layout.TransitionVideoChromaKeyTolerance = stored.ChromaKeyTolerance;
+        layout.TransitionVideoAttachment = stored.Attachment;
+        layout.TransitionVideoTargetLayoutId = stored.TargetLayoutId;
+        layout.TransitionVideoTargetElementId = stored.TargetElementId;
+        layout.TransitionVideoTargetTag = stored.Tag;
         return Dirty();
     }
 
@@ -3446,6 +3608,50 @@ public sealed class ScorebugCatalog
         foreach (var element in members) element.Visible = visible;
         Save();
         Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Shows or hides every layer that prints a chosen data field. The token is the template text
+    /// such as <c>{{PLAY_CLOCK}}</c>; an empty layout id means every layout on every display.
+    /// Returns false when no layer shows that data field.
+    /// </summary>
+    public bool SetDataLayersVisible(string? layoutId, string? token, bool visible)
+    {
+        token = (token ?? "").Trim();
+        if (token.Length == 0) return false;
+        List<ScorebugLayout> layouts;
+        if (string.IsNullOrWhiteSpace(layoutId))
+        {
+            layouts = Displays.SelectMany(display => display.Layouts).ToList();
+        }
+        else
+        {
+            var only = FindLayout(layoutId);
+            if (only is null) return false;
+            layouts = [only];
+        }
+        var matched = false;
+        var changed = false;
+        foreach (var layout in layouts)
+        {
+            foreach (var element in layout.Elements)
+            {
+                var hostsData = (element.Content ?? "").Contains(token, StringComparison.OrdinalIgnoreCase)
+                    || (element.IconToken ?? "").Contains(token, StringComparison.OrdinalIgnoreCase);
+                if (!hostsData) continue;
+                matched = true;
+                if (element.Visible == visible) continue;
+                element.Visible = visible;
+                changed = true;
+            }
+        }
+        if (!matched) return false;
+        if (changed)
+        {
+            Save();
+            Changed?.Invoke();
+        }
         return true;
     }
 
@@ -3714,7 +3920,7 @@ public sealed class ScorebugCatalog
     /// <summary>Restores one state's artwork, layers and hand-over onto a layout, in place.</summary>
     static void RestoreStateLook(ScorebugLayout layout, LayoutState state, bool isMain)
     {
-        // A state is the whole look: restore the captured artwork first, so text, colours and
+        // A state is the whole look: restore the captured artwork first, so text, colors and
         // effects come back too, not only which layers were up and where they sat.
         foreach (var snapshot in state.Look ?? [])
         {

@@ -58,15 +58,21 @@
       <Border x:Name="PreviewRail" Grid.Column="0" Style="{StaticResource RailCard}" Margin="0,0,6,0">
         <Grid>
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
+          <!-- The preview and quick boxes share a scrolling section so quick layouts never clip
+               into the rail on a short window; the meter and audience monitor stay pinned. -->
+          <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
           <DockPanel Margin="0,0,0,6">
             <TextBlock x:Name="PreviewAudienceHint" DockPanel.Dock="Right" Text="AUDIENCE" Foreground="#38D7A3"
@@ -99,8 +105,10 @@
             <ContentControl x:Name="QuickMediaHost"/>
             <ContentControl x:Name="QuickLayoutsHost"/>
           </StackPanel>
+          </Grid>
+          </ScrollViewer>
 
-          <Border Grid.Row="5" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0">
+          <Border Grid.Row="1" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0">
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -125,7 +133,7 @@
 
           <!-- The output choice sits with the output monitor it publishes and shows, so the
                program preview above only ever chooses what it is looking at. -->
-          <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="230">
+          <Border Grid.Row="2" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="230">
             <DockPanel>
               <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
                 <TextBlock Text="OUTPUT" DockPanel.Dock="Left" Foreground="#5C6B7E" FontSize="10" FontWeight="Bold"

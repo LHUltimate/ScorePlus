@@ -160,7 +160,7 @@ public sealed class VenueState
     public List<VenueChannel> Channels { get; set; } = [];
     public List<VenueProof> Proof { get; set; } = [];
 
-    /// <summary>Live Channel button colours keyed by layout id. This is presentation-only; it
+    /// <summary>Live Channel button colors keyed by layout id. This is presentation-only; it
     /// never changes which layout is on air. The store owns it so the choice survives a restart.</summary>
     public Dictionary<string, string> LayoutColors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

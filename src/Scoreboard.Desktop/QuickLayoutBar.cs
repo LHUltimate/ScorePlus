@@ -45,19 +45,19 @@ public sealed class QuickLayoutBar : Border
 
     readonly ScorebugCatalog _catalog;
     readonly GameEngine _engine;
-    readonly string _theme;
+    string _theme;
     readonly Button[] _buttons = new Button[Slots];
     readonly TextBlock? _caption;
 
     // The bar opts out of the window's theme pass so an accent-filled button keeps its fill, which
-    // means it has to resolve the palette itself — including the light theme, which it used to ignore.
-    readonly Color _panel;
-    readonly Color _surface;
-    readonly Color _text;
-    readonly Color _muted;
-    readonly Color _edge;
-    readonly Color _accentEdge;
-    readonly Color _accentFill;
+    // means it resolves the same palette itself — including the light theme.
+    Color _panel;
+    Color _surface;
+    Color _text;
+    Color _muted;
+    Color _edge;
+    Color _accentEdge;
+    Color _accentFill;
 
     /// <summary>Raised with a line for the status bar whenever a quick button is used.</summary>
     public event Action<string>? Status;
@@ -67,16 +67,7 @@ public sealed class QuickLayoutBar : Border
         _catalog = catalog;
         _engine = engine;
         _theme = theme;
-        // The quick bar is ScorePlus navy in both themes: it sits beside the sound meter and is part
-        // of the console, so following a light desktop made it read as a card from another program.
-        var navy = Color.FromRgb(0x09, 0x10, 0x18);
-        _panel = navy;
-        _surface = Color.FromRgb(0x10, 0x18, 0x24);
-        _text = Color.FromRgb(0xF4, 0xF7, 0xFB);
-        _muted = Color.FromRgb(0x93, 0xA2, 0xB5);
-        _edge = Color.FromRgb(0x2A, 0x3A, 0x4A);
-        _accentEdge = UiPalette.Accent(PreferencesStore.Load());
-        _accentFill = UiPalette.Mix(_accentEdge, navy, 0.66);
+        SetPalette(theme);
 
         Background = new SolidColorBrush(_panel);
         CornerRadius = new CornerRadius(9);
@@ -123,6 +114,28 @@ public sealed class QuickLayoutBar : Border
         Child = panel;
 
         _catalog.Changed += Refresh;
+        Refresh();
+    }
+
+    void SetPalette(string theme)
+    {
+        var palette = ThemeManager.ChromeColors(theme);
+        _panel = palette.Panel;
+        _surface = palette.Surface;
+        _text = palette.Text;
+        _muted = palette.Muted;
+        _edge = palette.Border;
+        _accentEdge = UiPalette.Accent(PreferencesStore.Load());
+        _accentFill = UiPalette.Mix(_accentEdge, _panel, 0.66);
+    }
+
+    /// <summary>Repaints the bar for the chosen theme, without rebuilding the buttons.</summary>
+    public void ApplyTheme(string theme)
+    {
+        _theme = theme;
+        SetPalette(theme);
+        Background = new SolidColorBrush(_panel);
+        if (_caption is not null) _caption.Foreground = new SolidColorBrush(_muted);
         Refresh();
     }
 

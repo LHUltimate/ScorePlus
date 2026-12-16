@@ -6,7 +6,7 @@ using Scoreboard.Core;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// Builds every brush the graphic paints with: flat colours, multi-stop gradients, radial gradients,
+/// Builds every brush the graphic paints with: flat colors, multi-stop gradients, radial gradients,
 /// the material finish on top of them, and the per-layer opacity that lets a plate, its outline and
 /// its text fade independently. The studio, the previews and the audience output all come through
 /// here, so a finish looks the same on every screen.
@@ -63,7 +63,7 @@ internal static class Paint
     }
 
     /// <summary>
-    /// The text fill: a flat colour, a gradient, or either of those carrying a material finish.
+    /// The text fill: a flat color, a gradient, or either of those carrying a material finish.
     /// The layer's own opacity is applied by the text block (so it fades exactly once), which is
     /// why the brushes here are built at full alpha.
     /// </summary>
@@ -92,7 +92,7 @@ internal static class Paint
             brush = Gradient(paint, flat, opacity);
         else if (item.BackgroundGradient)
         {
-            // A layout written before multi-stop gradients: two colours and an angle.
+            // A layout written before multi-stop gradients: two colors and an angle.
             var startSlot = state?.ColorFor(item.BackgroundSource);
             var endSlot = state?.ColorFor(item.BackgroundSource2);
             var start = ColorOf(string.IsNullOrWhiteSpace(startSlot) ? item.Background : startSlot, Colors.Transparent);
@@ -112,8 +112,8 @@ internal static class Paint
     public static Brush? TextureWash(ScorebugTexture? texture, Color fallback)
     {
         if (texture is not { Enabled: true }) return null;
-        var colour = ColorOf(texture.Tint, fallback);
-        return TexturedBackground(Brushes.Transparent, texture, colour);
+        var color = ColorOf(texture.Tint, fallback);
+        return TexturedBackground(Brushes.Transparent, texture, color);
     }
 
 
@@ -121,8 +121,8 @@ internal static class Paint
     public static Brush Border(ScorebugElement item, GameState? state)
     {
         if (item.BorderThickness <= 0) return Brushes.Transparent;
-        var colour = ColorOf(state?.ColorFor(item.BorderSource) ?? item.BorderColor, Colors.White);
-        return Solid(colour, item.BorderOpacity);
+        var color = ColorOf(state?.ColorFor(item.BorderSource) ?? item.BorderColor, Colors.White);
+        return Solid(color, item.BorderOpacity);
     }
 
     /// <summary>A comparable description so views only rebuild a brush when the paint changed.</summary>
@@ -141,9 +141,9 @@ internal static class Paint
             ? paint.Signature()
             : state?.ColorFor(item.ForegroundSource) ?? item.Foreground);
 
-    static Brush Solid(Color colour, double opacity)
+    static Brush Solid(Color color, double opacity)
     {
-        var brush = new SolidColorBrush(Fade(colour, opacity));
+        var brush = new SolidColorBrush(Fade(color, opacity));
         brush.Freeze();
         return brush;
     }
@@ -163,19 +163,19 @@ internal static class Paint
             RadiusX = paint.RadiusX,
             RadiusY = paint.RadiusY
         };
-        foreach (var (offset, colour) in stops)
-            brush.GradientStops.Add(new GradientStop(Fade(colour, opacity), Math.Clamp(offset, 0, 1)));
+        foreach (var (offset, color) in stops)
+            brush.GradientStops.Add(new GradientStop(Fade(color, opacity), Math.Clamp(offset, 0, 1)));
         brush.Freeze();
         return brush;
     }
 
-    static Brush Linear(IReadOnlyList<(double Offset, Color Colour)> stops, double angle, double opacity)
+    static Brush Linear(IReadOnlyList<(double Offset, Color Color)> stops, double angle, double opacity)
     {
         var radians = (((angle % 360) + 360) % 360) * Math.PI / 180.0;
         var dx = Math.Cos(radians) / 2;
         var dy = Math.Sin(radians) / 2;
         var brush = new LinearGradientBrush(
-            new GradientStopCollection(stops.Select(stop => new GradientStop(Fade(stop.Colour, opacity), Math.Clamp(stop.Offset, 0, 1)))),
+            new GradientStopCollection(stops.Select(stop => new GradientStop(Fade(stop.Color, opacity), Math.Clamp(stop.Offset, 0, 1)))),
             new Point(0.5 - dx, 0.5 - dy),
             new Point(0.5 + dx, 0.5 + dy));
         brush.Freeze();
@@ -190,9 +190,9 @@ internal static class Paint
     static Brush TexturedBackground(Brush baseBrush, ScorebugTexture texture, Color flat,
         double width = 0, double height = 0)
     {
-        // A tint is only a cast. Treating its default white as the surface colour washed every
+        // A tint is only a cast. Treating its default white as the surface color washed every
         // material with the same white bands, which made eleven different kinds look identical.
-        var textureColour = texture.TintAmount > 0.001
+        var textureColor = texture.TintAmount > 0.001
             ? Mix(flat, ColorOf(texture.Tint, flat), texture.TintAmount)
             : flat;
         var group = new DrawingGroup();
@@ -216,10 +216,10 @@ internal static class Paint
         var bands = new GradientStopCollection();
         void Band(double offset, double light)
         {
-            var colour = MotionColors.Shift(ToHex(textureColour), light);
+            var color = MotionColors.Shift(ToHex(textureColor), light);
             var alpha = (byte)Math.Round(255 * Math.Clamp(
                 texture.Opacity * polish * (Math.Abs(light) + (matte ? 0.1 : 0.25)), 0, 1));
-            bands.Add(new GradientStop(Color.FromArgb(alpha, ColorOf(colour).R, ColorOf(colour).G, ColorOf(colour).B), Math.Clamp(offset, 0, 1)));
+            bands.Add(new GradientStop(Color.FromArgb(alpha, ColorOf(color).R, ColorOf(color).G, ColorOf(color).B), Math.Clamp(offset, 0, 1)));
         }
         var satin = Math.Clamp(texture.Satin, 0, 1);
         var shine = Math.Clamp(texture.Shine + texture.Glossiness * 0.5, 0, 1);
@@ -281,14 +281,14 @@ internal static class Paint
                 var y = random.NextDouble();
                 dots.Children.Add(new EllipseGeometry(new Point(x, y), size * (1 + random.NextDouble()), size * (1 + random.NextDouble())));
             }
-            var grainColour = texture.Metallic > 0.4 ? Colors.White : Colors.Black;
-            var grain = new SolidColorBrush(Color.FromArgb((byte)Math.Round(255 * Math.Clamp(texture.Grain * 0.45, 0, 1)), grainColour.R, grainColour.G, grainColour.B));
+            var grainColor = texture.Metallic > 0.4 ? Colors.White : Colors.Black;
+            var grain = new SolidColorBrush(Color.FromArgb((byte)Math.Round(255 * Math.Clamp(texture.Grain * 0.45, 0, 1)), grainColor.R, grainColor.G, grainColor.B));
             grain.Freeze();
             group.Children.Add(new GeometryDrawing(grain, null, dots));
         }
 
         // The motif that makes each material recognisable at a glance.
-        AddMaterialPattern(group, texture, textureColour);
+        AddMaterialPattern(group, texture, textureColor);
 
         // Contrast: a soft black wash at the foot of the plate.
         if (texture.Contrast > 0.01)
@@ -361,7 +361,7 @@ internal static class Paint
 
     static byte Alpha(double value) => (byte)Math.Round(255 * Math.Clamp(value, 0, 1));
 
-    static double Luma(Color colour) => 0.299 * colour.R + 0.587 * colour.G + 0.114 * colour.B;
+    static double Luma(Color color) => 0.299 * color.R + 0.587 * color.G + 0.114 * color.B;
 
     /// <summary>
     /// The motif that belongs to one material: paper fibres, a fabric weave, stone mottling,
@@ -377,19 +377,19 @@ internal static class Paint
         var ink = Luma(surface) >= 140 ? Colors.Black : Colors.White;
         var random = new Random($"material|{kind}|{Math.Round(scale, 2)}|{Math.Round(texture.Grain, 2)}".GetHashCode(StringComparison.Ordinal));
 
-        void Fill(Geometry geometry, Color colour, double alpha)
+        void Fill(Geometry geometry, Color color, double alpha)
         {
             if (geometry is GeometryGroup shape && shape.Children.Count == 0) return;
-            var brush = new SolidColorBrush(Color.FromArgb(Alpha(alpha), colour.R, colour.G, colour.B));
+            var brush = new SolidColorBrush(Color.FromArgb(Alpha(alpha), color.R, color.G, color.B));
             brush.Freeze();
             geometry.Freeze();
             group.Children.Add(new GeometryDrawing(brush, null, geometry));
         }
 
-        void Stroke(GeometryGroup geometry, Color colour, double alpha, double thickness)
+        void Stroke(GeometryGroup geometry, Color color, double alpha, double thickness)
         {
             if (geometry.Children.Count == 0) return;
-            var brush = new SolidColorBrush(Color.FromArgb(Alpha(alpha), colour.R, colour.G, colour.B));
+            var brush = new SolidColorBrush(Color.FromArgb(Alpha(alpha), color.R, color.G, color.B));
             brush.Freeze();
             var pen = new Pen(brush, Math.Max(0.0008, thickness));
             pen.Freeze();
@@ -595,10 +595,10 @@ internal static class Paint
         var copy = gradient.Clone();
         copy.GradientStops.Clear();
         var baseHex = ToHex(flat);
-        var textureColour = ColorOf(texture.Tint, flat);
-        void Add(double offset, string colour, double amount)
+        var textureColor = ColorOf(texture.Tint, flat);
+        void Add(double offset, string color, double amount)
         {
-            var blended = MotionColors.Mix(baseHex, ToHex(textureColour), texture.TintAmount);
+            var blended = MotionColors.Mix(baseHex, ToHex(textureColor), texture.TintAmount);
             var shifted = ColorOf(MotionColors.Shift(blended, amount), flat);
             copy.GradientStops.Add(new GradientStop(Color.FromArgb(shifted.A, shifted.R, shifted.G, shifted.B), Math.Clamp(offset, 0, 1)));
         }
@@ -606,7 +606,7 @@ internal static class Paint
         // profile: polished faces get a narrow hard highlight, soft ones a broad tinted wash.
         var soft = texture.Kind is "Paper" or "Fabric" or "Velvet" or "Stone" or "Concrete" or "Frost";
         var polished = texture.Kind is "Metal" or "Chrome" or "Glass" or "Hologram";
-        // A matte finish keeps its colour and only shifts slightly; only polished faces get the
+        // A matte finish keeps its color and only shifts slightly; only polished faces get the
         // bright mirrored highlight that made every material look metallic.
         var highlight = polished ? 1.15 : soft ? 0.12 : 0.45;
         Add(0, baseHex, (soft ? 0.04 : 0.1) * texture.Ambience);

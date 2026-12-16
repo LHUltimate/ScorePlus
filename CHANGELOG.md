@@ -5,6 +5,61 @@ working tree for the version below.
 
 ## b1.3
 
+### Instant Work Together, pen shadows and clock shows
+
+- **Division-only record and preview rail.** A record item with only the division record set prints `3-3` with **None** and `(3-3)` with **Parentheses**; `{{HOME_DIVISION_RECORD}}` and `{{AWAY_DIVISION_RECORD}}` follow the same choice. The main window's Program Preview rail has no scroll bar and does not scroll: the preview row takes the remaining height so all Quick Media / Quick Layouts buttons show in full above the pinned sound meter and audience monitor, and the OUTPUT/AUDIENCE caption above the audience monitor is gone. The division-record tokens `{{HOME_DIVISION_RECORD}}` / `{{AWAY_DIVISION_RECORD}}` now show the same division-record parentheses option on their own item.
+- **Conditional macro layout steps.** Macro layout-state, layer and group steps can carry a layout guard and run only while that layout is on air. A new **Data layers** macro step turns off every layer showing a chosen data field (for example all play clock layers) on one layout or all layouts, with an optional on-air layout guard.
+- **Video animations and attachments.** The Animation Manager can make **video animations** like video transitions — name, mark in, cut beat and chroma keys — with an **Attach to** choice of **Whole frame**, **Specific object** (layout and object) or **Tag**. The Transition Manager offers the same editor, lists video animations with their attachment label, and copies the attachment into A → B pairs. Attached clips play inside the target object or tagged video bounds on the canvas; an object/tag with no target falls back to the whole frame. Video animations save with the show and travel in node packages.
+- **Program preview and launch chrome.** The output dropdown is gone from the Program Preview rail; the preview's display picker chooses what is shown. Preview and Quick Media / Quick Layouts sit in a scrolling section so Quick Layouts no longer clip into the rail. Quick Media and Quick Layouts now resolve their palette from the selected theme instead of staying navy, in the main window and detached panels. The launcher's **Load** and **Delete all** buttons use a custom template with a subdued hover instead of the pale-blue highlight.
+- **Division record per record item.** Display Studio's record option is now a **Division record on this item** dropdown with **None** (default) and **Parentheses — 8-2 (2-1)**. Choosing Parentheses on one record item now sticks, prints the division record in parentheses when set in team details, and survives moving or reloading the item.
+- **Animation Manager.** The Animation Maker has an **Animation Manager** button, like the Transition Manager: save score animations per layout and signed score change, manage the default score motion, open value templates (Shrink wheel, Spin, Flip, Spin flip and more) in the Animation Maker, and edit or delete saved animations. Saved animations now appear in Display Studio's **Behaviour · Value change** picker as well as the score animation and Animation pickers.
+- **Score animations.** Layout Settings now offers **Spin** and **Spin flip** beside **Shrink wheel** and **Flip**, and the Animation Maker style list includes Shrink wheel, Flip and Spin flip. The score animation rows refresh when the animation library changes.
+- **Review Library lists.** The PLAYS list shows each play's readable summary instead of `Scoreboard.Core.PlayRecord`; saved views and cutups show their names, never CLR type names.
+- **Last Down.** The console button, phone remote and keybind label use **Last Down** / **Recall Last Down**. Recall restores the previous down, distance, ball spot, possession and field side like the Daktronics Recall Last Down key, arms from live hardware updates, and holds off repeated controller frames carrying the replaced down until the controller sends a new one.
+- **Stream Studio disclaimer.** Opening Stream Studio shows a warning disclaimer, and the window keeps a disclaimer banner: Stream Studio is very broken and should only be used for testing.
+- **Review Library access and appearance.** The Review Library tabs use the themed chip style and themed list brushes, so labels no longer sit white on white. The REPORTS tab shows a themed placeholder until a report is built and uses dark CSS in the preview for the dark theme; saved/opened HTML stays print-friendly white. The old **Review** header button and the temporary main-window Review strip are gone; the **REVIEW LIBRARY** card in the Control Room and the **Log Play**, **Plays**, **Cutups** and **Reports** buttons in Replay Switch open the library and its tabs. Replay Switch no longer has telestration or a Draw toggle. The operator draw window is renamed **Telestrator Window**.
+
+- **Replay review flow.** **Log Play** and the Review Library buttons **Plays**, **Cutups** and **Reports** sit in Replay Switch; Replay Booth stays the referee review hub and no longer carries a Log Play button. Replay Booth labels read **Frame**, **Field**, **Mark** and **Live Edge**; **New Series** is capitalized across the console, keybinds, settings and remote. The Replay Booth CLIPS picker shows the clip label instead of `MediaEntry { Path = … }`, the P1/P2 presenter boxes fit their text, and the wall scrubber is always fully visible. All UI and documentation text uses **Color** (American spelling). Drawing-tool shadows are full opacity on live ink, review desks, clip overlays and export.
+
+- **Instant Work Together.** A local edit is scanned and sent as soon as it is made: `CollabLink.NotifyLocalChange()` coalesces changes over 25 ms and exchanges immediately, with a fallback scan at ~200 ms and exchange at ~500 ms. Score, clock start/stop, design, venue, media, camera routes, preview choices and the Show page (macros and cues) all hook the local-change notification. An edit made while a peer exchange is in flight is sent again as soon as that exchange ends, so it is not lost.
+- **Configurable pen shadow for every pen.** The Telestrator Window toolbar has **Shadow: On/Off**, **Shadow Color** and **Shadow size** (0–10; 0 turns it off). The shadow is shared by every pen surface — live ink and zones, the review desks, saved clip overlays and burn-in export — and is saved in `preferences.json` (`AnnotationShadowEnabled`, `AnnotationShadowColor`, `AnnotationShadowSize`, default on / black / 2.5).
+- **Show window button sizing.** The **+ New macro** button now matches the other Show header buttons with the accent style (`MacroHeaderButton`/`MacroHeaderAccent`, uniform font, padding and minimum height, plus `MinWidth 116`).
+- **Clock Shows in macros and conditionals.** Macro conditionals and automation rules can read **Clock Shows** (`Clock`, `Final`, `End of Reg.`, `Halftime`) as a condition and use **Clock Shows** as an action to change what the audience clock prints while keeping the time underneath. Macro steps can also set the clock message directly.
+
+### Stage 3 — Review library: tagged plays, cutups, publishing and analyst reports
+
+- **Shared play log.** Press **Log Play** in Replay Switch, press **● Log current play (F9)** in the Review Library (or press F9 in the console), open the library from the Control Room's **REVIEW LIBRARY** card, or press **Log Play** in the remote page's **PLAY LOG** card. A play captures teams, score, period, game clock, clock word, down, distance, possession, selected player, custom stats and the marked replay range; corrections replace the play by id so its clip, drawings and place in every cutup stay.
+- **Search, filters and saved views.** The Review Library's PLAYS tab filters by team, opponent, player, play type, result, down, distance range, field zone, hash, period, score situation, rating, tag, date range, clip/drawing presence and free text (tags, teammates, notes, drawings). Clauses combine with AND by default or OR with **Match any**; a filter that matches nothing says so and keeps the previous result visible. Saved views remember the filter recipe.
+- **Cutups.** Build manual cutups or attach a filter as a recipe, add plays, filtered plays, title cards and section breaks, trim play entries, set the transition, and rebuild recipe cutups to keep matching plays and append new matches. The summary shows item/play count, estimated length, angles needed and missing plays.
+- **Publishing.** Publish a cutup as a **Video**, **Annotated Video** or **Review Pack** (zip with manifest, cutup, HTML report, drawing sidecars and README). Publishing checks every play's clip first and refuses with the play named if a clip is missing or trimmed away. Every publish records who, when, cutup, plays, filters and output path.
+- **Analyst reports.** Build a printable HTML **Analyst report** from the current filter (down and distance, success by down, yards by play type, penalties by team and period, third down and red zone, player involvement, play list) and a **Pre-game sheet** against a named opponent; save the HTML or open it in the browser.
+- **Persistence and migration.** Each game's library is stored atomically under `%LOCALAPPDATA%\ScorePlus\review\<game>.json` with a `.bak` fallback. b1.3 marked replays migrate once at startup into play records that keep their tags, rating, clock, period, score and clip path.
+- **Remote play log.** `/api/plays`, `/api/plays/log`, `/api/plays/update` and `/api/plays/delete` back the remote page's **PLAY LOG** card (log, edit, update, delete); reads use a thread-safe snapshot of the shared library.
+- **Core tests.** Filter algebra (AND/OR), report totals against a hand-counted game, cutup rebuilds, publish records, legacy replay migration, store backup recovery, and Clock Shows field/action tests.
+
+### Work Together: multi-machine collaboration
+
+- **Work Together** is a new Operations page for several control computers on one show. Each machine listens on a TCP port (8792 by default), exchanges the whole production with the peers in its list, and receives every change about one second after it happens. It uses explicit peer URLs, so Tailscale, another VPN or a routed LAN works; it does not need broadcast discovery.
+- Everything is shared automatically: game and clock, layouts and displays, Live Switch takes, the Show page, venue, media library and camera routes, and the live camera switch. There are no per-part share switches; any desk can run any part of the show.
+- A running clock has one owner, so a machine following the clock does not send its own tick back as a new version. Any real score, clock start/stop or other game edit still takes over.
+- Exchanges are sealed and signed with a shared token. Logical versions with a stable machine-id tie-break make every machine settle on the same show after a drop or a late join. **SYNC NOW** sends immediately.
+- The link runs in the console, not only while the Operations window is open.
+
+### Stage 2 — Evidence: frame-anchored telestration
+
+- **Frame-anchored drawing.** Strokes are vector marks stored in normalized picture coordinates with the frame captured at pointer-down. Scrub away and back and the drawing returns; window resizes keep it on the picture; saves beside the clip carry a schema version and a crash-recovery backup.
+- **Annotation sets and presenters.** Name, duplicate, reorder, load and delete sets, per angle or shared across angles; the desk remembers the last set per camera. Each mark carries its presenter name and color so two presenters can draw with their own color.
+- **More tools and presets.** Rectangle, ellipse, spotlight with dim outside, region magnifier, text label with leader line, angle arc, double-headed arrow, sequence numbers, hash marks, and a per-camera line of scrimmage / line to gain preset. Color and width presets include a high-contrast pair for bright boards. One row of labelled 32 px buttons is reachable by number keys; undo/redo, repeat last stroke and eraser are included, and clear-all asks first.
+- **Drawing on the record.** Telestration works on the Replay Booth, on playing/paused clips, replays and stills in Live Clips, and on Replay Switch fills. Saved drawings also render over the matching clip on the output window during playback.
+- **Burn-in export.** Export an annotated clip or still with the vector drawing burned in through ffmpeg; the annotation document is saved beside the result so it stays editable. A missing ffmpeg explains what to do instead of failing silently.
+- **Remote hand-off.** The remote page shows the annotated frame, presenter legend and an annotated clip player; `/api/annotations/current`, `/api/annotations/clip`, `/api/annotations/frame` and `/api/annotations/video` support it.
+- **Broadcast pen shadow.** The Telestrator Window's pen, highlighter and shapes have a full-opacity black shadow behind the color so they read like a broadcast pen.
+- **Live drawings migrate.** b1.3 live-only strokes and zones load as one shared frame-0 set, and the existing live output path keeps its shared board behavior.
+
+### Work Together previews
+
+- **Every preview follows the group.** A new `preview` shared section carries the main preview/output display choices and staged layouts plus Live Switch's preview display, index and staged states/layers. Detached panels, audience monitors, Live Switch, Graphics Output, Camera Switch, Control Room, Live Book, Live Channel, Replay Booth, Live Clips, Replay Switch and Output windows refresh when remote edits or the shared preview change.
+
 ### Follow-up pass: take video, score timing, target timers and 4K
 
 - **Pair and storyboard videos are take-only.** A video saved for an A → B pair, or chosen on a storyboard scene, now lives on `PublishedMotion` instead of overwriting the layout's own `TransitionVideoPath`. The next plain take uses the layout's design again.
@@ -23,7 +78,7 @@ working tree for the version below.
 - **Custom value timers** can be created with **Keep counting past 0:00 (overrun)**. An overrun timer keeps running below zero and prints `-MM:SS`; a timer without the option still stops at 0:00.
 - **Clock Shows** gained **Halftime**. It prints `Halftime`, or `HALFTIME` when the element's all-caps setting is on. Macro clock steps accept Halftime too.
 - **No Flag**, **Flag Down** and every flag name are capitalized. Old sentence-case flags are lifted to title case on load, on the control panel, in the flag hint and in automation choices.
-- The operator draw window lost the **Arrow** tool. **Arrow end** stays and sits next to **Color** (renamed from Colour).
+- The Telestrator Window lost the **Arrow** tool. **Arrow end** stays and sits next to **Color**.
 - **Timecode** in Display Studio is now `HH:MM:SS:MS`, `HH:MM:SS` or `HH:MM` (element timecode format), and the view ticks every 40 ms only for timecode elements, so the studio no longer lags.
 - **Layout states** save their own hand-over again: updating a state's artwork no longer resets its Transition, Seconds or clip back to the layout's values.
 - **Layout Conditionals** and **Layout Settings** moved from the DISPLAY card to the LAYOUT card beside the layout strip.
@@ -36,9 +91,9 @@ working tree for the version below.
 
 - The arrowhead is now its own **Arrow end** toggle, independent of the brush. While it is on, a pen,
   highlighter or line stroke ends with the same head the Arrow tool draws, sized to the brush. The
-  Arrow tool is no longer offered in the operator draw window, and a closed shape gets no head.
-- Three new tools: **Zone** (a cone from the press point to the drag point, full colour at both ends
-  and a tint between them), **Spot** (a full-colour ring around a tinted middle) and **Diamond**.
+  Arrow tool is no longer offered in the Telestrator Window, and a closed shape gets no head.
+- Three new tools: **Zone** (a cone from the press point to the drag point, full color at both ends
+  and a tint between them), **Spot** (a full-color ring around a tinted middle) and **Diamond**.
 - The tool row wraps, so the tools fold onto a second line on a small window instead of running off
   the edge.
 
@@ -167,7 +222,7 @@ working tree for the version below.
 
 ### Motion and transitions
 
-- Reworked the motion timeline: one keys panel for motion, colour and return keys, rows that keep
+- Reworked the motion timeline: one keys panel for motion, color and return keys, rows that keep
   their own start, drag to start later, trim grips, step easing, frames and zoom, a graph editor and
   stage keying.
 - Layout states and part switches animate through their own clips.
@@ -183,7 +238,7 @@ working tree for the version below.
 
 ### Conditionals
 
-- Added a Play Media action: it picks a clip, a mark in, an output tag, a chroma colour and a
+- Added a Play Media action: it picks a clip, a mark in, an output tag, a chroma color and a
   tolerance.
 - Conditions cover score, game clock, play clock, shot clock, timeout clock, period, added time and
   sport values, with equal, not equal, greater, less, greater-or-equal and less-or-equal.
@@ -207,7 +262,7 @@ working tree for the version below.
 - Streams advertise combined, picture-only and sound-only links behind a chrome-free player.
 - The stream picture renders at the display's own raster, so it fills the frame.
 - Added venue fleet and streaming surfaces, camera compositing and channel health.
-- Added shared venue channels and saved layout colours to Live Channel and Live Switch.
+- Added shared venue channels and saved layout colors to Live Channel and Live Switch.
 - The venue timecode can chase a real-world clock in a chosen time zone.
 - The operations desk adds the audit trail, lease failover, versioned backups, LAN monitoring,
   signed node rollouts with rollback, and a rehearsal mode.

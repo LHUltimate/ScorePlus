@@ -17,7 +17,7 @@ namespace Scoreboard.Desktop;
 /// incoming layout cuts in underneath the clip and paints out a chroma backdrop. The finished entry
 /// is saved in the show's transition library, so every live surface lists it by name.
 ///
-/// Every surface colour comes from the theme brushes, so the window follows the operator theme
+/// Every surface color comes from the theme brushes, so the window follows the operator theme
 /// like the rest of the workspace instead of keeping a navy palette of its own.
 /// </summary>
 public sealed class VideoTransitionWindow : Window
@@ -25,13 +25,30 @@ public sealed class VideoTransitionWindow : Window
     readonly ScorebugCatalog _catalog;
     readonly VideoTransition _draft;
     readonly bool _isNew;
+    readonly bool _animation;
     readonly MediaPlayer _probe = new() { IsMuted = true, ScrubbingEnabled = true };
 
     readonly TextBox _name = Field();
     readonly ComboBox _tag = new()
     {
         MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
-        ToolTip = "The output tag this hand-over belongs to. Follows the name when left on Default."
+        ToolTip = "The output tag this clip belongs to, or the tag it is attached to when Attach to is Tag. Follows the name when left on Default."
+    };
+    readonly ComboBox _attachment = new()
+    {
+        MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
+        ToolTip = "Whole frame plays over the whole picture. Specific object plays inside one layout object. Tag plays over the video object carrying that tag."
+    };
+    readonly StackPanel _objectTargetPanel = new() { Margin = new Thickness(0, 0, 0, 4) };
+    readonly ComboBox _targetLayout = new()
+    {
+        MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
+        ToolTip = "The layout that holds the object this clip attaches to"
+    };
+    readonly ComboBox _targetObject = new()
+    {
+        MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
+        ToolTip = "The object in the layout this clip attaches to"
     };
     readonly TextBox _path = Field();
     readonly Slider _markIn = new() { Minimum = 0, Maximum = 60, Value = 0, TickFrequency = 0.5, IsSnapToTickEnabled = false, Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -41,16 +58,21 @@ public sealed class VideoTransitionWindow : Window
     readonly StackPanel _keys = new();
     double _duration;
 
-    VideoTransitionWindow(ScorebugCatalog catalog, VideoTransition? existing, string? path)
+    VideoTransitionWindow(ScorebugCatalog catalog, VideoTransition? existing, string? path, bool animation = false)
     {
         _catalog = catalog;
         _isNew = existing is null;
+        _animation = animation;
         _draft = existing?.Copy() ?? new VideoTransition();
         if (_isNew && !string.IsNullOrWhiteSpace(path)) _draft.Path = path;
         if (_isNew && !string.IsNullOrWhiteSpace(_draft.Path))
             _draft.Name = Path.GetFileNameWithoutExtension(_draft.Path);
+        if (_isNew && string.Equals(_draft.Name, "Video transition", StringComparison.Ordinal))
+            _draft.Name = animation ? "Video animation" : "Video transition";
 
-        Title = _isNew ? "ScorePlus — New video transition" : "ScorePlus — Video transition";
+        Title = _animation
+            ? (_isNew ? "ScorePlus — New video animation" : "ScorePlus — Video animation")
+            : (_isNew ? "ScorePlus — New video transition" : "ScorePlus — Video transition");
         Width = 780;
         Height = 700;
         MinWidth = 660;
@@ -68,7 +90,7 @@ public sealed class VideoTransitionWindow : Window
             Margin = new Thickness(0, 10, 0, 0)
         };
         DockPanel.SetDock(footer, Dock.Bottom);
-        var save = Action("Save transition", Save_Click);
+        var save = Action(_animation ? "Save animation" : "Save transition", Save_Click);
         save.IsDefault = true;
         footer.Children.Add(save);
         if (!_isNew) footer.Children.Add(Action("Delete", Delete_Click));
@@ -80,16 +102,33 @@ public sealed class VideoTransitionWindow : Window
         var body = new StackPanel();
         root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
 
-        body.Children.Add(Heading("VIDEO TRANSITION"));
-        body.Children.Add(Caption("A clip played full-frame as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed colour becomes transparent. Saving adds it to every transition list."));
+        body.Children.Add(Heading(_animation ? "VIDEO ANIMATION" : "VIDEO TRANSITION"));
+        body.Children.Add(Caption(_animation
+            ? "A media clip saved in the Animation Manager. It starts on its mark in, plays over its chosen target, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a tag."
+            : "A clip played as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a tag."));
 
         body.Children.Add(Label("Name — the label the lists show"));
         _name.Text = _draft.Name;
-        _name.ToolTip = "How this hand-over is listed in Live Switch, Camera Switch and Content Studio";
+        _name.ToolTip = _animation
+            ? "How this animation is listed in the Animation Manager and live lists"
+            : "How this hand-over is listed in Live Switch, Camera Switch and Content Studio";
         body.Children.Add(_name);
 
-        body.Children.Add(Label("Tag — the output it belongs to"));
+        body.Children.Add(Label("Tag — attached tag or optional output tag"));
         body.Children.Add(_tag);
+
+        body.Children.Add(Label("Attach to"));
+        SetPickerResources(_attachment);
+        body.Children.Add(_attachment);
+        _objectTargetPanel.Children.Add(Label("Layout for the object"));
+        SetPickerResources(_targetLayout);
+        _objectTargetPanel.Children.Add(_targetLayout);
+        _objectTargetPanel.Children.Add(Label("Object"));
+        SetPickerResources(_targetObject);
+        _objectTargetPanel.Children.Add(_targetObject);
+        body.Children.Add(_objectTargetPanel);
+        _attachment.SelectionChanged += (_, _) => UpdateAttachmentVisibility();
+        _targetLayout.SelectionChanged += (_, _) => FillObjectChoices();
 
         body.Children.Add(Label("Clip"));
         var fileRow = new DockPanel { LastChildFill = true };
@@ -145,6 +184,18 @@ public sealed class VideoTransitionWindow : Window
         {
             MediaTagPicker.Fill(_tag, null, "Default · follows the name",
                 string.IsNullOrWhiteSpace(_draft.Tag) ? null : _draft.Tag);
+            var attachments = AttachmentChoices();
+            _attachment.ItemsSource = attachments;
+            _attachment.SelectedItem = attachments.FirstOrDefault(choice => choice.Kind == _draft.Attachment)
+                ?? attachments[0];
+            var layouts = LayoutChoices();
+            _targetLayout.ItemsSource = layouts;
+            _targetLayout.SelectedItem = layouts.FirstOrDefault(pick =>
+                    string.Equals(pick.Id, _draft.TargetLayoutId, StringComparison.OrdinalIgnoreCase))
+                ?? layouts.FirstOrDefault(pick => string.Equals(pick.Id, _catalog.Layout.Id, StringComparison.OrdinalIgnoreCase))
+                ?? layouts.FirstOrDefault();
+            FillObjectChoices(_draft.TargetElementId);
+            UpdateAttachmentVisibility();
             LoadDuration(_draft.Path);
             _markIn.Value = Math.Clamp(_draft.MarkInSeconds, 0, Math.Max(1, _duration));
             foreach (var key in _draft.ChromaKeys) AddKeyRow(key);
@@ -156,11 +207,85 @@ public sealed class VideoTransitionWindow : Window
         Closing += (_, _) => { try { _probe.Close(); } catch { } };
     }
 
-    /// <summary>Opens the maker and saves the entry into the show's library.</summary>
+    /// <summary>Opens the maker and saves the entry into the show's video transition library.</summary>
     public static bool Create(Window? owner, ScorebugCatalog catalog, string? path = null, VideoTransition? existing = null)
     {
         var window = new VideoTransitionWindow(catalog, existing, path) { Owner = owner };
         return window.ShowDialog() == true;
+    }
+
+    /// <summary>Opens the maker and saves the entry into the show's video animation library.</summary>
+    public static bool CreateAnimation(Window? owner, ScorebugCatalog catalog, string? path = null, VideoTransition? existing = null)
+    {
+        var window = new VideoTransitionWindow(catalog, existing, path, animation: true) { Owner = owner };
+        return window.ShowDialog() == true;
+    }
+
+    static void SetPickerResources(ComboBox box)
+    {
+        box.SetResourceReference(BackgroundProperty, "OperatorInputBrush");
+        box.SetResourceReference(ForegroundProperty, "OperatorTextBrush");
+        box.SetResourceReference(BorderBrushProperty, "OperatorBorderBrush");
+    }
+
+    static IReadOnlyList<AttachmentPick> AttachmentChoices() =>
+    [
+        new(VideoAttachmentKind.FullFrame, "Whole frame"),
+        new(VideoAttachmentKind.Object, "Specific object"),
+        new(VideoAttachmentKind.Tag, "Tag")
+    ];
+
+    List<LayoutTargetPick> LayoutChoices()
+    {
+        var choices = new List<LayoutTargetPick>();
+        foreach (var display in _catalog.Displays)
+            foreach (var layout in display.Layouts)
+                choices.Add(new LayoutTargetPick(layout.Id, $"{display.Name} · {layout.Name}"));
+        return choices;
+    }
+
+    void FillObjectChoices(string? keepId = null)
+    {
+        var layoutId = (_targetLayout.SelectedItem as LayoutTargetPick)?.Id;
+        var layout = string.IsNullOrWhiteSpace(layoutId) ? null : _catalog.FindLayout(layoutId);
+        var choices = new List<ObjectTargetPick>();
+        if (layout is not null)
+            foreach (var element in layout.Elements)
+                choices.Add(new ObjectTargetPick(element.Id,
+                    string.IsNullOrWhiteSpace(element.Name) ? $"(unnamed object · {element.Kind})" : element.Name));
+        var previous = keepId ?? (_targetObject.SelectedItem as ObjectTargetPick)?.Id;
+        if (!string.IsNullOrWhiteSpace(previous) && choices.All(choice =>
+                !string.Equals(choice.Id, previous, StringComparison.OrdinalIgnoreCase)))
+            choices.Add(new ObjectTargetPick(previous, $"(remembered object · {previous})"));
+        _targetObject.ItemsSource = choices;
+        _targetObject.SelectedItem = choices.FirstOrDefault(choice =>
+                string.Equals(choice.Id, previous ?? "", StringComparison.OrdinalIgnoreCase))
+            ?? choices.FirstOrDefault();
+    }
+
+    void UpdateAttachmentVisibility()
+    {
+        var kind = (_attachment.SelectedItem as AttachmentPick)?.Kind ?? VideoAttachmentKind.FullFrame;
+        _objectTargetPanel.Visibility = kind == VideoAttachmentKind.Object
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>A short description of where a video clip is attached, for the manager lists.</summary>
+    public static string AttachmentLabel(VideoTransition entry, ScorebugCatalog? catalog = null)
+    {
+        if (entry.Attachment == VideoAttachmentKind.Tag)
+            return string.IsNullOrWhiteSpace(entry.Tag) ? "Tag" : $"Tag · {entry.Tag}";
+        if (entry.Attachment == VideoAttachmentKind.Object)
+        {
+            var layout = catalog?.FindLayout(entry.TargetLayoutId);
+            var element = layout?.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, entry.TargetElementId, StringComparison.OrdinalIgnoreCase));
+            var layoutName = layout?.Name ?? "(removed layout)";
+            var elementName = element is null ? "(removed object)" :
+                string.IsNullOrWhiteSpace(element.Name) ? "(unnamed object)" : element.Name;
+            return $"Object · {layoutName} · {elementName}";
+        }
+        return "Whole frame";
     }
 
     void LoadDuration(string path)
@@ -187,12 +312,12 @@ public sealed class VideoTransitionWindow : Window
     {
         var dialog = new OpenFileDialog
         {
-            Title = "Choose a clip for the video transition",
+            Title = _animation ? "Choose a clip for the video animation" : "Choose a clip for the video transition",
             Filter = "Video|*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm|All files|*.*"
         };
         if (dialog.ShowDialog(this) != true) return;
         _path.Text = dialog.FileName;
-        if (string.IsNullOrWhiteSpace(_name.Text) || _name.Text == "Video transition")
+        if (string.IsNullOrWhiteSpace(_name.Text) || _name.Text is "Video transition" or "Video animation")
             _name.Text = Path.GetFileNameWithoutExtension(dialog.FileName);
         try { _probe.Close(); } catch { }
         LoadDuration(dialog.FileName);
@@ -211,7 +336,7 @@ public sealed class VideoTransitionWindow : Window
         row.Children.Add(color);
         var tolerance = Field();
         tolerance.Text = key.Tolerance.ToString("0.##", CultureInfo.CurrentCulture);
-        tolerance.ToolTip = "0 turns the key off · 1 removes almost every colour";
+        tolerance.ToolTip = "0 turns the key off · 1 removes almost every color";
         tolerance.Margin = new Thickness(6, 0, 6, 0);
         Grid.SetColumn(tolerance, 1);
         row.Children.Add(tolerance);
@@ -229,7 +354,8 @@ public sealed class VideoTransitionWindow : Window
         var path = _path.Text.Trim();
         if (path.Length == 0 || !File.Exists(path))
         {
-            MessageBox.Show(this, "Choose a clip first.", "Video transition", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Choose a clip first.", _animation ? "Video animation" : "Video transition",
+                MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var keys = new List<ChromaKeySpec>();
@@ -243,10 +369,28 @@ public sealed class VideoTransitionWindow : Window
             if (key.IsKeyed) keys.Add(key);
         }
         _draft.Name = string.IsNullOrWhiteSpace(_name.Text) ? Path.GetFileNameWithoutExtension(path) : _name.Text.Trim();
-        // The tag is its own field: a blank choice means the entry follows its name.
-        _draft.Tag = _tag.SelectedItem is MediaTagChoice choice && choice.Tag is { Length: > 0 }
+        var attachment = (_attachment.SelectedItem as AttachmentPick)?.Kind ?? VideoAttachmentKind.FullFrame;
+        var targetLayoutId = attachment == VideoAttachmentKind.Object
+            ? (_targetLayout.SelectedItem as LayoutTargetPick)?.Id ?? "" : "";
+        var targetElementId = attachment == VideoAttachmentKind.Object
+            ? (_targetObject.SelectedItem as ObjectTargetPick)?.Id ?? "" : "";
+        if (attachment == VideoAttachmentKind.Object && (targetLayoutId.Length == 0 || targetElementId.Length == 0))
+        {
+            MessageBox.Show(this, "Choose the layout and object this clip attaches to.",
+                _animation ? "Video animation" : "Video transition", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        // The tag is its own field: a blank choice means the entry follows its name, except when
+        // the clip is attached to a tag, where the name itself becomes the tag.
+        var tag = _tag.SelectedItem is MediaTagChoice choice && choice.Tag is { Length: > 0 }
             ? MediaLibrary.NormalizeTag(choice.Tag)
             : "";
+        if (attachment == VideoAttachmentKind.Tag && tag.Length == 0)
+            tag = MediaLibrary.NormalizeTag(_draft.Name);
+        _draft.Tag = tag;
+        _draft.Attachment = attachment;
+        _draft.TargetLayoutId = targetLayoutId;
+        _draft.TargetElementId = targetElementId;
         _draft.Path = path;
         _draft.MarkInSeconds = _markIn.Value;
         _draft.CutSeconds = double.TryParse(_cut.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var cut)
@@ -256,7 +400,8 @@ public sealed class VideoTransitionWindow : Window
         _draft.ChromaKeys = keys;
         _draft.ChromaKeyColor = keys.FirstOrDefault()?.Color ?? "";
         _draft.ChromaKeyTolerance = keys.FirstOrDefault()?.Tolerance ?? 0.16;
-        _catalog.SaveVideoTransition(_draft);
+        if (_animation) _catalog.SaveVideoAnimation(_draft);
+        else _catalog.SaveVideoTransition(_draft);
         DialogResult = true;
         Close();
     }
@@ -264,9 +409,12 @@ public sealed class VideoTransitionWindow : Window
     void Delete_Click(object sender, RoutedEventArgs e)
     {
         if (_isNew) return;
-        if (MessageBox.Show(this, $"Delete “{_draft.Name}” from the transition library?", "Video transition",
+        var kind = _animation ? "animation" : "transition";
+        if (MessageBox.Show(this, $"Delete “{_draft.Name}” from the {kind} library?",
+                _animation ? "Video animation" : "Video transition",
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        _catalog.RemoveVideoTransition(_draft.Id);
+        if (_animation) _catalog.RemoveVideoAnimation(_draft.Id);
+        else _catalog.RemoveVideoTransition(_draft.Id);
         DialogResult = true;
         Close();
     }
@@ -317,7 +465,7 @@ public sealed class VideoTransitionWindow : Window
             list.Children.Clear();
             var entries = catalog.VideoTransitions.Where(entry => entry is not null).ToArray();
             status.Text = entries.Length == 0
-                ? "No video transitions yet. Make one from a clip: it plays full frame as the hand-over, and the new layout cuts in underneath at the beat you set."
+                ? "No video transitions yet. Make one from a clip: it plays as the hand-over, attached to the whole frame, an object, or a tag, and the new layout cuts in underneath at the beat you set."
                 : $"{entries.Length} saved. Use one for this layout, edit it, or delete it.";
             foreach (var entry in entries) list.Children.Add(Row(entry));
         }
@@ -371,7 +519,9 @@ public sealed class VideoTransitionWindow : Window
             var detail = new TextBlock
             {
                 Text = $"{entry.FileLabel} · starts {entry.MarkInSeconds:0.##}s · cuts in {entry.CutSeconds:0.##}s"
-                    + (string.IsNullOrWhiteSpace(entry.Tag) ? "" : $" · tag {entry.Tag}"),
+                    + $" · {AttachmentLabel(entry, catalog)}"
+                    + (string.IsNullOrWhiteSpace(entry.Tag) || entry.Attachment == VideoAttachmentKind.Tag
+                        ? "" : $" · tag {entry.Tag}"),
                 FontSize = 10, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis
             };
             detail.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
@@ -394,6 +544,21 @@ public sealed class VideoTransitionWindow : Window
         window.Content = root;
         Refresh();
         App.ShowQuiet(window);
+    }
+
+    sealed record AttachmentPick(VideoAttachmentKind Kind, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record LayoutTargetPick(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record ObjectTargetPick(string Id, string Label)
+    {
+        public override string ToString() => Label;
     }
 
     static string Stamp(double seconds) =>

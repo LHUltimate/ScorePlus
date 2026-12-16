@@ -182,7 +182,7 @@ public static class GameReport
                     $"{state.Down}{Ordinal(state.Down)} &amp; {state.YardsToGo}",
                     $"To go: {state.YardsToGo} yards",
                     $"Down: {state.Down} of 4",
-                    $"New series at 1st &amp; 10"));
+                    $"New Series at 1st &amp; 10"));
                 html.AppendLine(Card("Ball spot",
                     $"Ball on {(state.BallOnHomeSide ? state.HomeTeam : state.AwayTeam)}'s {state.YardsToGoal}",
                     $"Yard line: {state.YardsToGoal} (0–50)",

@@ -133,11 +133,11 @@ public sealed class TeamComparisonWindow : Window
         return grid;
     }
 
-    static void AddCell(Grid grid, int column, string text, Brush colour, TextAlignment align, bool bold = false)
+    static void AddCell(Grid grid, int column, string text, Brush color, TextAlignment align, bool bold = false)
     {
         var block = new TextBlock
         {
-            Text = text, FontSize = 11, Foreground = colour, TextAlignment = align,
+            Text = text, FontSize = 11, Foreground = color, TextAlignment = align,
             FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(7, 3, 7, 3)
         };

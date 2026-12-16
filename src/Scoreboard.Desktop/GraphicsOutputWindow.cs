@@ -76,6 +76,7 @@ public sealed class GraphicsOutputWindow : Window
         _startButton.Click += (_, _) => ToggleOutput();
         _engine.Changed += EngineChanged;
         _catalog.Changed += CatalogChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
         _render.Tick += (_, _) => RenderFrame();
         Loaded += (_, _) => { RefreshChoices(); _render.Start(); };
         Closed += (_, _) =>
@@ -83,6 +84,7 @@ public sealed class GraphicsOutputWindow : Window
             _render.Stop();
             _engine.Changed -= EngineChanged;
             _catalog.Changed -= CatalogChanged;
+            PreviewSync.Changed -= SharedPreviewChanged;
             _headend.Unregister(_outputId);
         };
     }
@@ -162,7 +164,7 @@ public sealed class GraphicsOutputWindow : Window
         panel.Children.Add(UrlRow("PROGRAMME", _streamUrl));
         panel.Children.Add(new TextBlock
         {
-            Text = "Point a router, capture device, VLC or OBS at these URLs. Fill is straight colour; key is a white-on-black matte.",
+            Text = "Point a router, capture device, VLC or OBS at these URLs. Fill is straight color; key is a white-on-black matte.",
             Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C)), FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0)
         });
         panel.Children.Add(Section("HEALTH"));
@@ -368,14 +370,15 @@ public sealed class GraphicsOutputWindow : Window
 
     void RenderFrame()
     {
-        if (!_running || _rendering) return;
-        if (CurrentLayout() is not { } layout) return;
+        if (_rendering) return;
+        if (CurrentLayout() is not { } layout) { RefreshChoices(); return; }
         _rendering = true;
         try
         {
             var frame = BroadcastRenderer.Render(_catalog, _engine, _playback, layout);
             _fillImage.Source = ImageFrom(frame.FillPng);
             _keyImage.Source = ImageFrom(frame.KeyPng);
+            if (!_running) return;
             _headend.SetFrames(_outputId, frame);
             _lastRenderMs = frame.Milliseconds;
             _headend.NoteRender(frame.Milliseconds);
@@ -417,13 +420,19 @@ public sealed class GraphicsOutputWindow : Window
     void EngineChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(EngineChanged); return; }
-        // The render timer owns the actual frame; the event is here so a score change is reflected
-        // on the next tick rather than waiting for the next clock tick.
+        RenderFrame();
     }
 
     void CatalogChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         if (_layoutBox.SelectedItem is null) RefreshChoices();
+        RenderFrame();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        RenderFrame();
     }
 }

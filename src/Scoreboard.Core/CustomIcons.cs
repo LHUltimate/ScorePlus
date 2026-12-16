@@ -39,7 +39,7 @@ public enum CustomIconAnchor
 
 /// <summary>
 /// One designed look for a made icon while a data condition is true — for example, the away
-/// possession icon, or the home possession icon. It carries its own glyph, plate, colour,
+/// possession icon, or the home possession icon. It carries its own glyph, plate, color,
 /// position, size, rotation and opacity, so switching possession can change the whole mark.
 /// </summary>
 public sealed class CustomIconState
@@ -57,7 +57,7 @@ public sealed class CustomIconState
 
     public string Glyph { get; set; } = "★";
 
-    /// <summary>A photo used instead of the glyph. Kept beside this state's own colour and plate.</summary>
+    /// <summary>A photo used instead of the glyph. Kept beside this state's own color and plate.</summary>
     public string ImagePath { get; set; } = "";
     public string Color { get; set; } = "#FFFFFF";
     public string Plate { get; set; } = "#00000000";
@@ -142,7 +142,7 @@ public sealed record CustomIconLook(
     CustomIconAnimation Animation);
 
 /// <summary>
-/// An icon the operator drew: a glyph, its colour and the plate behind it. Icons live outside the
+/// An icon the operator drew: a glyph, its color and the plate behind it. Icons live outside the
 /// game, like the roster library, so a house icon survives a new game and travels inside the layout
 /// that uses it. A data state can replace the whole look when the game value it names is true.
 /// </summary>
@@ -157,7 +157,7 @@ public sealed class CustomIcon
     /// <summary>A photo used instead of the fallback glyph. Empty falls back to the glyph.</summary>
     public string ImagePath { get; set; } = "";
 
-    /// <summary>The glyph's colour.</summary>
+    /// <summary>The glyph's color.</summary>
     public string Color { get; set; } = "#FFFFFF";
 
     /// <summary>The plate behind the glyph. A fully transparent plate leaves the glyph alone.</summary>

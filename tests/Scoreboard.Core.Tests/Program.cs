@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Scoreboard.Core;
 using CoreTests;
 
@@ -254,7 +255,7 @@ Check(switchDiff.Any(row=>row.Field=="Name"&&row.Before=="Home"&&row.After=="Vis
 TeamIdentities.Swap(switchState);
 Check(switchState.HomeTeam=="Visitors"&&switchState.AwayTeam=="Home"&&switchState.HomeAbbreviation=="VIS"
     &&switchState.HomePrimaryColor=="#FF222222"&&switchState.HomeLogoPath=="away.png"&&switchState.HomeRecord=="0-4",
-    "the team switch moves names, colours, logos and records together");
+    "the team switch moves names, colors, logos and records together");
 // Stage 2: element logic is stored with the element and evaluates its conditions against the game.
 var logicState=new GameState{Down=3};
 var logicRule=new ElementLogicRule
@@ -356,6 +357,7 @@ engine.NewGame("football");engine.SetFootballDistance(4,18);engine.PreviousDown(
 var seriesPulse=engine.State.AnimationPulse;engine.NewSeries();Check(engine.State.AnimationPulse==seriesPulse+1,"new series asks the graphic to replay its animation even when it is already 1st & 10");
 engine.NewGame("football");engine.SetFootballDistance(3,41);engine.MarkPublished();engine.AdvanceDown();Check(engine.State.Down==2&&engine.State.YardsToGo==3&&engine.State.YardsToGoal==41,"next down keeps the distance and spot");Check(!engine.CanRecallLastDown,"recall waits for the new down to be published");engine.MarkPublished();engine.RecallLastDown();Check(engine.State.Down==1&&engine.State.YardsToGo==3&&engine.State.YardsToGoal==41,"recall puts back the down that was on air before");engine.SetFootballDistance(2,18);engine.MarkPublished();engine.RecallLastDown();Check(engine.State.YardsToGo==3&&engine.State.YardsToGoal==41,"recall restores the previously published spot");
 var hardwareDowns=new GameEngine();hardwareDowns.NewGame("football");hardwareDowns.ApplyHardwareSnapshot(new DeviceSnapshot(Down:1,YardsToGo:10,BallOn:35));hardwareDowns.MarkPublished();hardwareDowns.ApplyHardwareSnapshot(new DeviceSnapshot(Down:2,YardsToGo:7,BallOn:40));Check(hardwareDowns.State.Down==2&&hardwareDowns.State.YardsToGo==7,"a console frame moves the down");Check(!hardwareDowns.CanRecallLastDown,"recall waits for the console's new down to be published");hardwareDowns.MarkPublished();hardwareDowns.RecallLastDown();Check(hardwareDowns.State.Down==1&&hardwareDowns.State.YardsToGo==10&&hardwareDowns.State.YardsToGoal==35,"a recall restores the down that was on air before");hardwareDowns.ApplyHardwareSnapshot(new DeviceSnapshot(Down:2,YardsToGo:7,BallOn:40));hardwareDowns.ApplyHardwareSnapshot(new DeviceSnapshot(Down:2,YardsToGo:7,BallOn:40));hardwareDowns.MarkPublished();hardwareDowns.RecallLastDown();Check(hardwareDowns.State.Down==1&&hardwareDowns.State.YardsToGo==10,"a repeated controller frame still recalls the down before it");
+var liveHardwareLastDown=new GameEngine();liveHardwareLastDown.NewGame("football");liveHardwareLastDown.HardwareControlled=true;liveHardwareLastDown.ApplyHardwareSnapshot(new DeviceSnapshot(Down:1,YardsToGo:10,BallOn:35,HomePossession:true));liveHardwareLastDown.MarkPublished();liveHardwareLastDown.ApplyHardwareSnapshot(new DeviceSnapshot(Down:2,YardsToGo:7,BallOn:40,HomePossession:false));liveHardwareLastDown.MarkPublished();Check(liveHardwareLastDown.CanRecallLastDown,"live hardware down change arms Last Down");liveHardwareLastDown.RecallLastDown();Check(liveHardwareLastDown.State.Down==1&&liveHardwareLastDown.State.YardsToGo==10&&liveHardwareLastDown.State.YardsToGoal==35&&liveHardwareLastDown.State.HomePossession,"Last Down restores down, distance, ball spot and possession like the Daktronics recall key");liveHardwareLastDown.ApplyHardwareSnapshot(new DeviceSnapshot(Down:2,YardsToGo:7,BallOn:40,HomePossession:false,ClockSeconds:200));Check(liveHardwareLastDown.State.Down==1&&liveHardwareLastDown.State.YardsToGo==10&&liveHardwareLastDown.State.ClockSeconds==200,"a repeated controller frame does not undo Last Down, while its clock still updates");liveHardwareLastDown.ApplyHardwareSnapshot(new DeviceSnapshot(Down:3,YardsToGo:5,BallOn:45,HomePossession:false));Check(liveHardwareLastDown.State.Down==3&&liveHardwareLastDown.State.YardsToGo==5&&!liveHardwareLastDown.State.HomePossession,"a new controller down clears the Last Down hold");
 engine.NewGame("football");Check(PeriodDisplay.Format(engine.State)=="Quarter 1","default period label is Quarter 1");engine.SetPeriodFormat("Short");Check(PeriodDisplay.Format(engine.State)=="Q1"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State)=="Q1","short period label is Q1");Check(ScoreboardTemplates.Bind("{{PERIOD}}",engine.State,"Full")=="QUARTER 1"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State,"Number")=="1","a studio element can choose its own quarter style");engine.SetPeriodFormat("Number");Check(PeriodDisplay.Format(engine.State)=="1","numeric period label is a bare number");engine.SetPeriodFormat("Ordinal");Check(PeriodDisplay.Format(engine.State)=="1st","ordinal period label is 1st");Check(ScoreboardTemplates.Bind("{{PERIOD}}",engine.State,"Ordinal")=="1ST"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State,"Ordinal",periodLowercase:true)=="1st","an element can print the quarter's letters in lower case");var periodReport=GameReport.Build(engine.State);Check(periodReport.Contains("1 of 4"),"game report honors the selected period format");engine.NewGame("soccer");engine.SetPeriodFormat("Short");Check(PeriodDisplay.Format(engine.State)=="Half 1","period format only applies to quarter-based sports");
 var ordinalPath=Path.Combine(Path.GetTempPath(),$"ordinal-{Guid.NewGuid():N}.json");try{var ordinalCatalog=new ScorebugCatalog(ordinalPath);ordinalCatalog.Update(layout=>layout.Elements.Add(new ScorebugElement{Name="Ordinal",Content="{{PERIOD}}",PeriodFormat="Ordinal"}));Check(new ScorebugCatalog(ordinalPath).Layout.Elements[^1].PeriodFormat=="Ordinal","an element's ordinal quarter style survives a save");}finally{if(File.Exists(ordinalPath))File.Delete(ordinalPath);}
 var shapeLayout=new ScorebugElement{Kind=ScorebugElementKind.Shape,Shape=ScorebugShape.Parallelogram};var shapeCatalogPath=Path.Combine(Path.GetTempPath(),$"shape-{Guid.NewGuid():N}.json");try{var catalog=new ScorebugCatalog(shapeCatalogPath);catalog.Update(layout=>layout.Elements.Add(shapeLayout));var reloaded=new ScorebugCatalog(shapeCatalogPath);Check(reloaded.Layout.Elements[^1].Shape==ScorebugShape.Parallelogram,"scorebug shapes persist in the studio layout, including the parallelogram");var roundedLayout=new ScorebugElement{Kind=ScorebugElementKind.Shape,Shape=ScorebugShape.Rectangle,CornerRadius=24};catalog.Update(layout=>layout.Elements.Add(roundedLayout));var roundedReloaded=new ScorebugCatalog(shapeCatalogPath);Check(Math.Abs(roundedReloaded.Layout.Elements[^1].CornerRadius-24)<0.001,"a rectangle keeps its corner radius across a save");}finally{if(File.Exists(shapeCatalogPath))File.Delete(shapeCatalogPath);}
@@ -511,15 +513,16 @@ var liveTick=new GameEngine();liveTick.NewGame("basketball");var tickNotified=0;
 var identityEngine=new GameEngine();identityEngine.NewGame("football");
 identityEngine.SetTeamIdentity(false,"Rovers FC","RFC",@"C:\logos\rovers.png","#FFAA1122","#FF223344",null,"4-2","21","2-2");
 Check(identityEngine.State.AwayRecordDisplay=="4-2 (2-2)"&&identityEngine.State.AwayRanking=="#21"&&ScoreboardTemplates.Bind("{{AWAY_RECORD}} / {{AWAY_RANKING}}",identityEngine.State)=="4-2 / #21","a team record prints just the regular record by default, with the ranking");
+Check(ScoreboardTemplates.Bind("{{AWAY_RECORD}}",identityEngine.State)=="4-2","a record item prints no division record in parentheses by default");
 Check(ScoreboardTemplates.Bind("{{AWAY_RECORD}}",identityEngine.State,recordIncludesDivision:true)=="4-2 (2-2)","an element can opt into the division record in parentheses");
-Check(identityEngine.State.AwayTeam=="Rovers FC"&&identityEngine.State.AwayAbbreviation=="RFC"&&identityEngine.State.AwayLogoPath!.EndsWith("rovers.png",StringComparison.OrdinalIgnoreCase)&&identityEngine.State.ColorFor(ScorebugColorSource.AwayPrimary)=="#FFAA1122","team details save the name, abbreviation, logo and colours");
+Check(identityEngine.State.AwayTeam=="Rovers FC"&&identityEngine.State.AwayAbbreviation=="RFC"&&identityEngine.State.AwayLogoPath!.EndsWith("rovers.png",StringComparison.OrdinalIgnoreCase)&&identityEngine.State.ColorFor(ScorebugColorSource.AwayPrimary)=="#FFAA1122","team details save the name, abbreviation, logo and colors");
 var identityTarget=new GameEngine();identityTarget.LoadFromState(identityEngine.CloneState());
 identityEngine.SetTeamIdentity(true,"Home Town","HT",null,"#FF010203","#FF040506");
 identityTarget.UpdateLiveScoreClock(identityEngine.State);
 Check(identityTarget.State.HomePrimaryColor=="#FF010203"&&identityTarget.State.AwayTeam=="Rovers FC"&&identityTarget.State.AwayLogoPath is not null,"team details publish live like the score and team names");
-identityEngine.SetTeamIdentity(true,"Home Town","HT",null,"not-a-colour","#FF040506");
-Check(identityEngine.State.HomePrimaryColor.StartsWith('#')&&identityEngine.State.HomePrimaryColor.Length is 7 or 9,"an invalid team colour never reaches the graphic");
-Check(identityEngine.State.ColorFor(ScorebugColorSource.Custom) is null&&identityEngine.State.LogoFor(ScorebugLogoSide.None) is null,"a custom colour and no logo resolve to the element's own values");
+identityEngine.SetTeamIdentity(true,"Home Town","HT",null,"not-a-color","#FF040506");
+Check(identityEngine.State.HomePrimaryColor.StartsWith('#')&&identityEngine.State.HomePrimaryColor.Length is 7 or 9,"an invalid team color never reaches the graphic");
+Check(identityEngine.State.ColorFor(ScorebugColorSource.Custom) is null&&identityEngine.State.LogoFor(ScorebugLogoSide.None) is null,"a custom color and no logo resolve to the element's own values");
 identityEngine.SetDivisionGame(true);Check(identityEngine.State.DivisionGame,"a game can be marked as a division game");
 var photoRoster=Roster.Create("Photos");var photoPlayer=photoRoster.AddPlayer();photoPlayer.Name="Alex Smith";photoPlayer.PhotoPath=@"C:\photos\alex.png";var photoSelection=SelectedPlayer.From(photoRoster,photoPlayer);Check(photoSelection.PhotoPath.EndsWith("alex.png",StringComparison.OrdinalIgnoreCase),"selecting a player carries their uploaded portrait to the graphic");
 var photoLayoutPath=Path.Combine(Path.GetTempPath(),$"photo-layout-{Guid.NewGuid():N}.json");try{var photoCatalog=new ScorebugCatalog(photoLayoutPath);photoCatalog.Update(layout=>layout.Elements.Add(new ScorebugElement{Name="Portrait",Kind=ScorebugElementKind.Image,PlayerPhotoSide=ScorebugPlayerPhotoSide.Home}));Check(new ScorebugCatalog(photoLayoutPath).Layout.Elements[^1].PlayerPhotoSide==ScorebugPlayerPhotoSide.Home,"a player-photo element survives a studio save");}finally{if(File.Exists(photoLayoutPath))File.Delete(photoLayoutPath);}
@@ -680,7 +683,7 @@ try
     var reopenedVideo=new ScorebugCatalog(videoPath);
     var ad=reopenedVideo.Layout.Elements.First(x=>x.Kind==ScorebugElementKind.Video);
     Check(ad.PreserveVideoAspect&&Math.Abs(ad.VideoAspect-4.0/3.0)<0.001&&ad.AudioDevice=="speaker-two","a video element keeps its preserved aspect ratio and its own audio output");
-    Check(ad.ChromaKeyColor=="#FF00FF00"&&Math.Abs(ad.ChromaKeyTolerance-0.11)<0.001,"a video element keeps its chroma key colour and tolerance across a save");
+    Check(ad.ChromaKeyColor=="#FF00FF00"&&Math.Abs(ad.ChromaKeyTolerance-0.11)<0.001,"a video element keeps its chroma key color and tolerance across a save");
     video.Update(layout=>
     {
         var element=layout.Elements.First(x=>x.Kind==ScorebugElementKind.Video);
@@ -730,7 +733,7 @@ try
     var (loadedMacros,_)=GameFiles.Read(macroPath);
     var macro=loadedMacros.Macros.Single();
     Check(loadedMacros.GameName=="Friday Night Lights","a game name survives a game save");
-    Check(macro.Label=="Kickoff"&&macro.Color=="#FF6B6B"&&macro.Actions.Count==10,"macro buttons, their colour and every step survive a game save");
+    Check(macro.Label=="Kickoff"&&macro.Color=="#FF6B6B"&&macro.Actions.Count==10,"macro buttons, their color and every step survive a game save");
     Check(macro.Row==2&&macro.Column==3&&macro.Page==1&&loadedMacros.MacroPages==2,
         "a macro's board cell, page and the page count survive a game save");
     Check(!macro.Actions[0].BypassOutput&&macro.Actions[4].BypassOutput,
@@ -799,7 +802,7 @@ try
 }
 finally{if(File.Exists(detailPath))File.Delete(detailPath);}
 
-// ---------- typography, text transitions and team colour slots ----------
+// ---------- typography, text transitions and team color slots ----------
 var styledPath=Path.Combine(Path.GetTempPath(),$"styled-{Guid.NewGuid():N}.json");
 try
 {
@@ -816,18 +819,18 @@ try
     var styledReloaded=new ScorebugCatalog(styledPath);
     var savedStyle=styledReloaded.Layout.Elements.Single();
     Check(savedStyle.FontFamily=="Georgia"&&!savedStyle.Bold&&savedStyle.Italic&&savedStyle.Underline&&savedStyle.StrikeThrough,"font family, bold, italic, underline and strike persist in the layout");
-    Check(savedStyle.Transition==ScorebugTransition.WheelUp&&savedStyle.ForegroundSource==ScorebugColorSource.AwayPrimary&&savedStyle.BackgroundSource==ScorebugColorSource.HomeSecondary,"the text transition and team colour slots persist in the layout");
+    Check(savedStyle.Transition==ScorebugTransition.WheelUp&&savedStyle.ForegroundSource==ScorebugColorSource.AwayPrimary&&savedStyle.BackgroundSource==ScorebugColorSource.HomeSecondary,"the text transition and team color slots persist in the layout");
 }
 finally{if(File.Exists(styledPath))File.Delete(styledPath);}
-Check(Enum.GetValues<ScorebugTransition>().Length>=10&&Enum.GetValues<ScorebugColorSource>().Length==5,"there are at least ten value animations and five colour sources");
+Check(Enum.GetValues<ScorebugTransition>().Length>=10&&Enum.GetValues<ScorebugColorSource>().Length==5,"there are at least ten value animations and five color sources");
 // A picture can be shot against more than one backdrop, so a clip carries a list of keys.
 var mergedKeys=ChromaKeySpec.NormalizeAll(
     [new ChromaKeySpec{Color="#00B140",Tolerance=0.2},new ChromaKeySpec{Color="00B140",Tolerance=0.4},new ChromaKeySpec{Color="nope",Tolerance=0.5}],
     "#0000FF",0.2);
 Check(mergedKeys.Count==2&&Math.Abs(mergedKeys[0].Tolerance-0.4)<0.001&&mergedKeys[1].Color=="#0000FF",
-    "several chroma keys merge duplicates, accept a bare hex and drop an unusable colour");
+    "several chroma keys merge duplicates, accept a bare hex and drop an unusable color");
 Check(ChromaKeySpec.NormalizeAll([new ChromaKeySpec{Color="#00B140",Tolerance=0}],"",0.16).Count==0,
-    "a key row at zero tolerance is the off switch, not a colour that still disappears");
+    "a key row at zero tolerance is the off switch, not a color that still disappears");
 Check(Enum.GetValues<ScorebugTransition>().Contains(ScorebugTransition.HoldSwap)&&Math.Abs(new ScorebugElement().TransitionHoldSeconds-0.6)<0.001,
     "a value can disappear, wait and reappear, with a hold of its own");
 Check(Enum.GetValues<ScorebugTransition>().Contains(ScorebugTransition.HoldCut)
@@ -1261,9 +1264,9 @@ try
         &&valueRules.Layout.ScoreVideoForAmount(-6)?.Path==minusSixVideo.Path,
         "one score value's video can be removed without clearing the others");
     var shimmerPreset=MotionClip.AnimationPreset("Shimmer");
-    var colourCyclePreset=MotionClip.AnimationPreset("Color cycle");
-    Check(shimmerPreset.Phases[0].Tracks.Count==0&&colourCyclePreset.Phases[0].Tracks.Count==0,
-        "colour-only animation presets do not inherit the default pop scale");
+    var colorCyclePreset=MotionClip.AnimationPreset("Color cycle");
+    Check(shimmerPreset.Phases[0].Tracks.Count==0&&colorCyclePreset.Phases[0].Tracks.Count==0,
+        "color-only animation presets do not inherit the default pop scale");
 }
 finally { if(File.Exists(scoreMotionPath))File.Delete(scoreMotionPath); }
 
@@ -1624,7 +1627,7 @@ try
             &&savedRule.Actions.Single().Kind==AutomationActionKind.SetTextColor&&savedRule.Actions.Single().Value=="#FFFF3B30"
             &&savedRule.Actions.Single().ColorSource==ScorebugColorSource.HomePrimary
             &&savedRule.AtTime=="07:05"&&savedRule.AtTimeDaily,
-            "conditionals, their layout scope, actions, team-palette colours and real-world time trigger persist with their display");
+            "conditionals, their layout scope, actions, team-palette colors and real-world time trigger persist with their display");
         Check(AutomationRules.NormalizeTime("19:30")=="19:30"&&AutomationRules.NormalizeTime("25:00")==""
             &&AutomationRules.NormalizeTime("7:5:3")=="07:05:03"&&AutomationRules.NormalizeTime("19:30:75")=="",
             "a real-world time trigger accepts HH:mm or HH:mm:ss and rejects an impossible time");
@@ -1646,7 +1649,7 @@ try
             "possession offers Home and Away as a value list instead of free text");
         var paletteState=new GameState{HomePrimaryColor="#FF123456",AwaySecondaryColor="#FF654321"};
         Check(AutomationRules.ResolveColor(savedRule.Actions.Single(),paletteState)=="#FF123456",
-            "a conditional colour can resolve against the home team's primary colour");
+            "a conditional color can resolve against the home team's primary color");
         Check(new AutomationCondition{Field=AutomationField.PossessionSide,Operator=AutomationOperator.Equal,Text="Away"}.Matches(new GameState{HomePossession=false}),
             "possession is available as a readable Home/Away condition");
         var ruleEngine=new GameEngine();ruleEngine.NewGame("football");ruleEngine.SetPlayClock(3);
@@ -1708,7 +1711,7 @@ try
         chromaCatalog.Update(layout=>{layout.TransitionVideoPath=@"C:\\clips\\transition.mp4";layout.TransitionVideoChromaKeyColor="#FF00B140";layout.TransitionVideoChromaKeyTolerance=0.23;layout.TransitionVideoCutSeconds=2.4;});
         var chromaReloaded=new ScorebugCatalog(chromaPath);
         Check(chromaReloaded.Layout.TransitionVideoChromaKeyColor=="#FF00B140"&&Math.Abs(chromaReloaded.Layout.TransitionVideoChromaKeyTolerance-0.23)<0.001,
-            "a layout hand-over video keeps its chroma key colour and tolerance across a save");
+            "a layout hand-over video keeps its chroma key color and tolerance across a save");
         Check(Math.Abs(chromaReloaded.Layout.TransitionVideoCutSeconds-2.4)<0.001,
             "a layout hand-over video keeps the beat when the incoming layout cuts in");
         chromaReloaded.Update(layout=>layout.TransitionVideoCutSeconds=90);
@@ -1721,7 +1724,7 @@ try
         if(File.Exists(chromaPath))File.Delete(chromaPath);
     }
 
-    // Made icons can carry a different design for each game value, with its own colour, position,
+    // Made icons can carry a different design for each game value, with its own color, position,
     // size, rotation and opacity. These are the values the studio and exported HTML both read.
     var iconStatePath=Path.Combine(Path.GetTempPath(),$"icons-{Guid.NewGuid():N}.json");
     try
@@ -1744,7 +1747,7 @@ try
         Check(stored.States.Count==2&&away.Glyph=="A"&&home.Glyph=="H"
             &&away.Color=="#FF112233"&&away.Anchor==CustomIconAnchor.Left&&away.OffsetX==8&&Math.Abs(away.Scale-1.4)<0.001&&Math.Abs(away.Opacity-0.6)<0.001
             &&away.ImagePath==@"C:\art\away.png"&&home.ImagePath=="",
-            "a made icon chooses the first matching data state, including its image, colour, location, scale and opacity");
+            "a made icon chooses the first matching data state, including its image, color, location, scale and opacity");
         Check(home.Color=="#FF778899"&&home.Round,"each icon state keeps its own plate and roundness");
         var fallback=new CustomIcon{Glyph="F",Color="#FFFFFFFF"};
         fallback.States.Add(new CustomIconState{Condition=new AutomationCondition{Field=AutomationField.PossessionSide,Operator=AutomationOperator.Equal,Text="Neither"},Glyph="X"});
@@ -1930,7 +1933,7 @@ finally
         var layout=catalog.Layout;
         Check(index>=0&&layout.Elements.Count>4,"a template opens from the gallery into the active display");
         Check(layout.Elements.Any(element=>element.BrandRole==BrandRole.Primary&&element.Foreground==brand.Primary),
-            "a gallery template takes its marked colours from the show brand kit");
+            "a gallery template takes its marked colors from the show brand kit");
         Check(layout.UseBrandBackground&&layout.Background==brand.Background,
             "a full-frame template takes the brand background");
         catalog.Storyboard.Scenes.Add(new StoryboardScene{Name=layout.Name,LayoutId=layout.Id,Transition=LayoutTransition.Fade,TransitionSeconds=0.75,HoldSeconds=4});
@@ -2064,7 +2067,7 @@ finally
         "a 4K display or a 4K layout streams at 4K, and a smaller display keeps its own raster");
     Check(profile.SafeActionPercent==100&&profile.SafeTitlePercent==40,
         $"safe areas are clamped and the title box cannot exceed the action box ({profile.SafeActionPercent}/{profile.SafeTitlePercent})");
-    Check(profile.KeyColor=="#FF00B140","an invalid chroma key colour falls back to the default green");
+    Check(profile.KeyColor=="#FF00B140","an invalid chroma key color falls back to the default green");
     var oldDisplay=new ScorebugDisplay();
     oldDisplay.Broadcast.Normalize();
     Check(oldDisplay.Broadcast.Standard=="1080p60","a display has a normalized broadcast channel before it is edited");
@@ -2202,7 +2205,7 @@ finally
     Check(scopePhase.TracksFor("clock").Count==1
         &&scopePhase.TracksFor("clock")[0].Target==MotionTarget.Opacity,
         "an item with no keys of its own still follows the whole-graphic keys");
-    var colourScope=new MotionPhase("Enter",1)
+    var colorScope=new MotionPhase("Enter",1)
     {
         Colors=
         [
@@ -2210,9 +2213,9 @@ finally
             new ColorTrack(MotionColorRole.Text,(0,"#FFFF0000"),(1,"#FF0000FF")){PieceId="home"}
         ]
     };
-    Check(colourScope.ColorsFor("home").Count==1&&colourScope.ColorsFor("home")[0].PieceId=="home"
-        &&colourScope.ColorsFor("clock").Count==1&&colourScope.ColorsFor("clock")[0].PieceId=="",
-        "an item's colour key wins over the whole-graphic colour of the same role");
+    Check(colorScope.ColorsFor("home").Count==1&&colorScope.ColorsFor("home")[0].PieceId=="home"
+        &&colorScope.ColorsFor("clock").Count==1&&colorScope.ColorsFor("clock")[0].PieceId=="",
+        "an item's color key wins over the whole-graphic color of the same role");
 
     // The timeline has to cover a row dragged later, or the scrubber can never reach its end.
     var spanClip=MotionClip.NewTransition("Span");
@@ -2322,7 +2325,7 @@ finally
             &&layout.StateFor(addedState)!.Layers.First(layer=>layer.ElementId==layout.Elements[1].Id).Y==20,
             "update recaptures the current look into a state");
         // A state is the whole look, not only a visibility list: two states can carry different
-        // text and colours, and each one updates independently of the other.
+        // text and colors, and each one updates independently of the other.
         layout.Elements[0].Content="FIRST LOOK";
         layout.Elements[0].Foreground="#FFFF0000";
         Check(catalog.UpdateLayoutState(layout.Id,state.Id),"the first state can be updated on its own");
@@ -2333,11 +2336,11 @@ finally
         Check(catalog.UpdateLayoutState(layout.Id,secondState),"the second state can be updated on its own");
         Check(layout.StateFor(state.Id)!.Look!.First(item=>item.Id==layout.Elements[0].Id).Content=="FIRST LOOK"
             &&layout.StateFor(secondState)!.Look!.First(item=>item.Id==layout.Elements[0].Id).Content=="SECOND LOOK",
-            "two states keep different text and colour instead of sharing the design");
+            "two states keep different text and color instead of sharing the design");
         layout.Elements[0].Content="DESIGN";
         Check(catalog.ApplyLayoutState(layout.Id,state.Id,publish:false)
             &&layout.Elements[0].Content=="FIRST LOOK"&&layout.Elements[0].Foreground=="#FFFF0000",
-            "taking a state restores its own text and colour");
+            "taking a state restores its own text and color");
         Check(catalog.ApplyLayoutState(layout.Id,secondState,publish:false)
             &&layout.Elements[0].Content=="SECOND LOOK"&&layout.Elements[0].Foreground=="#FF00FF00",
             "the other state restores its own look");
@@ -2830,6 +2833,144 @@ try
 }
 finally { try { if (File.Exists(videoTransitionPath)) File.Delete(videoTransitionPath); } catch { } }
 
+// A video animation is a video transition saved in the Animation Manager's own library. It carries
+// the same clip, mark in, cut beat and keys, plus the choice to attach to one object or to a tag.
+var videoAnimationPath = Path.Combine(Path.GetTempPath(), $"video-animation-{Guid.NewGuid():N}.json");
+try
+{
+    var animationVideoCatalog = new ScorebugCatalog(videoAnimationPath);
+    var animationTarget = new ScorebugElement
+    {
+        Name = "Score panel", Content = "{{HOME_SCORE}}", X = 40, Y = 40, Width = 220, Height = 90, FontSize = 48
+    };
+    animationVideoCatalog.Update(layout => layout.Elements.Add(animationTarget));
+    var objectAnimation = animationVideoCatalog.SaveVideoAnimation(new VideoTransition
+    {
+        Name = "Fly into panel", Path = @"C:\clips\fly-panel.mp4", MarkInSeconds = 1.25,
+        CutSeconds = 0.5, LengthSeconds = 3.5, Attachment = VideoAttachmentKind.Object,
+        TargetLayoutId = animationVideoCatalog.Layout.Id, TargetElementId = animationTarget.Id,
+        ChromaKeys = [new ChromaKeySpec { Color = "#00B140", Tolerance = 0.2 }]
+    });
+    var tagAnimation = animationVideoCatalog.SaveVideoAnimation(new VideoTransition
+    {
+        Name = "Fly on tag", Path = @"C:\clips\fly-tag.mp4", Attachment = VideoAttachmentKind.Tag, Tag = "LowerThird"
+    });
+    var reopenedAnimations = new ScorebugCatalog(videoAnimationPath);
+    var storedObjectAnimation = reopenedAnimations.FindVideoAnimation(objectAnimation.Id);
+    var storedTagAnimation = reopenedAnimations.FindVideoAnimation(tagAnimation.Id);
+    Check(storedObjectAnimation is not null && reopenedAnimations.VideoAnimations.Count == 2
+        && storedObjectAnimation.Attachment == VideoAttachmentKind.Object
+        && storedObjectAnimation.TargetLayoutId == animationVideoCatalog.Layout.Id
+        && storedObjectAnimation.TargetElementId == animationTarget.Id
+        && Math.Abs(storedObjectAnimation.MarkInSeconds - 1.25) < 0.001
+        && Math.Abs(storedObjectAnimation.CutSeconds - 0.5) < 0.001
+        && storedObjectAnimation.EffectiveKeys().Count == 1
+        && storedTagAnimation is not null && storedTagAnimation.Attachment == VideoAttachmentKind.Tag
+        && storedTagAnimation.Tag == "LowerThird",
+        "a video animation keeps its clip, object or tag attachment, mark in, cut beat and keys across a save");
+
+    var beforeAnimationSignature = reopenedAnimations.ContentSignature();
+    reopenedAnimations.SaveVideoAnimation(new VideoTransition { Name = "Second animation", Path = "second.mp4" });
+    Check(reopenedAnimations.ContentSignature() != beforeAnimationSignature,
+        "adding a video animation changes the content signature nodes are verified against");
+
+    Check(reopenedAnimations.PublishStoryboardScene(new StoryboardScene
+        {
+            Name = "Fly panel in", LayoutId = reopenedAnimations.Layout.Id,
+            Transition = LayoutTransition.Fade, TransitionVideo = storedObjectAnimation
+        })
+        && reopenedAnimations.Layout.PublishedMotion is { } animationMotion
+        && animationMotion.VideoPath == storedObjectAnimation!.Path
+        && animationMotion.VideoAttachment == VideoAttachmentKind.Object
+        && animationMotion.VideoTargetLayoutId == animationVideoCatalog.Layout.Id
+        && animationMotion.VideoTargetElementId == animationTarget.Id,
+        "taking a scene with a video animation applies its attachment target to the take");
+
+    var orphanObjectAnimation = new VideoTransition { Name = "Missing object", Path = "missing.mp4", Attachment = VideoAttachmentKind.Object };
+    orphanObjectAnimation.Normalize();
+    var orphanTagAnimation = new VideoTransition { Name = "Missing tag", Path = "missing.mp4", Attachment = VideoAttachmentKind.Tag };
+    orphanTagAnimation.Normalize();
+    Check(orphanObjectAnimation.Attachment == VideoAttachmentKind.FullFrame
+        && orphanTagAnimation.Attachment == VideoAttachmentKind.FullFrame,
+        "an object or tag video animation without a target falls back to the whole frame");
+
+    reopenedAnimations.RemoveVideoAnimation(objectAnimation.Id);
+    Check(reopenedAnimations.FindVideoAnimation(objectAnimation.Id) is null
+        && reopenedAnimations.FindVideoAnimation(tagAnimation.Id) is not null,
+        "a video animation can be removed from the animation library without touching the others");
+}
+finally { try { if (File.Exists(videoAnimationPath)) File.Delete(videoAnimationPath); } catch { } }
+
+// The division record parentheses choice belongs to each record item; the default prints none.
+var divisionRecordPath = Path.Combine(Path.GetTempPath(), $"division-record-{Guid.NewGuid():N}.json");
+try
+{
+    var divisionCatalog = new ScorebugCatalog(divisionRecordPath);
+    var recordItem = new ScorebugElement { Name = "Season record", Content = "{{HOME_RECORD}}", X = 60, Y = 60, Width = 320, Height = 70 };
+    divisionCatalog.Update(layout => layout.Elements.Add(recordItem));
+    Check(!recordItem.RecordIncludesDivision,
+        "a record item prints no division record in parentheses by default");
+    divisionCatalog.Update(layout =>
+    {
+        var target = layout.Elements.First(item => item.Id == recordItem.Id);
+        target.RecordIncludesDivision = true;
+    });
+    var reopenedDivision = new ScorebugCatalog(divisionRecordPath);
+    Check(reopenedDivision.Layout.Elements.First(item => item.Id == recordItem.Id).RecordIncludesDivision,
+        "a record item keeps its division record parentheses choice across a save");
+}
+finally { try { if (File.Exists(divisionRecordPath)) File.Delete(divisionRecordPath); } catch { } }
+
+// When only the division record is set, a record item prints 3-3 or (3-3) depending on its choice.
+var divisionOnly = new GameEngine();
+divisionOnly.NewGame("football");
+divisionOnly.State.HomeRecord = "";
+divisionOnly.State.HomeDivisionRecord = "3-3";
+divisionOnly.State.AwayRecord = "";
+divisionOnly.State.AwayDivisionRecord = "";
+Check(ScoreboardTemplates.Bind("{{HOME_RECORD}}", divisionOnly.State) == "3-3"
+    && ScoreboardTemplates.Bind("{{HOME_RECORD}}", divisionOnly.State, recordIncludesDivision: true) == "(3-3)",
+    "a division-only record prints 3-3 or (3-3) for a record item");
+Check(ScoreboardTemplates.Bind("{{HOME_DIVISION_RECORD}}", divisionOnly.State) == "3-3"
+    && ScoreboardTemplates.Bind("{{HOME_DIVISION_RECORD}}", divisionOnly.State, recordIncludesDivision: true) == "(3-3)"
+    && ScoreboardTemplates.Bind("{{AWAY_DIVISION_RECORD}}", divisionOnly.State, recordIncludesDivision: true) == "",
+    "a division-record token prints bare or in parentheses, and an empty one prints nothing");
+
+// The data-layer macro step turns off every matching layer on one layout or all layouts.
+var dataLayersPath = Path.Combine(Path.GetTempPath(), $"data-layers-{Guid.NewGuid():N}.json");
+try
+{
+    var dataLayers = new ScorebugCatalog(dataLayersPath);
+    var firstLayout = dataLayers.Layout;
+    var firstPlay = new ScorebugElement { Name = "Play clock layer", Content = "{{PLAY_CLOCK}}", X = 20, Y = 20, Width = 200, Height = 80 };
+    var firstGame = new ScorebugElement { Name = "Game clock layer", Content = "{{GAME_CLOCK}}", X = 20, Y = 120, Width = 200, Height = 80 };
+    dataLayers.Update(layout => { layout.Elements.Add(firstPlay); layout.Elements.Add(firstGame); });
+    var secondIndex = dataLayers.AddLayout("Second", copyActive: true);
+    var secondLayout = dataLayers.Displays[0].Layouts[secondIndex];
+    var secondPlay = secondLayout.Elements.First(element => element.Name == "Play clock layer");
+    var secondGame = secondLayout.Elements.First(element => element.Name == "Game clock layer");
+    Check(dataLayers.SetDataLayersVisible(secondLayout.Id, "{{PLAY_CLOCK}}", false)
+        && !secondPlay.Visible && firstPlay.Visible && secondGame.Visible,
+        "a data-layer step turns off matching layers on one chosen layout only");
+    Check(dataLayers.SetDataLayersVisible(null, "{{PLAY_CLOCK}}", true)
+        && firstPlay.Visible && secondPlay.Visible,
+        "a data-layer step can turn matching layers back on across every layout");
+    Check(dataLayers.SetDataLayersVisible(null, "{{PLAY_CLOCK}}", false)
+        && !firstPlay.Visible && !secondPlay.Visible && firstGame.Visible && secondGame.Visible,
+        "a data-layer step turns off all layers showing one data field across every layout");
+    Check(!dataLayers.SetDataLayersVisible(null, "{{NO_SUCH_FIELD}}", false),
+        "a data-layer step skips when no layer shows the chosen data field");
+    var guarded = new MacroAction
+    {
+        Kind = MacroActionKind.LayoutData, Path = "{{PLAY_CLOCK}}", Label = "Play clock",
+        Home = false, OnlyIfLayoutId = firstLayout.Id
+    };
+    var guardedCopy = guarded.Copy();
+    Check(guardedCopy.OnlyIfLayoutId == firstLayout.Id && guardedCopy.Summary.Contains("if on chosen layout", StringComparison.Ordinal),
+        "a data-layer macro step keeps its layout guard through copy and summary");
+}
+finally { try { if (File.Exists(dataLayersPath)) File.Delete(dataLayersPath); } catch { } }
+
 // One motion for each signed score change: +3 and +6 can play different animations.
 var scoreAnimationPath = Path.Combine(Path.GetTempPath(), $"score-animation-{Guid.NewGuid():N}.json");
 try
@@ -3055,6 +3196,179 @@ var popAgain = MotionClip.ScoreAnimationPreset("Pop");
 Check(popPreset.Id == popAgain.Id && popPreset.Id == "score-preset-pop"
     && MotionClip.ScoreAnimationPreset("Fade").Id != popPreset.Id,
     "a ready-made score motion keeps one stable identity");
+Check(MotionClip.ScoreAnimationPresets.Contains("Shrink wheel") && MotionClip.ScoreAnimationPresets.Contains("Spin")
+    && MotionClip.ScoreAnimationPresets.Contains("Flip") && MotionClip.ScoreAnimationPresets.Contains("Spin flip"),
+    "score animation choices include Shrink wheel, Spin, Flip and Spin flip");
+var spinFlipPreset = MotionClip.ScoreAnimationPreset("Spin flip");
+Check(spinFlipPreset.Id == "score-preset-spin-flip" && !spinFlipPreset.Loop && spinFlipPreset.Phases[0].Tracks.Any(track =>
+        track.Target == MotionTarget.Rotate) && spinFlipPreset.Phases[0].Tracks.Any(track =>
+        track.Target == MotionTarget.ScaleY) && spinFlipPreset.Phases[0].Tracks.Any(track =>
+        track.Target == MotionTarget.Y),
+    "Spin flip is a one-shot jump, spin and flip value animation");
+Check(MotionClip.AnimationPresets.Contains("Shrink wheel") && MotionClip.AnimationPresets.Contains("Flip")
+    && MotionClip.AnimationPresets.Contains("Spin flip")
+    && !MotionClip.AnimationPreset("Spin flip").Loop,
+    "the Animation Maker style list includes Shrink wheel, Flip and Spin flip");
 Check(Enum.IsDefined(ElementLogicAction.Shake), "element logic has a shake action");
 
+// ---------- Work Together: multi-machine collaboration ----------
+var collabSettings = new CollaborationSettings
+{
+    Peers = " 100.64.0.12:8792\nhttp://ribbon.ts.net:8792/\n# comment\nhttps://desk.example/collab, http://100.64.0.12:8792 ",
+    Token = " secret ", Port = 90000, MachineName = " Desk A "
+};
+collabSettings.Normalize();
+var collabPeers = collabSettings.PeerUrls();
+Check(collabPeers.SequenceEqual(["http://100.64.0.12:8792", "http://ribbon.ts.net:8792", "https://desk.example/collab"])
+    && collabSettings.Port == 65535 && collabSettings.MachineName == "Desk A"
+    && collabSettings.Token == "secret" && collabSettings.MachineId.Length > 0,
+    "Work Together settings normalize peer URLs, port, token and machine id");
+Check(collabSettings.Copy().MachineId == collabSettings.MachineId
+    && CollaborationSections.All.Length == 6
+    && CollaborationSections.All.Contains(CollaborationSections.Preview)
+    && CollaborationSections.All.All(section => collabSettings.Shares(section))
+    && !collabSettings.Shares("unknown"),
+    "Work Together keeps one machine id and shares every part of the show, including previews");
+var tickJsonOptions = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+var tickEngine = new GameEngine(); tickEngine.NewGame("basketball");
+var tickBeforeState = tickEngine.CloneState();
+var tickAfterState = tickEngine.CloneState();
+tickBeforeState.Stats = [new GameStat("timer", "Timer", IsClock: true, ClockSeconds: 60, ClockRunning: true)];
+tickAfterState.Stats = [new GameStat("timer", "Timer", IsClock: true, ClockSeconds: 59, ClockRunning: true)];
+tickBeforeState.ClockRunning = true; tickAfterState.ClockRunning = true;
+tickBeforeState.ClockSeconds = 720; tickAfterState.ClockSeconds = 719;
+var tickBeforeJson = JsonSerializer.Serialize(tickBeforeState, tickJsonOptions);
+var tickAfterJson = JsonSerializer.Serialize(tickAfterState, tickJsonOptions);
+Check(CollaborationRules.GameTickOnly(tickBeforeJson, tickAfterJson),
+    "Work Together recognises a running clock tick as tick-only");
+var scoreChanged = tickEngine.CloneState(); scoreChanged.HomeScore = tickAfterState.HomeScore + 1;
+var stopChanged = tickEngine.CloneState(); stopChanged.ClockRunning = false;
+Check(!CollaborationRules.GameTickOnly(tickAfterJson, JsonSerializer.Serialize(scoreChanged, tickJsonOptions))
+    && !CollaborationRules.GameTickOnly(tickAfterJson, JsonSerializer.Serialize(stopChanged, tickJsonOptions)),
+    "Work Together treats score and clock start/stop edits as new versions");
+Check(CollaborationRules.IncomingWins(3, "a", 2, "z")
+    && !CollaborationRules.IncomingWins(2, "z", 3, "a")
+    && CollaborationRules.IncomingWins(2, "b", 2, "a")
+    && !CollaborationRules.IncomingWins(2, "a", 2, "b"),
+    "a newer shared section wins and an equal version has a stable tie-break");
+
+CollaborationSection MakeShared(string name, long version, string origin, string data)
+{
+    var section = new CollaborationSection { Name = name, Version = version, Origin = origin, Data = data };
+    section.Normalize();
+    section.Hash = CollaborationRules.Digest(data);
+    return section;
+}
+void MergeShared(CollaborationSection local, CollaborationSection incoming)
+{
+    if (CollaborationRules.ApplyIncoming(local, incoming, out var applied) && !applied)
+        throw new Exception("FAIL: Work Together applied an older section");
+}
+
+var machineAGame = MakeShared(CollaborationSections.Game, 1, "A", "{\"score\":1}");
+var machineADesign = MakeShared(CollaborationSections.Design, 0, "A", "old");
+var machineBGame = MakeShared(CollaborationSections.Game, 0, "B", "old");
+var machineBDesign = MakeShared(CollaborationSections.Design, 1, "B", "new");
+MergeShared(machineAGame, machineBGame);
+MergeShared(machineADesign, machineBDesign);
+MergeShared(machineBGame, machineAGame);
+MergeShared(machineBDesign, machineADesign);
+Check(machineAGame.Version == 1 && machineAGame.Data == "{\"score\":1}"
+    && machineBGame.Version == 1 && machineBGame.Data == "{\"score\":1}"
+    && machineADesign.Version == 1 && machineADesign.Data == "new"
+    && machineBDesign.Version == 1 && machineADesign.Data == "new",
+    "two machines editing different parts end with both edits on both machines");
+
+var concurrentA = MakeShared(CollaborationSections.Game, 2, "A", "from A");
+var concurrentB = MakeShared(CollaborationSections.Game, 2, "B", "from B");
+MergeShared(concurrentA, concurrentB);
+MergeShared(concurrentB, concurrentA);
+Check(concurrentA.Data == concurrentB.Data && concurrentA.Data == "from B",
+    "two machines editing the same part at the same logical time pick the same winner");
+var offlinePeer = MakeShared(CollaborationSections.Design, 0, "C", "stale");
+MergeShared(offlinePeer, machineADesign);
+Check(offlinePeer.Data == "new" && offlinePeer.Version == 1,
+    "a machine that missed an edit catches up when it joins the group again");
+Check(CollaborationRules.Digest("same") == CollaborationRules.Digest("same")
+    && CollaborationRules.Digest("one") != CollaborationRules.Digest("two"),
+    "Work Together hashes sections so unchanged parts are not applied again");
+
+// ---------- Stage 2: frame-anchored telestration ----------
+var annotationDoc = AnnotationDocument.Create("replay.mp4");
+var sharedSet = annotationDoc.ActiveSet!;
+sharedSet.Name = "Shared look";
+annotationDoc.SetFieldLine(2, new AnnotationFieldLine
+{
+    Kind = "LineOfScrimmage", Start = new AnnotationPoint(0.1, 0.4), End = new AnnotationPoint(0.9, 0.45)
+});
+var firstNumber = annotationDoc.AddMark(new AnnotationMark
+{
+    Tool = AnnotationTool.Number, Frame = 120, Points = [new AnnotationPoint(0.2, 0.3)]
+}, sharedSet.Id);
+var secondNumber = annotationDoc.AddMark(new AnnotationMark
+{
+    Tool = AnnotationTool.Number, Frame = 120, Points = [new AnnotationPoint(0.6, 0.3)]
+}, sharedSet.Id);
+Check(firstNumber.Number == 1 && secondNumber.Number == 2,
+    "sequence numbers count up on the frame");
+var spotlight = annotationDoc.AddMark(new AnnotationMark
+{
+    Tool = AnnotationTool.Spotlight, Frame = 240, Color = "#FFFF0000", Width = 6,
+    Points = [new AnnotationPoint(0.1, 0.2), new AnnotationPoint(0.9, 0.8)], Presenter = "Analyst"
+}, sharedSet.Id);
+var cameraSet = annotationDoc.AddSet("End zone", 2, sharedAcrossAngles: false);
+var cameraMark = annotationDoc.AddMark(new AnnotationMark
+{
+    Tool = AnnotationTool.Label, Frame = 120, Text = "Ball", Points = [new AnnotationPoint(0.5, 0.5), new AnnotationPoint(0.7, 0.4)]
+}, cameraSet.Id, 2);
+Check(annotationDoc.MarksAt(120, 2, sharedSet.Id).Count() == 2
+    && annotationDoc.MarksAt(120, 2, cameraSet.Id).Single().Text == "Ball"
+    && annotationDoc.MarksAt(120, 1, cameraSet.Id).Count() == 0
+    && annotationDoc.MarksAt(121, 2, sharedSet.Id).Count() == 0,
+    "marks stay on their frame and a per-angle set stays on its angle");
+Check(annotationDoc.FieldLinesFor(2).Single().Kind == "LineOfScrimmage"
+    && annotationDoc.SetFor(2).Id == cameraSet.Id && annotationDoc.SetFor(3).Id == sharedSet.Id,
+    "the desk remembers field marks and the last set per camera");
+var duplicateSet = annotationDoc.DuplicateSet(sharedSet.Id, "Copy look");
+Check(duplicateSet is not null && duplicateSet.Marks.Count == sharedSet.Marks.Count
+    && duplicateSet.Id != sharedSet.Id && annotationDoc.MoveSet(duplicateSet.Id, -1)
+    && annotationDoc.MarksAt(240, 2, sharedSet.Id).Single().Presenter == "Analyst",
+    "annotation sets duplicate, reorder and keep presenter names");
+var annotationPath = Path.Combine(Path.GetTempPath(), $"annotations-{Guid.NewGuid():N}.annotations.json");
+try
+{
+    Check(AnnotationStore.PathForClip("C:/clips/goal.mp4").EndsWith("goal.mp4.annotations.json", StringComparison.Ordinal)
+        && AnnotationStore.Save(annotationDoc, annotationPath)
+        && AnnotationStore.Save(annotationDoc, annotationPath),
+        "an annotation document saves beside its clip with a schema version");
+    var loadedDoc = AnnotationStore.Load(annotationPath);
+    Check(loadedDoc is not null && loadedDoc.SchemaVersion == AnnotationDocument.CurrentSchemaVersion
+        && loadedDoc.Sets.Count == annotationDoc.Sets.Count
+        && loadedDoc.MarksAt(120, 2, sharedSet.Id).Any(mark => mark.Id == firstNumber.Id)
+        && loadedDoc.MarksAt(240, 2, sharedSet.Id).Single().Tool == AnnotationTool.Spotlight
+        && Math.Abs(loadedDoc.FieldLinesFor(2).Single().End.Y - 0.45) < 0.0001,
+        "annotation vectors, sets, fields and frames round-trip through the store");
+    File.WriteAllText(annotationPath, "{ damaged");
+    var recoveredDoc = AnnotationStore.Load(annotationPath);
+    Check(recoveredDoc is not null && recoveredDoc.MarksAt(240, 2, sharedSet.Id).Count() == 1,
+        "a damaged annotation file falls back to its last good backup");
+}
+finally
+{
+    try { File.Delete(annotationPath); } catch { }
+    try { File.Delete(annotationPath + ".bak"); } catch { }
+    try { File.Delete(annotationPath + ".tmp"); } catch { }
+}
+var migratedAnnotations = AnnotationStore.MigrateLegacy("{\"strokes\":[{\"color\":\"#FF00FF00\",\"width\":4,\"points\":[{\"x\":0.1,\"y\":0.2},{\"x\":0.5,\"y\":0.6}]}],\"zones\":[{\"kind\":\"Spot\",\"color\":\"#FFFF0000\",\"width\":2,\"start\":{\"x\":0.3,\"y\":0.4},\"end\":{\"x\":0.6,\"y\":0.7}}]}");
+Check(migratedAnnotations.SchemaVersion == AnnotationDocument.CurrentSchemaVersion
+    && migratedAnnotations.Sets.Count == 1 && migratedAnnotations.Sets[0].SharedAcrossAngles
+    && migratedAnnotations.Sets[0].Marks.Count == 2
+    && migratedAnnotations.Sets[0].Marks[0].Tool == AnnotationTool.Pen
+    && migratedAnnotations.Sets[0].Marks[1].Tool == AnnotationTool.Spot
+    && migratedAnnotations.Sets[0].Marks.All(mark => mark.Frame == 0)
+    && Math.Abs(migratedAnnotations.Sets[0].Marks[0].Points[1].Y - 0.6) < 0.0001,
+    "b1.3 live strokes and zones migrate into one shared frame-anchored set");
+
 Stage8Tests.Run();
+Stage3Tests.Run();
+Stage3Tests.Run();

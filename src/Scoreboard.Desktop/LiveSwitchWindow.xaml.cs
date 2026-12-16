@@ -17,7 +17,7 @@ public partial class LiveSwitchWindow : Window
     readonly ReplayBoothController? _booth;
     readonly MediaPlayback? _playback;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    readonly DispatcherTimer _colourWatch = new() { Interval = TimeSpan.FromSeconds(1) };
+    readonly DispatcherTimer _colorWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _visionWatch = new() { Interval = TimeSpan.FromMilliseconds(500) };
     // The program and preview monitors are built once per display and kept. Recreating them on
     // every click disposed each video and HTML surface and drew the new layout statically, which is
@@ -34,7 +34,7 @@ public partial class LiveSwitchWindow : Window
     int _previewIndex;
     int _multiviewPage;
     string? _displayId;
-    string _colourSignature = "";
+    string _colorSignature = "";
     bool _refreshingProfile;
     TextBlock? _broadcastStats;
     TextBlock? _profileSummary;
@@ -77,14 +77,14 @@ public partial class LiveSwitchWindow : Window
         new(LayoutTransition.Move, "Move items")
     ];
 
-    static readonly (string Background, string Border, string Foreground)[] TileColours =
+    static readonly (string Background, string Border, string Foreground)[] TileColors =
     [
         ("#1D3C50", "#3D8FB8", "#BFE7FA"), ("#2C2440", "#8A6BC8", "#D9C9FF"),
         ("#163C32", "#38D7A3", "#9BF2D7"), ("#3F2E18", "#D9A441", "#FFE0A3"),
         ("#3C1B28", "#D45C86", "#FFC1D4"), ("#23313F", "#6E8BA5", "#D2E1EE")
     ];
 
-    static readonly (string Name, string Hex)[] LayoutColourChoices =
+    static readonly (string Name, string Hex)[] LayoutColorChoices =
     [
         ("Red", "#B52B32"), ("Blue", "#2467B3"), ("Purple", "#6842A8"),
         ("Green", "#24754F"), ("Gold", "#A56B16"), ("Pink", "#A43A68"),
@@ -117,19 +117,26 @@ public partial class LiveSwitchWindow : Window
         RefreshTransitions();
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
-        _colourWatch.Tick += (_, _) => RefreshColoursIfChanged();
-        _colourWatch.Start();
+        _colorWatch.Tick += (_, _) => RefreshColorsIfChanged();
+        _colorWatch.Start();
         _visionWatch.Tick += (_, _) => RefreshProductionStatus();
         _visionWatch.Start();
         WindowOwnerGuard.Attach(this);
         BuildProductionTabs();
         WindowKeybinds.Attach(this, WindowKeys.LiveSwitch, RunWindowShortcut);
         Refresh();
+        PreviewSync.Changed += SharedPreviewChanged;
+        if (!string.IsNullOrWhiteSpace(PreviewSync.Shared.LiveDisplayId) || PreviewSync.Shared.LiveLayers.Count > 0
+            || PreviewSync.Shared.LiveStateId is not null)
+            SharedPreviewChanged();
+        else
+            CaptureLivePreview();
         Closed += (_, _) =>
         {
+            PreviewSync.Changed -= SharedPreviewChanged;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
-            _colourWatch.Stop();
+            _colorWatch.Stop();
             _visionWatch.Stop();
             DisposeViews();
         };
@@ -218,21 +225,21 @@ public partial class LiveSwitchWindow : Window
                     ? $"{program.Name} is on air. Choose another source to preview."
                     : $"Next: {preview.Name}";
             StatusText.Text = $"LIVE SWITCH · {display.Name} · {layouts.Count} layouts · program {publishedIndex + 1} · preview {_previewIndex + 1}";
-            _colourSignature = ColourSignature();
+            _colorSignature = ColorSignature();
         }
         finally { _refreshing = false; }
     }
 
-    string ColourSignature() => string.Join("|", _venue.State.LayoutColors
+    string ColorSignature() => string.Join("|", _venue.State.LayoutColors
         .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
         .Select(pair => $"{pair.Key}={pair.Value}"));
 
-    void RefreshColoursIfChanged()
+    void RefreshColorsIfChanged()
     {
         if (_refreshing) return;
-        var signature = ColourSignature();
-        if (string.Equals(signature, _colourSignature, StringComparison.Ordinal)) return;
-        _colourSignature = signature;
+        var signature = ColorSignature();
+        if (string.Equals(signature, _colorSignature, StringComparison.Ordinal)) return;
+        _colorSignature = signature;
         Refresh();
     }
 
@@ -570,6 +577,8 @@ public partial class LiveSwitchWindow : Window
         // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
         // stream.
         if (_liveBookWindow is { } kept) { kept.Show(); kept.Activate(); return; }
+        NoticeWindow.Tell(this, "Stream Studio disclaimer",
+            "Stream Studio is very broken and should only be used for testing.", warning: true);
         _liveBookWindow = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue, "Dark", OpenGraphicsWindow) { Owner = this };
         _liveBookWindow.Closed += (_, _) => _liveBookWindow = null;
         App.ShowQuiet(_liveBookWindow);
@@ -678,7 +687,7 @@ public partial class LiveSwitchWindow : Window
                 Background = new SolidColorBrush(Color.FromRgb(0x0A, 0x0F, 0x15)),
                 BorderThickness = new Thickness(onProgram || onPreview ? 3 : 1),
                 BorderBrush = new SolidColorBrush(onProgram ? Color.FromRgb(0xE6, 0x3B, 0x3B)
-                    : onPreview ? Color.FromRgb(0x38, 0xD7, 0xA3) : ParseColour(palette.Border)),
+                    : onPreview ? Color.FromRgb(0x38, 0xD7, 0xA3) : ParseColor(palette.Border)),
                 CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = picture
             };
             var tile = new Button
@@ -687,12 +696,12 @@ public partial class LiveSwitchWindow : Window
                 BorderThickness = new Thickness(0), Cursor = Cursors.Hand, Tag = layout.Id,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
                 Content = new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Child = framed },
-                ToolTip = $"{index + 1}. {layout.Name}{(onProgram ? " · on air" : onPreview ? " · preview" : "")} · right-click for colour"
+                ToolTip = $"{index + 1}. {layout.Name}{(onProgram ? " · on air" : onPreview ? " · preview" : "")} · right-click for color"
             };
             ThemeManager.SetSkipTheme(tile, true);
-            tile.ContextMenu = BuildLayoutColourMenu(layout);
+            tile.ContextMenu = BuildLayoutColorMenu(layout);
             var target = index;
-            tile.Click += (_, _) => { _previewIndex = target; Refresh(); };
+            tile.Click += (_, _) => { _previewIndex = target; Refresh(); CaptureLivePreview(); };
             tile.MouseDoubleClick += (_, _) => Take(target);
             MultiviewGrid.Children.Add(tile);
         }
@@ -716,10 +725,10 @@ public partial class LiveSwitchWindow : Window
                 BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(onProgram ? "#E63B3B" : onPreview ? "#38D7A3" : palette.Border)),
                 BorderThickness = new Thickness(onProgram || onPreview ? 2 : 1),
                 Tag = layout.Id,
-                ToolTip = $"{layout.Name}\nClick to preview · double-click to take · right-click for colour"
+                ToolTip = $"{layout.Name}\nClick to preview · double-click to take · right-click for color"
             };
             ThemeManager.SetSkipTheme(button, true);
-            button.ContextMenu = BuildLayoutColourMenu(layout);
+            button.ContextMenu = BuildLayoutColorMenu(layout);
             var stack = new StackPanel();
             stack.Children.Add(new TextBlock { Text = $"{index + 1}  {layout.Name}", TextTrimming = TextTrimming.CharacterEllipsis });
             stack.Children.Add(new TextBlock
@@ -729,7 +738,7 @@ public partial class LiveSwitchWindow : Window
             });
             button.Content = stack;
             var target = index;
-            button.Click += (_, _) => { _previewIndex = target; Refresh(); };
+            button.Click += (_, _) => { _previewIndex = target; Refresh(); CaptureLivePreview(); };
             button.MouseDoubleClick += (_, _) => Take(target);
             SourcePanel.Children.Add(button);
         }
@@ -737,23 +746,23 @@ public partial class LiveSwitchWindow : Window
 
     (string Background, string Border, string Foreground) PaletteFor(ScorebugLayout layout, int index)
     {
-        if (_venue.State.LayoutColors.TryGetValue(layout.Id, out var custom) && TryColour(custom, out var colour))
+        if (_venue.State.LayoutColors.TryGetValue(layout.Id, out var custom) && TryColor(custom, out var color))
         {
-            var border = UiPalette.Mix(colour, Colors.White, 0.38);
-            return (Hex(colour), Hex(border), Hex(Readable(colour)));
+            var border = UiPalette.Mix(color, Colors.White, 0.38);
+            return (Hex(color), Hex(border), Hex(Readable(color)));
         }
-        return TileColours[index % TileColours.Length];
+        return TileColors[index % TileColors.Length];
     }
 
-    static Color ParseColour(string text) => (Color)ColorConverter.ConvertFromString(text);
+    static Color ParseColor(string text) => (Color)ColorConverter.ConvertFromString(text);
 
-    static bool TryColour(string? text, out Color colour)
+    static bool TryColor(string? text, out Color color)
     {
-        colour = Colors.Transparent;
+        color = Colors.Transparent;
         if (string.IsNullOrWhiteSpace(text)) return false;
         try
         {
-            colour = ParseColour(text);
+            color = ParseColor(text);
             return true;
         }
         catch
@@ -766,14 +775,14 @@ public partial class LiveSwitchWindow : Window
         (0.299 * background.R + 0.587 * background.G + 0.114 * background.B) / 255 > 0.6
             ? Color.FromRgb(24, 32, 43) : Colors.White;
 
-    static string Hex(Color colour) => $"#{colour.R:X2}{colour.G:X2}{colour.B:X2}";
+    static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    ContextMenu BuildLayoutColourMenu(ScorebugLayout layout)
+    ContextMenu BuildLayoutColorMenu(ScorebugLayout layout)
     {
         var menu = new ContextMenu();
-        menu.Items.Add(new MenuItem { Header = "BUTTON COLOUR", IsEnabled = false, FontWeight = FontWeights.Bold });
+        menu.Items.Add(new MenuItem { Header = "BUTTON COLOR", IsEnabled = false, FontWeight = FontWeights.Bold });
         var current = _venue.State.LayoutColors.TryGetValue(layout.Id, out var chosen) ? chosen : "";
-        foreach (var (name, hex) in LayoutColourChoices)
+        foreach (var (name, hex) in LayoutColorChoices)
         {
             var item = new MenuItem
             {
@@ -782,26 +791,26 @@ public partial class LiveSwitchWindow : Window
                 Icon = new Border
                 {
                     Width = 13, Height = 13, CornerRadius = new CornerRadius(2),
-                    Background = new SolidColorBrush(ParseColour(hex)),
+                    Background = new SolidColorBrush(ParseColor(hex)),
                     BorderBrush = Brushes.Black, BorderThickness = new Thickness(1)
                 }
             };
-            item.Click += (_, _) => SetLayoutColour(layout.Id, hex);
+            item.Click += (_, _) => SetLayoutColor(layout.Id, hex);
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator());
-        var automatic = new MenuItem { Header = "Use automatic colour", IsChecked = current.Length == 0 };
-        automatic.Click += (_, _) => SetLayoutColour(layout.Id, null);
+        var automatic = new MenuItem { Header = "Use automatic color", IsChecked = current.Length == 0 };
+        automatic.Click += (_, _) => SetLayoutColor(layout.Id, null);
         menu.Items.Add(automatic);
         return menu;
     }
 
-    void SetLayoutColour(string layoutId, string? hex)
+    void SetLayoutColor(string layoutId, string? hex)
     {
         if (string.IsNullOrWhiteSpace(hex)) _venue.State.LayoutColors.Remove(layoutId);
         else _venue.State.LayoutColors[layoutId] = hex;
         _venue.Save();
-        _colourSignature = "";
+        _colorSignature = "";
         Refresh();
     }
 
@@ -863,6 +872,7 @@ public partial class LiveSwitchWindow : Window
                 StageLayer(layout.Id, id, !Effective(layout.Id, id, live));
                 StatusText.Text = $"LAYER · {item.Name} {(Effective(layout.Id, id, live) ? "on" : "off")} in preview · press TAKE to put it on air · {PartMotionLabel(!Effective(layout.Id, id, live))}";
                 Refresh();
+                CaptureLivePreview();
             };
             LayerPanel.Children.Add(button);
         }
@@ -893,6 +903,7 @@ public partial class LiveSwitchWindow : Window
                 foreach (var member in liveMembers) StageLayer(layout.Id, member.Id, next);
                 StatusText.Text = $"GROUP · {name} {(next ? "on" : "off")} in preview · press TAKE to put it on air · {PartMotionLabel(stagedGroupOn && !next)}";
                 Refresh();
+                CaptureLivePreview();
             };
             GroupPanel.Children.Add(button);
         }
@@ -1082,6 +1093,7 @@ public partial class LiveSwitchWindow : Window
             CueSounds.Play(layout.StateFor(id)?.SoundPath);
             StatusText.Text = $"STATE · {label} in preview · press TAKE to put it on air · {transition} {seconds:0.##}s";
             Refresh();
+            CaptureLivePreview();
         };
         StatePanel.Children.Add(button);
     }
@@ -1141,6 +1153,7 @@ public partial class LiveSwitchWindow : Window
         _previewIndex = target;
         StatusText.Text = $"SWITCH ORDER · {name} moved to {target + 1} of {display.Layouts.Count}";
         Refresh();
+        CaptureLivePreview();
     }
 
     void AddDisplay_Click(object sender, RoutedEventArgs e)
@@ -1150,6 +1163,7 @@ public partial class LiveSwitchWindow : Window
         _previewIndex = 0;
         _multiviewPage = 0;
         Refresh();
+        CaptureLivePreview();
         StatusText.Text = $"LIVE SWITCH · added {_catalog.Displays[index].Name} · choose it from the display list to preview";
     }
 
@@ -1221,6 +1235,7 @@ public partial class LiveSwitchWindow : Window
         _previewIndex = _catalog.Displays[index].PublishedIndex;
         _multiviewPage = 0;
         Refresh();
+        CaptureLivePreview();
     }
 
     /// <summary>
@@ -1249,13 +1264,17 @@ public partial class LiveSwitchWindow : Window
         }
         // Video hand-overs made from a media clip. Choosing one takes the clip's own mark in, cut
         // beat and chroma keys with it, so the switcher needs no per-take setup.
-        foreach (var video in _catalog.VideoTransitions)
+        foreach (var video in _catalog.VideoTransitions.Concat(_catalog.VideoAnimations))
         {
             if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
             if (!seen.Add($"video:{video.Id}")) continue;
             // The entry's tag is its own field, so the list can say which output it belongs to.
+            var kind = _catalog.VideoAnimations.Any(item => string.Equals(item.Id, video.Id, StringComparison.OrdinalIgnoreCase))
+                ? "Video animation" : "Video";
+            var attachment = VideoTransitionWindow.AttachmentLabel(video, _catalog);
+            var tag = string.IsNullOrWhiteSpace(video.Tag) || video.Attachment == VideoAttachmentKind.Tag ? "" : $" · tag {video.Tag}";
             choices.Add(new TransitionChoice(LayoutTransition.Fade,
-                string.IsNullOrWhiteSpace(video.Tag) ? $"Video · {video.Name}" : $"Video · {video.Name} · tag {video.Tag}",
+                $"{kind} · {video.Name} · {attachment}{tag}",
                 null, video));
         }
         var signature = string.Join("|", choices.Select(choice => choice.Label));
@@ -1388,6 +1407,7 @@ public partial class LiveSwitchWindow : Window
                 CueSounds.Play(sound);
                 StatusText.Text = $"TAKEN · {display.Name} · {layout.Name} · state on air";
                 Refresh();
+                CaptureLivePreview();
                 return;
             }
         }
@@ -1396,6 +1416,7 @@ public partial class LiveSwitchWindow : Window
             _previewIndex = index;
             StatusText.Text = $"TAKEN · {display.Name} · {layout?.Name} · layer change on air";
             Refresh();
+            CaptureLivePreview();
             return;
         }
         Publish(index, cut: false);
@@ -1432,5 +1453,90 @@ public partial class LiveSwitchWindow : Window
         SwitchStatus.Text = $"{display.Layouts[index].Name} is on air ({transition.Label}{(cut ? "" : $" · {seconds:0.##}s")}).";
         StatusText.Text = $"TAKEN · {display.Name} · {display.Layouts[index].Name}";
         Refresh();
+        CaptureLivePreview();
+    }
+
+    /// <summary>Publishes this window's preview display, layout and staged changes to the shared preview.</summary>
+    void CaptureLivePreview()
+    {
+        if (PreviewSync.Updating) return;
+        var displayId = _displayId ?? "";
+        var previewIndex = _previewIndex;
+        var stateId = _previewStateId;
+        var stateLayoutId = _previewStateLayoutId;
+        var layerLayoutId = _previewLayerLayoutId;
+        var layers = new Dictionary<string, bool>(_previewLayers, StringComparer.OrdinalIgnoreCase);
+        PreviewSync.Update(() =>
+        {
+            PreviewSync.Shared.LiveDisplayId = displayId;
+            PreviewSync.Shared.LivePreviewIndex = previewIndex;
+            PreviewSync.Shared.LiveStateId = stateId;
+            PreviewSync.Shared.LiveStateLayoutId = stateLayoutId;
+            PreviewSync.Shared.LiveLayerLayoutId = layerLayoutId;
+            PreviewSync.Shared.LiveLayers = layers;
+        });
+    }
+
+    /// <summary>Applies the shared preview to this Live Switch window without echoing it back out.</summary>
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (_refreshing) return;
+        var shared = PreviewSync.Shared.Copy();
+        if (shared.LiveDisplayId.Length == 0 && shared.LivePreviewIndex == 0
+            && shared.LiveStateId is null && shared.LiveLayers.Count == 0 && shared.LiveLayerLayoutId.Length == 0)
+            return;
+        var changed = false;
+        var display = _catalog.FindDisplay(shared.LiveDisplayId);
+        if (display is not null && !string.Equals(display.Id, _displayId, StringComparison.OrdinalIgnoreCase))
+        {
+            _displayId = display.Id;
+            _multiviewPage = 0;
+            changed = true;
+        }
+        var current = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
+        if (current.Layouts.Count > 0)
+        {
+            var index = Math.Clamp(shared.LivePreviewIndex, 0, current.Layouts.Count - 1);
+            if (index != _previewIndex) { _previewIndex = index; changed = true; }
+        }
+        if (!string.IsNullOrWhiteSpace(shared.LiveStateId))
+        {
+            if (!string.Equals(_previewStateId, shared.LiveStateId, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(_previewStateLayoutId, shared.LiveStateLayoutId, StringComparison.OrdinalIgnoreCase))
+            {
+                _previewStateId = shared.LiveStateId;
+                _previewStateLayoutId = shared.LiveStateLayoutId;
+                _previewLayers.Clear();
+                _previewLayerLayoutId = "";
+                changed = true;
+            }
+        }
+        else if (_previewStateId is not null)
+        {
+            _previewStateId = null;
+            _previewStateLayoutId = "";
+            changed = true;
+        }
+        if (!string.IsNullOrWhiteSpace(shared.LiveLayerLayoutId) || shared.LiveLayers.Count > 0)
+        {
+            var sameLayers = string.Equals(_previewLayerLayoutId, shared.LiveLayerLayoutId, StringComparison.OrdinalIgnoreCase)
+                && _previewLayers.Count == shared.LiveLayers.Count
+                && shared.LiveLayers.All(pair => _previewLayers.TryGetValue(pair.Key, out var visible) && visible == pair.Value);
+            if (!sameLayers)
+            {
+                _previewLayerLayoutId = shared.LiveLayerLayoutId;
+                _previewLayers.Clear();
+                foreach (var pair in shared.LiveLayers) _previewLayers[pair.Key] = pair.Value;
+                changed = true;
+            }
+        }
+        else if (_previewLayers.Count > 0 || _previewLayerLayoutId.Length > 0)
+        {
+            _previewLayers.Clear();
+            _previewLayerLayoutId = "";
+            changed = true;
+        }
+        if (changed) Refresh();
     }
 }

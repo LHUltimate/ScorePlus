@@ -70,7 +70,25 @@ public sealed class AudiencePreview : Grid
         SetRow(_layoutLabel, 3);
         Children.Add(_layoutLabel);
         _catalog.Changed += CatalogChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
+        Loaded += (_, _) =>
+        {
+            PreviewSync.Changed -= SharedPreviewChanged;
+            PreviewSync.Changed += SharedPreviewChanged;
+            SharedPreviewChanged();
+        };
+        Unloaded += (_, _) => PreviewSync.Changed -= SharedPreviewChanged;
         SyncDisplays(displayId);
+        if (!string.IsNullOrWhiteSpace(PreviewSync.Shared.MainOutputDisplayId))
+            SelectDisplay(PreviewSync.Shared.MainOutputDisplayId);
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        var output = PreviewSync.Shared.Copy().MainOutputDisplayId;
+        if (!string.IsNullOrWhiteSpace(output)) SelectDisplay(output);
+        Refresh();
     }
 
     /// <summary>The display currently being monitored.</summary>

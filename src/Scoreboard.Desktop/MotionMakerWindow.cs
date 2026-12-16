@@ -14,7 +14,7 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// The transition builder and the animation maker. One editor, two doors: a transition keys how a
-/// graphic leaves and arrives (with colour keys that travel through the hand-over), while an
+/// graphic leaves and arrives (with color keys that travel through the hand-over), while an
 /// animation keys motion a value follows — a loop while it is up, or a flourish when it changes.
 /// Nothing is applied from here: saving puts the named clip into the show's library, and the
 /// studio's lists then offer it on any element or layout.
@@ -32,7 +32,7 @@ public sealed class MotionMakerWindow : Window
     readonly ListBox _keyList = new() { Height = 84 };
     readonly ListBox _colorList = new() { Height = 92 };
     readonly ListBox _libraryList = new() { Height = 132 };
-    // One list for every key on the selected item: motion values and colours, across every take.
+    // One list for every key on the selected item: motion values and colors, across every take.
     readonly ListBox _allKeys = new() { Height = 216 };
     bool _keysLoading;
     readonly ComboBox _propertyPicker = new() { MinHeight = 28, Width = 176 };
@@ -339,6 +339,12 @@ public sealed class MotionMakerWindow : Window
         manager.ShowDialog();
     }
 
+    void OpenAnimationManager()
+    {
+        var manager = new AnimationManagerWindow(_catalog, _engine, _theme) { Owner = this };
+        manager.ShowDialog();
+    }
+
     // ---------- layout ----------
 
     bool _timelineLoading;
@@ -365,6 +371,9 @@ public sealed class MotionMakerWindow : Window
         // The manager opens every layout, state and video transition in one window, so pairs can be
         // created as A → B instead of setting a Transition in on every layout one by one.
         if (_kind == MotionKind.Transition) actions.Children.Add(ActionButton("Transition Manager", OpenTransitionManager));
+        // The animation manager mirrors it for values: score motions per layout, value-animation
+        // templates and the saved animation library, all in one window.
+        if (_kind == MotionKind.Animation) actions.Children.Add(ActionButton("Animation Manager", OpenAnimationManager));
         actions.Children.Add(ActionButton("How it works", ShowHelp));
         actions.Children.Add(ActionButton("Save clip", SaveToLibrary));
         actions.Children.Add(ActionButton("Import " + Extension(), Import));
@@ -764,16 +773,16 @@ public sealed class MotionMakerWindow : Window
         var composeButtons = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
         composeButtons.Children.Add(ActionButton("Read playhead", ReadComposerValues));
         composeButtons.Children.Add(ActionButton("KEY TRANSFORM", KeyTransformAtPlayhead));
-        composeButtons.Children.Add(ActionButton("Key colour", KeyColorAtPlayhead));
+        composeButtons.Children.Add(ActionButton("Key color", KeyColorAtPlayhead));
         panel.Children.Add(composeButtons);
         panel.Children.Add(_composeReadout);
 
-        // One keys panel. Every motion value, every colour and every return key on this item lives
+        // One keys panel. Every motion value, every color and every return key on this item lives
         // in this list, whichever take it belongs to; picking a row loads it for editing below.
         panel.Children.Add(Section("KEYS"));
         panel.Children.Add(new TextBlock
         {
-            Text = "Every key on this item — motion, scale, colour, return — in one list. Pick a row to edit it, or key a property at the playhead.",
+            Text = "Every key on this item — motion, scale, color, return — in one list. Pick a row to edit it, or key a property at the playhead.",
             FontSize = 10, Opacity = 0.65, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4)
         });
         _allKeys.SelectionChanged += (_, _) => SelectAllKey();
@@ -970,8 +979,8 @@ public sealed class MotionMakerWindow : Window
         body.Children.Add(preview);
 
         _advancedExpander.Header = _kind == MotionKind.Transition
-            ? "Advanced · exact phases, keyframes and colour keys (optional)"
-            : "Advanced · exact keyframes, phases and colour keys (optional)";
+            ? "Advanced · exact phases, keyframes and color keys (optional)"
+            : "Advanced · exact keyframes, phases and color keys (optional)";
         var advanced = (ScrollViewer)BuildEditorColumn();
         advanced.MaxHeight = 370;
         _advancedExpander.Content = advanced;
@@ -1517,7 +1526,7 @@ public sealed class MotionMakerWindow : Window
         var colorRow = new WrapPanel();
         _colorRolePicker.ItemsSource = Enum.GetValues<MotionColorRole>()
             .Select(role => new RoleOption(role, RoleLabel(role))).ToArray();
-        _colorRolePicker.ToolTip = "Which part of the item the colour key paints";
+        _colorRolePicker.ToolTip = "Which part of the item the color key paints";
         SelectRole(MotionColorRole.Text);
         colorRow.Children.Add(_colorRolePicker);
         colorRow.Children.Add(new TextBlock { Text = "Time", FontSize = 10, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) });
@@ -1906,7 +1915,7 @@ public sealed class MotionMakerWindow : Window
             "Flip card" => "A card-flip on the vertical axis.",
             "Swing" => "A quick swing out and a smooth return.",
             "Blur cut" => "A fast defocus cut; crisp and modern.",
-            "Color wash" => "Fades through a colour while the graphic changes.",
+            "Color wash" => "Fades through a color while the graphic changes.",
             _ => "A saved motion preset."
         }
         : name switch
@@ -1920,7 +1929,10 @@ public sealed class MotionMakerWindow : Window
             "Ticker roll" => "A continuous vertical roll for lists and tickers.",
             "Slide in" => "Arrives from the left with a clean settle.",
             "Pop in" => "A quick scale pop when the value first appears.",
-            "Color cycle" => "A slow colour drift around the text or plate.",
+            "Color cycle" => "A slow color drift around the text or plate.",
+            "Shrink wheel" => "Shrinks the value, then grows it back into place like a wheel resetting.",
+            "Flip" => "Flips the value over on its vertical axis as it changes.",
+            "Spin flip" => "Jumps up, spins through a full turn and lands on the new value.",
             _ => "A saved motion preset."
         };
 
@@ -2168,7 +2180,7 @@ public sealed class MotionMakerWindow : Window
 
     // ---------- the one keys panel ----------
 
-    /// <summary>One row in the keys panel: a motion key, a colour key, or a return key, on any take.</summary>
+    /// <summary>One row in the keys panel: a motion key, a color key, or a return key, on any take.</summary>
     sealed record KeyEntry(int PhaseIndex, string PhaseName, MotionTrack? Track, MotionKey? Key,
         ColorTrack? ColorTrack, ColorKey? ColorKey)
     {
@@ -2179,15 +2191,15 @@ public sealed class MotionMakerWindow : Window
             var prefix = $"{PhaseName} · {Time:0.##}s · ";
             if (Key is { } motion && Track is { } track)
                 return prefix + $"{MotionClip.TargetLabel(track.Target)} = {motion.Value:0.###} · {EaseLabel(motion.Ease)}";
-            if (ColorTrack is { } colors && ColorKey is { } colour)
-                return prefix + $"{RoleLabel(colors.Role)} {colour.Color}";
+            if (ColorTrack is { } colors && ColorKey is { } color)
+                return prefix + $"{RoleLabel(colors.Role)} {color.Color}";
             return prefix + "key";
         }
     }
 
     /// <summary>
     /// Every key that applies to the selected item, in time order across all of its takes, motion
-    /// and colour alike. The list is the single place an operator looks; the per-track lists under
+    /// and color alike. The list is the single place an operator looks; the per-track lists under
     /// the advanced expander stay for drilling into one property.
     /// </summary>
     void RefreshAllKeys()
@@ -2236,11 +2248,11 @@ public sealed class MotionMakerWindow : Window
             _status.Text = $"{MotionClip.TargetLabel(track.Target)} = {key.Value:0.###} at {key.Time:0.##}s · {EaseLabel(key.Ease)}. Edit it above and press Update key.";
             PreviewAt(key.Time);
         }
-        else if (entry.ColorTrack is { } colors && entry.ColorKey is { } colour)
+        else if (entry.ColorTrack is { } colors && entry.ColorKey is { } color)
         {
-            SelectColorForEditing(colors, colour);
-            _status.Text = $"{RoleLabel(colors.Role)} {colour.Color} at {colour.Time:0.##}s. Edit it above and press Update color.";
-            PreviewAt(colour.Time);
+            SelectColorForEditing(colors, color);
+            _status.Text = $"{RoleLabel(colors.Role)} {color.Color} at {color.Time:0.##}s. Edit it above and press Update color.";
+            PreviewAt(color.Time);
         }
     }
 
@@ -2720,7 +2732,7 @@ public sealed class MotionMakerWindow : Window
         _status.Text = $"Keyed the full transform on {PieceLabel} at {time:0.##}s · X {_composeX.Text}, Y {_composeY.Text}, scale {_composeScale.Text}, rotation {_composeRotate.Text}, opacity {_composeOpacity.Text}.";
     }
 
-    /// <summary>Keys the picked colour role at the playhead with the colour already in the field.</summary>
+    /// <summary>Keys the picked color role at the playhead with the color already in the field.</summary>
     void KeyColorAtPlayhead()
     {
         var phase = CurrentPhase;
@@ -2928,7 +2940,7 @@ public sealed class MotionMakerWindow : Window
         if (added is not null) _colorList.SelectedItem = added;
         BuildStage();
         // Show the keyed frame at once. Rebuilding the stage alone leaves it at the design look,
-        // which made a freshly added colour key appear to have done nothing.
+        // which made a freshly added color key appear to have done nothing.
         PreviewAt(added?.Key.Time ?? time);
         _status.Text = $"Added {MotionClip.RoleLabel(role)} at {time:0.##}s.";
     }
@@ -3234,8 +3246,8 @@ public sealed class MotionMakerWindow : Window
 
     void RefreshStagePaint()
     {
-        // The stand-in plate follows the clip's first colour key so the paint is visible before play.
-        // A real layout keeps its own paint; its colour keys run during playback.
+        // The stand-in plate follows the clip's first color key so the paint is visible before play.
+        // A real layout keeps its own paint; its color keys run during playback.
         var phase = CurrentPhase ?? _clip.EnterPhase;
         var textColor = phase?.Colors.FirstOrDefault(track => track.Role == MotionColorRole.Text)?.Keys.FirstOrDefault()?.Color;
         var plateColor = phase?.Colors.FirstOrDefault(track => track.Role == MotionColorRole.Background)?.Keys.FirstOrDefault()?.Color;
@@ -4370,7 +4382,7 @@ public sealed class MotionMakerWindow : Window
     }
 
     /// <summary>
-    /// Finds a numeric or colour key under the pointer on any row and phase, selects it, and starts
+    /// Finds a numeric or color key under the pointer on any row and phase, selects it, and starts
     /// a retime drag. Keys are hit-tested against their drawn centres so a delayed item's keys are
     /// just as grabbable as one that starts at zero.
     /// </summary>
@@ -4517,7 +4529,7 @@ public sealed class MotionMakerWindow : Window
         _status.Text = $"Retiming {MotionClip.RoleLabel(track.Role)} to {time:0.##}s.";
     }
 
-    /// <summary>Selects a colour track and key in the inspector without losing the edit context.</summary>
+    /// <summary>Selects a color track and key in the inspector without losing the edit context.</summary>
     void SelectColorForEditing(ColorTrack track, ColorKey key)
     {
         RefreshColors();
@@ -4725,7 +4737,7 @@ public sealed class MotionMakerWindow : Window
     {
         MotionColorRole.Background => "Plate",
         MotionColorRole.Border => "Border",
-        _ => "Text colour"
+        _ => "Text color"
     };
 
     MotionEase SelectedEase => (_easePicker.SelectedItem as EaseOption)?.Value ?? MotionEase.Out;

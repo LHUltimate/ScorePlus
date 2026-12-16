@@ -10,7 +10,7 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// The little box behind the … beside a team name: name, abbreviation, logo and both palette
-/// colours. Team logos live here now, not in the studio, so the same logo follows the team onto
+/// colors. Team logos live here now, not in the studio, so the same logo follows the team onto
 /// every layout and every scorebug element that points at it.
 /// </summary>
 public sealed class TeamIdentityWindow : Window
@@ -160,14 +160,14 @@ public sealed class TeamIdentityWindow : Window
         Content = root;
         ShowLogo();
         PaintSwatches();
-        // These two show the colours that are already set. The theme pass repaints every Border
-        // it finds, which is why the swatches used to look empty until a colour was picked.
+        // These two show the colors that are already set. The theme pass repaints every Border
+        // it finds, which is why the swatches used to look empty until a color was picked.
         ThemeManager.SetSkipTheme(_primarySwatch, true);
         ThemeManager.SetSkipTheme(_secondarySwatch, true);
         ThemeManager.Apply(this, theme);
         PaintSwatches();
         // Enter settles the field being typed instead of dismissing the window, so a whole identity
-        // (name, abbreviation, colours) can be filled in without reopening it.
+        // (name, abbreviation, colors) can be filled in without reopening it.
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != System.Windows.Input.Key.Enter || e.OriginalSource is not TextBox) return;

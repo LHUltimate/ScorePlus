@@ -77,7 +77,7 @@ public static class WindowFullscreen
             return;
         }
 
-        // Changing WindowStyle makes WPF rebuild the window surface. A background-coloured shield
+        // Changing WindowStyle makes WPF rebuild the window surface. A background-colored shield
         // covers that one-frame rebuild; without it the new client area can appear white before
         // the app's content is painted again.
         state.Shield = ShowShield(window);
@@ -220,7 +220,7 @@ public static class WindowFullscreen
             IsHitTestVisible = false,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Background = background,
-            // A frozen image of the window is much less noticeable than a flat colour while the
+            // A frozen image of the window is much less noticeable than a flat color while the
             // real window changes style. If capture is unavailable, fall back to the background.
             Content = new Border
             {

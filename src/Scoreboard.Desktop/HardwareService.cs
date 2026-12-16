@@ -42,6 +42,7 @@ public sealed class HardwareService : IDisposable
         Active = copy;
         // Raw capture is a diagnostic tap, not a clock source. It must not freeze the local clock.
         _engine.HardwareControlled = copy.Source != HardwareTransport.SerialCapture;
+        _engine.ClearHardwareDownHold();
         _cancellation = new CancellationTokenSource();
         _worker = Task.Run(() => RunAsync(copy, _cancellation.Token));
     }
@@ -56,6 +57,7 @@ public sealed class HardwareService : IDisposable
         try { _port?.Close(); } catch { }
         _port = null;
         _engine.HardwareControlled = false;
+        _engine.ClearHardwareDownHold();
         _gameClockRun.Reset();
         _shotClockRun.Reset();
         _playClockRun.Reset();

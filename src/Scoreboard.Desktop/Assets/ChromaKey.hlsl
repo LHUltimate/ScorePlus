@@ -7,7 +7,7 @@ float Tolerance : register(c1);
 
 // WPF expects shader output to be premultiplied. Clearing alpha alone leaves the original
 // green in the RGB channels, and the compositor adds it back over the scorebug, so keyed
-// pixels must have their colour zeroed as well.
+// pixels must have their color zeroed as well.
 float4 main(float2 uv : TEXCOORD) : COLOR
 {
     float4 color = tex2D(Input, uv);

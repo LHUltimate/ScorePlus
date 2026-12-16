@@ -153,7 +153,7 @@ public sealed class GameState
     /// <summary>Season record typed in team details, e.g. "8-2" or "12-4-1". Printed by {{HOME_RECORD}}.</summary>
     public string HomeRecord { get; set; } = "";
     public string AwayRecord { get; set; } = "";
-    /// <summary>Division record, printed inside brackets after the overall record: 4-2 (2-2).</summary>
+    /// <summary>Division record, printed inside parentheses after the overall record: 4-2 (2-2), or (2-2) on its own.</summary>
     public string HomeDivisionRecord { get; set; } = "";
     public string AwayDivisionRecord { get; set; } = "";
     /// <summary>A ranking such as #21, typed in team details.</summary>
@@ -162,18 +162,25 @@ public sealed class GameState
     /// <summary>When on, ending the game also applies the result to both division records.</summary>
     public bool DivisionGame { get; set; }
 
-    /// <summary>The overall record with the division record in brackets, when one is set.</summary>
+    /// <summary>The overall record with the division record in parentheses, when one is set.</summary>
     [JsonIgnore]
     public string HomeRecordDisplay => CombineRecord(HomeRecord, HomeDivisionRecord);
     [JsonIgnore]
     public string AwayRecordDisplay => CombineRecord(AwayRecord, AwayDivisionRecord);
 
-    static string CombineRecord(string overall, string division)
+    /// <summary>The record without parentheses: the overall record, or the division record with no overall record yet.</summary>
+    [JsonIgnore]
+    public string HomeRecordPlain => CombineRecord(HomeRecord, HomeDivisionRecord, parentheses: false);
+    [JsonIgnore]
+    public string AwayRecordPlain => CombineRecord(AwayRecord, AwayDivisionRecord, parentheses: false);
+
+    static string CombineRecord(string overall, string division, bool parentheses = true)
     {
         overall = (overall ?? "").Trim();
         division = (division ?? "").Trim();
         if (division.Length == 0) return overall;
-        return overall.Length == 0 ? $"({division})" : $"{overall} ({division})";
+        if (overall.Length == 0) return parentheses ? $"({division})" : division;
+        return parentheses ? $"{overall} ({division})" : overall;
     }
     /// <summary>The quick layout and media buttons in use when the game was saved, so opening it brings them back.</summary>
     public List<SavedQuickLayout> QuickLayouts { get; set; } = [];
@@ -230,7 +237,7 @@ public sealed class GameState
     /// <summary>Team logo imported from the control panel. Graphics draw it, the studio never edits it.</summary>
     public string? HomeLogoPath { get; set; }
     public string? AwayLogoPath { get; set; }
-    /// <summary>Team palette. Any colour on the scorebug can point at one of these four slots.</summary>
+    /// <summary>Team palette. Any color on the scorebug can point at one of these four slots.</summary>
     public string HomePrimaryColor { get; set; } = "#FF38D7A3";
     public string HomeSecondaryColor { get; set; } = "#FF101820";
     public string AwayPrimaryColor { get; set; } = "#FF4EA8FF";
@@ -289,7 +296,7 @@ public sealed class GameState
 
     /// <summary>
     /// Bumped when a control asks the graphic to replay its animation even though nothing it prints
-    /// changed. New series at 1st &amp; 10 used to sit still because the value stayed "1st &amp; 10";
+    /// changed. New Series at 1st &amp; 10 used to sit still because the value stayed "1st &amp; 10";
     /// the counter lets the view run the element's crossing again on purpose.
     /// </summary>
     public int AnimationPulse { get; set; }
@@ -430,7 +437,7 @@ public sealed class GameState
     public bool RecordSettled { get; set; }
     public List<GameEvent> Events { get; set; } = [];
 
-    /// <summary>The colour behind a team palette slot, or null for a fixed colour.</summary>
+    /// <summary>The color behind a team palette slot, or null for a fixed color.</summary>
     public string? ColorFor(ScorebugColorSource source) => source switch
     {
         ScorebugColorSource.HomePrimary => Blank(HomePrimaryColor),
@@ -441,8 +448,8 @@ public sealed class GameState
     };
 
     /// <summary>
-    /// An unset team colour is no colour at all: returning the empty string made every resolver
-    /// treat it as a real value and paint the element transparent instead of using its own colour.
+    /// An unset team color is no color at all: returning the empty string made every resolver
+    /// treat it as a real value and paint the element transparent instead of using its own color.
     /// </summary>
     static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
@@ -652,7 +659,7 @@ public sealed class GameEngine
     public GameEngine(SportCatalog? sports = null) => Sports = sports ?? new SportCatalog();
 
     /// <param name="keepTeamIdentity">Keeps the teams from the game being replaced: names,
-    /// abbreviations, mascots, records, logos, colours and the selected rosters and players. A sport
+    /// abbreviations, mascots, records, logos, colors and the selected rosters and players. A sport
     /// switch is still a new game, but the teams do not change sports with it.</param>
     public void NewGame(string sportId, bool keepTeamIdentity = false)
     {
@@ -791,7 +798,7 @@ public sealed class GameEngine
 
     /// <summary>
     /// Saves everything the control panel's team pop-up edits: name, abbreviation, logo and both
-    /// palette colours. Team identity publishes live like the score, so the graphic never waits.
+    /// palette colors. Team identity publishes live like the score, so the graphic never waits.
     /// </summary>
     public void SetTeamIdentity(bool home, string name, string abbreviation, string? logoPath, string primary, string secondary, string? mascot = null, string? record = null, string? ranking = null, string? divisionRecord = null)
     {
@@ -1252,7 +1259,7 @@ public sealed class GameEngine
     /// <summary>
     /// Starts the same game over after the final: the score, every clock, the period and this
     /// game's stats return to a new game, while the teams and everything that describes them —
-    /// names, colours, logos, records and the selected rosters and players — stay put.
+    /// names, colors, logos, records and the selected rosters and players — stay put.
     /// </summary>
     public bool RestartGame()
     {
@@ -1408,14 +1415,21 @@ public sealed class GameEngine
     // The down, distance and spot that have actually gone to air, and the one before it. "Last
     // down" is a broadcast idea, not an editing idea: it puts back what the audience saw, and only
     // once a newer down has also been published.
-    (int Down, int YardsToGo, int YardsToGoal)? _publishedDown;
-    (int Down, int YardsToGo, int YardsToGoal)? _previousPublishedDown;
+    (int Down, int YardsToGo, int YardsToGoal, bool BallOnHomeSide, bool HomePossession)? _publishedDown;
+    (int Down, int YardsToGo, int YardsToGoal, bool BallOnHomeSide, bool HomePossession)? _previousPublishedDown;
+    (int Down, int YardsToGo, int BallOn, bool HomePossession)? _staleHardwareDown;
+
+    /// <summary>True once the down that went to air has been recorded for Last Down.</summary>
+    public bool HasPublishedDown => _publishedDown is not null;
+
+    /// <summary>Forgets a hardware Last Down hold, used when a controller session starts or stops.</summary>
+    public void ClearHardwareDownHold() => _staleHardwareDown = null;
 
     /// <summary>Called when the console publishes, so the down on air is remembered for recall.</summary>
     public void MarkPublished()
     {
         State.DownPending = false;
-        var current = (State.Down, State.YardsToGo, State.YardsToGoal);
+        var current = (State.Down, State.YardsToGo, State.YardsToGoal, State.BallOnHomeSide, State.HomePossession);
         if (_publishedDown == current) return;
         _previousPublishedDown = _publishedDown;
         _publishedDown = current;
@@ -1423,40 +1437,49 @@ public sealed class GameEngine
 
     /// <summary>
     /// True when there is an earlier published down to go back to. Until a changed down has been
-    /// published, Last down has nothing to recall and stays out of the way.
+    /// published, Last Down has nothing to recall and stays out of the way.
     /// </summary>
     public bool CanRecallLastDown => State.SportId == "football"
         && _previousPublishedDown is { } previous
-        && previous != (State.Down, State.YardsToGo, State.YardsToGoal);
+        && previous != (State.Down, State.YardsToGo, State.YardsToGoal, State.BallOnHomeSide, State.HomePossession);
 
     /// <summary>
-    /// Puts the down, distance and spot back to what went to air before the current one. It only
-    /// stages the change — the operator presses Update Output when they want it on air — so a recall
-    /// can be checked before the audience sees it.
+    /// Puts the down, distance, ball spot and possession back to what went to air before the current
+    /// one, like the Daktronics Recall Last Down key. Software mode stages the change for Update
+    /// Output; a live hardware controller receives it through the live publish path.
     /// </summary>
     public void RecallLastDown()
     {
         if (!CanRecallLastDown || _previousPublishedDown is not { } last) return;
-        SaveUndo("Recall last down"); State.DownPending = false; State.FootballDownMode = FootballDownMode.Normal;
+        var replaced = (State.Down, State.YardsToGo, State.YardsToGoal, State.BallOnHomeSide, State.HomePossession);
+        SaveUndo("Recall Last Down"); State.DownPending = false; State.FootballDownMode = FootballDownMode.Normal;
         State.Down = last.Down;
         State.YardsToGo = last.YardsToGo;
         State.YardsToGoal = last.YardsToGoal;
-        Log("Down", $"Recalled {State.Down} & {State.YardsToGo} — press Update Output");
+        State.BallOnHomeSide = last.BallOnHomeSide;
+        State.HomePossession = last.HomePossession;
+        // The restored down is on air now. Keep the controller's still-repeated replaced values
+        // from immediately undoing the recall until the controller sends a new down.
+        _publishedDown = last;
+        _previousPublishedDown = null;
+        _staleHardwareDown = HardwareControlled
+            ? (replaced.Down, replaced.YardsToGo, replaced.YardsToGoal, replaced.HomePossession) : null;
+        Log("Down", $"Recalled Last Down · {State.Down} & {State.YardsToGo}");
         Changed?.Invoke();
     }
 
     /// <summary>Whether Next down shows the new down alone until the distance is set.</summary>
     public static bool DownPreviewEnabled { get; set; }
 
-    /// <summary>When on, pressing New series also publishes it without Update Output.</summary>
+    /// <summary>When on, pressing New Series also publishes it without Update Output.</summary>
     public static bool NewSeriesLiveEnabled { get; set; }
     bool _publishNewSeries;
 
     public void AdvanceDown() { if (State.SportId != "football") return; SaveUndo("Down"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = DownPreviewEnabled; if (State.Down >= 4) { State.Down=1; State.YardsToGo=10; State.YardsToGoal=Math.Clamp(State.YardsToGoal-State.YardsToGo,0,50); } else State.Down++; Log("Down", $"Down {State.Down}, {State.YardsToGo} to go"); Changed?.Invoke(); }
     public void PreviousDown() { if (State.SportId != "football") return; SaveUndo("Previous down"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; if (State.Down > 1) State.Down--; Log("Down", $"Down {State.Down}, {State.YardsToGo} to go"); Changed?.Invoke(); }
-    public void NewSeries() { if (State.SportId != "football") return; SaveUndo("New series"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; State.Down = 1; State.YardsToGo = 10; State.AnimationPulse++; _publishNewSeries = NewSeriesLiveEnabled; Log("Series", "New series · 1st & 10"); Changed?.Invoke(); }
+    public void NewSeries() { if (State.SportId != "football") return; SaveUndo("New Series"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; State.Down = 1; State.YardsToGo = 10; State.AnimationPulse++; _publishNewSeries = NewSeriesLiveEnabled; Log("Series", "New Series · 1st & 10"); Changed?.Invoke(); }
 
-    /// <summary>True once after New series asked to go straight to air; the host publishes it.</summary>
+    /// <summary>True once after New Series asked to go straight to air; the host publishes it.</summary>
     public bool TakePublishRequest() { var requested = _publishNewSeries; _publishNewSeries = false; return requested; }
 
     /// <summary>
@@ -1959,7 +1982,7 @@ public sealed class GameEngine
     /// <summary>Replaces the saved macro buttons without adding an undo point for every keystroke.</summary>
     public void StoreMacros(IEnumerable<SavedMacro> macros, int? pageCount = null)
     {
-        // Normalise the copies on the way in: a step's text, colour or page is cleaned once here,
+        // Normalise the copies on the way in: a step's text, color or page is cleaned once here,
         // so the file the operator saves is already the one that will be read back.
         var next = macros.Where(macro => macro is not null).Select(macro => macro.Copy()).ToList();
         foreach (var macro in next) macro.Normalize();
@@ -1995,7 +2018,7 @@ public sealed class GameEngine
         Changed?.Invoke();
     }
 
-    /// <summary>Swaps home and visitors everywhere: names, colours, logos and records.</summary>
+    /// <summary>Swaps home and visitors everywhere: names, colors, logos and records.</summary>
     public void SwapTeamIdentities()
     {
         SaveUndo("Team identities");
@@ -2168,24 +2191,37 @@ public sealed class GameEngine
             awayTimeouts = Math.Clamp(awayTimeouts, 0, 99);
             if (State.AwayTimeouts != awayTimeouts) { State.AwayTimeouts = awayTimeouts; changed = notable = true; }
         }
-        if (snapshot.HomePossession is bool possession && State.HomePossession != possession)
+        var incomingDown = snapshot.Down is int rawDown ? Math.Clamp(rawDown, 1, 4) : (int?)null;
+        var incomingYards = snapshot.YardsToGo is int rawYards ? Math.Clamp(rawYards, 1, 99) : (int?)null;
+        var incomingBallOn = snapshot.BallOn is int rawBallOn ? Math.Clamp(rawBallOn, 0, 50) : (int?)null;
+        var incomingPossession = snapshot.HomePossession;
+        var staleHardwareDown = false;
+        if (_staleHardwareDown is { } stale
+            && (incomingDown is not null || incomingYards is not null || incomingBallOn is not null || incomingPossession is not null))
+        {
+            if ((incomingDown is null || incomingDown.Value == stale.Down)
+                && (incomingYards is null || incomingYards.Value == stale.YardsToGo)
+                && (incomingBallOn is null || incomingBallOn.Value == stale.BallOn)
+                && (incomingPossession is null || incomingPossession.Value == stale.HomePossession))
+                staleHardwareDown = true;
+            else
+                _staleHardwareDown = null;
+        }
+        if (!staleHardwareDown && snapshot.HomePossession is bool possession && State.HomePossession != possession)
         {
             State.HomePossession = possession;
             changed = notable = true;
         }
-        if (snapshot.Down is int down)
+        if (!staleHardwareDown && incomingDown is int down)
         {
-            down = Math.Clamp(down, 1, 4);
             if (State.Down != down) { State.Down = down; changed = true; }
         }
-        if (snapshot.YardsToGo is int yardsToGo)
+        if (!staleHardwareDown && incomingYards is int yardsToGo)
         {
-            yardsToGo = Math.Clamp(yardsToGo, 1, 99);
             if (State.YardsToGo != yardsToGo) { State.YardsToGo = yardsToGo; changed = true; }
         }
-        if (snapshot.BallOn is int ballOn)
+        if (!staleHardwareDown && incomingBallOn is int ballOn)
         {
-            ballOn = Math.Clamp(ballOn, 0, 50);
             if (State.YardsToGoal != ballOn) { State.YardsToGoal = ballOn; changed = true; }
         }
         if (snapshot.ShotClockSeconds is int shotClock)
@@ -2331,7 +2367,7 @@ public sealed class GameEngine
             (!source.DownPending || (State.Down == source.Down && State.DownPending)) && !clocksDiffer) return false;
         State.HomeScore=source.HomeScore;State.AwayScore=source.AwayScore;
         State.LastScoreAmount=source.LastScoreAmount;State.LastScoreHome=source.LastScoreHome;State.LastScoreSequence=source.LastScoreSequence;
-        // A deliberate replay request travels with the live picture, so New series animates band
+        // A deliberate replay request travels with the live picture, so New Series animates band
         // even when it lands on the same 1st & 10 that was already showing.
         State.AnimationPulse=source.AnimationPulse;
         State.HomeTeam=source.HomeTeam;State.AwayTeam=source.AwayTeam;

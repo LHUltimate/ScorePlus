@@ -333,7 +333,14 @@ public partial class ScorebugEditorWindow : Window
         };
         if(dialog.ShowDialog(this)!=true)return;
         var path=dialog.FileName;
-        _catalog.Update(layout=>layout.TransitionVideoPath=path);
+        _catalog.Update(layout=>
+        {
+            layout.TransitionVideoPath=path;
+            layout.TransitionVideoAttachment=VideoAttachmentKind.FullFrame;
+            layout.TransitionVideoTargetLayoutId="";
+            layout.TransitionVideoTargetElementId="";
+            layout.TransitionVideoTargetTag="";
+        });
         SyncTransitionVideo();
         LoadProperties();
     }
@@ -354,12 +361,12 @@ public partial class ScorebugEditorWindow : Window
 
     void TransitionVideoClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoStartSeconds=0;layout.TransitionVideoCutSeconds=0;layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();});
+        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoStartSeconds=0;layout.TransitionVideoCutSeconds=0;layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();layout.TransitionVideoAttachment=VideoAttachmentKind.FullFrame;layout.TransitionVideoTargetLayoutId="";layout.TransitionVideoTargetElementId="";layout.TransitionVideoTargetTag="";});
         SyncTransitionVideo();
         LoadProperties();
     }
 
-    /// <summary>Chooses the backdrop colour removed from the video hand-over.</summary>
+    /// <summary>Chooses the backdrop color removed from the video hand-over.</summary>
     void TransitionChromaKey_Click(object sender,RoutedEventArgs e)
     {
         var current=_catalog.Layout.TransitionVideoChromaKeyColor;
@@ -368,7 +375,7 @@ public partial class ScorebugEditorWindow : Window
         _catalog.Update(layout=>
         {
             // The button edits the first key. Writing only the legacy field left the old key in
-            // the list, so the clip was keyed on both colours and the change read as ignored.
+            // the list, so the clip was keyed on both colors and the change read as ignored.
             layout.TransitionVideoChromaKeyColor=chosen;
             layout.TransitionVideoChromaKeys??=[];
             if(layout.TransitionVideoChromaKeys.Count==0)
@@ -399,13 +406,13 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>
-    /// The two boxes above the row list edit the first key. Without this the old first colour stayed
-    /// in the list, the picture was keyed on both colours, and changing the colour looked like it
+    /// The two boxes above the row list edit the first key. Without this the old first color stayed
+    /// in the list, the picture was keyed on both colors, and changing the color looked like it
     /// did nothing.
     /// </summary>
-    static void SetPrimaryChromaKey(ScorebugElement target,string colour,double tolerance)
+    static void SetPrimaryChromaKey(ScorebugElement target,string color,double tolerance)
     {
-        target.ChromaKeyColor=(colour??"").Trim();
+        target.ChromaKeyColor=(color??"").Trim();
         target.ChromaKeyTolerance=Math.Clamp(double.IsFinite(tolerance)?tolerance:0.16,0,1);
         target.ChromaKeys??=[];
         if(target.ChromaKeys.Count==0)
@@ -417,7 +424,7 @@ public partial class ScorebugEditorWindow : Window
         target.ChromaKeys[0]=new ChromaKeySpec{Color=target.ChromaKeyColor,Tolerance=target.ChromaKeyTolerance};
     }
 
-    /// <summary>Adds one more key colour to every selected video box.</summary>
+    /// <summary>Adds one more key color to every selected video box.</summary>
     void ChromaKeyAdd_Click(object sender,RoutedEventArgs e)
     {
         var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -435,27 +442,27 @@ public partial class ScorebugEditorWindow : Window
                 any=true;
             }
         });
-        CanvasInfo.Text=any?"Extra key added — choose its colour in the row below the key fields":$"A picture carries up to "+ChromaKeySpec.Max+" keys";
+        CanvasInfo.Text=any?"Extra key added — choose its color in the row below the key fields":$"A picture carries up to "+ChromaKeySpec.Max+" keys";
         LoadProperties();
         Render();
     }
 
-    /// <summary>One editable row for an extra key: swatch, colour picker, tolerance and remove.</summary>
+    /// <summary>One editable row for an extra key: swatch, color picker, tolerance and remove.</summary>
     FrameworkElement ChromaKeyRow(ChromaKeySpec key,int slot,Action<ChromaKeySpec> changed,Action removed)
     {
         var row=new DockPanel{Margin=new Thickness(0,0,0,3)};
-        var remove=new Button{Content="×",Width=24,Height=24,FontSize=12,Padding=new Thickness(0),ToolTip="Remove this key colour"};
+        var remove=new Button{Content="×",Width=24,Height=24,FontSize=12,Padding=new Thickness(0),ToolTip="Remove this key color"};
         remove.Click+=(_,_)=>removed();
         DockPanel.SetDock(remove,Dock.Right);
         row.Children.Add(remove);
-        var tolerance=new TextBox{Width=50,Text=key.Tolerance.ToString("0.00"),Margin=new Thickness(6,0,4,0),ToolTip="How far a pixel may be from this colour and still disappear (0–1)"};
+        var tolerance=new TextBox{Width=50,Text=key.Tolerance.ToString("0.00"),Margin=new Thickness(6,0,4,0),ToolTip="How far a pixel may be from this color and still disappear (0–1)"};
         tolerance.LostFocus+=(_,_)=>{
             if(!double.TryParse(tolerance.Text,out var value))return;
             changed(new ChromaKeySpec{Color=key.Color,Tolerance=Math.Clamp(value,0,1)});
         };
         DockPanel.SetDock(tolerance,Dock.Right);
         row.Children.Add(tolerance);
-        var choose=new Button{Content=string.IsNullOrWhiteSpace(key.Color)?"Choose…":key.Color,MinWidth=86,FontSize=10,Padding=new Thickness(8,2,8,2),Margin=new Thickness(0,0,6,0),ToolTip="Pick the colour this row removes"};
+        var choose=new Button{Content=string.IsNullOrWhiteSpace(key.Color)?"Choose…":key.Color,MinWidth=86,FontSize=10,Padding=new Thickness(8,2,8,2),Margin=new Thickness(0,0,6,0),ToolTip="Pick the color this row removes"};
         choose.Click+=(_,_)=>{
             var chosen=ColorPickerWindow.Pick(this,string.IsNullOrWhiteSpace(key.Color)?"#FF0000FF":key.Color);
             if(chosen is null)return;
@@ -465,7 +472,7 @@ public partial class ScorebugEditorWindow : Window
         row.Children.Add(choose);
         var swatch=new Border{Width=18,Height=18,CornerRadius=new CornerRadius(4),BorderThickness=new Thickness(1),
             Margin=new Thickness(0,0,6,0),
-            Background=TryColor(key.Color,out var colour)?new SolidColorBrush(colour):Brushes.Transparent};
+            Background=TryColor(key.Color,out var color)?new SolidColorBrush(color):Brushes.Transparent};
         DockPanel.SetDock(swatch,Dock.Left);
         row.Children.Add(swatch);
         return row;
@@ -519,7 +526,7 @@ public partial class ScorebugEditorWindow : Window
         Render();
     }
 
-    /// <summary>Adds one more key colour to this layout's hand-over video.</summary>
+    /// <summary>Adds one more key color to this layout's hand-over video.</summary>
     void TransitionKeyAdd_Click(object sender,RoutedEventArgs e)
     {
         _catalog.Update(layout=>
@@ -531,7 +538,7 @@ public partial class ScorebugEditorWindow : Window
         SyncTransitionVideo();
     }
 
-    /// <summary>Extra keys on the hand-over video. The KEY… colour edits the first one.</summary>
+    /// <summary>Extra keys on the hand-over video. The KEY… color edits the first one.</summary>
     void RefreshTransitionKeyRows()
     {
         if(TransitionKeyRows is null)return;
@@ -718,7 +725,7 @@ public partial class ScorebugEditorWindow : Window
         if (!_catalog.UpdateLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
         _stateSignature = "";
         RefreshStates();
-        StateHintText.Text = $"  Updated {name} with the current canvas · it keeps this text, colour, size and position every time it is taken.";
+        StateHintText.Text = $"  Updated {name} with the current canvas · it keeps this text, color, size and position every time it is taken.";
     }
 
     void StateRename_Click(object sender, RoutedEventArgs e)
@@ -752,7 +759,7 @@ public partial class ScorebugEditorWindow : Window
 
     /// <summary>
     /// A saved look is edited on its own. Every change made while a state is selected is written
-    /// back into that state, so switching chips never carries one look's text, colour or position
+    /// back into that state, so switching chips never carries one look's text, color or position
     /// into another and the states stay individual without pressing Update after each edit.
     /// </summary>
     // True while a state hand-over picker writes the layout: that is not an artwork edit, so the
@@ -838,7 +845,8 @@ public partial class ScorebugEditorWindow : Window
         if(ScoreAnimationRows is null)return;
         var layout=_catalog.Layout;
         var rules=(layout.ScoreAnimations??[]).Where(rule=>!rule.IsEmpty).ToArray();
-        var signature=layout.Id+"|"+string.Join(";",rules.Select(rule=>
+        var signature=layout.Id+"|"+string.Join(";",_catalog.Animations.Select(clip=>clip.Id+":"+clip.Name))
+            +"|"+string.Join(";",rules.Select(rule=>
             $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}:{rule.TargetId}:{rule.Seconds?.ToString("0.###",CultureInfo.InvariantCulture) ?? "auto"}"));
         _scoreAnimationLoading=true;
         try
@@ -1466,7 +1474,7 @@ public partial class ScorebugEditorWindow : Window
 
     static readonly ColorSourceOption[] ColorSources =
     [
-        new(ScorebugColorSource.Custom, "Custom colour"),
+        new(ScorebugColorSource.Custom, "Custom color"),
         new(ScorebugColorSource.HomePrimary, "Home · primary"),
         new(ScorebugColorSource.HomeSecondary, "Home · secondary"),
         new(ScorebugColorSource.AwayPrimary, "Visitors · primary"),
@@ -1671,7 +1679,7 @@ public partial class ScorebugEditorWindow : Window
     Slider? _effectAmount;
     TextBlock? _effectReadout;
     bool _effectSync;
-    // A glow layer's own light: colour and strength, edited here instead of in a text panel.
+    // A glow layer's own light: color and strength, edited here instead of in a text panel.
 
 
     ScorebugElement? Selected => _selectedId is null ? null : _catalog.Layout.Elements.FirstOrDefault(x=>x.Id==_selectedId);
@@ -1747,7 +1755,7 @@ public partial class ScorebugEditorWindow : Window
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(Render);return;}
         if(_skipRebuild)return;
         if(_dragElement is not null)return; // never rebuild under an active gesture
-        // Say plainly when this design is not the one on air. Materials, colours and words edited
+        // Say plainly when this design is not the one on air. Materials, colors and words edited
         // here only reach the audience once this layout is published.
         var display=_catalog.FindDisplay(_catalog.ActiveDisplay.Id);
         var onAir=display is null||_catalog.IsPublished(display.Id,display.ActiveIndex);
@@ -1785,10 +1793,10 @@ public partial class ScorebugEditorWindow : Window
         // Elements (video especially) must never paint outside the artwork they belong to.
         DesignCanvas.ClipToBounds=true;
         CanvasInfo.Text=$"{_catalog.Layout.Name} · {_catalog.Layout.Width} × {_catalog.Layout.Height} · drag elements to reposition";
-        // The artwork backdrop is the layout's own colour, and it is exactly what the preview and
+        // The artwork backdrop is the layout's own color, and it is exactly what the preview and
         // every audience window paint behind the graphic.
         var backdrop=ScorebugRender.ParseBrush(_catalog.Layout.Background);
-        // Only the artwork takes the backdrop: the letterbox around it stays the panel colour, so
+        // Only the artwork takes the backdrop: the letterbox around it stays the panel color, so
         // the canvas edge is unmistakable at the top and the bottom.
         DesignCanvas.Background=backdrop;
         RefreshCanvasGrid();
@@ -1802,7 +1810,7 @@ public partial class ScorebugEditorWindow : Window
             SyncTransitionVideo();
             _canvasLoading=false;
             CanvasBackgroundSwatch.Background=backdrop;
-            CanvasBackgroundSwatch.ToolTip=$"Backdrop colour: {_catalog.Layout.Background}";
+            CanvasBackgroundSwatch.ToolTip=$"Backdrop color: {_catalog.Layout.Background}";
         }
         // Reuse the visual for every element that still exists instead of clearing the canvas. Taking
         // a MediaElement out of the visual tree stops its decoder, so a full rebuild on each edit
@@ -1892,7 +1900,7 @@ public partial class ScorebugEditorWindow : Window
                     // Resolved against this window, not the application: the operator's accent lives
                     // in the window's resources, so reading the app's copy always returned the stock
                     // green around the layout being designed. A resource reference also follows a
-                    // later Preferences change instead of freezing the colour of the moment.
+                    // later Preferences change instead of freezing the color of the moment.
                     tile.SetResourceReference(Control.BorderBrushProperty,"Accent");
                     label.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
                 }
@@ -1901,7 +1909,7 @@ public partial class ScorebugEditorWindow : Window
                 stack.Children.Add(label);
                 var target=index;
                 tile.Content=stack;
-                // The theme pass repaints every button it meets; these tiles carry their own colours.
+                // The theme pass repaints every button it meets; these tiles carry their own colors.
                 ThemeManager.SetSkipTheme(tile,true);
                 tile.Click+=(_,_)=>SelectLayoutFromStrip(target);
                 LayoutStrip.Children.Add(tile);
@@ -2310,7 +2318,7 @@ public partial class ScorebugEditorWindow : Window
                 ?new CornerRadius(Math.Max(0,item.CornerRadius)):new CornerRadius(0);
             ApplyAnimation(item,visual.Host);
         }
-        // The property panel's colour previews follow the typed colours in place, since an edit no
+        // The property panel's color previews follow the typed colors in place, since an edit no
         // longer rebuilds the canvas and therefore no longer reloads the panel.
         RefreshColorSwatches();
         UpdateGroupSelectionAdorners();
@@ -2568,7 +2576,7 @@ public partial class ScorebugEditorWindow : Window
             FontInput.SelectedItem=FontCatalog.All.FirstOrDefault(c=>string.Equals(c.Source,font.Source,StringComparison.OrdinalIgnoreCase))??font;
             BoldInput.IsChecked=e.Bold; ItalicInput.IsChecked=e.Italic;
             UnderlineInput.IsChecked=e.Underline; StrikeInput.IsChecked=e.StrikeThrough;
-            // Show the colour that actually paints, so a palette slot is never an empty box.
+            // Show the color that actually paints, so a palette slot is never an empty box.
             ColorInput.Text=string.IsNullOrWhiteSpace(e.Foreground)?ScorebugRender.ResolveForeground(e,_engine.State):e.Foreground;
             BackgroundInput.Text=string.IsNullOrWhiteSpace(e.Background)?ScorebugRender.ResolveBackground(e,_engine.State):e.Background;
             BorderColorInput.Text=e.BorderColor; BorderWidthInput.Text=e.BorderThickness.ToString("0.#");
@@ -2582,7 +2590,7 @@ public partial class ScorebugEditorWindow : Window
             PlayClockLeadingZeroInput.IsChecked=e.PlayClockLeadingZero;
             GameClockLeadingZeroInput.IsChecked=e.GameClockLeadingZero;
             ClockDecimalsInput.SelectedIndex=Math.Clamp(e.ClockDecimals,0,2);
-            RecordDivisionInput.IsChecked=e.RecordIncludesDivision;
+            RecordDivisionInput.SelectedIndex=e.RecordIncludesDivision?1:0;
             TransitionShrinkInput.Text=Math.Clamp(e.TransitionShrink,0.2,1).ToString("0.##");
             TransitionJumpHeightInput.Text=Math.Clamp(e.TransitionJumpHeight,0,300).ToString("0.#");
             TransitionJumpDirectionInput.SelectedIndex=(int)Math.Clamp((int)e.TransitionJumpDirection,0,JumpDirectionLabels.Length-1);
@@ -2688,7 +2696,7 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>
-    /// Paints the colour previews in the property panel. A hex box on its own never showed what
+    /// Paints the color previews in the property panel. A hex box on its own never showed what
     /// an element (or a team palette slot) actually draws; these swatches do.
     /// </summary>
     void RefreshColorSwatches()
@@ -2697,8 +2705,8 @@ public partial class ScorebugEditorWindow : Window
         TextColorSwatch.Background=item is null?Brushes.Transparent:ScorebugRender.ParseBrush(ScorebugRender.ResolveForeground(item,_engine.State));
         BackgroundColorSwatch.Background=item is null||item.TransparentBackground?Brushes.Transparent:ScorebugRender.ParseBrush(ScorebugRender.ResolveBackground(item,_engine.State));
         GradientColorSwatch.Background=item is null||item.TransparentBackground||!item.BackgroundGradient?Brushes.Transparent:ScorebugRender.ParseBrush(_engine.State.ColorFor(item.BackgroundSource2)??item.BackgroundColor2);
-        // The chosen outline colour shows even at width 0: the panel is where the colour is picked,
-        // and a hidden swatch made a just-chosen colour look like it had not taken.
+        // The chosen outline color shows even at width 0: the panel is where the color is picked,
+        // and a hidden swatch made a just-chosen color look like it had not taken.
         BorderColorSwatch.Background=item is null?Brushes.Transparent:ScorebugRender.ParseBrush(ScorebugRender.ResolveBorder(item,_engine.State));
         IconColorSwatch.Background=item is null?Brushes.Transparent:ScorebugRender.ParseBrush(ScorebugRender.ResolveIconColor(item,_engine.State));
         IconFillSwatch.Background=item is null||item.Icon!=ScorebugIcon.Bases?Brushes.Transparent:ScorebugRender.ParseBrush(ScorebugRender.ResolveIconFill(item,_engine.State));
@@ -2708,21 +2716,21 @@ public partial class ScorebugEditorWindow : Window
         IconBorderColorSwatch.ToolTip=item is null?null:$"Icon outline: {item.IconBorderColor}";
         IconBackgroundSwatch.ToolTip=item is null?null:string.IsNullOrWhiteSpace(item.IconBackground)?"No icon background":$"Icon background: {item.IconBackground}";
         IconUsedSwatch.ToolTip=item is null?null:$"Used timeout: {item.IconUsedColor}";
-        ChromaKeySwatch.Background=item is null||!TryColor(item.ChromaKeyColor,out var chromaColour)?Brushes.Transparent:new SolidColorBrush(chromaColour);
-        TextColorSwatch.ToolTip=item is null?null:$"Text colour: {ScorebugRender.ResolveForeground(item,_engine.State)}";
-        BackgroundColorSwatch.ToolTip=item is null?null:item.TransparentBackground?"No background box":$"Background colour: {ScorebugRender.ResolveBackground(item,_engine.State)}";
-        GradientColorSwatch.ToolTip=item is null||!item.BackgroundGradient?"No gradient":$"Second gradient colour: {_engine.State.ColorFor(item.BackgroundSource2)??item.BackgroundColor2}";
-        BorderColorSwatch.ToolTip=item is null||item.BorderThickness<=0?"No border":$"Border colour: {ScorebugRender.ResolveBorder(item,_engine.State)}";
-        IconColorSwatch.ToolTip=item is null?null:$"Icon colour: {ScorebugRender.ResolveIconColor(item,_engine.State)}";
+        ChromaKeySwatch.Background=item is null||!TryColor(item.ChromaKeyColor,out var chromaColor)?Brushes.Transparent:new SolidColorBrush(chromaColor);
+        TextColorSwatch.ToolTip=item is null?null:$"Text color: {ScorebugRender.ResolveForeground(item,_engine.State)}";
+        BackgroundColorSwatch.ToolTip=item is null?null:item.TransparentBackground?"No background box":$"Background color: {ScorebugRender.ResolveBackground(item,_engine.State)}";
+        GradientColorSwatch.ToolTip=item is null||!item.BackgroundGradient?"No gradient":$"Second gradient color: {_engine.State.ColorFor(item.BackgroundSource2)??item.BackgroundColor2}";
+        BorderColorSwatch.ToolTip=item is null||item.BorderThickness<=0?"No border":$"Border color: {ScorebugRender.ResolveBorder(item,_engine.State)}";
+        IconColorSwatch.ToolTip=item is null?null:$"Icon color: {ScorebugRender.ResolveIconColor(item,_engine.State)}";
         IconFillSwatch.ToolTip=item is null||item.Icon!=ScorebugIcon.Bases?"No bases":$"Base fill: {ScorebugRender.ResolveIconFill(item,_engine.State)}";
         ChromaKeySwatch.ToolTip=item is null||string.IsNullOrWhiteSpace(item.ChromaKeyColor)?"No chroma key":$"Chroma key: {item.ChromaKeyColor}";
     }
 
-    /// <summary>A colour box only takes typing when the element uses a fixed colour.</summary>
+    /// <summary>A color box only takes typing when the element uses a fixed color.</summary>
     void UpdateColorAvailability()
     {
         // The hex boxes stay editable even on a palette slot: typing into one switches the element
-        // to that fixed colour instead of silently writing a value the slot then overrides.
+        // to that fixed color instead of silently writing a value the slot then overrides.
         ColorInput.IsEnabled=Selected is not null;
         BackgroundInput.IsEnabled=Selected is not null;
         var gradientOn=Selected is not null && GradientInput.IsChecked==true;
@@ -2751,7 +2759,7 @@ public partial class ScorebugEditorWindow : Window
         var any=e is not null;
         // An HTML element has no printed value, but its markup is edited in the same content box.
         TextSection.Visibility=text||kind==ScorebugElementKind.Html?Visibility.Visible:Visibility.Collapsed;
-        // Type is typography: a logo, shape or video has no text to set a face, weight or colour on.
+        // Type is typography: a logo, shape or video has no text to set a face, weight or color on.
         FontSection.Visibility=text?Visibility.Visible:Visibility.Collapsed;
         // Every kind of element can be turned: text rotates its glyphs, while a logo, image, shape
         // or video turns its whole box. Hiding this for a logo made it look like rotation was
@@ -2778,7 +2786,9 @@ public partial class ScorebugEditorWindow : Window
         var boundSource=$"{e?.Content} {e?.IconToken}";
         PeriodSection.Visibility=text&&e!.Content.Contains("{{PERIOD}}",StringComparison.OrdinalIgnoreCase)?Visibility.Visible:Visibility.Collapsed;
         TeamRecordSection.Visibility=any&&(boundSource.Contains("{{HOME_RECORD}}",StringComparison.OrdinalIgnoreCase)
-            ||boundSource.Contains("{{AWAY_RECORD}}",StringComparison.OrdinalIgnoreCase))?Visibility.Visible:Visibility.Collapsed;
+            ||boundSource.Contains("{{AWAY_RECORD}}",StringComparison.OrdinalIgnoreCase)
+            ||boundSource.Contains("{{HOME_DIVISION_RECORD}}",StringComparison.OrdinalIgnoreCase)
+            ||boundSource.Contains("{{AWAY_DIVISION_RECORD}}",StringComparison.OrdinalIgnoreCase))?Visibility.Visible:Visibility.Collapsed;
         // Down caps and the play-clock colon belong to the element, so each one can choose its
         // own typography without changing every other value on every display. Icons and HTML can
         // carry the same tokens as a text block, so their options stay reachable too.
@@ -2797,7 +2807,7 @@ public partial class ScorebugEditorWindow : Window
         // "Add player data" button instead, so the pickers stay off every other element.
         PlayerDataSection.Visibility=text&&PlayerToken.IsMatch(e!.Content)?Visibility.Visible:Visibility.Collapsed;
         IconSection.Visibility=text?Visibility.Visible:Visibility.Collapsed;
-        // The fill only appears for the diamond: bars and the possession dot have one colour.
+        // The fill only appears for the diamond: bars and the possession dot have one color.
         BaseFillPanel.Visibility=text&&IconInput.SelectedItem is ScorebugIcon.Bases?Visibility.Visible:Visibility.Collapsed;
         // The made-icon picker only means something once the icon itself is a made one.
         // The Made icon row and its Icon Creator button stay visible for every text element: the
@@ -2825,7 +2835,7 @@ public partial class ScorebugEditorWindow : Window
         IconFlipInput.Visibility=text&&icon is ScorebugIcon.PossessionDot or ScorebugIcon.PossessionArrow?Visibility.Visible:Visibility.Collapsed;
         IconRotationPanel.Visibility=text&&icon!=ScorebugIcon.None?Visibility.Visible:Visibility.Collapsed;
         IconLookPanel.Visibility=text&&icon!=ScorebugIcon.None?Visibility.Visible:Visibility.Collapsed;
-        // A used timeout keeps its bar or pip in the used-timeout colour, so the colour stays a
+        // A used timeout keeps its bar or pip in the used-timeout color, so the color stays a
         // real setting for both bars and dots.
         IconUsedPanel.Visibility=text&&countedIcon?Visibility.Visible:Visibility.Collapsed;
         // Only show the extra tuning that the chosen crossings actually use. A plain fade does
@@ -2906,8 +2916,12 @@ public partial class ScorebugEditorWindow : Window
         AnimationInput.ItemsSource=Enum.GetValues<ScorebugAnimation>().Cast<object>()
             .Concat(MotionClip.AnimationPresets.Select(name=>new AnimationPresetChoice(name)))
             .Concat(_catalog.Animations.Select(clip=>new MotionClipChoice(clip,"Saved · "+clip.Name))).ToArray();
+        // Value change offers the built-in crossings, every saved transition and every saved
+        // animation from the Animation Maker, so a named value animation such as Shrink wheel or
+        // Spin flip can be picked straight into the Behaviour picker.
         TransitionInput.ItemsSource=Enum.GetValues<ScorebugTransition>().Cast<object>()
-            .Concat(_catalog.Transitions.Select(clip=>new MotionClipChoice(clip,"Saved · "+clip.Name))).ToArray();
+            .Concat(_catalog.Transitions.Select(clip=>new MotionClipChoice(clip,"Saved · "+clip.Name)))
+            .Concat(_catalog.Animations.Select(clip=>new MotionClipChoice(clip,"Animation · "+clip.Name))).ToArray();
         AnimationInput.SelectedItem=KeepMotionChoice(AnimationInput,animation);
         TransitionInput.SelectedItem=KeepMotionChoice(TransitionInput,transition);
         RefreshLayoutTransitionChoices();
@@ -2971,20 +2985,20 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_loading||_resizing||_resizeSettling||Selected is null)return;
         // Every Add button creates an element with no background box. The moment a background
-        // colour, palette slot or gradient is chosen, that flag has to come off — otherwise the
+        // color, palette slot or gradient is chosen, that flag has to come off — otherwise the
         // new paint is discarded at the last step and the swatch stays blank.
         if(TransparentBackgroundInput is not null&&TransparentBackgroundInput.IsChecked==true
             &&(sender==BackgroundInput||sender==GradientColorInput||sender==BackgroundSourceInput||sender==GradientSourceInput
                ||(sender==GradientInput&&GradientInput.IsChecked==true)))
             TransparentBackgroundInput.IsChecked=false;
-        // Typing a fixed colour has to take the element off its palette slot, or the slot keeps
+        // Typing a fixed color has to take the element off its palette slot, or the slot keeps
         // overriding the typed value and the change looks like it did nothing.
         if(sender==ColorInput&&(ForegroundSourceInput.SelectedItem as ColorSourceOption)?.Source!=ScorebugColorSource.Custom)ForegroundSourceInput.SelectedItem=ColorSources[0];
         else if(sender==BackgroundInput&&(BackgroundSourceInput.SelectedItem as ColorSourceOption)?.Source!=ScorebugColorSource.Custom)BackgroundSourceInput.SelectedItem=ColorSources[0];
         else if(sender==BorderColorInput&&(BorderSourceInput.SelectedItem as ColorSourceOption)?.Source!=ScorebugColorSource.Custom)BorderSourceInput.SelectedItem=ColorSources[0];
         else if(sender==GradientColorInput&&(GradientSourceInput.SelectedItem as ColorSourceOption)?.Source!=ScorebugColorSource.Custom)GradientSourceInput.SelectedItem=ColorSources[0];
         if(sender==ForegroundSourceInput||sender==BackgroundSourceInput||sender==GradientSourceInput||sender==IconFillSourceInput){UpdateColorAvailability();SaveProperties();RefreshAllVisuals();RefreshColorSwatches();return;}
-        // The swatch has to follow the hex box, or a colour that did land reads as unchanged.
+        // The swatch has to follow the hex box, or a color that did land reads as unchanged.
         if(sender==ColorInput||sender==BackgroundInput||sender==BorderColorInput||sender==GradientColorInput||sender==ChromaKeyInput
             ||sender==IconBorderColorInput||sender==IconBackgroundInput||sender==IconUsedColorInput)RefreshColorSwatches();
         // The down transition is only a stored property: rebuilding the studio here would reload the
@@ -3025,6 +3039,14 @@ public partial class ScorebugEditorWindow : Window
             }
             return;
         }
+        if(sender==RecordDivisionInput)
+        {
+            // The record option only changes how the value prints; repaint in place instead of
+            // rebuilding the canvas and reloading the panel while the operator is choosing.
+            SaveProperties();
+            RefreshAllVisuals();
+            return;
+        }
         if(sender is ComboBox)
         {
             // The large presets are much bigger movements than a fade or slide. Leaving
@@ -3038,7 +3060,7 @@ public partial class ScorebugEditorWindow : Window
             // Shape/font/animation changes need fresh geometry or a new face.
             SaveProperties();
             // Choosing a different icon changes which properties exist (a diamond has a base fill)
-            // and whether the fill colour can be typed, so the panel is repainted with it.
+            // and whether the fill color can be typed, so the panel is repainted with it.
             if(sender==IconInput){UpdatePropertyVisibility();UpdateColorAvailability();RefreshColorSwatches();}
             if(sender==ShapeInput)UpdatePropertyVisibility();
             if(sender==TransitionInput)UpdatePropertyVisibility();
@@ -3064,7 +3086,7 @@ public partial class ScorebugEditorWindow : Window
 
     /// <summary>
     /// Writes the property panel onto the graphic. With several rows selected every visual property
-    /// lands on all of them, so a background, border or colour is set once for the whole group; the
+    /// lands on all of them, so a background, border or color is set once for the whole group; the
     /// name and the content stay with the primary element, because those are what makes it that
     /// element rather than another one.
     /// </summary>
@@ -3166,7 +3188,7 @@ public partial class ScorebugEditorWindow : Window
         if(cropTop+cropBottom>0.9)cropBottom=Math.Max(0,0.9-cropTop);
         var chromaKey=ChromaKeyInput.Text.Trim();
         // Accept a bare hex string, the way an operator usually types one. The model always stores
-        // a colour the video surface can parse, and the save is immediate for this field.
+        // a color the video surface can parse, and the save is immediate for this field.
         if(chromaKey.Length>0&&chromaKey[0]!='#'&&chromaKey.All(Uri.IsHexDigit)
             &&chromaKey.Length is 3 or 4 or 6 or 8)chromaKey="#"+chromaKey;
         var chromaKeyOk=chromaKey.Length==0||TryColor(chromaKey,out _);
@@ -3181,7 +3203,7 @@ public partial class ScorebugEditorWindow : Window
         var playClockLeadingZero=PlayClockLeadingZeroInput.IsChecked==true;
         var gameClockLeadingZero=GameClockLeadingZeroInput.IsChecked==true;
         var clockDecimals=Math.Clamp(ClockDecimalsInput.SelectedIndex,0,2);
-        var recordDivision=RecordDivisionInput.IsChecked==true;
+        var recordDivision=RecordDivisionInput.SelectedIndex==1;
         var transitionShrinkOk=double.TryParse(TransitionShrinkInput.Text,out var transitionShrinkRaw);
         var transitionShrink=Math.Clamp(transitionShrinkOk?transitionShrinkRaw:0.82,0.2,1);
         var transitionJumpOk=double.TryParse(TransitionJumpHeightInput.Text,out var transitionJumpRaw);
@@ -3414,7 +3436,7 @@ public partial class ScorebugEditorWindow : Window
             foreach(var target in layout.Elements.Where(z=>ids.Contains(z.Id)))
             {
                 // Name and content belong to one element. With a group selected, a secondary element
-                // only takes the properties this edit actually changed, so setting a colour never
+                // only takes the properties this edit actually changed, so setting a color never
                 // rewrites its size, tag, text or position.
                 if(target.Id!=id)
                 {
@@ -3462,6 +3484,10 @@ public partial class ScorebugEditorWindow : Window
                 if(periodFormat is not null||target.PeriodFormat is not null)target.PeriodFormat=periodFormat;
                 if(timecodeFormat is not null||target.TimecodeFormat is not null)target.TimecodeFormat=timecodeFormat;
                 target.DownCaps=downCaps;
+                // RecordIncludesDivision lives in groupEdits for a multi-selection; the primary
+                // element is written field by field, so without this line the choice never stuck
+                // and the checkbox reset the moment the element moved.
+                target.RecordIncludesDivision=recordDivision;
                 target.PlayClockColon=playClockColon;
                 target.PlayClockLeadingZero=playClockLeadingZero;
                 target.GameClockLeadingZero=gameClockLeadingZero;
@@ -5393,7 +5419,7 @@ public partial class ScorebugEditorWindow : Window
         if(picked is not null)SetCanvasBackground(picked);
     }
 
-    /// <summary>Typing a valid colour repaints the backdrop as you go; half-typed hex is ignored.</summary>
+    /// <summary>Typing a valid color repaints the backdrop as you go; half-typed hex is ignored.</summary>
     void CanvasBackgroundInput_Changed(object sender,TextChangedEventArgs e)
     {
         if(_canvasLoading)return;

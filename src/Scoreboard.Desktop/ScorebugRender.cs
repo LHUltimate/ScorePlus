@@ -20,7 +20,7 @@ internal static class ScorebugRender
         catch { return Brushes.Transparent; }
     }
 
-    /// <summary>The colour an element actually draws, after its team-palette slot is resolved.</summary>
+    /// <summary>The color an element actually draws, after its team-palette slot is resolved.</summary>
     public static string ResolveForeground(ScorebugElement item, GameState? state) =>
         state?.ColorFor(item.ForegroundSource) ?? item.Foreground;
 
@@ -30,23 +30,23 @@ internal static class ScorebugRender
         return string.IsNullOrWhiteSpace(slot) ? item.Background : slot;
     }
 
-    /// <summary>The gradient's second colour, after its team-palette slot is resolved.</summary>
+    /// <summary>The gradient's second color, after its team-palette slot is resolved.</summary>
     public static string ResolveBackground2(ScorebugElement item, GameState? state) =>
         state?.ColorFor(item.BackgroundSource2) ?? item.BackgroundColor2;
 
     /// <summary>
-    /// What the background actually paints, as a comparable string: a colour, a gradient, or a
+    /// What the background actually paints, as a comparable string: a color, a gradient, or a
     /// gradient carrying a material finish. Views cache on this so a brush is only rebuilt on change.
     /// </summary>
     public static string BackgroundSignature(ScorebugElement item, GameState? state) => Paint.Signature(item, state);
 
     /// <summary>
-    /// The brush an element's box is painted with: a flat colour, a multi-stop or radial gradient,
+    /// The brush an element's box is painted with: a flat color, a multi-stop or radial gradient,
     /// or the same paint under a texture, faded by the plate's own opacity.
     /// </summary>
     public static Brush BackgroundBrush(ScorebugElement item, GameState? state = null) => Paint.Background(item, state);
 
-    /// <summary>The colour of the element's outline, after its team-palette slot is resolved.</summary>
+    /// <summary>The color of the element's outline, after its team-palette slot is resolved.</summary>
     public static string ResolveBorder(ScorebugElement item, GameState? state) =>
         state?.ColorFor(item.BorderSource) ?? item.BorderColor;
 
@@ -99,16 +99,16 @@ internal static class ScorebugRender
     }
 
     /// <summary>
-    /// The colour the inside of a baseball base is filled with. Empty follows the element's text
-    /// colour, so an existing diamond keeps its look; a palette slot follows that team.
+    /// The color the inside of a baseball base is filled with. Empty follows the element's text
+    /// color, so an existing diamond keeps its look; a palette slot follows that team.
     /// </summary>
     public static string ResolveIconFill(ScorebugElement item, GameState? state) =>
         item.IconFillSource != ScorebugColorSource.Custom
             ? state?.ColorFor(item.IconFillSource) ?? item.IconFillColor
             : string.IsNullOrWhiteSpace(item.IconFillColor) ? ResolveForeground(item, state) : item.IconFillColor;
 
-    /// <summary>The colour the icon actually draws with: its own colour, a made icon's resolved
-    /// state colour, or the element's text colour when neither one is set.</summary>
+    /// <summary>The color the icon actually draws with: its own color, a made icon's resolved
+    /// state color, or the element's text color when neither one is set.</summary>
     public static string ResolveIconColor(ScorebugElement item, GameState? state)
     {
         if (!string.IsNullOrWhiteSpace(item.IconColor)) return item.IconColor;
@@ -189,9 +189,9 @@ internal static class ScorebugRender
     public static ScorebugTextBlock MakeText(ScorebugElement item, string text, GameState? state = null)
     {
         var block = new ScorebugTextBlock(item);
-        // The constructor can only use the element's fixed colour. Studio, preview and output all
+        // The constructor can only use the element's fixed color. Studio, preview and output all
         // build text before any refresh happens, so a team-palette slot has to resolve right here
-        // or the value draws in the wrong colour until something else repaints it.
+        // or the value draws in the wrong color until something else repaints it.
         block.ApplyStyle(item, state);
         block.UpdateText(text, ScorebugTransition.Cut);
         return block;
@@ -256,7 +256,7 @@ internal static class ScorebugRender
         line.Y2 = vertical ? 1 : 0.5;
     }
 
-    /// <summary>Applies text, colour, font and style to whatever content an element created.</summary>
+    /// <summary>Applies text, color, font and style to whatever content an element created.</summary>
     public static void ApplyToContent(FrameworkElement content, ScorebugElement item, GameState? state = null, string? text = null)
     {
         switch (content)
@@ -1064,7 +1064,7 @@ public sealed class ScorebugLogoView : Grid
         }
         _image.Visibility = found ? Visibility.Visible : Visibility.Collapsed;
         // A material on either side of the Paint & Texture window follows the logo's silhouette.
-        // Keep the fallback colour neutral: a transparent logo has no plate colour of its own.
+        // Keep the fallback color neutral: a transparent logo has no plate color of its own.
         ApplyFinish(_textFinish, found ? Paint.TextureWash(item.TextTexture, Color.FromRgb(0xC8, 0xC8, 0xC8)) : null, found, item.TextTexture);
         ApplyFinish(_plateFinish, found ? Paint.TextureWash(item.BackgroundTexture, Color.FromRgb(0xC8, 0xC8, 0xC8)) : null, found, item.BackgroundTexture);
         if (_placeholder is null) return;
@@ -1341,7 +1341,7 @@ public sealed class ScorebugTextBlock : TextBlock
             return;
         }
         // A hand-over built in the transition maker wins over the preset: the old value leaves on
-        // the clip's exit keys and the new one arrives on its enter keys, colour keys and all.
+        // the clip's exit keys and the new one arrives on its enter keys, color keys and all.
         if (_style?.MotionTransition is { } clip && IsLoaded && clip.Phases.Any(phase => phase.Enabled && !phase.IsEmpty))
         {
             PlayMotionTransition(text, clip);
@@ -1386,7 +1386,7 @@ public sealed class ScorebugTextBlock : TextBlock
     }
 
     /// <summary>
-    /// Plays the element's crossing again for the value already showing. New series at 1st &amp; 10
+    /// Plays the element's crossing again for the value already showing. New Series at 1st &amp; 10
     /// prints the same words, so the ordinary update path had nothing to animate; this gives the
     /// down line its animation on purpose.
     /// </summary>
@@ -2189,7 +2189,7 @@ public sealed class ScorebugIconView : Grid
         }
         else if (Icon is ScorebugIcon.YellowCard or ScorebugIcon.RedCard)
         {
-            // A card is its own colour, not the plate's: a yellow card has to read yellow from the
+            // A card is its own color, not the plate's: a yellow card has to read yellow from the
             // far side of the arena. It is drawn slightly taller than wide, like the real thing.
             _card = new Rectangle
             {
@@ -2257,7 +2257,7 @@ public sealed class ScorebugIconView : Grid
         Update(text);
     }
 
-    /// <summary>Draws a made icon: its glyph, colour and plate, sized to the element's own box.</summary>
+    /// <summary>Draws a made icon: its glyph, color and plate, sized to the element's own box.</summary>
     void UpdateCustom()
     {
         if (_customText is null || _customHost is null) return;
@@ -2460,7 +2460,7 @@ public sealed class ScorebugIconView : Grid
         if (_bars is not null)
             foreach (var bar in _bars.Children.OfType<Shape>()) Outline(bar);
         // A base already has a faint outline of its own when the icon border is turned off; the
-        // element's outline width and colour replace that on each base when it is turned on.
+        // element's outline width and color replace that on each base when it is turned on.
         for (var index = 0; index < _baseSquares.Count; index++)
         {
             var square = _baseSquares[index];
@@ -2517,7 +2517,7 @@ public sealed class ScorebugIconView : Grid
             return;
         }
         var state = _state?.Invoke();
-        // The icon can carry its own colour, which is what makes a flag icon read as a flag rather
+        // The icon can carry its own color, which is what makes a flag icon read as a flag rather
         // than as part of the score text it happens to share a box with.
         var foreground = string.IsNullOrWhiteSpace(_item.IconColor)
             ? ScorebugRender.ResolveForeground(_item, state)
@@ -2529,7 +2529,7 @@ public sealed class ScorebugIconView : Grid
             var third = state is not null && SportValues.Read(state, "baseball.third") != 0;
             var width = Math.Max(24, _item.Width);
             var height = Math.Max(24, _item.Height);
-            // The three bases are built once for a given size and colour, then only lit and cleared.
+            // The three bases are built once for a given size and color, then only lit and cleared.
             // Rebuilding them on every runner (what this used to do) threw away the squares mid-change,
             // so a value-change animation had nothing to animate.
             var lit = new[] { third, second, first };
@@ -2604,7 +2604,7 @@ public sealed class ScorebugIconView : Grid
                 remaining = Math.Clamp(_item.IconVisitors ? state.AwayTimeouts : state.HomeTimeouts, 0, 12);
                 limit = _item.IconVisitors ? state.AwayTimeoutLimit : state.HomeTimeoutLimit;
             }
-            // The whole allotment stays on the graphic. A used timeout turns the used-timeout colour,
+            // The whole allotment stays on the graphic. A used timeout turns the used-timeout color,
             // and the direction decides which end those used bars gather at: from the right by
             // default (so the remaining timeouts sit on the left), or from the left when flipped.
             var count = Math.Clamp(Math.Max(remaining, limit), 0, 12);
@@ -2666,7 +2666,7 @@ public sealed class ScorebugIconView : Grid
             }
             else
             {
-                // A size, colour or corner change updates the existing bars in place instead of
+                // A size, color or corner change updates the existing bars in place instead of
                 // rebuilding them, so the row never flickers while the slider moves.
                 var index = 0;
                 foreach (var child in _bars.Children.OfType<Shape>())
@@ -2960,7 +2960,7 @@ public sealed class ScorebugIconView : Grid
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.55, 1, duration.Value) { EasingFunction = easing });
     }
 
-    /// <summary>Lit: the inside takes the base fill, the outline the text colour. Empty: a faint outline only.</summary>
+    /// <summary>Lit: the inside takes the base fill, the outline the text color. Empty: a faint outline only.</summary>
     void ApplyBaseLook(Rectangle square, bool on)
     {
         square.Fill = on ? _baseFill : Brushes.Transparent;

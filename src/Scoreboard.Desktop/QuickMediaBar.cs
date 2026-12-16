@@ -16,16 +16,17 @@ public sealed class QuickMediaBar : Border
     const int Slots = 12;
 
     readonly MediaSession _session;
-    readonly string _theme;
+    string _theme;
     readonly Button[] _buttons = new Button[Slots];
+    TextBlock? _caption;
 
-    readonly Color _panel = Color.FromRgb(0x09, 0x10, 0x18);
-    readonly Color _surface = Color.FromRgb(0x10, 0x18, 0x24);
-    readonly Color _text = Color.FromRgb(0xF4, 0xF7, 0xFB);
-    readonly Color _muted = Color.FromRgb(0x93, 0xA2, 0xB5);
-    readonly Color _edge = Color.FromRgb(0x2A, 0x3A, 0x4A);
-    readonly Color _accentEdge;
-    readonly Color _accentFill;
+    Color _panel;
+    Color _surface;
+    Color _text;
+    Color _muted;
+    Color _edge;
+    Color _accentEdge;
+    Color _accentFill;
 
     public event Action<string>? Status;
 
@@ -33,8 +34,7 @@ public sealed class QuickMediaBar : Border
     {
         _session = session;
         _theme = theme;
-        _accentEdge = UiPalette.Accent(PreferencesStore.Load());
-        _accentFill = UiPalette.Mix(_accentEdge, _panel, 0.66);
+        SetPalette(theme);
 
         Background = new SolidColorBrush(_panel);
         CornerRadius = new CornerRadius(9);
@@ -45,14 +45,15 @@ public sealed class QuickMediaBar : Border
         var panel = new StackPanel();
         if (!compact)
         {
-            panel.Children.Add(new TextBlock
+            _caption = new TextBlock
             {
                 Text = "QUICK MEDIA",
                 Foreground = new SolidColorBrush(_muted),
                 FontSize = 9,
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(1, 0, 0, 4)
-            });
+            };
+            panel.Children.Add(_caption);
         }
 
         var row = new UniformGrid { Rows = 3, Columns = 4 };
@@ -80,6 +81,28 @@ public sealed class QuickMediaBar : Border
         Child = panel;
 
         _session.StateChanged += Refresh;
+        Refresh();
+    }
+
+    void SetPalette(string theme)
+    {
+        var palette = ThemeManager.ChromeColors(theme);
+        _panel = palette.Panel;
+        _surface = palette.Surface;
+        _text = palette.Text;
+        _muted = palette.Muted;
+        _edge = palette.Border;
+        _accentEdge = UiPalette.Accent(PreferencesStore.Load());
+        _accentFill = UiPalette.Mix(_accentEdge, _panel, 0.66);
+    }
+
+    /// <summary>Repaints the bar for the chosen theme, without rebuilding the buttons.</summary>
+    public void ApplyTheme(string theme)
+    {
+        _theme = theme;
+        SetPalette(theme);
+        Background = new SolidColorBrush(_panel);
+        if (_caption is not null) _caption.Foreground = new SolidColorBrush(_muted);
         Refresh();
     }
 

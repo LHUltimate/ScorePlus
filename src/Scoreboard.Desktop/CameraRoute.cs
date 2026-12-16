@@ -200,4 +200,18 @@ public static class CameraRouting
         Cameras.Clear();
         Changed?.Invoke();
     }
+
+    /// <summary>Replaces the live routing with the shared take from another machine.</summary>
+    public static void Replace(IReadOnlyDictionary<string, int>? active)
+    {
+        var next = (active ?? new Dictionary<string, int>())
+            .Where(pair => !string.IsNullOrWhiteSpace(pair.Key))
+            .GroupBy(pair => pair.Key.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => Math.Max(0, group.Last().Value), StringComparer.OrdinalIgnoreCase);
+        if (next.Count == Cameras.Count
+            && next.All(pair => Cameras.TryGetValue(pair.Key, out var index) && index == pair.Value)) return;
+        Cameras.Clear();
+        foreach (var pair in next) Cameras[pair.Key] = pair.Value;
+        Changed?.Invoke();
+    }
 }

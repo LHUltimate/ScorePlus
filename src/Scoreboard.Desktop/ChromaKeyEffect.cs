@@ -7,7 +7,7 @@ using Scoreboard.Core;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// Makes one selected colour transparent in a video picture. The colour and its tolerance are
+/// Makes one selected color transparent in a video picture. The color and its tolerance are
 /// passed to a small pixel shader, so a green screen works on live camera frames, decoded replay
 /// frames and file video alike; nothing is left behind as a black or green rectangle.
 /// </summary>
@@ -25,7 +25,7 @@ public sealed class ChromaKeyEffect : ShaderEffect
         nameof(KeyColor), typeof(Color), typeof(ChromaKeyEffect),
         new UIPropertyMetadata(Color.FromRgb(0, 177, 64), PixelShaderConstantCallback(0)));
 
-    /// <summary>RGB distance still treated as the key colour. 0 keys only the exact colour.</summary>
+    /// <summary>RGB distance still treated as the key color. 0 keys only the exact color.</summary>
     public static readonly DependencyProperty ToleranceProperty = DependencyProperty.Register(
         nameof(Tolerance), typeof(double), typeof(ChromaKeyEffect),
         new UIPropertyMetadata(0.16, PixelShaderConstantCallback(1)));
@@ -59,21 +59,21 @@ public sealed class ChromaKeyEffect : ShaderEffect
 
 /// <summary>
 /// Puts a picture through one shader pass per key. WPF applies a single Effect to an element, so a
-/// clip with two backdrops is wrapped in a Border per colour: each Border keys its whole subtree,
-/// and the picture comes out with every colour removed in a single rendered frame.
+/// clip with two backdrops is wrapped in a Border per color: each Border keys its whole subtree,
+/// and the picture comes out with every color removed in a single rendered frame.
 /// </summary>
 public static class ChromaKeyStack
 {
-    /// <summary>The keys that will actually run: a usable colour and a non-zero reach. A zero
+    /// <summary>The keys that will actually run: a usable color and a non-zero reach. A zero
     /// tolerance is the operator switching that row off.</summary>
-    public static List<(Color Colour, double Tolerance)> Active(IEnumerable<ChromaKeySpec>? keys)
+    public static List<(Color Color, double Tolerance)> Active(IEnumerable<ChromaKeySpec>? keys)
     {
         var list = new List<(Color, double)>();
         foreach (var key in keys ?? [])
         {
             if (key is null || key.Tolerance <= 0) continue;
-            if (!TryParse(key.Color, out var colour)) continue;
-            list.Add((colour, Math.Clamp(key.Tolerance, 0, 1)));
+            if (!TryParse(key.Color, out var color)) continue;
+            list.Add((color, Math.Clamp(key.Tolerance, 0, 1)));
             if (list.Count >= ChromaKeySpec.Max) break;
         }
         return list;
@@ -88,25 +88,25 @@ public static class ChromaKeyStack
         // The last key is the innermost pass: a Border's effect applies to its whole child tree.
         for (var index = active.Count - 1; index >= 0; index--)
         {
-            var (colour, tolerance) = active[index];
+            var (color, tolerance) = active[index];
             current = new Border
             {
                 Child = current,
-                Effect = new ChromaKeyEffect { KeyColor = colour, Tolerance = tolerance }
+                Effect = new ChromaKeyEffect { KeyColor = color, Tolerance = tolerance }
             };
         }
         return current;
     }
 
-    public static bool TryParse(string? text, out Color colour)
+    public static bool TryParse(string? text, out Color color)
     {
-        colour = Colors.Transparent;
+        color = Colors.Transparent;
         if (string.IsNullOrWhiteSpace(text)) return false;
         try
         {
             if (ColorConverter.ConvertFromString(text.Trim()) is Color parsed)
             {
-                colour = parsed;
+                color = parsed;
                 return true;
             }
         }

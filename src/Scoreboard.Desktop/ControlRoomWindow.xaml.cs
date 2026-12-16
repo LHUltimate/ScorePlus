@@ -28,6 +28,8 @@ public partial class ControlRoomWindow : Window
     readonly Action? _openVenueControl;
     readonly OperationsStore? _operations;
     readonly Func<IReadOnlyList<string>>? _showFiles;
+    readonly CollabLink? _collaboration;
+    readonly Action? _openReviewLibrary;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     ScorebugEditorWindow? _displayStudio;
     ContentStudioWindow? _contentStudio;
@@ -49,7 +51,8 @@ public partial class ControlRoomWindow : Window
         Action<Window>? openShow = null, Action<Window>? openVenue = null, NodeService? nodes = null,
         MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null,
         Action? openVenueControl = null, OperationsStore? operations = null,
-        Func<IReadOnlyList<string>>? showFiles = null)
+        Func<IReadOnlyList<string>>? showFiles = null, CollabLink? collaboration = null,
+        Action? openReviewLibrary = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -67,6 +70,8 @@ public partial class ControlRoomWindow : Window
         _openVenueControl = openVenueControl;
         _operations = operations;
         _showFiles = showFiles;
+        _collaboration = collaboration;
+        _openReviewLibrary = openReviewLibrary;
 
         Loaded += (_, _) =>
         {
@@ -78,9 +83,11 @@ public partial class ControlRoomWindow : Window
         _catalog.Changed += Changed;
         _engine.Changed += Changed;
         _venue.Changed += Changed;
+        PreviewSync.Changed += Changed;
         Refresh();
         Closed += (_, _) =>
         {
+            PreviewSync.Changed -= Changed;
             _catalog.Changed -= Changed;
             _engine.Changed -= Changed;
             _venue.Changed -= Changed;
@@ -151,7 +158,27 @@ public partial class ControlRoomWindow : Window
                 : FailoverRules.StateLabel(_operations.State.Cluster, _operations.State.Failover.MachineName,
                     DateTimeOffset.Now, _operations.State.Failover.Enabled)
                   + $" · {_operations.State.Rollouts.Count} rollouts";
+        if (FindName("ReviewStatus") is TextBlock reviewStatus)
+        {
+            var review = ReviewHub.Current?.Snapshot();
+            reviewStatus.Text = review is null ? "review hub not attached"
+                : $"{review.Plays.Count} play{(review.Plays.Count == 1 ? "" : "s")} · "
+                  + $"{review.Cutups.Count} cutup{(review.Cutups.Count == 1 ? "" : "s")} · "
+                  + $"{review.Publishes.Count} publish{(review.Publishes.Count == 1 ? "" : "es")}";
+        }
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
+    }
+
+    /// <summary>Opens the shared Review Library from the room map.</summary>
+    void ReviewLibrary_Click(object sender, RoutedEventArgs e)
+    {
+        if (_openReviewLibrary is null)
+        {
+            StatusText.Text = "REVIEW LIBRARY · not attached to this Control Room";
+            return;
+        }
+        _openReviewLibrary();
+        StatusText.Text = "REVIEW LIBRARY opened · plays, cutups, reports and publishing";
     }
 
     /// <summary>The Stage 8 desk: operators, audit, failover, backups, monitoring, rollouts, rehearsal.</summary>
@@ -159,7 +186,7 @@ public partial class ControlRoomWindow : Window
     {
         if (_operations is null) { StatusText.Text = "OPERATIONS · no operations document attached"; return; }
         if (_operationsWindow is { IsVisible: true }) { App.ActivateQuiet(_operationsWindow); return; }
-        _operationsWindow = new OperationsWindow(_catalog, _engine, _venue, _operations, _theme, _showFiles) { Owner = this };
+        _operationsWindow = new OperationsWindow(_catalog, _engine, _venue, _operations, _theme, _showFiles, _collaboration) { Owner = this };
         _operationsWindow.Closed += (_, _) => { _operationsWindow = null; Refresh(); };
         App.ShowQuiet(_operationsWindow);
         StatusText.Text = "OPERATIONS opened · operators, audit, failover, backups, monitoring, rollouts, rehearsal";
@@ -226,6 +253,8 @@ public partial class ControlRoomWindow : Window
         // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
         // stream.
         if (_liveBook is { } kept) { kept.Show(); kept.Activate(); return; }
+        NoticeWindow.Tell(this, "Stream Studio disclaimer",
+            "Stream Studio is very broken and should only be used for testing.", warning: true);
         _liveBook = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue.Store, _theme, OpenGraphicsWindow) { Owner = this };
         _liveBook.Closed += (_, _) => { _liveBook = null; Refresh(); };
         App.ShowQuiet(_liveBook);

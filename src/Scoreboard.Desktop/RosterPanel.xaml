@@ -147,7 +147,7 @@
       </Setter>
     </Style>
     <!-- The roster name and delete controls are actions, not neutral chrome: they wear the team's
-         accent and the theme's danger colour instead of the muted idle grey. -->
+         accent and the theme's danger color instead of the muted idle grey. -->
     <Style x:Key="IconAccent" TargetType="Button" BasedOn="{StaticResource IconButton}">
       <Setter Property="Foreground" Value="{DynamicResource RosterAccentBrush}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource RosterAccentBrush}"/>

@@ -415,7 +415,7 @@ public partial class VenueDock : UserControl
     };
 
     /// <summary>
-    /// A live action chip. The colours are set here rather than left to the theme pass, so a light
+    /// A live action chip. The colors are set here rather than left to the theme pass, so a light
     /// or dark venue document still reads as a control: a raised plate under white lettering.
     /// </summary>
     static Button LiveButton(string text, Action action, bool destructive = false)
@@ -1128,14 +1128,14 @@ public partial class VenueDock : UserControl
         var health = node.Health;
         var online = health.Online && !health.Stale;
         var stale = health.Stale && health.Online;
-        var colour = online ? Color.FromRgb(0x38, 0xD7, 0xA3)
+        var color = online ? Color.FromRgb(0x38, 0xD7, 0xA3)
             : stale ? Color.FromRgb(0xF1, 0xC4, 0x0F)
             : Color.FromRgb(0xFF, 0x72, 0x72);
         var card = new Border
         {
             Style = (Style)FindResource("VenueCard"), Width = 310, Margin = new Thickness(0, 0, 10, 10),
             BorderBrush = string.Equals(node.Id, _selectedNodeId, StringComparison.OrdinalIgnoreCase)
-                ? new SolidColorBrush(colour)
+                ? new SolidColorBrush(color)
                 : (Brush)FindResource("VenueBorder")
         };
         var stack = new StackPanel();
@@ -1149,7 +1149,7 @@ public partial class VenueDock : UserControl
         {
             Text = online ? "ONLINE" : stale ? "STALE" : "OFFLINE",
             FontSize = 9, FontWeight = FontWeights.Bold,
-            Foreground = new SolidColorBrush(colour), HorizontalAlignment = HorizontalAlignment.Right
+            Foreground = new SolidColorBrush(color), HorizontalAlignment = HorizontalAlignment.Right
         };
         DockPanel.SetDock(state, Dock.Right);
         head.Children.Add(state);

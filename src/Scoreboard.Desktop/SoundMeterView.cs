@@ -46,7 +46,7 @@ public sealed class SoundMeterView : Border
         for (var index = 0; index < _bars.Length; index++)
         {
             var fraction = (index + 1) / (double)_bars.Length;
-            var colour = fraction > 0.92 ? Color.FromRgb(0xFF, 0x6B, 0x6B)
+            var color = fraction > 0.92 ? Color.FromRgb(0xFF, 0x6B, 0x6B)
                 : fraction > 0.78 ? Color.FromRgb(0xE8, 0xB2, 0x3A)
                 : Color.FromRgb(0x38, 0xD7, 0xA3);
             var bar = new Border
@@ -55,7 +55,7 @@ public sealed class SoundMeterView : Border
                 CornerRadius = new CornerRadius(1),
                 Margin = new Thickness(1, 0, 1, 0),
                 ToolTip = fraction > 0.92 ? "Full scale — the output is clipping" : null,
-                Tag = colour
+                Tag = color
             };
             ThemeManager.SetSkipTheme(bar, true);
             _bars[index] = bar;

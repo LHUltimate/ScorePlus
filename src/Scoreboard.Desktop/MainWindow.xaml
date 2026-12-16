@@ -61,7 +61,7 @@
                   ToolTip="Lock ScorePlus — console, media, rosters and the remote stay locked until the password is entered"/>
           <Button Style="{StaticResource IconButton}" Content="⧉" Click="NewPanel_Click" ToolTip="New panel — open a detached control panel that stays in sync"/>
           <Button Style="{StaticResource IconButton}" Content="⌨" Click="Keybinds_Click" ToolTip="Keybinds — assign a key combination to any control"/>
-          <Button Style="{StaticResource IconButton}" Content="✎" Click="Annotate_Click" ToolTip="Annotate audience view — choose a display, then draw on it with a pen or highlighter"/>
+          <Button Style="{StaticResource IconButton}" Content="✎" Click="Annotate_Click" ToolTip="Telestrator — choose a display, then draw on its audience picture with a pen or highlighter"/>
           <Button Style="{StaticResource IconButton}" Content="▶" Click="Output_Click" ToolTip="Audience output — choose a display and open its window (F11 fills the screen)"/>
           <Button Style="{StaticResource IconButton}" Content="☰" Click="EventLog_Click" ToolTip="Event log — open it in its own window"/>
           <Button Style="{StaticResource IconButton}" Content="▤" Click="AdLog_Click" ToolTip="Ad log — how many times each clip has played, and how long it runs"/>
@@ -93,7 +93,7 @@
                   ToolTip="Control Room — map of display, content, show, live switch, live clips, replay and venue surfaces"/>
           <Button Style="{StaticResource HeaderButton}" Content="Sport Profiles" Click="SportProfiles_Click"/>
           <Button Style="{StaticResource HeaderButton}" Content="Swap Teams" Click="SwapTeams_Click"
-                  ToolTip="Swap the home and visitors identity — names, colours, logos and records — across every layout"/>
+                  ToolTip="Swap the home and visitors identity — names, colors, logos and records — across every layout"/>
           <Button x:Name="EndGameButton" Style="{StaticResource HeaderButton}" Content="End Game" Click="EndGame_Click" ToolTip="Stop every clock, mark the game final and add the result to each team's record"/>
           <Button Style="{StaticResource HeaderButton}" Content="New Game" Click="NewGame_Click"/>
         </StackPanel>
@@ -126,7 +126,6 @@
       <Border Grid.Column="0" Style="{StaticResource RailCard}" Margin="0,0,6,0">
         <Grid>
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -171,7 +170,9 @@
                        TextAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="4,0"/>
           </DockPanel>
 
-          <ContentControl x:Name="PreviewHost" Grid.Row="3" VerticalAlignment="Top"/>
+          <!-- The preview takes whatever height is left so Quick Media and Quick Layouts always
+               show every button in full without a scroll bar. -->
+          <ContentControl x:Name="PreviewHost" Grid.Row="3"/>
 
           <!-- Assignable quick media above assignable quick layouts, directly above the meter. A
                quick-media press cues at once; a quick-layout press stages on any display. -->
@@ -202,20 +203,10 @@
             </StackPanel>
           </Border>
 
-          <!-- What the room is shown, with the display it is published to beside it: the output
-               choice belongs on the output monitor, not on the program preview above. -->
+          <!-- The audience monitor follows the display chosen for preview; there is no separate
+               output picker cluttering the rail. -->
           <Border Grid.Row="6" Background="#171C25" CornerRadius="9" Padding="10,8" Margin="0,8,0,0" Height="246">
-            <DockPanel>
-              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
-                <TextBlock Text="OUTPUT" DockPanel.Dock="Left" Foreground="#5C6B7E" FontSize="10" FontWeight="Bold"
-                           VerticalAlignment="Center" Margin="0,0,6,0"/>
-                <TextBlock Text="AUDIENCE" DockPanel.Dock="Right" Foreground="#38D7A3" FontSize="9" FontWeight="Bold"
-                           VerticalAlignment="Center" Margin="6,0,0,0"/>
-                <ComboBox x:Name="OutputSelector" Height="24" FontSize="11" SelectionChanged="Output_Changed"
-                          ToolTip="The display Update Output publishes and this monitor shows. It can differ from the preview."/>
-              </DockPanel>
-              <ContentControl x:Name="AudienceHost"/>
-            </DockPanel>
+            <ContentControl x:Name="AudienceHost"/>
           </Border>
         </Grid>
       </Border>

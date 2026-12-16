@@ -734,6 +734,8 @@ public sealed class OperationsState
     public List<AuditEntry> Audit { get; set; } = [];
     public FailoverSettings Failover { get; set; } = new();
     public FailoverCluster Cluster { get; set; } = new();
+    /// <summary>Work Together: a group of control machines that keep the show in sync.</summary>
+    public CollaborationSettings Collaboration { get; set; } = new();
     public List<RolloutPlan> Rollouts { get; set; } = [];
     public RehearsalSession Rehearsal { get; set; } = new();
     /// <summary>Empty means the default backups folder beside the show files.</summary>
@@ -754,6 +756,8 @@ public sealed class OperationsState
         Failover.Normalize();
         Cluster ??= new FailoverCluster();
         Cluster.Normalize();
+        Collaboration ??= new CollaborationSettings();
+        Collaboration.Normalize();
         Rollouts ??= [];
         Rollouts = Rollouts.Where(plan => plan is not null).Take(64).ToList();
         foreach (var plan in Rollouts) plan.Normalize();
@@ -774,6 +778,9 @@ public sealed class OperationsStore
     public string FilePath { get; }
     public OperationsState State { get; private set; } = new();
     public AuditTrail Audit { get; private set; }
+    /// <summary>Raised after the operations document is written, so the console can apply a
+    /// changed Work Together configuration without reopening the Operations window.</summary>
+    public event Action? Saved;
 
     public OperationsStore(string? filePath = null)
     {
@@ -859,6 +866,7 @@ public sealed class OperationsStore
             File.WriteAllText(temp, json);
             File.Move(temp, FilePath, true);
         }
-        catch { }
+        catch { return; }
+        try { Saved?.Invoke(); } catch { }
     }
 }

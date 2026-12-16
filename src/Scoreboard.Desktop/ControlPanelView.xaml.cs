@@ -151,7 +151,7 @@ public partial class ControlPanelView : UserControl
         HomeName.LostKeyboardFocus += Name_LostFocus;
 
         // Update Output keeps its designed fill instead of the generic panel surface, so the
-        // operator's secondary interface colour is what the main action actually wears.
+        // operator's secondary interface color is what the main action actually wears.
         ThemeManager.SetSkipTheme(UpdateButton, true);
         ThemeManager.SetSkipTheme(HornButton, true);
         SyncHorn();
@@ -277,7 +277,7 @@ public partial class ControlPanelView : UserControl
         _ballSide.Content = s.BallOnHomeSide ? "HOME ▶" : "◀ VISITORS";
         if (!_quarterValue.IsKeyboardFocused) _quarterValue.Text = s.Period.ToString();
 
-        // Team identity: the logo thumbnail. The abbreviation and colours live in the team box;
+        // Team identity: the logo thumbnail. The abbreviation and colors live in the team box;
         // printing them beside VISITORS / HOME only repeated the heading.
         ApplyLogo(AwayLogoImage, ref _awayLogoLoaded, s.AwayLogoPath);
         ApplyLogo(HomeLogoImage, ref _homeLogoLoaded, s.HomeLogoPath);
@@ -1205,7 +1205,7 @@ public partial class ControlPanelView : UserControl
         var owner = Window.GetWindow(this);
         if (_engine.State.Down == 4
             && !ConfirmWindow.Ask(owner, PreferencesStore.Load().Theme, "NEW SERIES",
-                "Fourth down: start a new series and reset distance?", "Start new series"))
+                "Fourth down: start a New Series and reset distance?", "Start New Series"))
             return;
         _engine.AdvanceDown();
     }

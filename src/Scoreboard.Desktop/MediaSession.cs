@@ -79,6 +79,8 @@ public sealed class MediaSession
 
     bool _playing;
     bool _scrubbing;
+    string _annotationClipKey = "";
+    double _annotationFrameRate = 60;
     double _duration;
     // A seek asked for before the decoder opened is replayed as soon as it does.
     double? _pendingSeek;
@@ -174,6 +176,7 @@ public sealed class MediaSession
                 Playback.ReportPosition(RoutedRouterFor(Current) is { IsPlaying: true } routed ? routed.Position : Position);
             if (HasReplayPreview) TrackPreviewReplay(_previewReplay?.Position ?? 0);
             else if (IsReplaying) TrackPrimaryReplay();
+            SyncClipAnnotations();
             if (_scrubbing) return;
             TransportChanged?.Invoke();
         };
@@ -256,6 +259,37 @@ public sealed class MediaSession
     /// <summary>Saved playlists, shared by every dock.</summary>
     public ObservableCollection<MediaPlaylist> Playlists { get; } = [];
 
+    /// <summary>The frame-anchored drawing for the clip or replay being played.</summary>
+    public AnnotationDocument? CurrentAnnotations => Playback.CurrentAnnotations;
+
+    /// <summary>Publishes or clears the saved drawing for a clip so every output can show it.</summary>
+    public void SetClipAnnotations(AnnotationDocument? document, string? clipPath = null, double frameRate = 60)
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(() => SetClipAnnotations(document, clipPath, frameRate)); return; }
+        if (document is not null) document.Normalize();
+        var resolved = (clipPath ?? Current?.Path ?? Playback.NowPlaying?.Path ?? _annotationClipKey ?? "").Trim();
+        _annotationClipKey = resolved;
+        if (frameRate > 0 && double.IsFinite(frameRate)) _annotationFrameRate = frameRate;
+        Playback.SetCurrentAnnotations(document, resolved, _annotationFrameRate);
+    }
+
+    /// <summary>Loads the saved drawing beside the clip that is now on air, and clears it when stopped.</summary>
+    void SyncClipAnnotations()
+    {
+        var path = Current is { IsCamera: false, IsMicrophone: false, IsSpeaker: false, Path.Length: > 0 } current
+            ? current.Path
+            : Playback.NowPlaying?.Path ?? "";
+        if (string.Equals(path, _annotationClipKey, StringComparison.OrdinalIgnoreCase)) return;
+        _annotationClipKey = path;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Playback.SetCurrentAnnotations(null, "", _annotationFrameRate);
+            return;
+        }
+        var document = AnnotationStore.Load(AnnotationStore.PathForClip(path));
+        Playback.SetCurrentAnnotations(document, path, _annotationFrameRate);
+    }
+
     /// <summary>The clip that scorebug video elements watch, including its paused/running state.</summary>
     public MediaPlayback Playback { get; }
 
@@ -312,6 +346,14 @@ public sealed class MediaSession
     public double ReplaySpeed => Math.Clamp(_preferences.ReplaySpeed, 0.1, 2.0);
 
     /// <summary>Changes the replay speed and applies it to both decoders without moving the playhead.</summary>
+    /// <summary>Sets the frame rate used to resolve frame-anchored drawings for the current clip.</summary>
+    public void SetClipAnnotationFrameRate(double frameRate)
+    {
+        _annotationFrameRate = frameRate > 0 && double.IsFinite(frameRate) ? frameRate : 60;
+        if (Playback.CurrentAnnotations is not null)
+            Playback.SetCurrentAnnotations(Playback.CurrentAnnotations, Playback.AnnotationClipPath, _annotationFrameRate);
+    }
+
     public void SetReplaySpeed(double speed)
     {
         var clamped = Math.Clamp(double.IsFinite(speed) ? speed : 1, 0.1, 2.0);
@@ -2044,7 +2086,7 @@ public sealed class MediaSession
             _previewReplay?.Pause();
             StateChanged?.Invoke();
             TransportChanged?.Invoke();
-            Status?.Invoke("REPLAY PREVIEW · reached the live edge · scrub back or press Start replay");
+            Status?.Invoke("REPLAY PREVIEW · reached the Live Edge · scrub back or press Start replay");
         }
     }
 
@@ -3059,6 +3101,75 @@ public sealed class MediaSession
         try { PreferencesStore.Save(_preferences); } catch { }
     }
 
+    /// <summary>The media library, playlists and camera routing, as one JSON part for Work Together.</summary>
+    public string ProductionSnapshot() => JsonSerializer.Serialize(new MediaProductionState
+    {
+        Library = Library.Where(entry => !entry.IsPlayerMedia).ToList(),
+        Playlists = Playlists.Select(p => new MediaPlaylist { Name = p.Name, Loop = p.Loop, Paths = p.Paths.ToList() }).ToList(),
+        Folders = _folders.ToList(),
+        MediaTags = new Dictionary<string, string>(_preferences.MediaTags ?? [], StringComparer.OrdinalIgnoreCase),
+        CameraSlots = [.. (_preferences.CameraSlots ?? [])],
+        CameraRoutes = (_preferences.CameraRoutes ?? []).Select(route => route.Copy()).ToList(),
+        ProgrammeRoute = (_preferences.ProgrammeRoute ?? new ProgrammeRoute()).Copy(),
+        QuickLayouts = (_preferences.QuickLayouts ?? []).Select(binding => new QuickLayoutBinding
+        {
+            Label = binding.Label, DisplayId = binding.DisplayId, LayoutId = binding.LayoutId
+        }).ToList(),
+        QuickMedia = (_preferences.QuickMedia ?? []).Select(binding => new QuickMediaBinding
+        {
+            Label = binding.Label, Path = binding.Path
+        }).ToList()
+    });
+
+    /// <summary>Applies the media library, playlists and camera routing from another machine.</summary>
+    public bool ApplyProduction(string? json)
+    {
+        MediaProductionState? incoming;
+        try { incoming = JsonSerializer.Deserialize<MediaProductionState>(json ?? ""); }
+        catch { return false; }
+        if (incoming is null) return false;
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(() => ApplyProduction(json)); return true; }
+        incoming.Library ??= [];
+        incoming.Playlists ??= [];
+        incoming.Folders ??= [];
+        incoming.MediaTags ??= [];
+        incoming.CameraSlots ??= [];
+        incoming.CameraRoutes ??= [];
+        incoming.ProgrammeRoute ??= new();
+        incoming.QuickLayouts ??= [];
+        incoming.QuickMedia ??= [];
+        Library.Clear();
+        foreach (var entry in incoming.Library.Where(entry => entry is not null && !entry.IsPlayerMedia
+            && !string.IsNullOrWhiteSpace(entry.Path)))
+            Library.Add(entry);
+        Playlists.Clear();
+        foreach (var playlist in incoming.Playlists.Where(playlist => playlist is not null
+            && !string.IsNullOrWhiteSpace(playlist.Name)))
+            Playlists.Add(new MediaPlaylist { Name = playlist.Name, Loop = playlist.Loop, Paths = playlist.Paths?.ToList() ?? [] });
+        _folders.Clear();
+        _folders.AddRange(incoming.Folders.Where(folder => !string.IsNullOrWhiteSpace(folder)));
+        _preferences.Media = Library.ToList();
+        _preferences.Playlists = Playlists.Select(p => new MediaPlaylist { Name = p.Name, Loop = p.Loop, Paths = p.Paths.ToList() }).ToList();
+        _preferences.MediaFolders = _folders.ToList();
+        _preferences.MediaTags = new Dictionary<string, string>(incoming.MediaTags, StringComparer.OrdinalIgnoreCase);
+        _preferences.CameraSlots = [.. incoming.CameraSlots];
+        _preferences.CameraRoutes = incoming.CameraRoutes.Select(route => route.Copy()).ToList();
+        _preferences.ProgrammeRoute = incoming.ProgrammeRoute.Copy();
+        _preferences.QuickLayouts = incoming.QuickLayouts.Select(binding => new QuickLayoutBinding
+        {
+            Label = binding.Label, DisplayId = binding.DisplayId, LayoutId = binding.LayoutId
+        }).ToList();
+        _preferences.QuickMedia = incoming.QuickMedia.Select(binding => new QuickMediaBinding
+        {
+            Label = binding.Label, Path = binding.Path
+        }).ToList();
+        try { PreferencesStore.Save(_preferences); } catch { }
+        RefreshPlayerMedia(notify: false, save: false);
+        _preferences.Media = Library.Where(entry => !entry.IsPlayerMedia).ToList();
+        StateChanged?.Invoke();
+        return true;
+    }
+
     // ---------- thumbnails ----------
 
     /// <summary>
@@ -3155,7 +3266,7 @@ public sealed class MediaSession
         try { player.Open(new Uri(entry.Path)); } catch { Finish(false); }
     }
 
-    /// <summary>A frame that is one flat colour (usually black) means the decoder had nothing yet.</summary>
+    /// <summary>A frame that is one flat color (usually black) means the decoder had nothing yet.</summary>
     static bool IsUsable(BitmapSource bitmap)
     {
         try
@@ -3192,4 +3303,18 @@ public sealed class MediaSession
         try { _player.Close(); } catch { }
         try { _background.Close(); } catch { }
     }
+}
+
+/// <summary>The shared media and camera routing part of a Work Together show.</summary>
+public sealed class MediaProductionState
+{
+    public List<MediaEntry> Library { get; set; } = [];
+    public List<MediaPlaylist> Playlists { get; set; } = [];
+    public List<string> Folders { get; set; } = [];
+    public Dictionary<string, string> MediaTags { get; set; } = [];
+    public List<string> CameraSlots { get; set; } = [];
+    public List<CameraRoute> CameraRoutes { get; set; } = [];
+    public ProgrammeRoute ProgrammeRoute { get; set; } = new();
+    public List<QuickLayoutBinding> QuickLayouts { get; set; } = [];
+    public List<QuickMediaBinding> QuickMedia { get; set; } = [];
 }

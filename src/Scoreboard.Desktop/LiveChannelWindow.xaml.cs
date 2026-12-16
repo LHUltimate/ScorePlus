@@ -54,16 +54,16 @@ public partial class LiveChannelWindow : Window
     }
 
     sealed record EventRow(string Time, string Text);
-    static readonly (string Background, string Border, string Foreground)[] TileColours =
+    static readonly (string Background, string Border, string Foreground)[] TileColors =
     [
         ("#1D3C50", "#3D8FB8", "#BFE7FA"), ("#2C2440", "#8A6BC8", "#D9C9FF"),
         ("#163C32", "#38D7A3", "#9BF2D7"), ("#3F2E18", "#D9A441", "#FFE0A3"),
         ("#3C1B28", "#D45C86", "#FFC1D4"), ("#23313F", "#6E8BA5", "#D2E1EE")
     ];
 
-    // The colour menu is deliberately a short, readable palette rather than a full colour picker.
+    // The color menu is deliberately a short, readable palette rather than a full color picker.
     // These are visual labels on the monitor buttons; they never publish a layout.
-    static readonly (string Name, string Hex)[] LayoutColourChoices =
+    static readonly (string Name, string Hex)[] LayoutColorChoices =
     [
         ("Red", "#B52B32"), ("Blue", "#2467B3"), ("Purple", "#6842A8"),
         ("Green", "#24754F"), ("Gold", "#A56B16"), ("Pink", "#A43A68"),
@@ -85,6 +85,7 @@ public partial class LiveChannelWindow : Window
         WindowOwnerGuard.Attach(this);
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
         _stream.HealthProvider = BuildStreamHealth;
         // A player that is waiting for a picture asks the headend for one, and the headend asks this
         // window. Rendering on that request keeps the picture moving even when no watch flag or
@@ -107,6 +108,7 @@ public partial class LiveChannelWindow : Window
             _closed = true;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
+            PreviewSync.Changed -= SharedPreviewChanged;
             _streamTimer.Stop();
             _venueWatch.Stop();
             StopCameras();
@@ -120,6 +122,13 @@ public partial class LiveChannelWindow : Window
     void CatalogChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
+        if (_refreshing) return;
+        Refresh();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
         if (_refreshing) return;
         Refresh();
     }
@@ -186,8 +195,8 @@ public partial class LiveChannelWindow : Window
             BuildOutputStrip();
             SyncNetworkFields();
             LayoutMonitorsLabel.Text = channel is null
-                ? "LAYOUT MONITORS · CLICK TO VIEW · RIGHT-CLICK FOR COLOUR"
-                : "DISPLAY LAYOUTS · CLICK TO VIEW · RIGHT-CLICK FOR COLOUR";
+                ? "LAYOUT MONITORS · CLICK TO VIEW · RIGHT-CLICK FOR COLOR"
+                : "DISPLAY LAYOUTS · CLICK TO VIEW · RIGHT-CLICK FOR COLOR";
             BuildActions(display, channel);
             BuildHealth();
             UpdateEvents();
@@ -811,10 +820,10 @@ public partial class LiveChannelWindow : Window
             Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(palette.Foreground)),
             BorderThickness = new Thickness(monitored || onAir ? 2 : 1),
             Tag = layout.Id,
-            ToolTip = $"View {layout.Name} on this monitor. This never changes what is on air. Right-click for button colour."
+            ToolTip = $"View {layout.Name} on this monitor. This never changes what is on air. Right-click for button color."
         };
         ThemeManager.SetSkipTheme(button, true);
-        button.ContextMenu = BuildLayoutColourMenu(layout);
+        button.ContextMenu = BuildLayoutColorMenu(layout);
         button.Click += (_, _) =>
         {
             _viewChannelId = null;
@@ -826,21 +835,21 @@ public partial class LiveChannelWindow : Window
 
     (string Background, string Border, string Foreground) PaletteFor(ScorebugLayout layout, int index)
     {
-        if (_venue.State.LayoutColors.TryGetValue(layout.Id, out var custom) && TryColour(custom, out var colour))
+        if (_venue.State.LayoutColors.TryGetValue(layout.Id, out var custom) && TryColor(custom, out var color))
         {
-            var border = UiPalette.Mix(colour, Colors.White, 0.38);
-            return (Hex(colour), Hex(border), Hex(Readable(colour)));
+            var border = UiPalette.Mix(color, Colors.White, 0.38);
+            return (Hex(color), Hex(border), Hex(Readable(color)));
         }
-        return TileColours[index % TileColours.Length];
+        return TileColors[index % TileColors.Length];
     }
 
-    static bool TryColour(string? text, out Color colour)
+    static bool TryColor(string? text, out Color color)
     {
-        colour = Colors.Transparent;
+        color = Colors.Transparent;
         if (string.IsNullOrWhiteSpace(text)) return false;
         try
         {
-            colour = (Color)ColorConverter.ConvertFromString(text);
+            color = (Color)ColorConverter.ConvertFromString(text);
             return true;
         }
         catch
@@ -853,14 +862,14 @@ public partial class LiveChannelWindow : Window
         (0.299 * background.R + 0.587 * background.G + 0.114 * background.B) / 255 > 0.6
             ? Color.FromRgb(24, 32, 43) : Colors.White;
 
-    static string Hex(Color colour) => $"#{colour.R:X2}{colour.G:X2}{colour.B:X2}";
+    static string Hex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 
-    ContextMenu BuildLayoutColourMenu(ScorebugLayout layout)
+    ContextMenu BuildLayoutColorMenu(ScorebugLayout layout)
     {
         var menu = new ContextMenu();
-        menu.Items.Add(new MenuItem { Header = "BUTTON COLOUR", IsEnabled = false, FontWeight = FontWeights.Bold });
+        menu.Items.Add(new MenuItem { Header = "BUTTON COLOR", IsEnabled = false, FontWeight = FontWeights.Bold });
         var current = _venue.State.LayoutColors.TryGetValue(layout.Id, out var chosen) ? chosen : "";
-        foreach (var (name, hex) in LayoutColourChoices)
+        foreach (var (name, hex) in LayoutColorChoices)
         {
             var item = new MenuItem
             {
@@ -873,17 +882,17 @@ public partial class LiveChannelWindow : Window
                     BorderBrush = Brushes.Black, BorderThickness = new Thickness(1)
                 }
             };
-            item.Click += (_, _) => SetLayoutColour(layout.Id, hex);
+            item.Click += (_, _) => SetLayoutColor(layout.Id, hex);
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator());
-        var automatic = new MenuItem { Header = "Use automatic colour", IsChecked = current.Length == 0 };
-        automatic.Click += (_, _) => SetLayoutColour(layout.Id, null);
+        var automatic = new MenuItem { Header = "Use automatic color", IsChecked = current.Length == 0 };
+        automatic.Click += (_, _) => SetLayoutColor(layout.Id, null);
         menu.Items.Add(automatic);
         return menu;
     }
 
-    void SetLayoutColour(string layoutId, string? hex)
+    void SetLayoutColor(string layoutId, string? hex)
     {
         if (string.IsNullOrWhiteSpace(hex)) _venue.State.LayoutColors.Remove(layoutId);
         else _venue.State.LayoutColors[layoutId] = hex;

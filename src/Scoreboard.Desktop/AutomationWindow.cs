@@ -319,7 +319,7 @@ public sealed class AutomationWindow : Window
                 Operator = AutomationOperator.Less,
                 Value = 5
             });
-            // A new rule starts with the action its page is about: a colour change on a layout,
+            // A new rule starts with the action its page is about: a color change on a layout,
             // a media cue on the media page, a macro on the macro page.
             if (_scope == AutomationScope.Media)
                 rule.Actions.Add(new AutomationAction
@@ -708,6 +708,8 @@ public sealed class AutomationWindow : Window
             condition.Field = choice.Field;
             var allowed = AutomationRules.OperatorsFor(choice.Field);
             if (!allowed.Any(option => option.Operator == condition.Operator)) condition.Operator = allowed[0].Operator;
+            if (choice.Field == AutomationField.ClockMessage)
+                condition.Text = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(condition.Text));
             Persist();
             RefreshGraph();
         };
@@ -778,15 +780,51 @@ public sealed class AutomationWindow : Window
         }
         else if (AutomationRules.IsTextField(condition.Field))
         {
-            panel.Children.Add(FieldLabel("Value"));
-            var text = Box(condition.Text, 11);
-            text.TextChanged += (_, _) =>
+            panel.Children.Add(FieldLabel(condition.Field == AutomationField.ClockMessage ? "Clock shows" : "Value"));
+            var valueChoices = AutomationRules.ValueChoices(condition.Field);
+            if (valueChoices.Count > 0)
             {
-                if (_building) return;
-                condition.Text = text.Text.Trim();
-                Persist();
-            };
-            panel.Children.Add(text);
+                var choices = valueChoices.ToArray();
+                if (condition.Field == AutomationField.ClockMessage)
+                    condition.Text = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(condition.Text));
+                var selectedText = choices.FirstOrDefault(value =>
+                    string.Equals(value, condition.Text, StringComparison.OrdinalIgnoreCase))
+                    ?? (condition.Field == AutomationField.ClockMessage ? AutomationRules.ClockMessageLabel(GameClockMessage.Clock) : choices[0]);
+                condition.Text = selectedText;
+                var picker = new ComboBox
+                {
+                    ItemsSource = choices,
+                    SelectedItem = selectedText,
+                    FontSize = 11,
+                    MinHeight = 28,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                picker.SelectionChanged += (_, _) =>
+                {
+                    if (_building || picker.SelectedItem is not string value) return;
+                    condition.Text = value;
+                    Persist();
+                };
+                panel.Children.Add(picker);
+                if (condition.Field == AutomationField.ClockMessage)
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = "Matches what the audience game clock prints: the time, Final, End of Reg. or Halftime.",
+                        Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 3, 0, 0)
+                    });
+            }
+            else
+            {
+                var text = Box(condition.Text, 11);
+                text.TextChanged += (_, _) =>
+                {
+                    if (_building) return;
+                    condition.Text = text.Text.Trim();
+                    Persist();
+                };
+                panel.Children.Add(text);
+            }
         }
         else if (AutomationRules.IsNumericField(condition.Field))
         {
@@ -907,7 +945,7 @@ public sealed class AutomationWindow : Window
             if (choice.Kind == AutomationActionKind.SwitchLayout
                 && string.IsNullOrWhiteSpace(action.LayoutId))
                 action.LayoutId = _catalog.FindDisplay(_displayId)?.Layouts.FirstOrDefault()?.Id ?? "";
-            // A group move names a layer in Value; a colour or a text left over from the last
+            // A group move names a layer in Value; a color or a text left over from the last
             // kind would read as a layer that does not exist, so clear it to "whole layout".
             if (choice.Kind == AutomationActionKind.MoveObjects)
             {
@@ -934,6 +972,10 @@ public sealed class AutomationWindow : Window
                     action.LayoutId = clocks.FirstOrDefault()?.LayoutId ?? action.LayoutId;
                 }
             }
+            if (choice.Kind == AutomationActionKind.ClockMessage)
+                // The previous kind may have stored a color or path in Value; an unreadable value
+                // means "show the time", so switching to this action starts from a clean word.
+                action.Value = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(action.Value));
             Persist();
             RefreshGraph();
         };
@@ -961,7 +1003,33 @@ public sealed class AutomationWindow : Window
         panel.Children.Add(phase);
 
         var display = _catalog.FindDisplay(_displayId);
-        if (action.Kind == AutomationActionKind.SwitchLayout)
+        if (action.Kind == AutomationActionKind.ClockMessage)
+        {
+            var choices = AutomationRules.ClockMessageChoices;
+            var current = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(action.Value));
+            action.Value = current;
+            var picker = new ComboBox
+            {
+                ItemsSource = choices,
+                SelectedItem = current,
+                FontSize = 11, MinHeight = 28,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (_building || picker.SelectedItem is not string value) return;
+                action.Value = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(value));
+                Persist();
+            };
+            panel.Children.Add(FieldLabel("Clock shows"));
+            panel.Children.Add(picker);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Changes what the audience game clock prints instead of the time. The time underneath is kept.",
+                Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else if (action.Kind == AutomationActionKind.SwitchLayout)
         {
             var targets = (display?.Layouts ?? []).Select(layout => new LayoutChoice(layout.Id, layout.Name)).ToArray();
             var target = new ComboBox
@@ -1141,8 +1209,8 @@ public sealed class AutomationWindow : Window
             };
             panel.Children.Add(tagBox);
 
-            panel.Children.Add(FieldLabel("Chroma key colour"));
-            var colourRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 5) };
+            panel.Children.Add(FieldLabel("Chroma key color"));
+            var colorRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 5) };
             var clearKey = new Button
             {
                 Content = "No key", FontSize = 9, Padding = new Thickness(7, 2, 7, 2),
@@ -1155,26 +1223,26 @@ public sealed class AutomationWindow : Window
                 Persist();
                 RefreshGraph();
             };
-            colourRow.Children.Add(clearKey);
-            var colourBox = new TextBox
+            colorRow.Children.Add(clearKey);
+            var colorBox = new TextBox
             {
                 Text = action.MediaChromaColor, FontSize = 11, MinHeight = 28,
                 ToolTip = "For example #00B140. Leave it blank for no key."
             };
-            colourBox.LostFocus += (_, _) =>
+            colorBox.LostFocus += (_, _) =>
             {
-                action.MediaChromaColor = (colourBox.Text ?? "").Trim();
+                action.MediaChromaColor = (colorBox.Text ?? "").Trim();
                 Persist();
             };
-            colourRow.Children.Add(colourBox);
-            panel.Children.Add(colourRow);
+            colorRow.Children.Add(colorBox);
+            panel.Children.Add(colorRow);
 
             panel.Children.Add(FieldLabel("Tolerance"));
             var toleranceBox = new TextBox
             {
                 Text = action.MediaChromaTolerance.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture),
                 FontSize = 11, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5),
-                ToolTip = "0 removes only the exact colour; raise it if coloured edges remain"
+                ToolTip = "0 removes only the exact color; raise it if colored edges remain"
             };
             toleranceBox.LostFocus += (_, _) =>
             {
@@ -1339,7 +1407,7 @@ public sealed class AutomationWindow : Window
                     MinHeight = 28,
                     Margin = new Thickness(0, 0, 0, 5)
                 };
-                panel.Children.Add(FieldLabel("Colour from"));
+                panel.Children.Add(FieldLabel("Color from"));
                 source.SelectionChanged += (_, _) =>
                 {
                     if (_building || source.SelectedItem is not ColorSourceChoice choice) return;
@@ -1349,7 +1417,7 @@ public sealed class AutomationWindow : Window
                 };
                 panel.Children.Add(source);
 
-                panel.Children.Add(FieldLabel("Colour"));
+                panel.Children.Add(FieldLabel("Color"));
                 var row = new DockPanel();
                 var resolved = AutomationRules.ResolveColor(action, _engine.State);
                 var swatch = new Border
@@ -1392,7 +1460,7 @@ public sealed class AutomationWindow : Window
                 if (action.ColorSource != ScorebugColorSource.Custom)
                     panel.Children.Add(new TextBlock
                     {
-                        Text = $"Follows {AutomationRules.ColorSources.First(choice => choice.Source == action.ColorSource).Label.ToLowerInvariant()} from the team colours.",
+                        Text = $"Follows {AutomationRules.ColorSources.First(choice => choice.Source == action.ColorSource).Label.ToLowerInvariant()} from the team colors.",
                         Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
                         Margin = new Thickness(0, 3, 0, 0)
                     });
@@ -1605,7 +1673,7 @@ public sealed class AutomationWindow : Window
             Child = panel,
             MinHeight = 150
         };
-        // The global theme pass repaints every Border with the window panel colour. On the dark
+        // The global theme pass repaints every Border with the window panel color. On the dark
         // graph that made these cards disappear into the canvas until a hover or a control forced
         // a repaint. Keep the card's own raised fill and edge intact.
         ThemeManager.SetSkipTheme(card, true);

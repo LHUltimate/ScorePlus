@@ -4,7 +4,7 @@ using System.Windows.Media;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// The roster desk's colours. In Dark it is built from neutral blacks and greys, not the blue-tinted
+/// The roster desk's colors. In Dark it is built from neutral blacks and greys, not the blue-tinted
 /// navy used by older panels, so the tab reads as part of the black operator surface. Both themes
 /// are painted from here, and the panels pick the brushes up through DynamicResource so rows built
 /// later are themed too.
@@ -38,8 +38,8 @@ internal static class RosterPalette
         Set(resources, "RosterDangerBrush", light ? "#C0392B" : "#FF6B6B");
     }
 
-    static void Set(ResourceDictionary resources, string key, Color colour) =>
-        Set(resources, key, $"#{colour.R:X2}{colour.G:X2}{colour.B:X2}");
+    static void Set(ResourceDictionary resources, string key, Color color) =>
+        Set(resources, key, $"#{color.R:X2}{color.G:X2}{color.B:X2}");
 
     static void Set(ResourceDictionary resources, string key, string hex)
     {
@@ -52,8 +52,8 @@ internal static class RosterPalette
     }
 
     /// <summary>
-    /// The highlight for the row that is on the graphic: the team's primary colour, so the desk
-    /// belongs to that team. Returns the background and the text colour that reads on it.
+    /// The highlight for the row that is on the graphic: the team's primary color, so the desk
+    /// belongs to that team. Returns the background and the text color that reads on it.
     /// </summary>
     public static (Brush Background, Brush Foreground) Highlight(string? teamColor, ResourceDictionary resources)
     {

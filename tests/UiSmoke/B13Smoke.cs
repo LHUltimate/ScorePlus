@@ -43,12 +43,16 @@ internal static class B13Smoke
         Dispatcher.PushFrame(frame);
     }
 
+    static string RunMacro(MacroRunner runner, SavedMacro macro) =>
+        runner.RunAsync(macro).GetAwaiter().GetResult();
+
     static T Field<T>(object instance, string name) =>
-        (T)(typeof(TransitionManagerWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? typeof(TransitionManagerWindow).GetField(name, BindingFlags.Instance | BindingFlags.Public)
-            ?? typeof(ScorebugCanvasView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? typeof(VideoTransitionWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? typeof(ScorebugEditorWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+        (T)(instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? typeof(TransitionManagerWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? typeof(AnimationManagerWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? typeof(ScorebugCanvasView).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? typeof(VideoTransitionWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? typeof(ScorebugEditorWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
             ?? throw new Exception($"FAIL: no field {name} on {instance.GetType().Name}")).GetValue(instance)!;
 
     static IEnumerable<T> Descendants<T>(object node) where T : DependencyObject
@@ -241,6 +245,20 @@ internal static class B13Smoke
                 Fail($"the manager window is titled '{openedManager.Title}'");
             builder.Close();
 
+            var videoAnimTarget = new ScorebugElement
+            {
+                Name = "Score panel", Content = "{{HOME_SCORE}}", X = 40, Y = 40, Width = 220, Height = 90, FontSize = 48
+            };
+            catalog.Update(layout => layout.Elements.Add(videoAnimTarget));
+            var objectVideoAnimation = catalog.SaveVideoAnimation(new VideoTransition
+            {
+                Name = "Panel fly", Path = @"C:\clips\panel-fly.mp4", Attachment = VideoAttachmentKind.Object,
+                TargetLayoutId = catalog.Layout.Id, TargetElementId = videoAnimTarget.Id
+            });
+            var tagVideoAnimation = catalog.SaveVideoAnimation(new VideoTransition
+            {
+                Name = "Tag fly", Path = @"C:\clips\tag-fly.mp4", Attachment = VideoAttachmentKind.Tag, Tag = "LowerThird"
+            });
             var managerWindow = new TransitionManagerWindow(catalog, engine, "Dark");
             Show(managerWindow);
             managerWindow.UpdateLayout();
@@ -265,14 +283,109 @@ internal static class B13Smoke
             if (!Descendants<TextBlock>(pairRows).Any(block => block.Text.Contains('→')))
                 Fail("the saved layout pair is not shown as A → B in the manager");
             var managerButtons = Descendants<Button>(managerWindow).Select(button => button.Content as string).ToArray();
-            if (!managerButtons.Contains("Create state transition") || !managerButtons.Contains("New video transition…"))
-                Fail("the manager does not offer state transitions and video transitions");
+            if (!managerButtons.Contains("Create state transition") || !managerButtons.Contains("New video transition…") || !managerButtons.Contains("New video animation…"))
+                Fail("the manager does not offer state transitions, video transitions and video animations");
+            var videoChoices = choice.Items.Cast<object>().Select(item => item.ToString() ?? "").ToArray();
+            if (!videoChoices.Any(label => label.Contains("Video animation · Panel fly · Object ·", StringComparison.Ordinal))
+                || !videoChoices.Any(label => label.Contains("Video animation · Tag fly · Tag · LowerThird", StringComparison.Ordinal)))
+                Fail("the Transition Manager choices do not show video animations with their object or tag attachment (" + string.Join(" | ", videoChoices) + ")");
+            // A pair saved with a video animation carries its attachment target into the take.
+            choice.SelectedItem = choice.Items.Cast<object>().First(item => (item.ToString() ?? "").Contains("Video animation · Panel fly", StringComparison.Ordinal));
+            seconds.Text = "0.5";
+            typeof(TransitionManagerWindow).GetMethod("SavePair_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(managerWindow, [null!, new RoutedEventArgs()]);
+            Pump(TimeSpan.FromMilliseconds(80));
+            var attachedPair = catalog.FindLayoutTransition(firstLayout.Id, secondLayout.Id);
+            if (attachedPair is null || attachedPair.VideoAttachment != VideoAttachmentKind.Object
+                || attachedPair.VideoTargetLayoutId != catalog.Layout.Id || attachedPair.VideoTargetElementId != videoAnimTarget.Id
+                || !attachedPair.VideoPath.EndsWith("panel-fly.mp4", StringComparison.OrdinalIgnoreCase))
+                Fail("a Transition Manager pair using a video animation did not keep its object attachment");
             managerWindow.Close();
             Console.WriteLine("PASS: the Transition Builder opens the Transition Manager, which lists A → B layout, state and video transitions");
 
+            // ---------- Animation Maker opens the Animation Manager, which saves value and score animations ----------
+            var animationMakerProbe = new MotionMakerWindow(MotionKind.Animation, catalog, engine, "Dark");
+            Show(animationMakerProbe);
+            animationMakerProbe.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(150));
+            var animationManagerButton = Descendants<Button>(animationMakerProbe)
+                .FirstOrDefault(button => (button.Content as string) == "Animation Manager");
+            if (animationManagerButton is null)
+                Fail("the Animation Maker has no Animation Manager button");
+            AnimationManagerWindow? openedAnimationManager = null;
+            var animationWatcher = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+            animationWatcher.Tick += (_, _) =>
+            {
+                var manager = Application.Current.Windows.OfType<AnimationManagerWindow>().FirstOrDefault();
+                if (manager is null) return;
+                openedAnimationManager = manager;
+                manager.Close();
+            };
+            animationWatcher.Start();
+            animationManagerButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            animationWatcher.Stop();
+            Pump(TimeSpan.FromMilliseconds(120));
+            if (openedAnimationManager is null || openedAnimationManager.Title != "ScorePlus — Animation Manager")
+                Fail("the Animation Maker's Animation Manager button did not open the Animation Manager");
+            animationMakerProbe.Close();
+
+            var animationManager = new AnimationManagerWindow(catalog, engine, "Dark");
+            Show(animationManager);
+            animationManager.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(150));
+            var templatePicker = Field<ComboBox>(animationManager, "_templatePicker");
+            var templateNames = templatePicker.Items.Cast<object>().Select(item => item.ToString() ?? "").ToArray();
+            if (!templateNames.Contains("Shrink wheel") || !templateNames.Contains("Spin") || !templateNames.Contains("Spin flip"))
+                Fail("the Animation Manager templates do not include Shrink wheel, Spin and Spin flip");
+            var managerLayout = Field<ComboBox>(animationManager, "_scoreLayout");
+            var managerAmount = Field<TextBox>(animationManager, "_scoreAmount");
+            var managerAnimation = Field<ComboBox>(animationManager, "_scoreAnimation");
+            var managerSeconds = Field<TextBox>(animationManager, "_scoreSeconds");
+            var layoutBeforeSave = catalog.Layout;
+            managerLayout.SelectedItem = managerLayout.Items.Cast<object>()
+                .First(item => (item.ToString() ?? "").Contains(layoutBeforeSave.Name, StringComparison.Ordinal));
+            managerAmount.Text = "+3";
+            managerAnimation.SelectedItem = managerAnimation.Items.Cast<object>()
+                .First(item => (item.ToString() ?? "").Contains("Spin flip", StringComparison.Ordinal));
+            managerSeconds.Text = "1.25";
+            typeof(AnimationManagerWindow).GetMethod("SaveScore_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(animationManager, [null!, new RoutedEventArgs()]);
+            Pump(TimeSpan.FromMilliseconds(100));
+            var savedScoreRule = layoutBeforeSave.ScoreAnimations.FirstOrDefault(rule => rule.Amount == 3);
+            if (savedScoreRule is null || savedScoreRule.Clip?.Name != "Spin flip" || savedScoreRule.Seconds is not { } scoreSeconds
+                || Math.Abs(scoreSeconds - 1.25) > 0.001)
+                Fail("the Animation Manager did not save +3 as a Spin flip score animation with 1.25 seconds");
+            var scoreManagerRows = Field<StackPanel>(animationManager, "_scoreRows");
+            if (!Descendants<TextBlock>(scoreManagerRows).Any(block => block.Text.Contains("+3"))
+                || !Descendants<TextBlock>(scoreManagerRows).Any(block => block.Text.Contains("Spin flip")))
+                Fail("the saved score animation is not listed in the Animation Manager");
+            var customValueAnimation = MotionClip.AnimationPreset("Spin flip").Copy("Smoke spin flip value");
+            customValueAnimation.UseOnValueChange = true;
+            catalog.SaveAnimation(customValueAnimation);
+            Pump(TimeSpan.FromMilliseconds(120));
+            var libraryRows = Field<StackPanel>(animationManager, "_libraryRows");
+            if (!Descendants<TextBlock>(libraryRows).Any(block => block.Text.Contains("Smoke spin flip value")))
+                Fail("a saved animation does not appear in the Animation Manager library");
+            var managerAnimations = managerAnimation.Items.Cast<object>().Select(item => item.ToString() ?? "").ToArray();
+            if (!managerAnimations.Contains("Saved · Smoke spin flip value"))
+                Fail("a saved animation does not appear in the Animation Manager score animation picker");
+            var animationManagerButtons = Descendants<Button>(animationManager).Select(button => button.Content as string).ToArray();
+            if (!animationManagerButtons.Contains("New video animation…"))
+                Fail("the Animation Manager has no New video animation button");
+            var animationVideoRows = Field<StackPanel>(animationManager, "_videoRows");
+            var animationVideoText = string.Join(" | ", Descendants<TextBlock>(animationVideoRows).Select(block => block.Text));
+            if (!animationVideoText.Contains("Panel fly", StringComparison.Ordinal)
+                || !animationVideoText.Contains("Object ·", StringComparison.Ordinal)
+                || !animationVideoText.Contains("Score panel", StringComparison.Ordinal)
+                || !animationVideoText.Contains("Tag fly", StringComparison.Ordinal)
+                || !animationVideoText.Contains("Tag · LowerThird", StringComparison.Ordinal))
+                Fail("the Animation Manager video animation list does not show the clips and their object or tag attachment (" + animationVideoText + ")");
+            animationManager.Close();
+            Console.WriteLine("PASS: the Animation Maker opens the Animation Manager, which saves score and value animations and lists saved clips");
+
             // ---------- the Mark In scrubber carries the designed style ----------
             var videoWindow = (VideoTransitionWindow)Activator.CreateInstance(typeof(VideoTransitionWindow),
-                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, [catalog, null, null], null)!;
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, [catalog, null, null, false], null)!;
             Show(videoWindow);
             videoWindow.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(120));
@@ -282,7 +395,29 @@ internal static class B13Smoke
                 Fail("the Mark In scrubber still uses the default slider look");
             if (!Descendants<Thumb>(markIn).Any())
                 Fail("the designed Mark In scrubber has no handle");
+            var attachPicker = Field<ComboBox>(videoWindow, "_attachment");
+            if (attachPicker.Items.Count != 3
+                || !attachPicker.Items.Cast<object>().Any(item => item.GetType().GetProperty("Label")?.GetValue(item) as string == "Whole frame")
+                || !attachPicker.Items.Cast<object>().Any(item => item.GetType().GetProperty("Label")?.GetValue(item) as string == "Specific object")
+                || !attachPicker.Items.Cast<object>().Any(item => item.GetType().GetProperty("Label")?.GetValue(item) as string == "Tag"))
+                Fail("the video transition editor does not offer Whole frame, Specific object and Tag attachments");
+            attachPicker.SelectedIndex = 1;
+            Pump(TimeSpan.FromMilliseconds(80));
+            var objectTargetPanel = Field<StackPanel>(videoWindow, "_objectTargetPanel");
+            if (objectTargetPanel.Visibility != Visibility.Visible)
+                Fail("choosing Specific object did not show the layout and object pickers");
             videoWindow.Close();
+            var animationVideoWindow = (VideoTransitionWindow)Activator.CreateInstance(typeof(VideoTransitionWindow),
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, [catalog, null, null, true], null)!;
+            Show(animationVideoWindow);
+            animationVideoWindow.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(120));
+            if (animationVideoWindow.Title != "ScorePlus — New video animation")
+                Fail($"the video animation editor is titled '{animationVideoWindow.Title}'");
+            var animationAttachPicker = Field<ComboBox>(animationVideoWindow, "_attachment");
+            if (animationAttachPicker.Items.Count != 3)
+                Fail("the video animation editor does not offer the attachment choices");
+            animationVideoWindow.Close();
             Console.WriteLine("PASS: the Mark In scrubber is drawn with the designed rail, fill and handle");
 
             // ---------- Display Studio: Conditionals and Layout Settings live on the layout card ----------
@@ -334,6 +469,19 @@ internal static class B13Smoke
             // A score row carries its own time, so +3 can be a quick pop while +6 takes longer.
             var scoreClip = MotionClip.ScoreAnimationPreset("Pop");
             studioCatalog.Update(layout => layout.ScoreAnimations.Add(new ScoreAnimationRule { Amount = 3, Clip = scoreClip, Seconds = 1.25 }));
+            var scoreChoiceMethod = typeof(ScorebugEditorWindow).GetMethod("ScoreAnimationChoices", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var studioScoreLabels = ((IEnumerable)scoreChoiceMethod.Invoke(studio, null)!).Cast<object>()
+                .Select(item => item.ToString() ?? "").ToArray();
+            if (!studioScoreLabels.Contains("Score · Spin flip") || !studioScoreLabels.Contains("Score · Shrink wheel"))
+                Fail("Layout Settings score animation choices do not include Spin flip and Shrink wheel (" + string.Join(", ", studioScoreLabels) + ")");
+            var studioValueAnimation = MotionClip.AnimationPreset("Spin flip").Copy("Smoke value picker");
+            studioValueAnimation.UseOnValueChange = true;
+            studioCatalog.SaveAnimation(studioValueAnimation);
+            Pump(TimeSpan.FromMilliseconds(140));
+            var valueChangePicker = studio.FindName("TransitionInput") as ComboBox;
+            if (valueChangePicker is null || !valueChangePicker.Items.Cast<object>()
+                    .Any(item => (item.ToString() ?? "") == "Animation · Smoke value picker"))
+                Fail("the Behaviour · Value change picker does not offer saved animations from the Animation Maker");
             typeof(ScorebugEditorWindow).GetMethod("SyncScoreAnimations", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(studio, null);
             Pump(TimeSpan.FromMilliseconds(100));
@@ -349,9 +497,86 @@ internal static class B13Smoke
             var timedRule = studioCatalog.Layout.ScoreAnimations.FirstOrDefault(rule => rule.Amount == 3);
             if (timedRule?.Seconds is not { } timedSeconds || Math.Abs(timedSeconds - 2.5) > 0.001)
                 Fail($"the score animation time box did not save 2.5 seconds (got {timedRule?.Seconds?.ToString() ?? "null"})");
+            var recordElement = new ScorebugElement
+            {
+                Name = "Season record", Content = "{{HOME_RECORD}}", X = 60, Y = 60, Width = 420, Height = 70, FontSize = 36
+            };
+            studioCatalog.Update(layout => layout.Elements.Add(recordElement));
+            Pump(TimeSpan.FromMilliseconds(180));
+            var layersList = (ListBox)studio.FindName("Layers")!;
+            var recordRow = layersList.Items.Cast<object>().First(item =>
+                (item.GetType().GetProperty("Element")?.GetValue(item) as ScorebugElement)?.Id == recordElement.Id);
+            layersList.SelectedItem = recordRow;
+            Pump(TimeSpan.FromMilliseconds(120));
+            var recordDivision = (ComboBox)studio.FindName("RecordDivisionInput")!;
+            var recordDivisionLabels = recordDivision.Items.Cast<object>()
+                .Select(item => item is ComboBoxItem box ? box.Content?.ToString() ?? "" : item?.ToString() ?? "").ToArray();
+            if (recordDivisionLabels.Length != 2 || recordDivisionLabels[0] != "None"
+                || !recordDivisionLabels[1].StartsWith("Parentheses", StringComparison.Ordinal) || recordDivision.SelectedIndex != 0)
+                Fail("the record division dropdown does not default to None with a Parentheses choice (" + string.Join(", ", recordDivisionLabels) + ")");
+            recordDivision.SelectedIndex = 1;
+            Pump(TimeSpan.FromMilliseconds(120));
+            var savedRecordElement = studioCatalog.Layout.Elements.First(item => item.Id == recordElement.Id);
+            if (!savedRecordElement.RecordIncludesDivision)
+                Fail("choosing Parentheses on a record item did not save on that single element");
+            // Moving or editing the item must not clear its own division-record choice.
+            var recordX = studio.FindName("XInput") as TextBox;
+            recordX!.Text = "140";
+            typeof(ScorebugEditorWindow).GetMethod("SaveProperties", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, null);
+            typeof(ScorebugEditorWindow).GetMethod("LoadProperties", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, null);
+            Pump(TimeSpan.FromMilliseconds(100));
+            savedRecordElement = studioCatalog.Layout.Elements.First(item => item.Id == recordElement.Id);
+            if (!savedRecordElement.RecordIncludesDivision || recordDivision.SelectedIndex != 1)
+                Fail("moving a record item cleared its division-record parentheses choice");
+            // The division-record tokens have the same None / Parentheses option on their own item.
+            var divisionTokenElement = new ScorebugElement
+            {
+                Name = "Division record", Content = "{{AWAY_DIVISION_RECORD}}", X = 60, Y = 180, Width = 320, Height = 70, FontSize = 32
+            };
+            studioCatalog.Update(layout => layout.Elements.Add(divisionTokenElement));
+            Pump(TimeSpan.FromMilliseconds(180));
+            var divisionRow = layersList.Items.Cast<object>().First(item =>
+                (item.GetType().GetProperty("Element")?.GetValue(item) as ScorebugElement)?.Id == divisionTokenElement.Id);
+            layersList.SelectedItem = divisionRow;
+            Pump(TimeSpan.FromMilliseconds(120));
+            var teamRecordSection = (StackPanel)studio.FindName("TeamRecordSection")!;
+            if (teamRecordSection.Visibility != Visibility.Visible)
+                Fail("the division-record token did not offer the division-record parentheses option");
+            recordDivision.SelectedIndex = 1;
+            Pump(TimeSpan.FromMilliseconds(120));
+            var savedDivisionToken = studioCatalog.Layout.Elements.First(item => item.Id == divisionTokenElement.Id);
+            if (!savedDivisionToken.RecordIncludesDivision)
+                Fail("choosing Parentheses on a division-record item did not save");
             timecodeWindow.Close();
             studio.Close();
-            Console.WriteLine("PASS: Layout Conditionals and Layout Settings sit on the layout card, the timecode dropdown reads HH:MM:SS / HH:MM / HH:MM:SS:MS, and the clock ticks at 40 ms");
+            Console.WriteLine("PASS: Layout Conditionals and Layout Settings sit on the layout card, score choices include Spin flip, Value change offers saved animations, the timecode dropdown reads HH:MM:SS / HH:MM / HH:MM:SS:MS, the clock ticks at 40 ms, and a record item keeps its division-record choice");
+
+            // ---------- quick bars follow the theme and launcher buttons avoid the pale hover ----------
+            var quickCatalogPath = Path.Combine(Path.GetTempPath(), $"smoke-b13-quick-{Guid.NewGuid():N}.json");
+            try
+            {
+                var quickCatalog = new ScorebugCatalog(quickCatalogPath);
+                var quickLayouts = new QuickLayoutBar(quickCatalog, engine, "Dark");
+                var lightChrome = ThemeManager.ChromeColors("Light");
+                quickLayouts.ApplyTheme("Light");
+                if (quickLayouts.Background is not SolidColorBrush quickBrush || quickBrush.Color != lightChrome.Panel)
+                    Fail($"the Quick Layouts box did not take the light theme panel color (got {quickLayouts.Background})");
+            }
+            finally { try { if (File.Exists(quickCatalogPath)) File.Delete(quickCatalogPath); } catch { } }
+            var launcher = new LauncherWindow();
+            Show(launcher);
+            launcher.UpdateLayout();
+            Pump(TimeSpan.FromMilliseconds(120));
+            foreach (var buttonName in new[] { "LoadAutosaveButton", "ClearAutosavesButton" })
+            {
+                var button = launcher.FindName(buttonName) as Button;
+                var template = button?.Template;
+                if (button is null || template is null
+                    || !template.Triggers.OfType<Trigger>().Any(trigger => trigger.Property == UIElement.IsMouseOverProperty))
+                    Fail($"the launcher's {buttonName} still uses the stock hover template");
+            }
+            launcher.Close();
+            Console.WriteLine("PASS: Quick Layouts follows the theme palette and the launcher Load/Delete all buttons use the non-blue hover template");
 
             // ---------- logic Shake runs while matched and stops when cleared ----------
             var shakeCatalog = new ScorebugCatalog(Path.Combine(Path.GetTempPath(), $"smoke-b13-shake-{Guid.NewGuid():N}.json"));
@@ -420,6 +645,87 @@ internal static class B13Smoke
                 || !hdArgs.Contains("min(1920,iw)", StringComparison.Ordinal) || !hdArgs.Contains("-b:v 6M", StringComparison.Ordinal))
                 Fail("the provider push does not scale and bitrate a 4K picture separately from 1080p");
             Console.WriteLine("PASS: a 4K display opens a 4K audience window and pushes 4K with a 24 Mbps encoder");
+
+            // ---------- macro layout guards and data-layer steps ----------
+            var macroGuardPath = Path.Combine(Path.GetTempPath(), $"smoke-b13-macro-{Guid.NewGuid():N}.json");
+            try
+            {
+                var guardCatalog = new ScorebugCatalog(macroGuardPath);
+                var guardEngine = new GameEngine();
+                guardEngine.NewGame("football");
+                var first = guardCatalog.Layout;
+                var playFirst = new ScorebugElement { Name = "Play clock first", Content = "{{PLAY_CLOCK}}", X = 20, Y = 20, Width = 200, Height = 80 };
+                var gameFirst = new ScorebugElement { Name = "Game clock first", Content = "{{GAME_CLOCK}}", X = 20, Y = 120, Width = 200, Height = 80 };
+                guardCatalog.Update(layout => { layout.Elements.Add(playFirst); layout.Elements.Add(gameFirst); });
+                var secondIndex = guardCatalog.AddLayout("Macro second", copyActive: true);
+                var second = guardCatalog.Displays[0].Layouts[secondIndex];
+                var playSecond = second.Elements.First(element => element.Name == "Play clock first");
+                var gameSecond = second.Elements.First(element => element.Name == "Game clock first");
+                if (!guardCatalog.AddLayoutState(first.Id, "Macro look", out var lookState) || lookState.Length == 0)
+                    Fail("the macro guard test layout could not save a state");
+                var guardRunner = new MacroRunner(guardEngine, new MediaSession(new UserPreferences()), catalog: guardCatalog, publishOutput: () => { });
+
+                guardCatalog.PublishLayout(guardCatalog.Displays[0].Id, secondIndex);
+                var guardedState = new SavedMacro
+                {
+                    Label = "Guarded state",
+                    Actions =
+                    [
+                        new MacroAction
+                        {
+                            Kind = MacroActionKind.LayoutState, DisplayId = guardCatalog.Displays[0].Id,
+                            LayoutId = first.Id, Path = lookState, Label = "Macro look", OnlyIfLayoutId = first.Id
+                        }
+                    ]
+                };
+                var skippedState = RunMacro(guardRunner, guardedState);
+                if (!skippedState.Contains("skipped", StringComparison.Ordinal) || string.Equals(first.ActiveStateId, lookState, StringComparison.OrdinalIgnoreCase))
+                    Fail("a layout-state macro step ran while its guarded layout was not on air (" + skippedState + ")");
+                guardCatalog.PublishLayout(guardCatalog.Displays[0].Id, 0);
+                var ranState = RunMacro(guardRunner, guardedState);
+                if (ranState.Contains("skipped", StringComparison.Ordinal) || !string.Equals(first.ActiveStateId, lookState, StringComparison.OrdinalIgnoreCase))
+                    Fail("a guarded layout-state macro step did not switch the state when its layout was on air (" + ranState + ")");
+
+                var guardedLayer = new SavedMacro
+                {
+                    Label = "Guarded layer",
+                    Actions =
+                    [
+                        new MacroAction
+                        {
+                            Kind = MacroActionKind.LayoutLayer, DisplayId = guardCatalog.Displays[0].Id,
+                            LayoutId = second.Id, Path = playSecond.Id, Label = "Play clock second",
+                            Home = false, OnlyIfLayoutId = second.Id
+                        }
+                    ]
+                };
+                RunMacro(guardRunner, guardedLayer);
+                if (!playSecond.Visible)
+                    Fail("a guarded layer macro step hid a layer while its guarded layout was not on air");
+                guardCatalog.PublishLayout(guardCatalog.Displays[0].Id, secondIndex);
+                RunMacro(guardRunner, guardedLayer);
+                if (playSecond.Visible)
+                    Fail("a guarded layer macro step did not hide its layer when the guarded layout was on air");
+
+                guardCatalog.SetElementVisible(first.Id, playFirst.Id, true);
+                guardCatalog.SetElementVisible(second.Id, playSecond.Id, true);
+                guardCatalog.SetElementVisible(first.Id, gameFirst.Id, true);
+                guardCatalog.SetElementVisible(second.Id, gameSecond.Id, true);
+                var hidePlayClock = new SavedMacro
+                {
+                    Label = "Hide play clock",
+                    Actions =
+                    [
+                        new MacroAction { Kind = MacroActionKind.LayoutData, Path = "{{PLAY_CLOCK}}", Label = "Play clock", Home = false }
+                    ]
+                };
+                var dataResult = RunMacro(guardRunner, hidePlayClock);
+                if (dataResult.Contains("skipped", StringComparison.Ordinal) || playFirst.Visible || playSecond.Visible
+                    || !gameFirst.Visible || !gameSecond.Visible)
+                    Fail("the data-layer macro step did not turn off every play clock layer while leaving other data on (" + dataResult + ")");
+                Console.WriteLine("PASS: macro layout steps honor their on-air layout guard and can turn off all layers showing one data field");
+            }
+            finally { try { if (File.Exists(macroGuardPath)) File.Delete(macroGuardPath); } catch { } }
             if (File.Exists(catalogPath)) File.Delete(catalogPath);
         }
         finally

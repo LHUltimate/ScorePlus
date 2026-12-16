@@ -64,7 +64,7 @@ public static class CameraWallPage
         <div class="tools"><label><input id="labels" type="checkbox" checked> Names</label><a href="/">Console</a></div></header>
         <main><div id="wall"></div><div id="bigview"><div id="bigpix"><img id="bigimg" alt=""><div id="bigempty">Select a tile, then press Enter.</div><div id="bigname"></div></div>
         <div id="controls"><div><span id="meta"></span><span id="metabold"></span></div>
-        <div class="row"><button id="back15">−15s</button><button id="back5">−5s</button><button id="play" class="primary">Play</button><button id="fwd5">+5s</button><button id="fwd15">+15s</button><button id="live">Live edge</button></div>
+        <div class="row"><button id="back15">−15s</button><button id="back5">−5s</button><button id="play" class="primary">Play</button><button id="fwd5">+5s</button><button id="fwd15">+15s</button><button id="live">Live Edge</button></div>
         <div class="row"><span style="font-size:10px;color:var(--accent)">LIVE</span><input id="scrub" type="range" min="0" max="120" value="0" step="0.1"><span id="windowLabel">2 MIN</span></div>
         <div class="row stopwatch" id="stoppageRow"><span>⏱ STOPPAGE</span><b id="stoppageValue">0:00</b><button id="stoppageToggle">Start</button><button id="stoppageReset">Reset</button></div></div></div></main>
         <footer id="status">Connecting to ScorePlus…</footer>

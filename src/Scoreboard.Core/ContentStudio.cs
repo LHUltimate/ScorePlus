@@ -6,22 +6,22 @@ namespace Scoreboard.Core;
 
 /// <summary>
 /// Where a template element takes its appearance from. A role is saved with the artwork, so a
-/// brand change repaints exactly the parts the designer marked instead of guessing from colours.
+/// brand change repaints exactly the parts the designer marked instead of guessing from colors.
 /// </summary>
 public enum BrandRole
 {
     None,
-    /// <summary>The main brand colour: accents, rules and the wordmark.</summary>
+    /// <summary>The main brand color: accents, rules and the wordmark.</summary>
     Primary,
-    /// <summary>The darker supporting colour for plates and panels.</summary>
+    /// <summary>The darker supporting color for plates and panels.</summary>
     Surface,
-    /// <summary>A highlight colour for one emphatic item.</summary>
+    /// <summary>A highlight color for one emphatic item.</summary>
     Accent,
-    /// <summary>The canvas colour behind a full-frame board.</summary>
+    /// <summary>The canvas color behind a full-frame board.</summary>
     Background,
     /// <summary>Ordinary brand body text.</summary>
     Text,
-    /// <summary>A heading: brand heading font and text colour.</summary>
+    /// <summary>A heading: brand heading font and text color.</summary>
     Heading,
     /// <summary>The show wordmark; the content comes from the brand kit.</summary>
     Wordmark,
@@ -35,7 +35,7 @@ public enum LayerEffectKind { None, Blur, Glow }
 
 /// <summary>
 /// The show's visual identity. One document is shared by every template and every layout, so a
-/// venue can be branded once instead of editing colours into each scorebug by hand.
+/// venue can be branded once instead of editing colors into each scorebug by hand.
 /// </summary>
 public sealed class BrandKit
 {
@@ -217,7 +217,7 @@ public static class ContentTemplateCatalog
     /// <summary>
     /// The original built-in scorebugs predate brand roles. They keep their artwork, but gain one
     /// thin brand rule and have their clock and period marked, so opening them from the gallery
-    /// still publishes in the show's colours instead of looking untouched.
+    /// still publishes in the show's colors instead of looking untouched.
     /// </summary>
     static void DecorateExisting(ScorebugLayout layout)
     {

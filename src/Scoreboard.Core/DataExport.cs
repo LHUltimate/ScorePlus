@@ -32,8 +32,8 @@ public static class GameDataExport
         Add("Game", "Home record", state.HomeRecordDisplay);
         Add("Game", "Home division record", state.HomeDivisionRecord);
         Add("Game", "Home ranking", state.HomeRanking);
-        Add("Game", "Home primary colour", state.HomePrimaryColor);
-        Add("Game", "Home secondary colour", state.HomeSecondaryColor);
+        Add("Game", "Home primary color", state.HomePrimaryColor);
+        Add("Game", "Home secondary color", state.HomeSecondaryColor);
         Add("Game", "Visitors team", state.AwayTeam);
         Add("Game", "Visitors abbreviation", state.AwayAbbreviation);
         Add("Game", "Visitors mascot", state.AwayMascot);
@@ -41,8 +41,8 @@ public static class GameDataExport
         Add("Game", "Visitors record", state.AwayRecordDisplay);
         Add("Game", "Visitors division record", state.AwayDivisionRecord);
         Add("Game", "Visitors ranking", state.AwayRanking);
-        Add("Game", "Visitors primary colour", state.AwayPrimaryColor);
-        Add("Game", "Visitors secondary colour", state.AwaySecondaryColor);
+        Add("Game", "Visitors primary color", state.AwayPrimaryColor);
+        Add("Game", "Visitors secondary color", state.AwaySecondaryColor);
         Add("Game", "Period", PeriodDisplay.Format(state));
         Add("Game", "Periods", state.TotalPeriods.ToString(CultureInfo.InvariantCulture));
         Add("Game", "Game clock", GameEngine.FormatClock(state.ClockSeconds));

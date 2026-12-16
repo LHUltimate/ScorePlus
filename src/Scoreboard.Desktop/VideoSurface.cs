@@ -252,7 +252,7 @@ public sealed class VideoSurface : Grid
     {
         // Detach the current host chain (or the bare picture grid) before rebuilding it. Zero
         // tolerance is the off switch: ChromaKeyStack.Active skips that row, and the shader used to
-        // key the exact colour even at zero, which blanked a picture the operator had un-keyed.
+        // key the exact color even at zero, which blanked a picture the operator had un-keyed.
         if (_keyHost is not null && Children.Contains(_keyHost)) Children.Remove(_keyHost);
         // The picture grid is either the child of the innermost key Border, or still a child of
         // this surface when no key is on. Either parent has to let go before it can be inserted
@@ -263,7 +263,7 @@ public sealed class VideoSurface : Grid
             case Panel panel: panel.Children.Remove(_pictures); break;
         }
         _keyHost = null;
-        // Fold the single legacy colour in as a key, so a picture set before multiple keys existed
+        // Fold the single legacy color in as a key, so a picture set before multiple keys existed
         // still renders keyed even before the layout is renormalized.
         var stacked = ChromaKeyStack.Wrap(_pictures, ChromaKeySpec.NormalizeAll(
             _item.ChromaKeys, _item.ChromaKeyColor, _item.ChromaKeyTolerance));

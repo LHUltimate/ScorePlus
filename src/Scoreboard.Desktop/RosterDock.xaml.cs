@@ -7,7 +7,7 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// The Rosters &amp; stats tab: one player desk, showing the visitors' roster or the home roster.
-/// The desk belongs to the team it is showing, so its highlighted row wears that team's colour.
+/// The desk belongs to the team it is showing, so its highlighted row wears that team's color.
 /// Every control window has its own copy of the desk, but they share one roster library.
 /// </summary>
 public partial class RosterDock : UserControl
@@ -26,7 +26,7 @@ public partial class RosterDock : UserControl
     {
         InitializeComponent();
         // The desk paints itself from its own palette (the theme's page and surfaces); the generic
-        // theme pass must not flatten those shades into one colour.
+        // theme pass must not flatten those shades into one color.
         ThemeManager.SetSkipTheme(this, true);
         ApplyTheme("Dark");
         Loaded += (_, _) => RefreshSummary();

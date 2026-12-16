@@ -11,7 +11,7 @@ namespace Scoreboard.Desktop;
 /// <summary>
 /// Plays a <see cref="MotionClip"/> on any element: a hand-over's exit and enter legs, a looping
 /// ambient motion, or the flourish a new value plays. Every property the maker can key ends up on a
-/// transform or an effect here, and colour keys repaint the text, plate and outline as they travel.
+/// transform or an effect here, and color keys repaint the text, plate and outline as they travel.
 /// One player for the studio preview, the makers and the audience output, so what the operator
 /// builds is exactly what goes to air.
 /// </summary>
@@ -27,15 +27,15 @@ internal static class MotionPlayback
     public static double GetBaseRotation(FrameworkElement host) =>
         host.GetValue(BaseRotationProperty) is double angle && double.IsFinite(angle) ? angle : 0;
 
-    /// <summary>The design colour of a brush a clip is about to repaint.</summary>
-    static readonly DependencyProperty OriginalColourProperty = DependencyProperty.RegisterAttached(
-        "OriginalColour", typeof(Color?), typeof(MotionPlayback), new PropertyMetadata(null));
+    /// <summary>The design color of a brush a clip is about to repaint.</summary>
+    static readonly DependencyProperty OriginalColorProperty = DependencyProperty.RegisterAttached(
+        "OriginalColor", typeof(Color?), typeof(MotionPlayback), new PropertyMetadata(null));
 
     /// <summary>The design opacity of a brush a clip is about to fade.</summary>
     static readonly DependencyProperty OriginalBrushOpacityProperty = DependencyProperty.RegisterAttached(
         "OriginalBrushOpacity", typeof(double?), typeof(MotionPlayback), new PropertyMetadata(null));
 
-    // A colour key on a gradient or textured paint cannot animate that brush's single Colour
+    // A color key on a gradient or textured paint cannot animate that brush's single Color
     // property. The brush is swapped for a plain brush while the key runs, and these properties
     // remember exactly what to put back when the phase ends.
     static readonly DependencyProperty OriginalForegroundBrushProperty = DependencyProperty.RegisterAttached(
@@ -61,7 +61,7 @@ internal static class MotionPlayback
         => PlayPhaseCore(host, phase, baseOpacity, done, speed, repeat, pingPong, pieceId, space, includeDescendants: true);
 
     /// <summary>
-    /// Plays whole-graphic motion on the layout canvas without walking into the items. Colour
+    /// Plays whole-graphic motion on the layout canvas without walking into the items. Color
     /// and content keys still travel through <see cref="PlayPhase"/> on each item.
     /// </summary>
     internal static void PlayPhaseRootOnly(FrameworkElement host, MotionPhase? phase, double baseOpacity, string? pieceId = null, double speed = 1)
@@ -182,8 +182,8 @@ internal static class MotionPlayback
             }
         }
 
-        // Colour keys travel with the phase, relative to the same clock.
-        AnimateColours(host, colorTracks, seconds, repeatBehaviour, pingPong, includeDescendants);
+        // Color keys travel with the phase, relative to the same clock.
+        AnimateColors(host, colorTracks, seconds, repeatBehaviour, pingPong, includeDescendants);
     }
 
     /// <summary>
@@ -249,7 +249,7 @@ internal static class MotionPlayback
         {
             if (track.ColorAt(time) is not { } hex) continue;
             var color = Paint.ColorOf(hex, Colors.White);
-            foreach (var target in ColourTargets(host, track.Role)) target.Set(color);
+            foreach (var target in ColorTargets(host, track.Role)) target.Set(color);
         }
     }
 
@@ -514,25 +514,25 @@ internal static class MotionPlayback
         _ => new QuadraticEase { EasingMode = EasingMode.EaseInOut }
     };
 
-    // ---------- colour keys ----------
+    // ---------- color keys ----------
 
     /// <summary>
-    /// Repaints the text, plate and outline through a phase's colour keys. Every brush is replaced
+    /// Repaints the text, plate and outline through a phase's color keys. Every brush is replaced
     /// with an unfrozen copy first, because an animated frozen brush throws.
     /// </summary>
-    public static void AnimateColours(FrameworkElement host, IEnumerable<ColorTrack> tracks, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants = true)
+    public static void AnimateColors(FrameworkElement host, IEnumerable<ColorTrack> tracks, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants = true)
     {
         foreach (var track in tracks)
         {
             if (track.Keys.Count == 0) continue;
-            var animation = BuildColour(track, seconds);
+            var animation = BuildColor(track, seconds);
             animation.RepeatBehavior = repeat;
             animation.AutoReverse = pingPong;
-            foreach (var target in ColourTargets(host, track.Role, includeDescendants)) target.Animate(animation);
+            foreach (var target in ColorTargets(host, track.Role, includeDescendants)) target.Animate(animation);
         }
     }
 
-    /// <summary>Restores every brush a clip has touched, including colours held by an animation.</summary>
+    /// <summary>Restores every brush a clip has touched, including colors held by an animation.</summary>
     static void RestoreBrushes(DependencyObject root, bool includeDescendants = true)
     {
         foreach (var element in ScopedDescendants(root, includeDescendants))
@@ -556,14 +556,14 @@ internal static class MotionPlayback
         }
         foreach (var brush in Brushes(root, includeDescendants))
         {
-            // A frozen brush is shared, immutable paint. It was never animated (colour animation
+            // A frozen brush is shared, immutable paint. It was never animated (color animation
             // gets a live copy), and WPF refuses BeginAnimation on it, so leave it alone.
             if (brush.IsFrozen) continue;
             brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
             brush.BeginAnimation(Brush.OpacityProperty, null);
-            if (brush.GetValue(OriginalColourProperty) is Color colour) brush.Color = colour;
+            if (brush.GetValue(OriginalColorProperty) is Color color) brush.Color = color;
             if (brush.GetValue(OriginalBrushOpacityProperty) is double opacity) brush.Opacity = opacity;
-            brush.ClearValue(OriginalColourProperty);
+            brush.ClearValue(OriginalColorProperty);
             brush.ClearValue(OriginalBrushOpacityProperty);
         }
     }
@@ -602,7 +602,7 @@ internal static class MotionPlayback
         }
     }
 
-    static ColorAnimationUsingKeyFrames BuildColour(ColorTrack track, double seconds)
+    static ColorAnimationUsingKeyFrames BuildColor(ColorTrack track, double seconds)
     {
         var animation = new ColorAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
         var keys = track.Keys.OrderBy(key => key.Time).ToList();
@@ -621,7 +621,7 @@ internal static class MotionPlayback
         return animation;
     }
 
-    /// <summary>Every solid brush on a host that paints one of the colour roles.</summary>
+    /// <summary>Every solid brush on a host that paints one of the color roles.</summary>
     static IEnumerable<SolidColorBrush> Targets(DependencyObject root, MotionColorRole role, bool includeDescendants = true)
     {
         foreach (var element in ScopedDescendants(root, includeDescendants))
@@ -653,11 +653,11 @@ internal static class MotionPlayback
     }
 
     /// <summary>
-    /// Every painted property a colour role owns, including gradient and textured brushes. A
-    /// colour key is one colour, so those paints are temporarily replaced by a flat brush of that
-    /// colour; the original brush is restored when the phase ends.
+    /// Every painted property a color role owns, including gradient and textured brushes. A
+    /// color key is one color, so those paints are temporarily replaced by a flat brush of that
+    /// color; the original brush is restored when the phase ends.
     /// </summary>
-    static IEnumerable<ColourTarget> ColourTargets(DependencyObject root, MotionColorRole role, bool includeDescendants = true)
+    static IEnumerable<ColorTarget> ColorTargets(DependencyObject root, MotionColorRole role, bool includeDescendants = true)
     {
         foreach (var element in ScopedDescendants(root, includeDescendants))
         {
@@ -665,37 +665,37 @@ internal static class MotionPlayback
             {
                 case MotionColorRole.Text:
                     if (element is TextBlock text)
-                        yield return new ColourTarget(text, () => text.Foreground, brush => text.Foreground = brush, OriginalForegroundBrushProperty);
+                        yield return new ColorTarget(text, () => text.Foreground, brush => text.Foreground = brush, OriginalForegroundBrushProperty);
                     if (element is TextBox box)
-                        yield return new ColourTarget(box, () => box.Foreground, brush => box.Foreground = brush, OriginalForegroundBrushProperty);
+                        yield return new ColorTarget(box, () => box.Foreground, brush => box.Foreground = brush, OriginalForegroundBrushProperty);
                     break;
                 case MotionColorRole.Background:
                     if (element is Border border)
-                        yield return new ColourTarget(border, () => border.Background, brush => border.Background = brush, OriginalBackgroundBrushProperty);
+                        yield return new ColorTarget(border, () => border.Background, brush => border.Background = brush, OriginalBackgroundBrushProperty);
                     if (element is Panel panel)
-                        yield return new ColourTarget(panel, () => panel.Background, brush => panel.Background = brush, OriginalBackgroundBrushProperty);
+                        yield return new ColorTarget(panel, () => panel.Background, brush => panel.Background = brush, OriginalBackgroundBrushProperty);
                     if (element is Shape shape)
-                        yield return new ColourTarget(shape, () => shape.Fill, brush => shape.Fill = brush, OriginalBackgroundBrushProperty);
+                        yield return new ColorTarget(shape, () => shape.Fill, brush => shape.Fill = brush, OriginalBackgroundBrushProperty);
                     break;
                 case MotionColorRole.Border:
                     if (element is Border outlined)
-                        yield return new ColourTarget(outlined, () => outlined.BorderBrush, brush => outlined.BorderBrush = brush, OriginalBorderBrushProperty);
+                        yield return new ColorTarget(outlined, () => outlined.BorderBrush, brush => outlined.BorderBrush = brush, OriginalBorderBrushProperty);
                     if (element is Shape stroked)
-                        yield return new ColourTarget(stroked, () => stroked.Stroke, brush => stroked.Stroke = brush, OriginalBorderBrushProperty);
+                        yield return new ColorTarget(stroked, () => stroked.Stroke, brush => stroked.Stroke = brush, OriginalBorderBrushProperty);
                     break;
             }
         }
     }
 
     /// <summary>A painted property that can hold any brush, not just a solid one.</summary>
-    sealed class ColourTarget
+    sealed class ColorTarget
     {
         readonly DependencyObject _owner;
         readonly Func<Brush?> _read;
         readonly Action<Brush?> _assign;
         readonly DependencyProperty _originalProperty;
 
-        public ColourTarget(DependencyObject owner, Func<Brush?> read, Action<Brush?> assign, DependencyProperty originalProperty)
+        public ColorTarget(DependencyObject owner, Func<Brush?> read, Action<Brush?> assign, DependencyProperty originalProperty)
         {
             _owner = owner;
             _read = read;
@@ -728,14 +728,14 @@ internal static class MotionPlayback
                     solid = new SolidColorBrush(solid.Color);
                     _assign(solid);
                 }
-                if (solid.GetValue(OriginalColourProperty) is not Color)
-                    solid.SetValue(OriginalColourProperty, solid.Color);
+                if (solid.GetValue(OriginalColorProperty) is not Color)
+                    solid.SetValue(OriginalColorProperty, solid.Color);
                 solid.BeginAnimation(SolidColorBrush.ColorProperty, animation);
                 return;
             }
             RememberOriginal();
-            var brush = new SolidColorBrush(FirstColour(_read()));
-            brush.SetValue(OriginalColourProperty, brush.Color);
+            var brush = new SolidColorBrush(FirstColor(_read()));
+            brush.SetValue(OriginalColorProperty, brush.Color);
             _assign(brush);
             brush.BeginAnimation(SolidColorBrush.ColorProperty, animation);
         }
@@ -746,7 +746,7 @@ internal static class MotionPlayback
                 _owner.SetValue(_originalProperty, new BrushSnapshot(_read()));
         }
 
-        static Color FirstColour(Brush? brush) => brush switch
+        static Color FirstColor(Brush? brush) => brush switch
         {
             SolidColorBrush solid => solid.Color,
             GradientBrush gradient when gradient.GradientStops.Count > 0 => gradient.GradientStops[0].Color,

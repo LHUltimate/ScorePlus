@@ -539,7 +539,7 @@ public static class DataFeedApplier
         return applied;
     }
 
-    /// <summary>Writes one team's name, keeping its abbreviation, colours and records.</summary>
+    /// <summary>Writes one team's name, keeping its abbreviation, colors and records.</summary>
     static void SetTeamName(GameEngine engine, bool home, string name)
     {
         var state = engine.State;

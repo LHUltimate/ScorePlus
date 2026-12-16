@@ -221,6 +221,7 @@ public sealed class LiveBookWindow : Window
         _pushButton.Click += (_, _) => TogglePush();
         _engine.Changed += EngineChanged;
         _catalog.Changed += CatalogChanged;
+        PreviewSync.Changed += SharedPreviewChanged;
         _tick.Tick += (_, _) => Render();
         CompositionTarget.Rendering += OnVsync;
         // A running push is not a property of this window. Closing the studio while it sends must
@@ -250,6 +251,7 @@ public sealed class LiveBookWindow : Window
             DetachRoutedCamera();
             _engine.Changed -= EngineChanged;
             _catalog.Changed -= CatalogChanged;
+            PreviewSync.Changed -= SharedPreviewChanged;
             foreach (var destination in _venue.State.Broadcast.Destinations.Where(item => item.Kind == BroadcastDestinationKind.Stream))
                 _headend.Unregister(destination.Id);
             _push.Dispose();
@@ -267,6 +269,7 @@ public sealed class LiveBookWindow : Window
     UIElement BuildChrome()
     {
         var root = new Grid { Margin = new Thickness(12) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -295,6 +298,33 @@ public sealed class LiveBookWindow : Window
         });
         header.Children.Add(title);
         root.Children.Add(header);
+
+        var disclaimer = new Border
+        {
+            Name = "StreamDisclaimer", Margin = new Thickness(2, 0, 2, 10), Padding = new Thickness(12, 8, 12, 8),
+            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1)
+        };
+        disclaimer.SetResourceReference(Border.BackgroundProperty, "OperatorInputBrush");
+        disclaimer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
+        var disclaimerRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var warningBar = new Border
+        {
+            Width = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 10, 0),
+            Background = new SolidColorBrush(Color.FromRgb(0xE0, 0x9A, 0x3C))
+        };
+        ThemeManager.SetSkipTheme(warningBar, true);
+        disclaimerRow.Children.Add(warningBar);
+        var disclaimerText = new TextBlock
+        {
+            Text = "DISCLAIMER · Stream Studio is very broken and should only be used for testing.",
+            FontSize = 12, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        disclaimerText.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        disclaimerRow.Children.Add(disclaimerText);
+        disclaimer.Child = disclaimerRow;
+        Grid.SetRow(disclaimer, 1);
+        root.Children.Add(disclaimer);
 
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -389,7 +419,7 @@ public sealed class LiveBookWindow : Window
         side.Child = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         body.Children.Add(side);
         root.Children.Add(body);
-        Grid.SetRow(body, 1);
+        Grid.SetRow(body, 2);
 
         var footer = new Border
         {
@@ -397,7 +427,7 @@ public sealed class LiveBookWindow : Window
             CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 10, 0, 0),
             Child = _status
         };
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         root.Children.Add(footer);
         _status.Text = "STREAM STUDIO READY · choose a channel or display, then Go live";
         return root;
@@ -682,7 +712,7 @@ public sealed class LiveBookWindow : Window
         // graphic in the audience window, so a camera take looks the same in both.
         Panel.SetZIndex(_routedCamera, 20);
         // The large monitor is the configured display, so its own backdrop is part of the picture.
-        // A transparent layout would otherwise preview on black and hide the display's colour.
+        // A transparent layout would otherwise preview on black and hide the display's color.
         _stage.Background = StageBrush(layout.Background);
         _scorebugButton.Content = _venue.State.Broadcast.StreamScorebug ? "Scorebug ON" : "Scorebug OFF";
         var display = _catalog.FindDisplayOfLayout(layout.Id)?.Name ?? _catalog.ActiveDisplay.Name;
@@ -762,9 +792,9 @@ public sealed class LiveBookWindow : Window
     {
         try
         {
-            var colour = (Color)ColorConverter.ConvertFromString(hex);
-            if (colour.A == 0) colour = Color.FromRgb(0x05, 0x08, 0x0C);
-            return new SolidColorBrush(colour);
+            var color = (Color)ColorConverter.ConvertFromString(hex);
+            if (color.A == 0) color = Color.FromRgb(0x05, 0x08, 0x0C);
+            return new SolidColorBrush(color);
         }
         catch { return new SolidColorBrush(Color.FromRgb(0x05, 0x08, 0x0C)); }
     }
@@ -1269,6 +1299,13 @@ public sealed class LiveBookWindow : Window
         // Keep the studio's copy of the game in step, the same way the audience window does, so a
         // paused clip and its frame read the same in both places.
         _displayState = _engine.CloneState();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        _overlay?.Rebuild();
+        Render();
     }
 
     void CatalogChanged()

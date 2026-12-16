@@ -9,7 +9,7 @@ namespace Scoreboard.Core;
 /// a ScorePlus Layout (<c>.spl</c>) holding one layout, and a ScorePlus Display (<c>.spd</c>)
 /// holding a whole screen — every layout on it, in order, with what was being edited and what
 /// was on air, and all of their links. Both are plain, indented JSON so a broken file can be
-/// read by eye, and both carry every element property: colours, fonts, gradients, borders,
+/// read by eye, and both carry every element property: colors, fonts, gradients, borders,
 /// rotation, transitions, video tags and links all survive the trip.
 /// </summary>
 public static class ScorebugFiles

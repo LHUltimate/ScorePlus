@@ -7,7 +7,7 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// The one-press team identity switch. It shows exactly what will move between the two sides —
-/// names, abbreviations, colours, logos and records — before anything is applied, so a switch can
+/// names, abbreviations, colors, logos and records — before anything is applied, so a switch can
 /// be checked rather than discovered on air.
 /// </summary>
 public sealed class TeamSwitchWindow : Window

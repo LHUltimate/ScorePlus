@@ -23,7 +23,7 @@ public enum MotionTarget
 /// </summary>
 public enum MotionEase { Linear, In, Out, InOut, Back, Bounce, Elastic, Step }
 
-/// <summary>Which part of an element a colour keyframe paints.</summary>
+/// <summary>Which part of an element a color keyframe paints.</summary>
 public enum MotionColorRole { Text, Background, Border }
 
 /// <summary>Which side a score-triggered take belongs to.</summary>
@@ -122,7 +122,7 @@ public sealed class MotionTrack
     static double Finite(double value) => double.IsFinite(value) ? value : 0;
 }
 
-/// <summary>A colour keyframe: at <see cref="Time"/> seconds, the role reaches <see cref="Color"/>.</summary>
+/// <summary>A color keyframe: at <see cref="Time"/> seconds, the role reaches <see cref="Color"/>.</summary>
 public sealed class ColorKey
 {
     public double Time { get; set; }
@@ -139,11 +139,11 @@ public sealed class ColorKey
     public ColorKey Copy() => new(Time, Color);
 }
 
-/// <summary>Every colour keyframe for one role of an element, in time order.</summary>
+/// <summary>Every color keyframe for one role of an element, in time order.</summary>
 public sealed class ColorTrack
 {
     public MotionColorRole Role { get; set; }
-    /// <summary>The piece this colour track paints; empty means the whole graphic.</summary>
+    /// <summary>The piece this color track paints; empty means the whole graphic.</summary>
     public string PieceId { get; set; } = "";
     public List<ColorKey> Keys { get; set; } = [];
 
@@ -162,7 +162,7 @@ public sealed class ColorTrack
         Keys = Keys.Select(key => key.Copy()).ToList()
     };
 
-    /// <summary>The blended colour at a moment, as #AARRGGBB, or null when the track has no keys.</summary>
+    /// <summary>The blended color at a moment, as #AARRGGBB, or null when the track has no keys.</summary>
     public string? ColorAt(double time)
     {
         if (Keys.Count == 0) return null;
@@ -383,8 +383,8 @@ public sealed class MotionPhase
     }
 
     /// <summary>
-    /// The colour keys that drive one piece: an item's own colour for a role beats the
-    /// whole-graphic colour of that role, so a scoped recolour is not painted over.
+    /// The color keys that drive one piece: an item's own color for a role beats the
+    /// whole-graphic color of that role, so a scoped recolor is not painted over.
     /// </summary>
     public List<ColorTrack> ColorsFor(string? pieceId)
     {
@@ -455,7 +455,7 @@ public sealed class ScoreSpeedRule
 
 /// <summary>
 /// A saved transition (<c>.spt</c>) or animation (<c>.spa</c>): the phases a graphic runs through,
-/// the keyframes on every property in each phase, and the colour keys that travel with them.
+/// the keyframes on every property in each phase, and the color keys that travel with them.
 /// It is stored on the element or layout that uses it, so saving a layout or a game saves it too,
 /// and it is written on its own when the operator exports it from a maker.
 /// </summary>
@@ -548,15 +548,15 @@ public sealed class MotionClip
         }
     }
 
-    /// <summary>A short line for lists: how many phases, tracks and colour keys the clip holds.</summary>
+    /// <summary>A short line for lists: how many phases, tracks and color keys the clip holds.</summary>
     public string Summary
     {
         get
         {
             var tracks = Phases.Sum(phase => phase.Tracks.Count);
-            var colours = Phases.Sum(phase => phase.Colors.Sum(track => track.Keys.Count));
+            var colors = Phases.Sum(phase => phase.Colors.Sum(track => track.Keys.Count));
             var pieces = Pieces.Count > 0 ? " · " + Pieces.Count + (Pieces.Count == 1 ? " piece" : " pieces") : "";
-            return $"{Phases.Count} phase{(Phases.Count == 1 ? "" : "s")} · {tracks} track{(tracks == 1 ? "" : "s")} · {colours} color key{(colours == 1 ? "" : "s")} · {TotalSeconds:0.##}s{pieces}";
+            return $"{Phases.Count} phase{(Phases.Count == 1 ? "" : "s")} · {tracks} track{(tracks == 1 ? "" : "s")} · {colors} color key{(colors == 1 ? "" : "s")} · {TotalSeconds:0.##}s{pieces}";
         }
     }
 
@@ -803,7 +803,8 @@ public sealed class MotionClip
     public static IReadOnlyList<string> AnimationPresets =>
     [
         "Bob", "Sway", "Pulse", "Spin", "Breathe", "Shimmer",
-        "Ticker roll", "Slide in", "Pop in", "Color cycle"
+        "Ticker roll", "Slide in", "Pop in", "Color cycle",
+        "Shrink wheel", "Flip", "Spin flip"
     ];
 
     /// <summary>
@@ -814,7 +815,7 @@ public sealed class MotionClip
     public static IReadOnlyList<string> ScoreAnimationPresets =>
     [
         "Wheel up", "Wheel down", "Fade", "Pop", "Slide left", "Slide right",
-        "Zoom in", "Zoom out", "Shrink wheel", "Flip", "Bounce", "Flash"
+        "Zoom in", "Zoom out", "Shrink wheel", "Spin", "Flip", "Spin flip", "Bounce", "Flash"
     ];
 
     public static MotionClip ScoreAnimationPreset(string name)
@@ -859,9 +860,17 @@ public sealed class MotionClip
                 phase.Seconds = 0.5;
                 phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.5), (0.32, 1)), new MotionTrack(MotionTarget.Y, (0, 12), (0.32, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.14, 1))];
                 break;
+            case "Spin":
+                phase.Seconds = 0.55;
+                phase.Tracks = [new MotionTrack(MotionTarget.Rotate, (0, 0), (0.55, 360)), new MotionTrack(MotionTarget.Scale, (0, 0.8), (0.4, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                break;
             case "Flip":
                 phase.Seconds = 0.45;
                 phase.Tracks = [new MotionTrack(MotionTarget.ScaleY, (0, 0.02), (0.45, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                break;
+            case "Spin flip":
+                phase.Seconds = 0.65;
+                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.2, -20), (0.4, 0)), new MotionTrack(MotionTarget.ScaleY, (0, 0.04), (0.4, 1)), new MotionTrack(MotionTarget.Rotate, (0, 0), (0.4, 360)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
                 break;
             case "Bounce":
                 phase.Seconds = 0.68;
@@ -981,6 +990,21 @@ public sealed class MotionClip
                 phase.Seconds = 2.4;
                 phase.Tracks = [new MotionTrack(MotionTarget.Rotate, (0, 0), (2.4, 360))];
                 break;
+            case "Shrink wheel":
+                clip.Loop = false;
+                phase.Seconds = 0.5;
+                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.5), (0.32, 1)), new MotionTrack(MotionTarget.Y, (0, 12), (0.32, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.14, 1))];
+                break;
+            case "Flip":
+                clip.Loop = false;
+                phase.Seconds = 0.45;
+                phase.Tracks = [new MotionTrack(MotionTarget.ScaleY, (0, 0.02), (0.45, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                break;
+            case "Spin flip":
+                clip.Loop = false;
+                phase.Seconds = 0.65;
+                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.2, -20), (0.4, 0)), new MotionTrack(MotionTarget.ScaleY, (0, 0.04), (0.4, 1)), new MotionTrack(MotionTarget.Rotate, (0, 0), (0.4, 360)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                break;
             case "Breathe":
                 phase.Seconds = 3.2;
                 phase.Tracks = [new MotionTrack(MotionTarget.Opacity, (0, 1), (1.6, 0.82), (3.2, 1)), new MotionTrack(MotionTarget.Scale, (0, 1), (1.6, 1.015), (3.2, 1))];
@@ -1071,7 +1095,7 @@ public static class MotionCurves
     }
 }
 
-/// <summary>Colour arithmetic for keyframes, kept in Core so the makers and the renderer agree.</summary>
+/// <summary>Color arithmetic for keyframes, kept in Core so the makers and the renderer agree.</summary>
 public static class MotionColors
 {
     public static (byte A, byte R, byte G, byte B) Parse(string? value)
@@ -1107,7 +1131,7 @@ public static class MotionColors
         return Hex(M(aa, ba), M(ar, br), M(ag, bg), M(ab, bb));
     }
 
-    /// <summary>Brightens (positive) or darkens (negative) a colour, keeping its alpha.</summary>
+    /// <summary>Brightens (positive) or darkens (negative) a color, keeping its alpha.</summary>
     public static string Shift(string? value, double amount)
     {
         var (a, r, g, b) = Parse(value);
@@ -1120,7 +1144,7 @@ public static class MotionColors
         return Hex(a, S(r), S(g), S(b));
     }
 
-    /// <summary>Moves a colour towards a hue by rotating its channels; a stylised iridescence.</summary>
+    /// <summary>Moves a color towards a hue by rotating its channels; a stylised iridescence.</summary>
     public static string Hue(string? value, double turn)
     {
         var (a, r, g, b) = Parse(value);

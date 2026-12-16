@@ -195,6 +195,31 @@ public sealed class ReplayBoothWindow : Window
     bool _editing;
     bool _updatingScrub;
     string _cameraSignature = "";
+    // Stage 2: frame-anchored telestration over the held/playing picture.
+    readonly TelestrationLayer _telestration = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        VerticalAlignment = VerticalAlignment.Stretch,
+        DrawEnabled = false
+    };
+    TelestrationToolbar? _telestrationToolbar;
+    readonly Button _drawButton = new() { Content = "Draw", MinWidth = 74, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Turn the telestration pointer on and off (the transport stays usable while drawing)" };
+    readonly Button _exportAnnotatedButton = new() { Content = "Export annotated clip", MinWidth = 138, Margin = new Thickness(0, 0, 6, 0), ToolTip = "Burn the drawing into the saved replay clip and keep the drawing data beside it" };
+    readonly Button _presenterAButton = new() { Content = "P1", MinWidth = 42, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Draw as presenter 1" };
+    readonly Button _presenterBButton = new() { Content = "P2", MinWidth = 42, Margin = new Thickness(0, 0, 4, 0), ToolTip = "Draw as presenter 2" };
+    readonly TextBox _presenterANameBox = new() { Width = 84, Height = 32, MinHeight = 32, FontSize = 11, Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Presenter 1 name" };
+    readonly TextBox _presenterBNameBox = new() { Width = 84, Height = 32, MinHeight = 32, FontSize = 11, Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Presenter 2 name" };
+    string _activePresenter = "A";
+    string _presenterAColor = "#FFFFD400";
+    string _presenterBColor = "#FF22D3EE";
+    string _annotationKey = "";
+    string _activeAnnotationClip = "";
+    AnnotationDocument? _remoteClipDocument;
+    double _activeClipDuration;
+    double _lastSavedMarkIn;
+    double _lastSavedDuration;
+    bool _syncingPresenters;
+    bool _publishingAnnotations;
 
     /// <summary>One entry in the booth's switch-animation picker. "Camera" follows the source camera.</summary>
     sealed record SwitchAnimationOption(string Key, string Label)
@@ -206,6 +231,14 @@ public sealed class ReplayBoothWindow : Window
     {
         _booth = booth;
         _preferences = preferences;
+        PreviewSync.Changed += PreviewChanged;
+        _telestration.Changed += OnTelestrationChanged;
+        _telestration.StateChanged += OnTelestrationStateChanged;
+        _telestration.Status += message => _status.Text = message;
+        _presenterANameBox.Text = "Operator";
+        _presenterBNameBox.Text = "Guest";
+        _presenterANameBox.TextChanged += (_, _) => PresenterNameChanged();
+        _presenterBNameBox.TextChanged += (_, _) => PresenterNameChanged();
         Title = "ScorePlus — Replay Booth";
         Width = 1340;
         Height = 860;
@@ -289,7 +322,16 @@ public sealed class ReplayBoothWindow : Window
 
         _tick.Tick += (_, _) => RefreshUi();
         _tick.Start();
-        Closed += (_, _) => { _tick.Stop(); _editIdle.Stop(); };
+        Closed += (_, _) =>
+        {
+            try { _telestration.Save(); } catch { }
+            AnnotationRemote.Clear();
+            PreviewSync.Changed -= PreviewChanged;
+            _telestration.Changed -= OnTelestrationChanged;
+            _telestration.StateChanged -= OnTelestrationStateChanged;
+            _tick.Stop();
+            _editIdle.Stop();
+        };
         // Any mouse movement over the booth wakes the Edit icon and restarts the still timer.
         PreviewMouseMove += (_, _) => WakeEditIcon();
         PreviewMouseDown += (_, _) => WakeEditIcon();
@@ -461,7 +503,16 @@ public sealed class ReplayBoothWindow : Window
         wallRow.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         wallRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         wallRow.Children.Add(_wall);
-        var wallTransport = new DockPanel { LastChildFill = true, Margin = new Thickness(14, 2, 14, 8) };
+        // A fixed grid keeps the whole scrubber row inside the wall transport at every window
+        // height: the old DockPanel collapsed the last-child slider when the width tightened.
+        var wallTransport = new Grid { Margin = new Thickness(14, 2, 14, 10) };
+        wallTransport.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        wallTransport.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        wallTransport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        wallTransport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        wallTransport.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        wallTransport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        wallTransport.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         // The wall page gets the same buffer strip as the big view, so the whole desk reads one
         // timeline: click a bar to select that angle at that frame.
         _wallTimeline = new TimelineStrip(_booth, () => (_markIn, _markOut), PickFromTimeline)
@@ -469,9 +520,9 @@ public sealed class ReplayBoothWindow : Window
             Height = 40,
             Margin = new Thickness(0, 0, 0, 4)
         };
-        DockPanel.SetDock(_wallTimeline, Dock.Top);
+        Grid.SetColumnSpan(_wallTimeline, 5);
         wallTransport.Children.Add(_wallTimeline);
-        wallTransport.Children.Add(new TextBlock
+        var wallLive = new TextBlock
         {
             Text = "LIVE",
             FontSize = 10,
@@ -479,13 +530,26 @@ public sealed class ReplayBoothWindow : Window
             Foreground = new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3)),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0)
-        });
+        };
+        Grid.SetRow(wallLive, 1);
+        Grid.SetColumn(wallLive, 0);
+        wallTransport.Children.Add(wallLive);
+        Grid.SetRow(_wallWindow, 1);
+        Grid.SetColumn(_wallWindow, 1);
         wallTransport.Children.Add(_wallWindow);
-        DockPanel.SetDock(_wallTime, Dock.Right);
-        wallTransport.Children.Add(_wallTime);
-        DockPanel.SetDock(_wallFrameLabel, Dock.Right);
-        wallTransport.Children.Add(_wallFrameLabel);
+        Grid.SetRow(_wallScrub, 1);
+        Grid.SetColumn(_wallScrub, 2);
+        _wallScrub.VerticalAlignment = VerticalAlignment.Center;
+        _wallScrub.MinHeight = 28;
+        _wallScrub.Margin = new Thickness(0, 2, 10, 2);
         wallTransport.Children.Add(_wallScrub);
+        Grid.SetRow(_wallTime, 1);
+        Grid.SetColumn(_wallTime, 3);
+        _wallTime.Margin = new Thickness(8, 0, 0, 0);
+        wallTransport.Children.Add(_wallTime);
+        Grid.SetRow(_wallFrameLabel, 1);
+        Grid.SetColumn(_wallFrameLabel, 4);
+        wallTransport.Children.Add(_wallFrameLabel);
         Grid.SetRow(wallTransport, 1);
         wallRow.Children.Add(wallTransport);
         _wallScrub.ValueChanged += (_, e) =>
@@ -523,6 +587,9 @@ public sealed class ReplayBoothWindow : Window
         var pictureStack = new Grid();
         _pictureLayer.Children.Add(_bigImage);
         _pictureLayer.Children.Add(_compareImage);
+        // The telestration overlay shares the picture layer's transform and coordinates, so a
+        // drawing stays on the frame through zoom, pan and window resize.
+        _pictureLayer.Children.Add(_telestration);
         var transform = new TransformGroup();
         transform.Children.Add(_zoomScale);
         transform.Children.Add(_zoomPan);
@@ -569,7 +636,7 @@ public sealed class ReplayBoothWindow : Window
         var back5 = new Button { Content = "−5s", MinWidth = 52, Margin = new Thickness(0, 0, 5, 0) };
         var forward5 = new Button { Content = "+5s", MinWidth = 52, Margin = new Thickness(5, 0, 5, 0) };
         var forward15 = new Button { Content = "+15s", MinWidth = 56, Margin = new Thickness(0, 0, 5, 0) };
-        var live = new Button { Content = "Live edge", MinWidth = 76 };
+        var live = new Button { Content = "Live Edge", MinWidth = 76 };
         back15.Click += (_, _) => { _booth.RefreshBuffer(); _booth.Step(15); RefreshUi(); };
         back5.Click += (_, _) => { _booth.RefreshBuffer(); _booth.Step(5); RefreshUi(); };
         forward5.Click += (_, _) => { _booth.Step(-5); RefreshUi(); };
@@ -601,6 +668,7 @@ public sealed class ReplayBoothWindow : Window
         stack.Children.Add(BuildCompareRow());
         stack.Children.Add(BuildSequenceRow());
         stack.Children.Add(BuildClipRow());
+        stack.Children.Add(BuildTelestrationRow());
         var speedRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) };
         speedRow.Children.Add(new TextBlock
         {
@@ -622,7 +690,12 @@ public sealed class ReplayBoothWindow : Window
         _markOutButton.Click += (_, _) => MarkOut();
         _saveReplayButton.Click += (_, _) => SaveReplay();
         _playSavedButton.Click += (_, _) => PlaySavedReplay();
-        _ratingSlider.ValueChanged += (_, _) => _ratingText.Text = Stars((int)Math.Round(_ratingSlider.Value));
+        _ratingSlider.ValueChanged += (_, _) =>
+        {
+            _ratingText.Text = Stars((int)Math.Round(_ratingSlider.Value));
+            PublishActiveSelection();
+        };
+        _tagsBox.TextChanged += (_, _) => PublishActiveSelection();
         _ratingText.Text = Stars(3);
         markRow.Children.Add(_markInButton);
         markRow.Children.Add(_markOutButton);
@@ -793,9 +866,12 @@ public sealed class ReplayBoothWindow : Window
         _clipPlay.Click += (_, _) =>
         {
             if (_clipBox.SelectedItem is not MediaEntry entry) return;
-            _status.Text = _booth.PlaySavedReplay(entry.Path)
-                ? $"CLIP · {entry.Label} on the media bus"
-                : $"CLIP · {entry.Label} is no longer in the library";
+            if (_booth.PlaySavedReplay(entry.Path))
+            {
+                EnterClipAnnotation(entry.Path, string.Equals(entry.Path, _lastSavedReplay, StringComparison.OrdinalIgnoreCase) ? _lastSavedDuration : 0);
+                _status.Text = $"CLIP · {entry.Label} on the media bus · drawing travels with it";
+            }
+            else _status.Text = $"CLIP · {entry.Label} is no longer in the library";
         };
         _clipRefresh.Click += (_, _) => RefreshClips(force: true);
         row.Children.Add(new TextBlock
@@ -1089,6 +1165,43 @@ public sealed class ReplayBoothWindow : Window
         var overrun = _booth.RangeOverrun(_markIn.Value);
         var warning = overrun > 0.1 ? $" · {overrun:0.0}s past the oldest angle, Save clamps it" : "";
         _markStatus.Text = $"MARKED IN {_markIn:0.0}s back · OUT {outBack:0.0}s back · {length:0.0}s · {Stars((int)Math.Round(_ratingSlider.Value))}{warning}";
+        PublishActiveSelection();
+    }
+
+    /// <summary>The current angle and marked range, with the rating, tags and clock at the in-point.</summary>
+    ReplaySelection CurrentSelection()
+    {
+        var from = _markIn ?? _booth.Back;
+        var to = _markOut ?? 0;
+        if (_markIn is not null) _booth.ClampToBuffer(ref from, ref to);
+        var selection = new ReplaySelection
+        {
+            CameraIndex = _booth.SelectedCamera?.Index ?? 0,
+            MarkInBack = from,
+            MarkOutBack = to,
+            Rating = (int)Math.Round(_ratingSlider.Value)
+        };
+        selection.SetTags(_tagsBox.Text);
+        try
+        {
+            var live = _booth.ClockAtPlayhead;
+            var state = ReviewHub.Current?.Engine.State;
+            if (live?.GameClock is { Length: > 0 } clock) selection.GameClock = clock;
+            if (live?.Period is { Length: > 0 } period) selection.Period = period;
+            if (state is not null)
+            {
+                if (selection.GameClock.Length == 0) selection.GameClock = state.GameClockText;
+                if (selection.Period.Length == 0) selection.Period = PeriodDisplay.Format(state);
+                selection.Score = $"{state.AwayAbbreviation} {state.AwayScore} – {state.HomeScore} {state.HomeAbbreviation}";
+            }
+        }
+        catch { }
+        return selection;
+    }
+
+    void PublishActiveSelection()
+    {
+        if (ReviewHub.Current is { } hub) hub.ActiveSelection = CurrentSelection();
     }
 
     void SaveReplay()
@@ -1130,6 +1243,9 @@ public sealed class ReplayBoothWindow : Window
             _status.Text = message;
             if (!ok) return;
             _lastSavedReplay = dialog.FileName;
+            _lastSavedMarkIn = from;
+            _lastSavedDuration = Math.Max(0.05, from - to);
+            SaveAnnotationsBesideClip(dialog.FileName, from, _lastSavedDuration);
             _playSavedButton.Visibility = Visibility.Visible;
         });
     }
@@ -1137,9 +1253,12 @@ public sealed class ReplayBoothWindow : Window
     void PlaySavedReplay()
     {
         if (_lastSavedReplay.Length == 0) return;
-        _status.Text = _booth.PlaySavedReplay(_lastSavedReplay)
-            ? "REPLAY · playing the saved clip on the media bus"
-            : "REPLAY · the saved clip is no longer in the library";
+        if (_booth.PlaySavedReplay(_lastSavedReplay))
+        {
+            EnterClipAnnotation(_lastSavedReplay, _lastSavedDuration);
+            _status.Text = "REPLAY · playing the saved clip on the media bus · drawing travels with it";
+        }
+        else _status.Text = "REPLAY · the saved clip is no longer in the library";
     }
 
     void Palette()
@@ -1323,6 +1442,8 @@ public sealed class ReplayBoothWindow : Window
         }
         else
         {
+            if (_telestration.DrawEnabled) SetTelestrationDrawing(false);
+            AnnotationRemote.Clear();
             _status.Text = "Wall ready · arrows select · Enter enlarge";
             _wall.Focus();
         }
@@ -1386,12 +1507,12 @@ public sealed class ReplayBoothWindow : Window
             button.Click += (_, _) => action();
             return button;
         }
-        row.Children.Add(Make("◀ field", "Step back one field, half a frame", () => StepField(1)));
-        row.Children.Add(Make("◀ frame", "Step back one frame (comma)", () => StepFrame(1)));
-        row.Children.Add(Make("frame ▶", "Step forward one frame (period)", () => StepFrame(-1)));
-        row.Children.Add(Make("field ▶", "Step forward one field, half a frame", () => StepField(-1)));
-        row.Children.Add(Make("◀ mark", "Jump to the older mark", () => JumpMark(1)));
-        row.Children.Add(Make("mark ▶", "Jump to the newer mark", () => JumpMark(-1)));
+        row.Children.Add(Make("◀ Field", "Step back one Field, half a frame", () => StepField(1)));
+        row.Children.Add(Make("◀ Frame", "Step back one Frame (comma)", () => StepFrame(1)));
+        row.Children.Add(Make("Frame ▶", "Step forward one Frame (period)", () => StepFrame(-1)));
+        row.Children.Add(Make("Field ▶", "Step forward one Field, half a frame", () => StepField(-1)));
+        row.Children.Add(Make("◀ Mark", "Jump to the older Mark", () => JumpMark(1)));
+        row.Children.Add(Make("Mark ▶", "Jump to the newer Mark", () => JumpMark(-1)));
         return row;
     }
 
@@ -1666,7 +1787,7 @@ public sealed class ReplayBoothWindow : Window
         stack.Children.Add(angleBox);
         stack.Children.Add(new TextBlock
         {
-            Text = $"Current offset {OffsetText(camera.Index)} · frame numbers count back from the live edge at {_booth.FrameRate:0.###} fps.",
+            Text = $"Current offset {OffsetText(camera.Index)} · frame numbers count back from the Live Edge at {_booth.FrameRate:0.###} fps.",
             FontSize = 10,
             Opacity = 0.7,
             TextWrapping = TextWrapping.Wrap
@@ -1876,6 +1997,7 @@ public sealed class ReplayBoothWindow : Window
         }
         // Zoom and pan live on the picture layer, so they survive a frame update and a resize.
         ApplyZoom();
+        UpdateTelestration();
     }
 
     /// <summary>Moves in the wall's real grid instead of treating Up as Left. The selected tile
@@ -2009,7 +2131,7 @@ public sealed class ReplayBoothWindow : Window
             _pick = pick;
             Cursor = Cursors.Hand;
             SnapsToDevicePixels = true;
-            ToolTip = "What is in the buffer: one bar per angle, the marks, the marked range and the live edge";
+            ToolTip = "What is in the buffer: one bar per angle, the marks, the marked range and the Live Edge";
         }
 
         double Max => Math.Max(1, _booth.Depth);
@@ -2075,6 +2197,335 @@ public sealed class ReplayBoothWindow : Window
         }
     }
 
+    // ---------- Stage 2 telestration ----------
+
+    int _lastTelestrationCamera = -2;
+
+    StackPanel BuildTelestrationRow()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        _drawButton.Click += (_, _) => ToggleTelestration();
+        _exportAnnotatedButton.Click += (_, _) => ExportAnnotatedClip();
+        _presenterAButton.Click += (_, _) => SelectPresenter("A");
+        _presenterBButton.Click += (_, _) => SelectPresenter("B");
+        row.Children.Add(_drawButton);
+        row.Children.Add(_exportAnnotatedButton);
+        row.Children.Add(new TextBlock
+        {
+            Text = "DRAW AS",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 6, 0)
+        });
+        row.Children.Add(_presenterAButton);
+        row.Children.Add(_presenterANameBox);
+        row.Children.Add(_presenterBButton);
+        row.Children.Add(_presenterBNameBox);
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) };
+        stack.Children.Add(row);
+        _telestrationToolbar = new TelestrationToolbar(_telestration)
+        {
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 3, 0, 0)
+        };
+        _telestrationToolbar.Status += message => _status.Text = message;
+        stack.Children.Add(_telestrationToolbar);
+        return stack;
+    }
+
+    void ToggleTelestration() => SetTelestrationDrawing(!_telestration.DrawEnabled);
+
+    void SetTelestrationDrawing(bool on)
+    {
+        _telestration.DrawEnabled = on;
+        if (_telestrationToolbar is not null)
+            _telestrationToolbar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _drawButton.Content = on ? "Draw ON" : "Draw";
+        if (on)
+        {
+            _telestration.Focus();
+            _status.Text = "TELESTRATION · draw on the frame · 1–9 tools · Ctrl+Z undo · Esc leaves the frame";
+        }
+        else _status.Text = "TELESTRATION OFF · picture pan and zoom work again";
+        UpdateTelestration();
+    }
+
+    void SelectPresenter(string slot)
+    {
+        _activePresenter = string.Equals(slot, "B", StringComparison.OrdinalIgnoreCase) ? "B" : "A";
+        _syncingPresenters = true;
+        try
+        {
+            _telestration.Presenter = _activePresenter == "A" ? PresenterName(_presenterANameBox.Text, "Operator") : PresenterName(_presenterBNameBox.Text, "Guest");
+            _telestration.ColorHex = _activePresenter == "A" ? _presenterAColor : _presenterBColor;
+        }
+        finally { _syncingPresenters = false; }
+        RefreshPresenterButtons();
+        _status.Text = $"PRESENTER · {_telestration.Presenter} · drawing color {(_activePresenter == "A" ? _presenterAColor : _presenterBColor)}";
+        PublishAnnotations();
+    }
+
+    void PresenterNameChanged()
+    {
+        if (_syncingPresenters) return;
+        if (_activePresenter == "A") _telestration.Presenter = PresenterName(_presenterANameBox.Text, "Operator");
+        else _telestration.Presenter = PresenterName(_presenterBNameBox.Text, "Guest");
+        RefreshPresenterButtons();
+        PublishAnnotations();
+    }
+
+    static string PresenterName(string? text, string fallback)
+    {
+        var clean = (text ?? "").Trim();
+        return clean.Length == 0 ? fallback : clean;
+    }
+
+    void RefreshPresenterButtons()
+    {
+        _presenterAButton.Content = _activePresenter == "A" ? "P1 ON" : "P1";
+        _presenterBButton.Content = _activePresenter == "B" ? "P2 ON" : "P2";
+    }
+
+    void OnTelestrationChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(OnTelestrationChanged); return; }
+        RememberActiveAnnotationSet();
+        PublishAnnotations();
+    }
+
+    void OnTelestrationStateChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(OnTelestrationStateChanged); return; }
+        PublishAnnotations();
+    }
+
+    static string SafeAnnotationPart(string value)
+    {
+        var clean = string.IsNullOrWhiteSpace(value) ? "desk" : value.Trim();
+        return string.Concat(clean.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+    }
+
+    void EnsureReviewAnnotationLoaded()
+    {
+        var key = "review:" + _booth.GameId;
+        if (string.Equals(_annotationKey, key, StringComparison.OrdinalIgnoreCase)) return;
+        _annotationKey = key;
+        _lastTelestrationCamera = -2;
+        var path = AppPaths.Combine("annotations", $"review-{SafeAnnotationPart(_booth.GameId)}.annotations.json");
+        var loaded = AnnotationStore.Load(path);
+        var document = loaded ?? new AnnotationDocument();
+        _telestration.SetDocument(document, path);
+        RestoreCameraAnnotationSet(force: true);
+    }
+
+    void RestoreCameraAnnotationSet(bool force = false)
+    {
+        var camera = _booth.SelectedCamera?.Index ?? -1;
+        if (camera < 0) return;
+        var remembered = _booth.LastAnnotationSet(camera);
+        if (!string.IsNullOrWhiteSpace(remembered)
+            && _telestration.Document.Sets.Any(set => string.Equals(set.Id, remembered, StringComparison.OrdinalIgnoreCase)))
+        {
+            _telestration.ActiveSetId = remembered;
+            return;
+        }
+        if (force)
+        {
+            var active = _telestration.Document.ActiveSet;
+            if (active is not null) _telestration.ActiveSetId = active.Id;
+        }
+    }
+
+    void RememberActiveAnnotationSet()
+    {
+        var camera = _booth.SelectedCamera?.Index ?? -1;
+        if (camera < 0) return;
+        var setId = _telestration.ActiveSetId ?? _telestration.ActiveSet?.Id;
+        if (!string.IsNullOrWhiteSpace(setId)) _booth.RememberAnnotationSet(camera, setId);
+    }
+
+    void EnterClipAnnotation(string path, double durationSeconds)
+    {
+        _activeAnnotationClip = (path ?? "").Trim();
+        _activeClipDuration = durationSeconds;
+        _remoteClipDocument = _activeAnnotationClip.Length > 0
+            ? AnnotationStore.Load(AnnotationStore.PathForClip(_activeAnnotationClip))
+            : null;
+        PublishAnnotations();
+    }
+
+    void UpdateTelestration()
+    {
+        if (!_expanded)
+        {
+            if (_telestration.DrawEnabled) SetTelestrationDrawing(false);
+            AnnotationRemote.Clear();
+            return;
+        }
+        EnsureReviewAnnotationLoaded();
+        var camera = _booth.SelectedCamera?.Index ?? -1;
+        if (_lastTelestrationCamera != camera)
+        {
+            _lastTelestrationCamera = camera;
+            _telestration.CameraIndex = camera;
+            RestoreCameraAnnotationSet();
+        }
+        _telestration.Frame = _booth.FrameAtPlayhead;
+        _telestration.Backdrop = _booth.DisplayFrame;
+        RememberActiveAnnotationSet();
+        PublishAnnotations();
+    }
+
+    void PublishAnnotations()
+    {
+        if (_publishingAnnotations) return;
+        if (!_expanded)
+        {
+            AnnotationRemote.Clear();
+            return;
+        }
+        _publishingAnnotations = true;
+        try
+        {
+            var camera = _booth.SelectedCamera?.Index ?? -1;
+            var document = _telestration.Document;
+            document.Normalize();
+            var setId = _telestration.ActiveSetId ?? document.ActiveSetId;
+            var presenterA = new AnnotationPresenter { Name = PresenterName(_presenterANameBox.Text, "Operator"), Color = _presenterAColor };
+            var presenterB = new AnnotationPresenter { Name = PresenterName(_presenterBNameBox.Text, "Guest"), Color = _presenterBColor };
+            var activeName = PresenterName(_telestration.Presenter, _activePresenter == "A" ? presenterA.Name : presenterB.Name);
+            var activeColor = string.Equals(activeName, presenterA.Name, StringComparison.OrdinalIgnoreCase) ? presenterA.Color
+                : string.Equals(activeName, presenterB.Name, StringComparison.OrdinalIgnoreCase) ? presenterB.Color
+                : _telestration.ColorHex;
+            var presenters = new List<AnnotationPresenter> { presenterA, presenterB };
+            if (presenters.All(item => !string.Equals(item.Name, activeName, StringComparison.OrdinalIgnoreCase)))
+                presenters.Add(new AnnotationPresenter { Name = activeName, Color = activeColor });
+            AnnotationRemoteClip? clip = null;
+            if (_activeAnnotationClip.Length > 0 && File.Exists(_activeAnnotationClip))
+            {
+                var duration = _activeClipDuration > 0.05 ? _activeClipDuration : Math.Max(1, _booth.Depth);
+                clip = new AnnotationRemoteClip
+                {
+                    Path = _activeAnnotationClip,
+                    Name = Path.GetFileName(_activeAnnotationClip),
+                    StartFrame = 0,
+                    EndFrame = (int)Math.Round(duration * _booth.FrameRate),
+                    FrameRate = _booth.FrameRate,
+                    DurationSeconds = duration
+                };
+            }
+            var frame = _booth.FrameAtPlayhead;
+            var frameJpeg = _booth.FrameJpeg(camera, replay: true);
+            var set = document.SetFor(camera, setId);
+            var marks = document.MarksAt(frame, camera, set.Id).Select(mark => mark.Copy()).ToList();
+            var clipSets = (_remoteClipDocument ?? new AnnotationDocument()).Sets.Select(item => item.Copy()).ToList();
+            AnnotationRemote.Publish(new AnnotationRemoteSnapshot
+            {
+                Active = true,
+                Frame = frame,
+                CameraIndex = camera,
+                CameraLabel = _booth.CameraTitle(camera),
+                SetId = set.Id,
+                SetName = set.Name,
+                PresenterName = activeName,
+                PresenterColor = activeColor,
+                Presenters = presenters,
+                Marks = marks,
+                ClipSets = clipSets,
+                Clip = clip
+            }, frameJpeg);
+        }
+        finally { _publishingAnnotations = false; }
+    }
+
+    AnnotationDocument BuildClipDocument(double markInBack, double durationSeconds, string clipPath)
+    {
+        var document = _telestration.Document.Copy();
+        var baseFrame = (int)Math.Round(Math.Max(0, markInBack) * _booth.FrameRate);
+        var maxFrame = Math.Max(0, (int)Math.Round(Math.Max(0, durationSeconds) * _booth.FrameRate));
+        foreach (var set in document.Sets)
+            foreach (var mark in set.Marks)
+                mark.Frame = Math.Clamp(baseFrame - mark.Frame, 0, maxFrame);
+        document.ClipPath = clipPath;
+        document.Normalize();
+        return document;
+    }
+
+    /// <summary>Copies the review drawing beside the saved replay, mapped from review frames to clip-local frames.</summary>
+    void SaveAnnotationsBesideClip(string clipPath, double markInBack, double durationSeconds)
+    {
+        try
+        {
+            var document = BuildClipDocument(markInBack, durationSeconds, clipPath);
+            AnnotationStore.Save(document, AnnotationStore.PathForClip(clipPath));
+        }
+        catch { }
+    }
+
+    void ExportAnnotatedClip()
+    {
+        var source = _lastSavedReplay.Length > 0 && File.Exists(_lastSavedReplay) ? _lastSavedReplay
+            : _activeAnnotationClip.Length > 0 && File.Exists(_activeAnnotationClip) ? _activeAnnotationClip : "";
+        if (source.Length == 0)
+        {
+            _status.Text = "ANNOTATED EXPORT · save a replay first, then export its drawing";
+            _markStatus.Text = "Save the marked replay, then press Export annotated clip.";
+            return;
+        }
+        var duration = string.Equals(source, _lastSavedReplay, StringComparison.OrdinalIgnoreCase)
+            ? _lastSavedDuration : _activeClipDuration;
+        if (duration <= 0.05)
+        {
+            _status.Text = "ANNOTATED EXPORT · mark IN and OUT, save the replay, then export it";
+            return;
+        }
+        AnnotationDocument? document;
+        if (string.Equals(source, _lastSavedReplay, StringComparison.OrdinalIgnoreCase))
+        {
+            document = BuildClipDocument(_lastSavedMarkIn, duration, source);
+            AnnotationStore.Save(document, AnnotationStore.PathForClip(source));
+        }
+        else document = AnnotationStore.Load(AnnotationStore.PathForClip(source));
+        if (document is null || !document.Sets.Any(set => set.Marks.Count > 0))
+        {
+            _status.Text = "ANNOTATED EXPORT · this clip has no drawing yet";
+            _markStatus.Text = "Draw on the clip or its review frames first, then export again.";
+            return;
+        }
+        var folder = Path.GetDirectoryName(source) ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ScorePlus Replays");
+        var stem = Path.GetFileNameWithoutExtension(source);
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export annotated clip",
+            Filter = "Annotated clip (*.mp4)|*.mp4",
+            DefaultExt = ".mp4",
+            InitialDirectory = folder,
+            FileName = $"{stem}-annotated.mp4"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        _status.Text = "ANNOTATED EXPORT · burning the drawing into the clip…";
+        _markStatus.Text = "ANNOTATED EXPORT · rendering frames…";
+        var camera = _booth.SelectedCamera?.Index ?? -1;
+        var result = AnnotationExport.ExportClip(source, dialog.FileName, document, 0, 0, duration,
+            _booth.FrameRate, camera);
+        _status.Text = result.Message;
+        _markStatus.Text = result.Message;
+        if (result.Success) AnnotationRemote.Clear();
+    }
+
+    void PreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(PreviewChanged); return; }
+        if (_expanded) RefreshBigView();
+    }
+
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -2095,6 +2546,11 @@ public sealed class ReplayBoothWindow : Window
                 return;
             }
             base.OnPreviewKeyDown(e);
+            return;
+        }
+        if (_expanded && _telestration.DrawEnabled && _telestration.HandleKey(key, Keyboard.Modifiers))
+        {
+            e.Handled = true;
             return;
         }
         // Every arrow and the replay transport can be rebound. A binding wins over the built-in

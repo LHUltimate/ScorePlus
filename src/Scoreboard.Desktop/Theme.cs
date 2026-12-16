@@ -56,7 +56,7 @@ public sealed class UserPreferences
     /// </summary>
     public bool NextDownPreview { get; set; }
 
-    /// <summary>New series goes straight to air instead of waiting for Update Output.</summary>
+    /// <summary>New Series goes straight to air instead of waiting for Update Output.</summary>
     public bool NewSeriesLive { get; set; }
 
     /// <summary>The pen width the operator last used, kept across shows.</summary>
@@ -64,6 +64,11 @@ public sealed class UserPreferences
 
     /// <summary>Seconds before annotation ink fades; zero keeps it until Clear.</summary>
     public double AnnotationFadeSeconds { get; set; } = 1;
+
+    /// <summary>Broadcast pen shadow: on by default, black, with an adjustable size and color.</summary>
+    public bool AnnotationShadowEnabled { get; set; } = true;
+    public string AnnotationShadowColor { get; set; } = "#000000";
+    public double AnnotationShadowSize { get; set; } = 2.5;
 
     /// <summary>
     /// How long the graphic holds an old value before printing the new one, in seconds. 0 is
@@ -305,6 +310,9 @@ public sealed class UserPreferences
         NewSeriesLive = NewSeriesLive,
         AnnotationWidth = AnnotationWidth,
         AnnotationFadeSeconds = AnnotationFadeSeconds,
+        AnnotationShadowEnabled = AnnotationShadowEnabled,
+        AnnotationShadowColor = AnnotationShadowColor,
+        AnnotationShadowSize = AnnotationShadowSize,
         LastSport = LastSport,
         QuickLayouts = QuickLayouts.Select(binding => new QuickLayoutBinding { Label = binding.Label, DisplayId = binding.DisplayId, LayoutId = binding.LayoutId }).ToList(),
         QuickMedia = QuickMedia.Select(binding => new QuickMediaBinding { Label = binding.Label, Path = binding.Path }).ToList(),
@@ -520,6 +528,9 @@ public static class PreferencesStore
             preferences.AnnotationFadeSeconds = 1;
         preferences.AnnotationFadeSeconds = Math.Clamp(preferences.AnnotationFadeSeconds, 0, 10);
         if (preferences.AnnotationFadeSeconds is > 0 and < 0.5) preferences.AnnotationFadeSeconds = 0.5;
+        preferences.AnnotationShadowColor = PenShadowSettings.NormalizeColor(preferences.AnnotationShadowColor);
+        if (!double.IsFinite(preferences.AnnotationShadowSize)) preferences.AnnotationShadowSize = 2.5;
+        preferences.AnnotationShadowSize = Math.Clamp(preferences.AnnotationShadowSize, 0, 10);
         if (preferences.Theme is not ("System" or "Dark" or "Light")) preferences.Theme = "System";
         if (preferences.TieRule is not ("PlayUntilWinner" or "AllowTie")) preferences.TieRule = "PlayUntilWinner";
         preferences.TieAllowPeriod = Math.Clamp(preferences.TieAllowPeriod, 1, 99);
@@ -571,9 +582,20 @@ public static class ThemeManager
 
     public static Color PanelColor(string theme) => Resolve(theme) == "Light" ? Color.FromRgb(255, 255, 255) : Color.FromRgb(23, 28, 37);
 
+    /// <summary>The same chrome colors Apply paints, for custom-drawn bars that resolve their own palette.</summary>
+    public static (Color Panel, Color Surface, Color Text, Color Muted, Color Border) ChromeColors(string theme)
+    {
+        var light = Resolve(theme) == "Light";
+        return light
+            ? (Color.FromRgb(255, 255, 255), Color.FromRgb(229, 234, 240), Color.FromRgb(24, 32, 43),
+                Color.FromRgb(88, 101, 118), Color.FromRgb(185, 195, 206))
+            : (Color.FromRgb(8, 8, 8), Color.FromRgb(20, 20, 20), Color.FromRgb(244, 247, 251),
+                Color.FromRgb(176, 176, 176), Color.FromRgb(56, 56, 56));
+    }
+
     /// <summary>
     /// Turns the stored choice into the theme to paint with. "System" reads Windows' app theme
-    /// (Settings → Personalisation → Colours), so the operator surface can follow the desktop.
+    /// (Settings → Personalisation → Colors), so the operator surface can follow the desktop.
     /// </summary>
     public static string Resolve(string? theme)
     {
@@ -614,7 +636,7 @@ public static class ThemeManager
         window.Resources["OperatorComboHoverBrush"] = Brush(light ? "#FFE2E8F0" : "#FF2B3949");
         window.Resources["OperatorComboSelectedBrush"] = Brush(light ? "#FFD9E2EC" : "#FF1E2A36");
 
-        // The operator's own accent pair: the outline colour and the filled-action colour. A failed
+        // The operator's own accent pair: the outline color and the filled-action color. A failed
         // read keeps the last accent that worked rather than falling back to the stock green, which
         // made a saved accent look like it had reset itself while the app was busy.
         UserPreferences? preferences = null;
@@ -640,7 +662,7 @@ public static class ThemeManager
         // A control built after the window loaded starts with the shipped green: the studio rebuilds
         // its panels when an element is moved, a property row is opened, a list is refilled. Painting
         // each newcomer as it loads keeps the operator's accent on what they are actually looking at
-        // instead of letting those rebuilt pieces snap back to the default colour.
+        // instead of letting those rebuilt pieces snap back to the default color.
         window.AddHandler(FrameworkElement.LoadedEvent, new RoutedEventHandler((_, args) =>
         {
             if (args.OriginalSource is DependencyObject element) PaintAccent(element, accent, secondary);
@@ -732,7 +754,7 @@ public static class ThemeManager
 
     /// <summary>
     /// Repaints the accent shades after the theme pass. Every operator window is built with the
-    /// shipped green, so a chosen colour is applied by swapping those exact shades — outlines and
+    /// shipped green, so a chosen color is applied by swapping those exact shades — outlines and
     /// active-tab borders to the accent, filled actions to the secondary. Designed artwork (the
     /// scorebug canvas, the studio artboard) is never touched.
     /// </summary>
@@ -788,8 +810,135 @@ public static class ThemeManager
 }
 
 /// <summary>
-/// The operator's two interface colours, with the shades derived from them that the chrome needs.
-/// A colour pasted into Preferences is validated here, so a typo can never leave a window grey.
+/// The broadcast pen shadow shared by every pen surface: the Telestrator Window, the review
+/// desks, saved clip overlays and burn-in export. Loaded from preferences once, then updated in
+/// place so a change reaches every open window and the next redraw at once.
+/// </summary>
+public static class PenShadowSettings
+{
+    static readonly object Gate = new();
+    static bool _loaded;
+    static bool _enabled = true;
+    static Color _color = Colors.Black;
+    static double _size = 2.5;
+
+    /// <summary>Raised after a shadow setting changes. Subscribers redraw their pen surface.</summary>
+    public static event Action? Changed;
+
+    public static bool Enabled
+    {
+        get { EnsureLoaded(); lock (Gate) return _enabled; }
+    }
+
+    public static Color Color
+    {
+        get { EnsureLoaded(); lock (Gate) return _color; }
+    }
+
+    public static double Size
+    {
+        get { EnsureLoaded(); lock (Gate) return _size; }
+    }
+
+    /// <summary>The selected shadow color as a hex string: #RRGGBB, or #AARRGGBB when translucent.</summary>
+    public static string Hex
+    {
+        get
+        {
+            var color = Color;
+            return color.A == 0xFF
+                ? $"#{color.R:X2}{color.G:X2}{color.B:X2}"
+                : $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+        }
+    }
+
+    /// <summary>Refreshes the live settings from a preferences snapshot.</summary>
+    public static void Apply(UserPreferences preferences)
+    {
+        if (preferences is null) return;
+        Update(preferences.AnnotationShadowEnabled, ParseColor(preferences.AnnotationShadowColor),
+            preferences.AnnotationShadowSize);
+    }
+
+    /// <summary>Sets the shadow immediately and tells every pen surface to repaint.</summary>
+    public static void Update(bool enabled, Color color, double size)
+    {
+        EnsureLoaded();
+        var cleanSize = double.IsFinite(size) ? Math.Clamp(size, 0, 10) : 2.5;
+        var changed = false;
+        lock (Gate)
+        {
+            if (_enabled != enabled || _color != color || Math.Abs(_size - cleanSize) > 0.0001)
+            {
+                _enabled = enabled;
+                _color = color;
+                _size = cleanSize;
+                changed = true;
+            }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    public static Color ParseColor(string? value)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                var text = value.Trim();
+                if (text[0] != '#') text = "#" + text;
+                if (text.Length is 7 or 9 && ColorConverter.ConvertFromString(text) is Color parsed)
+                    return parsed;
+            }
+        }
+        catch { }
+        return Colors.Black;
+    }
+
+    public static string NormalizeColor(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "#000000";
+        var text = value.Trim();
+        if (text[0] != '#') text = "#" + text;
+        if (text.Length is not (7 or 9) || !text[1..].All(Uri.IsHexDigit)) return "#000000";
+        var color = ParseColor(text);
+        return color.A == 0xFF
+            ? $"#{color.R:X2}{color.G:X2}{color.B:X2}"
+            : $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+    }
+
+    static void EnsureLoaded()
+    {
+        if (_loaded) return;
+        lock (Gate)
+        {
+            if (_loaded) return;
+            _loaded = true;
+            try
+            {
+                var preferences = PreferencesStore.Load();
+                _enabled = preferences.AnnotationShadowEnabled;
+                _color = ParseColor(preferences.AnnotationShadowColor);
+                _size = double.IsFinite(preferences.AnnotationShadowSize)
+                    ? Math.Clamp(preferences.AnnotationShadowSize, 0, 10)
+                    : 2.5;
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>Clears the cached snapshot so the next read loads preferences again.</summary>
+    public static void Reload()
+    {
+        lock (Gate) _loaded = false;
+        EnsureLoaded();
+        Changed?.Invoke();
+    }
+}
+
+/// <summary>
+/// The operator's two interface colors, with the shades derived from them that the chrome needs.
+/// A color pasted into Preferences is validated here, so a typo can never leave a window grey.
 /// </summary>
 public static class UiPalette
 {

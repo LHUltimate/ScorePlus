@@ -193,7 +193,7 @@ public sealed class ColorPickerWindow : Window
     }
 
     /// <summary>
-    /// Shows the picker beside its owner rather than over it, so the window whose colour is being
+    /// Shows the picker beside its owner rather than over it, so the window whose color is being
     /// chosen — team details, with its logo and palette — stays visible while the shade is picked.
     /// </summary>
     public static string? PickBeside(Window owner, string initial)

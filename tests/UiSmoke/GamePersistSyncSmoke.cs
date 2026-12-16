@@ -151,7 +151,7 @@ internal static class GamePersistSyncSmoke
             var difference = FirstDifference(savedNode, loadedNode, "game");
             if (difference is not null)
                 Fail($"save and load change {difference}");
-            Console.WriteLine("PASS: score, clock, play clock, down, distance, timeouts, possession, period, teams, colours, logos, custom values, ticker and the design all survive save and load");
+            Console.WriteLine("PASS: score, clock, play clock, down, distance, timeouts, possession, period, teams, colors, logos, custom values, ticker and the design all survive save and load");
 
             // ---------- live sync over the node transport ----------
             var message = new NodeStateMessage

@@ -12,7 +12,7 @@ namespace Scoreboard.Core;
 /// <c>ScorePlus.set("HOME_SCORE", "7")</c> so a site can push live values into it.
 ///
 /// What carries over: position, size, opacity, rotation, fonts and their weight/style/decorations,
-/// colours and team-palette slots, flat or gradient backgrounds, borders, shapes, logos (embedded as
+/// colors and team-palette slots, flat or gradient backgrounds, borders, shapes, logos (embedded as
 /// data URIs) and the live-data icons. What cannot: video and camera feeds (the page draws a marked
 /// placeholder box where they would be) and the studio's value-change animations.
 /// </summary>
@@ -72,7 +72,7 @@ public static class ScorebugHtml
         html.AppendLine(".sp-dots{display:flex;align-items:center;justify-content:center;gap:8%;width:100%;height:100%;}");
         html.AppendLine(".sp-pip{width:14%;padding-top:14%;border-radius:50%;background:currentColor;}");
         html.AppendLine(".sp-pip.used{background:var(--sp-used,#9AA5B2);}");
-        // Referee cards: the colours are the point, so they never follow the element's text colour.
+        // Referee cards: the colors are the point, so they never follow the element's text color.
         html.AppendLine(".sp-card{position:absolute;left:50%;top:50%;width:42%;height:62%;border-radius:6%;transform:translate(-50%,-50%) rotate(-8deg);box-shadow:0 0 0 2px rgba(0,0,0,.22);}");
         html.AppendLine(".sp-card.yellow{background:#F2C230;}");
         html.AppendLine(".sp-card.red{background:#E23B3B;}");
@@ -144,7 +144,7 @@ public static class ScorebugHtml
         if (item.Animation == ScorebugAnimation.Pulse) classes.Append(" sp-pulse");
         if (item.Animation == ScorebugAnimation.Drift) classes.Append(" sp-drift");
 
-        var colour = ResolveForeground(item, state);
+        var color = ResolveForeground(item, state);
         var token = item.Kind == ScorebugElementKind.Text ? $" data-token=\"{WebUtility.HtmlEncode(item.Content ?? string.Empty)}\"" : string.Empty;
 
         var inner = new StringBuilder();
@@ -161,19 +161,19 @@ public static class ScorebugHtml
                 inner.Append(LogoHtml(item, state));
                 break;
             case ScorebugElementKind.Image:
-                inner.Append(ImageHtml(item, state, colour));
+                inner.Append(ImageHtml(item, state, color));
                 break;
             case ScorebugElementKind.Video:
-                inner.Append($"<div class=\"sp-media\" style=\"color:{colour};background:rgba(255,255,255,.06);\">{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(item.MediaTag) ? "VIDEO" : $"VIDEO · {item.MediaTag}")}</div>");
+                inner.Append($"<div class=\"sp-media\" style=\"color:{color};background:rgba(255,255,255,.06);\">{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(item.MediaTag) ? "VIDEO" : $"VIDEO · {item.MediaTag}")}</div>");
                 break;
             case ScorebugElementKind.Layout:
-                inner.Append($"<div class=\"sp-media\" style=\"color:{colour};background:rgba(255,255,255,.06);\">LIVE LAYOUT</div>");
+                inner.Append($"<div class=\"sp-media\" style=\"color:{color};background:rgba(255,255,255,.06);\">LIVE LAYOUT</div>");
                 break;
             default:
-                inner.Append(TextHtml(item, state, colour));
+                inner.Append(TextHtml(item, state, color));
                 break;
         }
-        inner.Append(IconHtml(item, state, colour));
+        inner.Append(IconHtml(item, state, color));
 
         return $"<div class=\"{classes}\" style=\"{style}\"{token}>{inner}</div>";
     }
@@ -208,7 +208,7 @@ public static class ScorebugHtml
     }
 
     /// <summary>A still image or a player's uploaded portrait, embedded in the page.</summary>
-    static string ImageHtml(ScorebugElement item, GameState? state, string colour)
+    static string ImageHtml(ScorebugElement item, GameState? state, string color)
     {
         var path = item.ImagePath;
         if (item.PlayerPhotoSide != ScorebugPlayerPhotoSide.None)
@@ -219,10 +219,10 @@ public static class ScorebugHtml
         var data = DataUri(path);
         if (data is not null) return $"<img class=\"sp-logo\" alt=\"\" src=\"{data}\">";
         if (item.PlayerPhotoSide == ScorebugPlayerPhotoSide.None) return string.Empty;
-        return $"<div class=\"sp-text\" style=\"color:{colour};font-family:{FontFamily(item.FontFamily)};font-size:{Num(item.FontSize)}px;\">PLAYER PHOTO</div>";
+        return $"<div class=\"sp-text\" style=\"color:{color};font-family:{FontFamily(item.FontFamily)};font-size:{Num(item.FontSize)}px;\">PLAYER PHOTO</div>";
     }
 
-    static string TextHtml(ScorebugElement item, GameState? state, string colour)
+    static string TextHtml(ScorebugElement item, GameState? state, string color)
     {
         var text = state is not null
             ? ScoreboardTemplates.Bind(item.Content ?? string.Empty, state, item.PeriodFormat, item.DownCaps, item.PlayClockColon, item.GameClockLeadingZero, item.ClockDecimals, item.RecordIncludesDivision, item.PlayClockLeadingZero, item.PeriodLowercase, item.TimecodeFormat)
@@ -247,7 +247,7 @@ public static class ScorebugHtml
             ScorebugTextAlign.Right => "text-align:right;justify-content:flex-end;",
             _ => "text-align:center;justify-content:center;"
         };
-        return $"<div class=\"sp-text\" style=\"color:{colour};font-family:{font};font-size:{Num(item.FontSize)}px;{weight}{italic}{decoration}{shadow}{align}\">{WebUtility.HtmlEncode(text)}</div>";
+        return $"<div class=\"sp-text\" style=\"color:{color};font-family:{font};font-size:{Num(item.FontSize)}px;{weight}{italic}{decoration}{shadow}{align}\">{WebUtility.HtmlEncode(text)}</div>";
     }
 
     static string LogoHtml(ScorebugElement item, GameState? state)
@@ -261,11 +261,11 @@ public static class ScorebugHtml
             : $"{item.LogoSide.ToString().ToUpperInvariant()} LOGO";
         return $"<div class=\"sp-text\" style=\"color:{ResolveForeground(item, state)};font-family:{FontFamily(item.FontFamily)};font-size:{Num(item.FontSize)}px;\">{WebUtility.HtmlEncode(label ?? string.Empty)}</div>";
     }    /// <summary>
-    /// The icon on the exported graphic, honouring the value it follows, its own colour and its
+    /// The icon on the exported graphic, honouring the value it follows, its own color and its
     /// offset — the studio draws these, so the browser must draw them the same way rather than
     /// leaving a flag mark on screen after the flag was cleared.
     /// </summary>
-    static string IconHtml(ScorebugElement item, GameState? state, string colour)
+    static string IconHtml(ScorebugElement item, GameState? state, string color)
     {
         if (item.Icon != ScorebugIcon.None && state is not null && !string.IsNullOrWhiteSpace(item.IconToken))
         {
@@ -276,8 +276,8 @@ public static class ScorebugHtml
                 || bound.Equals("no", StringComparison.OrdinalIgnoreCase))
                 return string.Empty;
         }
-        if (!string.IsNullOrWhiteSpace(item.IconColor)) colour = Css(item.IconColor);
-        var html = IconInner(item, state, colour);
+        if (!string.IsNullOrWhiteSpace(item.IconColor)) color = Css(item.IconColor);
+        var html = IconInner(item, state, color);
         if (html.Length == 0) return string.Empty;
         // The icon turns on its own centre, so a possession arrow can point down (90) or back
         // (180) without a separate shape for each direction.
@@ -307,7 +307,7 @@ public static class ScorebugHtml
     }
 
     /// <summary>The live-data artwork: timeout bars, a possession dot, or the three baseball bases.</summary>
-    static string IconInner(ScorebugElement item, GameState? state, string colour)
+    static string IconInner(ScorebugElement item, GameState? state, string color)
     {
         if (item.Icon == ScorebugIcon.None || state is null) return string.Empty;
         switch (item.Icon)
@@ -318,11 +318,11 @@ public static class ScorebugHtml
                 var vertical = item.IconVertical ? " vertical" : string.Empty;
                 var used = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var barOutline = IconOutline(item);
-                var bars = new StringBuilder($"<div class=\"sp-bars{vertical}\" style=\"color:{colour};--sp-used:{used};\">");
+                var bars = new StringBuilder($"<div class=\"sp-bars{vertical}\" style=\"color:{color};--sp-used:{used};\">");
                 var usedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < total; i++)
                 {
-                    // Used timeouts keep their own colour; the direction decides which end they
+                    // Used timeouts keep their own color; the direction decides which end they
                     // gather at, so the row can drain from the right or from the left.
                     var isUsed = usedFirst ? i < total - remaining : i >= remaining;
                     bars.Append(isUsed
@@ -334,17 +334,17 @@ public static class ScorebugHtml
             case ScorebugIcon.PossessionDot:
                 var onLeft = state.HomePossession ^ item.IconFlipped;
                 var dotStyle = onLeft ? "left:2%;" : "right:2%;";
-                return $"<span class=\"sp-dot\" style=\"{dotStyle}color:{colour};{IconOutline(item)}\"></span>";
+                return $"<span class=\"sp-dot\" style=\"{dotStyle}color:{color};{IconOutline(item)}\"></span>";
             case ScorebugIcon.PossessionArrow:
                 // One arrow follows the ball: it sits on the plate of the team that has it, and it
                 // keeps the direction it was drawn in. Possession moves the mark, it never flips it.
-                return $"<span class=\"sp-arrow {(state.HomePossession ? "in" : "out")}{(item.IconFlipped ? " flip" : string.Empty)}\" style=\"color:{colour};{IconOutline(item)}\"></span>";            case ScorebugIcon.TimeoutDots:
+                return $"<span class=\"sp-arrow {(state.HomePossession ? "in" : "out")}{(item.IconFlipped ? " flip" : string.Empty)}\" style=\"color:{color};{IconOutline(item)}\"></span>";            case ScorebugIcon.TimeoutDots:
                 var remainingPips = Math.Clamp(item.IconVisitors ? state.AwayTimeouts : state.HomeTimeouts, 0, 12);
                 var totalPips = Math.Clamp(Math.Max(remainingPips, item.IconVisitors ? state.AwayTimeoutLimit : state.HomeTimeoutLimit), 0, 12);
                 if (totalPips == 0) return string.Empty;
                 var usedPips = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var pipOutline = IconOutline(item);
-                var dots = new StringBuilder($"<div class=\"sp-dots\" style=\"color:{colour};--sp-used:{usedPips};\">");
+                var dots = new StringBuilder($"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};\">");
                 var dotsUsedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < totalPips; i++)
                 {
@@ -357,7 +357,7 @@ public static class ScorebugHtml
                 return dots.ToString();
             case ScorebugIcon.YellowCard:
             case ScorebugIcon.RedCard:
-                // A card is its own colour, not the plate's: a yellow card has to read yellow.
+                // A card is its own color, not the plate's: a yellow card has to read yellow.
                 var cardKind = item.Icon == ScorebugIcon.RedCard ? "sp-card red" : "sp-card yellow";
                 var cardOutline = item.IconBorderThickness > 0.01
                     ? $"box-shadow:0 0 0 2px rgba(0,0,0,.22),0 0 0 {Num(Math.Clamp(item.IconBorderThickness, 0, 40))}px {Css(item.IconBorderColor)};"
@@ -373,7 +373,7 @@ public static class ScorebugHtml
                     ? "transparent"
                     : Css(look.Plate);
                 var radius = look.Round ? "50%" : "16%";
-                var iconColour = string.IsNullOrWhiteSpace(item.IconColor) ? look.Color : item.IconColor;
+                var iconColor = string.IsNullOrWhiteSpace(item.IconColor) ? look.Color : item.IconColor;
                 var transform = $"translate({Num(look.OffsetX)}px,{Num(look.OffsetY)}px) scale({Num(look.Scale)}) rotate({Num(look.Rotation)}deg)";
                 var iconSize = Math.Clamp(Math.Min(item.Width, item.Height) * 0.62, 8, 260);
                 var horizontal = look.Anchor is CustomIconAnchor.Left or CustomIconAnchor.TopLeft or CustomIconAnchor.BottomLeft
@@ -393,14 +393,14 @@ public static class ScorebugHtml
                     ? System.Net.WebUtility.HtmlEncode(look.Glyph)
                     : $"<img src=\"{picture}\" alt=\"\" style=\"width:{Num(iconSize)}px;height:{Num(iconSize)}px;object-fit:contain;display:block;\">";
                 return $"<span style=\"display:flex;align-items:{verticalAlign};justify-content:{horizontal};width:100%;height:100%;"
-                       + $"font-size:{Num(iconSize)}px;font-weight:700;line-height:1;color:{Css(iconColour)};background:{plate};border-radius:{radius};"
+                       + $"font-size:{Num(iconSize)}px;font-weight:700;line-height:1;color:{Css(iconColor)};background:{plate};border-radius:{radius};"
                        + $"opacity:{Num(Math.Clamp(look.Opacity, 0, 1))};transform:{transform};transform-origin:center;{IconOutline(item)}\">"
                        + inner + "</span>";
             }
             case ScorebugIcon.PenaltyFlag:
                 var flagOutline = IconOutline(item);
                 var cloth = string.IsNullOrWhiteSpace(item.IconColor) ? "#F2C230" : Css(item.IconColor);
-                return $"<span class=\"sp-flag\" style=\"color:{colour};\">"
+                return $"<span class=\"sp-flag\" style=\"color:{color};\">"
                        + $"<span class=\"sp-flagpole\" style=\"{flagOutline}\"></span>"
                        + $"<span class=\"sp-flagcloth\" style=\"background:{cloth};{flagOutline}\"></span>"
                        + "</span>";
@@ -411,7 +411,7 @@ public static class ScorebugHtml
                 var baseOutline = item.IconBorderThickness > 0.01
                     ? $"border:{Num(Math.Clamp(item.IconBorderThickness, 0, 40))}px solid {Css(item.IconBorderColor)};"
                     : "";
-                return $"<span class=\"sp-bases\" style=\"color:{colour};\">" +
+                return $"<span class=\"sp-bases\" style=\"color:{color};\">" +
                        $"<span class=\"sp-base{(second ? " on" : string.Empty)}\" style=\"left:37%;top:2%;{baseOutline}\"></span>" +
                        $"<span class=\"sp-base{(third ? " on" : string.Empty)}\" style=\"left:68%;top:37%;{baseOutline}\"></span>" +
                        $"<span class=\"sp-base{(first ? " on" : string.Empty)}\" style=\"left:6%;top:37%;{baseOutline}\"></span>" +
@@ -435,7 +435,7 @@ public static class ScorebugHtml
     }
 
     /// <summary>
-    /// A WPF-style hex colour (#RGB, #ARGB, #RRGGBB, #AARRGGBB) as CSS rgba(), so the alpha the
+    /// A WPF-style hex color (#RGB, #ARGB, #RRGGBB, #AARRGGBB) as CSS rgba(), so the alpha the
     /// studio uses for its translucent boxes survives the export.
     /// </summary>
     static string Css(string? value)

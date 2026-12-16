@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json.Serialization;
+using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
@@ -34,6 +35,10 @@ public sealed record MediaEntry(
         : IsSpeaker ? $"Speaker {(MediaLibrary.SpeakerIndex(Path) ?? 0) + 1}"
         : IsScreen ? ScreenFeed.ScreenName(ScreenIndex)
         : System.IO.Path.GetFileName(Path);
+
+    // WPF shows ToString() for a closed ComboBox item even with DisplayMemberPath set. Without
+    // this, the Replay Booth's CLIPS picker printed the record dump instead of the clip label.
+    public override string ToString() => Label;
     public bool IsCamera => MediaLibrary.CameraIndex(Path) is not null;
     /// <summary>A live microphone item: captured from a device, with no file and no picture.</summary>
     public bool IsMicrophone => MediaLibrary.MicrophoneIndex(Path) is not null;
@@ -409,6 +414,29 @@ public static class MediaLibrary
 public sealed class MediaPlayback
 {
     public MediaEntry? NowPlaying { get; private set; }
+
+    /// <summary>The frame-anchored drawing that belongs to the clip or replay on this playback.</summary>
+    public AnnotationDocument? CurrentAnnotations { get; private set; }
+
+    /// <summary>The clip path the current annotation document was loaded for.</summary>
+    public string AnnotationClipPath { get; private set; } = "";
+
+    /// <summary>The frame rate the annotation frames are counted in.</summary>
+    public double AnnotationFrameRate { get; private set; } = 60;
+
+    /// <summary>Publishes or clears the saved telestration for the current clip without restarting playback.</summary>
+    public void SetCurrentAnnotations(AnnotationDocument? document, string? clipPath = null, double frameRate = 60)
+    {
+        if (document is not null) document.Normalize();
+        var resolved = (clipPath ?? "").Trim();
+        var changed = !ReferenceEquals(CurrentAnnotations, document)
+            || !string.Equals(AnnotationClipPath, resolved, StringComparison.OrdinalIgnoreCase)
+            || Math.Abs(AnnotationFrameRate - (frameRate > 0 ? frameRate : 60)) > 0.001;
+        CurrentAnnotations = document;
+        AnnotationClipPath = resolved;
+        AnnotationFrameRate = frameRate > 0 && double.IsFinite(frameRate) ? frameRate : 60;
+        if (changed) Changed?.Invoke();
+    }
 
     /// <summary>
     /// The decoded pictures of the clip being replayed, shared by every surface that shows it. A

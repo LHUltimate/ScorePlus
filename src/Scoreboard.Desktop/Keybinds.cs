@@ -33,6 +33,7 @@ public static class WindowKeys
     public const string ReplayBooth = "replay-booth";
     public const string ReplaySwitch = "replay-switch";
     public const string CameraSwitch = "camera-switch";
+    public const string Cutups = "cutups";
 
     public static IReadOnlyList<WindowKeyScope> All { get; } = Build();
 
@@ -94,14 +95,14 @@ public static class WindowKeys
             new("replay.playpause", "Replay", "Play / pause the replay"),
             new("replay.back", "Replay", "Replay back 2 seconds"),
             new("replay.forward", "Replay", "Replay forward 2 seconds"),
-            new("replay.live", "Replay", "Jump to the live edge"),
+            new("replay.live", "Replay", "Jump to the Live Edge"),
             new("replay.start", "Replay", "Jump to the start of the replay"),
-            new("replay.frameback", "Frames", "Step one frame back"),
-            new("replay.frameforward", "Frames", "Step one frame forward"),
-            new("replay.fieldback", "Frames", "Step one field back"),
-            new("replay.fieldforward", "Frames", "Step one field forward"),
-            new("replay.prevmark", "Frames", "Jump to the previous mark"),
-            new("replay.nextmark", "Frames", "Jump to the next mark"),
+            new("replay.frameback", "Frames", "Step one Frame back"),
+            new("replay.frameforward", "Frames", "Step one Frame forward"),
+            new("replay.fieldback", "Frames", "Step one Field back"),
+            new("replay.fieldforward", "Frames", "Step one Field forward"),
+            new("replay.prevmark", "Frames", "Jump to the previous Mark"),
+            new("replay.nextmark", "Frames", "Jump to the next Mark"),
             new("replay.shuttleback", "Frames", "Shuttle back, faster with each press"),
             new("replay.shuttleforward", "Frames", "Shuttle forward, faster with each press")
         ]),
@@ -121,6 +122,15 @@ public static class WindowKeys
             new("rswitch.refresh", "Replay", "Read the cameras again (REFRESH)"),
             new("rswitch.clear", "Replay", "Clear the replay off the audience output"),
             new("rswitch.live", "Replay", "Return the programme to the live layout")
+        ]),
+        new(Cutups, "Review Library",
+        [
+            new("review.log", "Plays", "Log the current live play"),
+            new("review.update", "Plays", "Update the selected play"),
+            new("review.delete", "Plays", "Delete the selected play"),
+            new("review.report", "Reports", "Build the analyst report"),
+            new("review.pregame", "Reports", "Build the pre-game sheet"),
+            new("review.publish", "Cutups", "Publish the selected cutup as a review pack")
         ]),
         new(CameraSwitch, "Camera Switch",
         [
@@ -177,6 +187,9 @@ public static class WindowKeys
                 ("rswitch.playpause", "Space"),
                 ("rswitch.rewindback", "Left"), ("rswitch.rewindforward", "Right"),
                 ("rswitch.refresh", "F5"), ("rswitch.clear", "Ctrl+Backspace"), ("rswitch.live", "W")),
+            [Cutups] = Bindings(
+                ("review.log", "F9"), ("review.update", "Ctrl+Enter"), ("review.delete", "Delete"),
+                ("review.report", "Ctrl+R"), ("review.pregame", "Ctrl+P"), ("review.publish", "Ctrl+Shift+P")),
             [CameraSwitch] = Bindings(
                 ("cswitch.targetA", "1"), ("cswitch.targetB", "2"),
                 ("cswitch.takeA", "Ctrl+Enter"), ("cswitch.cutA", "Ctrl+Space"),
@@ -300,8 +313,8 @@ public static class ControlActions
         new("football.ball.minus","Football","Ball spot −1 yard"),
         new("football.ball.plus","Football","Ball spot +1 yard"),
         new("football.ball.side","Football","Ball spot side (home / visitors)"),
-        new("football.series.new","Football","New series"),
-        new("football.down.recall","Football","Recall last down"),
+        new("football.series.new","Football","New Series"),
+        new("football.down.recall","Football","Recall Last Down"),
         new("penalty.toggle","Football","Flag down on / off"),
         new("output.publish","Output","Update Output (publish staged changes)"),
         new("output.live.toggle","Output","Live score & clocks on / off"),
@@ -316,7 +329,7 @@ public static class ControlActions
         new("camera.back","Replay Booth","Return to the camera wall"),
         new("replay.back","Replay Booth","Replay back 2 seconds"),
         new("replay.forward","Replay Booth","Replay forward 2 seconds"),
-        new("replay.live","Replay Booth","Jump to the live edge"),
+        new("replay.live","Replay Booth","Jump to the Live Edge"),
         new("replay.start","Replay Booth","Jump to the start of the replay"),
         new("replay.playpause","Replay Booth","Play / pause the replay"),
         new("basketball.foul.home","Basketball","Home foul"),

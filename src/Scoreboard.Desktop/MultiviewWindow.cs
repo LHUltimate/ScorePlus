@@ -1525,11 +1525,11 @@ public sealed class MultiviewWindow : Window
             // At twenty reads a second, setting the same height or a fresh brush every time would
             // invalidate layout and allocate for nothing. Move them only when they actually change.
             if (Math.Abs(fill.Height - height) > 0.5) fill.Height = height;
-            var colour = level > 0.92 ? "#FF6B6B" : level > 0.78 ? "#E8B23A" : "#38D7A3";
-            if (fill.Tag as string != colour)
+            var color = level > 0.92 ? "#FF6B6B" : level > 0.78 ? "#E8B23A" : "#38D7A3";
+            if (fill.Tag as string != color)
             {
-                fill.Tag = colour;
-                fill.Background = Solid(colour);
+                fill.Tag = color;
+                fill.Background = Solid(color);
             }
         }
     }

@@ -50,6 +50,8 @@ public sealed class ReplaySwitchWindow : Window
     DateTime _autoUpdateAt;
     bool _disposed;
 
+    CutupsWindow? _reviewWindow;
+
     // Pages: the desk holds several prepared looks, so an operator can build a touchdown page and
     // a coach-cam page and step between them. A page is only what is being prepared — switching it
     // never takes anything to air and never stops a replay that is already rolling.
@@ -67,6 +69,7 @@ public sealed class ReplaySwitchWindow : Window
         public required Border Badge { get; init; }
         public required TextBlock CameraName { get; init; }
         public required Image Preview { get; init; }
+        public required Grid PictureHost { get; init; }
         public required Slider Rewind { get; init; }
         public required TextBlock RewindText { get; init; }
         public required TextBlock RewindValue { get; init; }
@@ -232,6 +235,7 @@ public sealed class ReplaySwitchWindow : Window
         // The whole window is on the keyboard: fills, takes, rewind, refresh and return to live are
         // all bindable in Settings · Keybinds.
         WindowKeybinds.Attach(this, WindowKeys.ReplaySwitch, RunShortcut);
+        PreviewSync.Changed += SharedPreviewChanged;
         Activated += (_, _) => _preferences = PreferencesStore.Load();
 
         Loaded += (_, _) =>
@@ -248,6 +252,7 @@ public sealed class ReplaySwitchWindow : Window
         {
             SaveDesk();
             _disposed = true;
+            PreviewSync.Changed -= SharedPreviewChanged;
             DetachWall();
             foreach (var fill in _fills) ClosePreview(fill);
             _rewindPreview.Stop();
@@ -275,6 +280,34 @@ public sealed class ReplaySwitchWindow : Window
     {
         var header = new DockPanel { Margin = new Thickness(2, 0, 2, 10), LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var logPlay = new Button
+        {
+            Content = "Log Play", MinHeight = 32, MinWidth = 88, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Save the current game state and the target fill's replay range as a play in the Review Library"
+        };
+        logPlay.Click += (_, _) => LogPlay();
+        actions.Children.Add(logPlay);
+        var plays = new Button
+        {
+            Content = "Plays", MinHeight = 32, MinWidth = 72, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Open the Review Library on Plays — filter the play log, edit plays and save views"
+        };
+        plays.Click += (_, _) => OpenReviewLibrary(0);
+        actions.Children.Add(plays);
+        var cutups = new Button
+        {
+            Content = "Cutups", MinHeight = 32, MinWidth = 76, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Open the Review Library on Cutups — build, trim and publish cutups"
+        };
+        cutups.Click += (_, _) => OpenReviewLibrary(1);
+        actions.Children.Add(cutups);
+        var reports = new Button
+        {
+            Content = "Reports", MinHeight = 32, MinWidth = 82, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Open the Review Library on Reports — analyst report and pre-game sheet"
+        };
+        reports.Click += (_, _) => OpenReviewLibrary(2);
+        actions.Children.Add(reports);
         var clear = new Button
         {
             Content = "CLEAR", MinHeight = 32, MinWidth = 84, Margin = new Thickness(0, 0, 6, 0),
@@ -385,10 +418,15 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(camera);
 
         // The picture of the chosen angle at its rewind point, rolling: the operator confirms the
-        // source and the action before rewinding it and taking it.
-        var preview = new Image { Stretch = Stretch.Uniform, Height = 168, Margin = new Thickness(0, 0, 0, 4) };
-        var frame = new Border { Background = Solid("#0B0B0B"), CornerRadius = new CornerRadius(4), Child = preview };
-        stack.Children.Add(frame);
+        // source and the action before rewinding it and taking it. The drawing layer moves into
+        // this host for the target fill.
+        var preview = new Image { Stretch = Stretch.Uniform };
+        var pictureHost = new Grid
+        {
+            Background = Solid("#0B0B0B"), Height = 168, Margin = new Thickness(0, 0, 0, 4), ClipToBounds = true
+        };
+        pictureHost.Children.Add(preview);
+        stack.Children.Add(pictureHost);
 
         // A rewind is a tape position, so it reads left to right: live at the right, further back at
         // the left, with the value in its own pill under the bar.
@@ -495,6 +533,7 @@ public sealed class ReplaySwitchWindow : Window
         var fill = new Fill
         {
             Name = index == 0 ? "A" : "B", Index = index, Card = card, Badge = badge, CameraName = camera, Preview = preview,
+            PictureHost = pictureHost,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
             Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
             Transition = transition, TagBox = tag, Take = take, State = state
@@ -553,7 +592,7 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(Section("REPLAY SWITCH"));
         stack.Children.Add(new TextBlock
         {
-            Text = "Rewind holds the chosen angle back from the live edge. A take starts that replay there and brings it in on the fill's hand-over.",
+            Text = "Rewind holds the chosen angle back from the Live Edge. A take starts that replay there and brings it in on the fill's hand-over.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 6)
         });
@@ -618,6 +657,14 @@ public sealed class ReplaySwitchWindow : Window
         for (var step = 0; step < _fills.Count; step++)
             _fills[step].Badge.Visibility = step == _target ? Visibility.Visible : Visibility.Collapsed;
         _targetLabel.Text = $"Cameras load into FILL {(_target == 0 ? "A" : "B")}.";
+        RefreshFills();
+    }
+
+    void SharedPreviewChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        _wallSignature = "\\u0000";
+        RefreshWall();
         RefreshFills();
     }
 
@@ -1325,6 +1372,68 @@ public sealed class ReplaySwitchWindow : Window
             ? $"FILL {fill.Name} · replay rolling {fill.Speed.Value:0.0}× from {fill.RewindSeconds:0.0}s back."
             : $"FILL {fill.Name} · replay held on a frame at {Math.Max(0, _session.ReplayBack):0.0}s back.";
         RefreshFills();
+    }
+
+    /// <summary>Logs the target fill's angle and replay start as a play in the Review Library.</summary>
+    void LogPlay()
+    {
+        try
+        {
+            var hub = ReviewHub.Current;
+            if (hub is null)
+            {
+                _status.Text = "PLAY NOT LOGGED · the review log is not open yet";
+                return;
+            }
+            var fill = _fills.ElementAtOrDefault(_target);
+            var ready = fill is { Ready: true };
+            var selection = new ReplaySelection
+            {
+                CameraIndex = ready ? fill!.CameraIndex : -1,
+                MarkInBack = ready ? fill!.RewindSeconds : 0,
+                MarkOutBack = 0,
+                Rating = 3
+            };
+            selection.SetTags(fill?.Tag ?? ReplaySelection.DefaultTag);
+            var state = hub.Engine.State;
+            selection.GameClock = state.GameClockText;
+            selection.Period = PeriodDisplay.Format(state);
+            selection.Score = $"{state.AwayAbbreviation} {state.AwayScore} – {state.HomeScore} {state.HomeAbbreviation}";
+            var play = hub.LogCurrent(selection);
+            var clipPath = ready ? _booth?.ClipAt(fill!.CameraIndex, fill.RewindSeconds)?.Path ?? "" : "";
+            if (clipPath.Length > 0)
+            {
+                play.ClipPath = clipPath;
+                hub.UpdatePlay(play);
+            }
+            _status.Text = $"PLAY LOGGED · {play.Label} · {play.TitleLine}";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "PLAY NOT LOGGED · " + ex.Message;
+        }
+    }
+
+    /// <summary>Opens the shared Review Library on a chosen tab: 0 Plays, 1 Cutups, 2 Reports.</summary>
+    void OpenReviewLibrary(int tabIndex = 0)
+    {
+        var hub = ReviewHub.Current;
+        if (hub is null)
+        {
+            _status.Text = "REVIEW LIBRARY · the review log is not open yet";
+            return;
+        }
+        if (_reviewWindow is { IsVisible: true })
+        {
+            if (_reviewWindow.WindowState == WindowState.Minimized) _reviewWindow.WindowState = WindowState.Normal;
+            _reviewWindow.SelectTab(tabIndex);
+            App.ActivateQuiet(_reviewWindow);
+            return;
+        }
+        _reviewWindow = new CutupsWindow(hub, _preferences.Theme) { Owner = this };
+        _reviewWindow.SelectTab(tabIndex);
+        _reviewWindow.Closed += (_, _) => _reviewWindow = null;
+        App.ShowQuiet(_reviewWindow);
     }
 
     /// <summary>The library entry for one camera index, so the take carries that camera's settings.</summary>

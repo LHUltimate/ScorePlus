@@ -9,7 +9,7 @@ namespace Scoreboard.Desktop;
 /// Evaluates a display's node rules against the published game and returns a temporary layout.
 /// A rule marked BypassOutputUpdate reads the live game instead, so it can react immediately
 /// without the operator pressing Update Output. Nothing in the saved design is changed: the
-/// runtime layers the matched actions over a copy, and the studio still shows the designed colour.
+/// runtime layers the matched actions over a copy, and the studio still shows the designed color.
 /// </summary>
 public sealed class AutomationRuntime : IDisposable
 {
@@ -105,7 +105,7 @@ public sealed class AutomationRuntime : IDisposable
 
     /// <summary>
     /// The layout a view should draw. When no rule is touching the display this is the exact
-    /// layout it was given; otherwise a copy carries the transient colour, position and visibility.
+    /// layout it was given; otherwise a copy carries the transient color, position and visibility.
     /// </summary>
     public ScorebugLayout Effective(string? displayId, ScorebugLayout layout)
     {
@@ -473,17 +473,17 @@ public sealed class AutomationRuntime : IDisposable
         {
             var number = double.IsFinite(action.Number) ? action.Number : 0;
             var number2 = double.IsFinite(action.Number2) ? action.Number2 : 0;
-            var colour = AutomationRules.ResolveColor(action, state);
+            var color = AutomationRules.ResolveColor(action, state);
             switch (action.Kind)
             {
-                case AutomationActionKind.SetTextColor when IsColor(colour):
-                    TextColor = colour;
+                case AutomationActionKind.SetTextColor when IsColor(color):
+                    TextColor = color;
                     break;
-                case AutomationActionKind.SetBackgroundColor when IsColor(colour):
-                    BackgroundColor = colour;
+                case AutomationActionKind.SetBackgroundColor when IsColor(color):
+                    BackgroundColor = color;
                     break;
-                case AutomationActionKind.SetBorderColor when IsColor(colour):
-                    BorderColor = colour;
+                case AutomationActionKind.SetBorderColor when IsColor(color):
+                    BorderColor = color;
                     break;
                 case AutomationActionKind.SetOpacity:
                     Opacity = Math.Clamp(number, 0, 1);
