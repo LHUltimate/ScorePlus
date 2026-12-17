@@ -2,6 +2,16 @@ using System.Text.Json;
 
 namespace Scoreboard.Desktop;
 
+/// <summary>Which section of the shared preview changed, so each surface only refreshes when it matters.</summary>
+[Flags]
+public enum PreviewChange
+{
+    None = 0,
+    Main = 1,
+    Live = 2,
+    All = Main | Live
+}
+
 /// <summary>
 /// The preview state every machine and every preview surface can share: which display and staged
 /// layout the main preview shows, which layout Live Switch is previewing, and its staged state and
@@ -67,6 +77,9 @@ public static class PreviewSync
     /// <summary>True while a local or remote preview update is being sent to the other windows.</summary>
     public static bool Updating { get; private set; }
 
+    /// <summary>The section of the shared preview the current Changed callback is about.</summary>
+    public static PreviewChange LastChange { get; private set; }
+
     public static event Action? Changed;
 
     public static string Snapshot()
@@ -81,9 +94,11 @@ public static class PreviewSync
         try { incoming = JsonSerializer.Deserialize<PreviewSharedState>(json ?? "", JsonOptions); }
         catch { return false; }
         if (incoming is null) return false;
+        PreviewChange change;
         lock (Gate)
         {
             incoming.Normalize();
+            var before = Shared.Copy();
             Shared.MainDisplayId = incoming.MainDisplayId;
             Shared.MainOutputDisplayId = incoming.MainOutputDisplayId;
             Shared.MainStaged = new Dictionary<string, string>(incoming.MainStaged, StringComparer.OrdinalIgnoreCase);
@@ -93,19 +108,14 @@ public static class PreviewSync
             Shared.LiveStateLayoutId = incoming.LiveStateLayoutId;
             Shared.LiveLayerLayoutId = incoming.LiveLayerLayoutId;
             Shared.LiveLayers = new Dictionary<string, bool>(incoming.LiveLayers, StringComparer.OrdinalIgnoreCase);
+            change = Difference(before, Shared);
         }
-        Broadcast();
+        if (change != PreviewChange.None) Notify(change);
         return true;
     }
 
-    /// <summary>Sends the current shared preview to every open preview surface in this process.</summary>
-    public static void Broadcast()
-    {
-        var previous = Updating;
-        Updating = true;
-        try { Changed?.Invoke(); }
-        finally { Updating = previous; }
-    }
+    /// <summary>Notifies every surface after a remote edit outside the preview section itself.</summary>
+    public static void Broadcast() => Notify(PreviewChange.All);
 
     /// <summary>Runs a local preview edit, records it in the shared state, then notifies every surface.</summary>
     public static void Update(Action? capture = null)
@@ -114,9 +124,20 @@ public static class PreviewSync
         Updating = true;
         try
         {
+            PreviewSharedState before;
+            lock (Gate) before = Shared.Copy();
             capture?.Invoke();
-            lock (Gate) Shared.Normalize();
-            Changed?.Invoke();
+            PreviewChange change;
+            lock (Gate)
+            {
+                Shared.Normalize();
+                change = Difference(before, Shared);
+            }
+            if (change == PreviewChange.None) return;
+            var previousChange = LastChange;
+            LastChange = change;
+            try { Changed?.Invoke(); }
+            finally { LastChange = previousChange; }
         }
         finally { Updating = false; }
     }
@@ -131,4 +152,40 @@ public static class PreviewSync
             Shared.MainStaged = program.ExportStagedLayouts();
         }
     }
+
+    static void Notify(PreviewChange change)
+    {
+        var previousUpdating = Updating;
+        var previousChange = LastChange;
+        Updating = true;
+        LastChange = change;
+        try { Changed?.Invoke(); }
+        finally
+        {
+            LastChange = previousChange;
+            Updating = previousUpdating;
+        }
+    }
+
+    static PreviewChange Difference(PreviewSharedState before, PreviewSharedState after)
+    {
+        var change = PreviewChange.None;
+        if (!string.Equals(before.MainDisplayId, after.MainDisplayId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(before.MainOutputDisplayId, after.MainOutputDisplayId, StringComparison.OrdinalIgnoreCase)
+            || !SameMap(before.MainStaged, after.MainStaged))
+            change |= PreviewChange.Main;
+        if (!string.Equals(before.LiveDisplayId, after.LiveDisplayId, StringComparison.OrdinalIgnoreCase)
+            || before.LivePreviewIndex != after.LivePreviewIndex
+            || !string.Equals(before.LiveStateId, after.LiveStateId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(before.LiveStateLayoutId, after.LiveStateLayoutId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(before.LiveLayerLayoutId, after.LiveLayerLayoutId, StringComparison.OrdinalIgnoreCase)
+            || !SameMap(before.LiveLayers, after.LiveLayers))
+            change |= PreviewChange.Live;
+        return change;
+    }
+
+    static bool SameMap<T>(Dictionary<string, T> before, Dictionary<string, T> after) =>
+        before.Count == after.Count
+        && before.All(pair => after.TryGetValue(pair.Key, out var value)
+            && EqualityComparer<T>.Default.Equals(value, pair.Value));
 }

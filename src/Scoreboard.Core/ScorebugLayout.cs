@@ -1092,6 +1092,21 @@ public sealed class ScorebugLayout
         return DefaultScoreAnimation is { IsEmpty: false } ? (DefaultScoreAnimationTargetId ?? "").Trim() : "";
     }
 
+    /// <summary>True when the text contains a score token for either side.</summary>
+    public static bool IsScoreContent(string? content)
+    {
+        var text = content ?? "";
+        return text.Contains("{{HOME_SCORE}}", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("{{AWAY_SCORE}}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>True when the text prints the score token for the chosen side.</summary>
+    public static bool PrintsScoreSide(string? content, bool home)
+    {
+        var text = content ?? "";
+        return text.Contains(home ? "{{HOME_SCORE}}" : "{{AWAY_SCORE}}", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The layer the default score motion runs on, or empty for the automatic choice.</summary>
     public string DefaultScoreAnimationTargetId { get; set; } = "";
 
@@ -3876,7 +3891,14 @@ public sealed class ScorebugCatalog
     /// to it, so it dissolves, slides or plays a custom clip instead of snapping. The same document
     /// is edited, so a part taken off here is off on every display showing that layout.
     /// </summary>
-    public bool PublishPartChange(string? layoutId, bool leave, Action<ScorebugLayout> edit)
+    public bool PublishPartChange(string? layoutId, bool leave, Action<ScorebugLayout> edit) =>
+        PublishPartChanges(layoutId, leave, edit);
+
+    /// <summary>
+    /// Publishes several layer or group changes as one take: one publish serial, one save and one
+    /// hand-over, so every member of a group moves on the selected part motion together.
+    /// </summary>
+    public bool PublishPartChanges(string? layoutId, bool leave, Action<ScorebugLayout> edit)
     {
         var layout = FindLayout(layoutId);
         if (layout is null) return false;

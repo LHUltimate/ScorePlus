@@ -1,3 +1,4 @@
+using System.Text;
 using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
@@ -25,6 +26,10 @@ public sealed class ProgramSelection
     // The catalog's active layout as this window last saw it. Quick-layout activation changes it;
     // ordinary studio edits raise Changed too, but must not rewrite another panel's staged choice.
     (string DisplayId, int Index)? _seenActive;
+    // The display/layout names and published indexes this window last reported. A layer take or a
+    // design edit raises catalog.Changed without changing any of them, so it must not make every
+    // preview surface rebuild and capture again while the audience is switching.
+    string _seenCatalog = "";
 
     public ProgramSelection(ScorebugCatalog catalog, string? displayId = null, string? outputDisplayId = null)
     {
@@ -238,11 +243,25 @@ public sealed class ProgramSelection
     /// <summary>Drops choices for displays or layouts that no longer exist.</summary>
     public void Sync()
     {
-        foreach (var stale in _staged.Keys.Where(id => _catalog.FindDisplay(id) is null).ToArray()) _staged.Remove(stale);
-        if (_catalog.FindDisplay(_displayId) is null) _displayId = _catalog.Displays[0].Id;
+        var changed = false;
+        var displayBefore = _displayId;
+        var outputBefore = _outputDisplayId;
+        var pinnedBefore = _outputPinned;
+        var stagedBefore = new Dictionary<string, string>(_staged, StringComparer.OrdinalIgnoreCase);
+        foreach (var stale in _staged.Keys.Where(id => _catalog.FindDisplay(id) is null).ToArray())
+        {
+            _staged.Remove(stale);
+            changed = true;
+        }
+        if (_catalog.FindDisplay(_displayId) is null) { _displayId = _catalog.Displays[0].Id; changed = true; }
         // A deleted output display falls back to the previewed one, not to the first display; the
         // operator's explicit choice is otherwise left alone across edits, renames and new displays.
-        if (_catalog.FindDisplay(_outputDisplayId) is null) { _outputDisplayId = _displayId; _outputPinned = false; }
+        if (_catalog.FindDisplay(_outputDisplayId) is null)
+        {
+            _outputDisplayId = _displayId;
+            _outputPinned = false;
+            changed = true;
+        }
         // A quick-layout press changes the catalog's active layout without going through this
         // window's SelectLayout, so follow that one event. Ordinary studio edits also raise
         // Changed, and must not overwrite a panel that deliberately staged a different layout.
@@ -253,13 +272,52 @@ public sealed class ProgramSelection
         if (activeChanged && active.Layouts.Count > 0)
             _staged[active.Id] = active.Layouts[activeIndex].Id;
         _seenActive = (active.Id, activeIndex);
+        if (activeChanged) changed = true;
         // A layout deleted in the studio must not leave this window pointing at nothing.
         foreach (var display in _catalog.Displays)
             if (_staged.TryGetValue(display.Id, out var layoutId) &&
                 !display.Layouts.Any(layout => string.Equals(layout.Id, layoutId, StringComparison.OrdinalIgnoreCase)))
+            {
                 _staged.Remove(display.Id);
-        Changed?.Invoke();
+                changed = true;
+            }
+        var catalogSignature = CatalogSignature();
+        if (!string.Equals(catalogSignature, _seenCatalog, StringComparison.Ordinal))
+        {
+            _seenCatalog = catalogSignature;
+            changed = true;
+        }
+        if (!string.Equals(displayBefore, _displayId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(outputBefore, _outputDisplayId, StringComparison.OrdinalIgnoreCase)
+            || pinnedBefore != _outputPinned
+            || !SameStaged(stagedBefore, _staged))
+            changed = true;
+        if (changed) Changed?.Invoke();
     }
+
+    /// <summary>
+    /// Display and layout names, layout order and published indexes: the catalog facts a preview
+    /// picker, label or meter reads. Design edits and layer publishes leave this unchanged.
+    /// </summary>
+    string CatalogSignature()
+    {
+        var builder = new StringBuilder();
+        foreach (var display in _catalog.Displays)
+        {
+            builder.Append(display.Id).Append('\u001f').Append(display.Name).Append('\u001e');
+            builder.Append(display.PublishedIndex).Append('\u001e');
+            foreach (var id in display.PinnedLayoutIds ?? []) builder.Append(id).Append(',');
+            builder.Append('\u001e');
+            foreach (var layout in display.Layouts)
+                builder.Append(layout.Id).Append('\u001f').Append(layout.Name).Append('\u001e');
+        }
+        return builder.ToString();
+    }
+
+    static bool SameStaged(Dictionary<string, string> before, Dictionary<string, string> after) =>
+        before.Count == after.Count
+        && before.All(pair => after.TryGetValue(pair.Key, out var value)
+            && string.Equals(value, pair.Value, StringComparison.OrdinalIgnoreCase));
 
     public void Dispose() => _catalog.Changed -= Sync;
 }

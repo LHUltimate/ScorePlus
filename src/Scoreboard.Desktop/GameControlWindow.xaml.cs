@@ -223,6 +223,7 @@ public partial class GameControlWindow : Window
     void ApplySharedPreview()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ApplySharedPreview); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         if (Program is null) return;
         var shared = PreviewSync.Shared.Copy();
         if (shared.MainDisplayId.Length == 0 && shared.MainOutputDisplayId.Length == 0 && shared.MainStaged.Count == 0) return;

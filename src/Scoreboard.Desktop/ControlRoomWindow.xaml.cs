@@ -220,7 +220,7 @@ public partial class ControlRoomWindow : Window
     void LiveSwitch_Click(object sender, RoutedEventArgs e)
     {
         if (_liveSwitch is { IsVisible: true }) { App.ActivateQuiet(_liveSwitch); return; }
-        _liveSwitch = new LiveSwitchWindow(_catalog, _engine, _theme, _venue.Store, _session, _booth) { Owner = this };
+        _liveSwitch = new LiveSwitchWindow(_catalog, _engine, _theme, _venue.Store, _session, _booth, _automation) { Owner = this };
         _liveSwitch.Closed += (_, _) => { _liveSwitch = null; Refresh(); };
         App.ShowQuiet(_liveSwitch);
         StatusText.Text = "LIVE SWITCH opened in its own window.";

@@ -896,6 +896,7 @@ public sealed class CameraSwitchWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         RefreshCameras();
         RefreshRouteSummary();
         RefreshOutputTag();

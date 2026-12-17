@@ -584,7 +584,7 @@ public sealed class MotionClip
             ? Math.Clamp(chosen, 0.05, 30)
             : SecondsForScore(amount);
         if (wanted is null || authoredSeconds < 0.001) return 1;
-        return Math.Clamp(authoredSeconds / wanted.Value, 0.1, 8);
+        return Math.Clamp(authoredSeconds / wanted.Value, 0.001, 1000);
     }
 
     public MotionPhase? Phase(string name) =>
@@ -818,6 +818,21 @@ public sealed class MotionClip
         "Zoom in", "Zoom out", "Shrink wheel", "Spin", "Flip", "Spin flip", "Bounce", "Flash"
     ];
 
+    /// <summary>
+    /// The studio's Jump + flip turn: lift off, flip through a full 360° on the vertical axis and
+    /// land. Every key ends on the phase's own length so a score rule's seconds stretch the whole
+    /// turn instead of stopping part way.
+    /// </summary>
+    static List<MotionTrack> SpinFlipTracks(double seconds) =>
+    [
+        new MotionTrack(MotionTarget.Y, (0, 0), (seconds * 0.30, -20), (seconds * 0.75, -20), (seconds, 0)),
+        new MotionTrack(MotionTarget.ScaleX,
+            (0, 1), (seconds * 0.12, 1), (seconds * 0.30, 0), (seconds * 0.46, -1),
+            (seconds * 0.62, 0), (seconds * 0.78, 1), (seconds, 1)),
+        new MotionTrack(MotionTarget.X,
+            (0, 0), (seconds * 0.30, 0), (seconds * 0.46, 8), (seconds * 0.62, 0), (seconds, 0))
+    ];
+
     public static MotionClip ScoreAnimationPreset(string name)
     {
         var clip = NewAnimation(name);
@@ -870,7 +885,7 @@ public sealed class MotionClip
                 break;
             case "Spin flip":
                 phase.Seconds = 0.65;
-                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.2, -20), (0.4, 0)), new MotionTrack(MotionTarget.ScaleY, (0, 0.04), (0.4, 1)), new MotionTrack(MotionTarget.Rotate, (0, 0), (0.4, 360)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                phase.Tracks = SpinFlipTracks(phase.Seconds);
                 break;
             case "Bounce":
                 phase.Seconds = 0.68;
@@ -1003,7 +1018,7 @@ public sealed class MotionClip
             case "Spin flip":
                 clip.Loop = false;
                 phase.Seconds = 0.65;
-                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.2, -20), (0.4, 0)), new MotionTrack(MotionTarget.ScaleY, (0, 0.04), (0.4, 1)), new MotionTrack(MotionTarget.Rotate, (0, 0), (0.4, 360)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                phase.Tracks = SpinFlipTracks(phase.Seconds);
                 break;
             case "Breathe":
                 phase.Seconds = 3.2;

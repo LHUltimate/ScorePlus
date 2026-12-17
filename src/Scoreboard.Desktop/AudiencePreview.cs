@@ -86,6 +86,8 @@ public sealed class AudiencePreview : Grid
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        // Live Switch staging is its own preview; the audience monitor only follows the main preview.
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         var output = PreviewSync.Shared.Copy().MainOutputDisplayId;
         if (!string.IsNullOrWhiteSpace(output)) SelectDisplay(output);
         Refresh();

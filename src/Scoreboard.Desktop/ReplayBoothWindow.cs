@@ -2523,6 +2523,7 @@ public sealed class ReplayBoothWindow : Window
     void PreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(PreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         if (_expanded) RefreshBigView();
     }
 

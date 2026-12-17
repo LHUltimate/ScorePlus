@@ -931,7 +931,7 @@ public sealed class ScorebugCanvasView : Grid
         if(steps.Count==0)return;
         // A score-speed rule shortens (or lengthens) the whole take, so every item's start moves
         // with it instead of the last item spilling past the end of the celebration.
-        speed=Math.Clamp(speed<=0?1:speed,0.1,8);
+        speed=Math.Clamp(speed<=0?1:speed,0.001,1000);
         var ranks=Ranks(clip);
         // An item with its own start time keeps it; every other item follows the order and gap, so
         // a clip authored before per-item starts plays exactly as it used to.
@@ -1939,11 +1939,23 @@ public sealed class ScorebugCanvasView : Grid
             if(amount is 6 or 7 or 8) clip=Layout.TouchdownAnimation;
             else if(amount==3) clip=Layout.FieldGoalAnimation;
         }
-        if(clip is null||clip.IsEmpty)return;
-        LastScoreMotionName=clip.Name ?? "";
+                if(clip is null||clip.IsEmpty)return;
         // The layer the operator aimed this motion at, or empty for the automatic choice. A rule
         // with a target moves that layer only; every other layer stays exactly where it is.
         var targetId=Layout.ScoreMotionTargetFor(amount);
+        var targetElement=targetId.Length==0?null:Layout.Elements.FirstOrDefault(item=>
+            string.Equals(item.Id,targetId,StringComparison.OrdinalIgnoreCase));
+        // A target that prints only one side's score belongs to that side. A press on the other
+        // side leaves both scores still instead of borrowing the other side's motion.
+        bool? targetSide=null;
+        if(targetElement is not null&&ScorebugLayout.IsScoreContent(targetElement.Content))
+        {
+            var printsHome=ScorebugLayout.PrintsScoreSide(targetElement.Content,true);
+            var printsAway=ScorebugLayout.PrintsScoreSide(targetElement.Content,false);
+            if(printsHome!=printsAway)targetSide=printsHome;
+        }
+        if(targetSide is { } aimedSide&&aimedSide!=state.LastScoreHome){ClearScoreAnimation();return;}
+        LastScoreMotionName=clip.Name??"";
         // A score event has its own name, so it uses the clip's normal take. Triggered takes remain
         // available for per-value flourishes, but they cannot accidentally replace the event clip.
         var phase=clip.Phases.FirstOrDefault(candidate=>candidate.Enabled&&!candidate.IsEmpty&&!candidate.IsTriggered)
@@ -1963,6 +1975,18 @@ public sealed class ScorebugCanvasView : Grid
             var aimed=ScoreTargetsFor(targetId);
             if(aimed.Count>0)targets=aimed;
         }
+        // A score clip never moves the other side's score layer, even when both live in the same
+        // group. An explicit target picks the side; otherwise the side that scored does.
+        var allowedSide=targetSide??state.LastScoreHome;
+        targets.RemoveWhere(id=>
+        {
+            var element=Layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
+            if(element is null||!ScorebugLayout.IsScoreContent(element.Content))return false;
+            var printsHome=ScorebugLayout.PrintsScoreSide(element.Content,true);
+            var printsAway=ScorebugLayout.PrintsScoreSide(element.Content,false);
+            if(printsHome&&printsAway)return false;
+            return allowedSide?!printsHome:!printsAway;
+        });
         // A motion aimed at one layer never runs on the canvas, or the whole graphic would move
         // with it and the target would read as "the default" again.
         var canvasPhase=fromRule||targetId.Length>0?null:ScoreCanvasPhase(phase);

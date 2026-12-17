@@ -129,6 +129,7 @@ public partial class LiveChannelWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         if (_refreshing) return;
         Refresh();
     }

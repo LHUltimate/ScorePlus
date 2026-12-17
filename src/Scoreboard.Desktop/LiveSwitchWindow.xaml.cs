@@ -16,6 +16,7 @@ public partial class LiveSwitchWindow : Window
     readonly MediaSession? _session;
     readonly ReplayBoothController? _booth;
     readonly MediaPlayback? _playback;
+    readonly AutomationRuntime? _automation;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     readonly DispatcherTimer _colorWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _visionWatch = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -31,6 +32,9 @@ public partial class LiveSwitchWindow : Window
     // re-taking a layout does not re-render every source each time.
     readonly Dictionary<string, ImageSource> _thumbnails = new(StringComparer.Ordinal);
     bool _refreshing;
+    bool _refreshQueued;
+    bool _captureAfterRefresh;
+    bool _closed;
     int _previewIndex;
     int _multiviewPage;
     string? _displayId;
@@ -102,7 +106,7 @@ public partial class LiveSwitchWindow : Window
     }
 
     public LiveSwitchWindow(ScorebugCatalog catalog, GameEngine engine, string theme, VenueStore? venueStore,
-        MediaSession? session, ReplayBoothController? booth)
+        MediaSession? session, ReplayBoothController? booth, AutomationRuntime? automation = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -110,6 +114,7 @@ public partial class LiveSwitchWindow : Window
         _venue = venueStore ?? VenueStore.Load();
         _session = session;
         _booth = booth;
+        _automation = automation;
         _playback = session?.Playback;
         ThemeManager.Apply(this, theme);
         _displayId = _catalog.ActiveDisplay.Id;
@@ -117,6 +122,7 @@ public partial class LiveSwitchWindow : Window
         RefreshTransitions();
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
+        if (_automation is not null) _automation.Changed += AutomationChanged;
         _colorWatch.Tick += (_, _) => RefreshColorsIfChanged();
         _colorWatch.Start();
         _visionWatch.Tick += (_, _) => RefreshProductionStatus();
@@ -133,9 +139,11 @@ public partial class LiveSwitchWindow : Window
             CaptureLivePreview();
         Closed += (_, _) =>
         {
+            _closed = true;
             PreviewSync.Changed -= SharedPreviewChanged;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
+            if (_automation is not null) _automation.Changed -= AutomationChanged;
             _colorWatch.Stop();
             _visionWatch.Stop();
             DisposeViews();
@@ -146,7 +154,38 @@ public partial class LiveSwitchWindow : Window
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         if (_refreshing) return;
+        // Let the audience views rebuild and start the hand-over first. Rebuilding all of Live
+        // Switch inside the publish used to block the UI thread past the end of the transition,
+        // which made a layer take look like a delayed snap instead of the selected motion.
+        ScheduleRefresh();
+    }
+
+    void AutomationChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(AutomationChanged); return; }
+        if (_refreshing) return;
+        ScheduleRefresh();
+    }
+
+    /// <summary>Queues one Live Switch refresh after the dispatcher has rendered the take.</summary>
+    void ScheduleRefresh(bool capturePreview = false)
+    {
+        if (_closed) return;
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ScheduleRefresh(capturePreview))); return; }
+        _captureAfterRefresh |= capturePreview;
+        if (_refreshQueued) return;
+        _refreshQueued = true;
+        Dispatcher.BeginInvoke(new Action(RunScheduledRefresh), DispatcherPriority.Background);
+    }
+
+    void RunScheduledRefresh()
+    {
+        _refreshQueued = false;
+        if (_closed) return;
         Refresh();
+        if (!_captureAfterRefresh) return;
+        _captureAfterRefresh = false;
+        CaptureLivePreview();
     }
 
     void EngineChanged()
@@ -259,7 +298,7 @@ public partial class LiveSwitchWindow : Window
         _previewLayout = preview;
         _programView = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
             playback: _playback, layoutProvider: () => _programLayout ?? _catalog.PublishedLayout,
-            liveValues: true)
+            displayId: display.Id, automation: _automation, liveValues: true)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -267,7 +306,7 @@ public partial class LiveSwitchWindow : Window
         };
         _previewView = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
             playback: _playback, layoutProvider: () => _previewLayout ?? _catalog.Layout,
-            liveValues: true)
+            displayId: display.Id, automation: _automation, liveValues: true)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -1100,16 +1139,19 @@ public partial class LiveSwitchWindow : Window
 
     ImageSource Thumbnail(ScorebugLayout layout, int width, int height)
     {
-        // The signature covers every visual property a thumbnail depends on, so an edited layout
-        // gets a new still and an untouched one is free after the first render.
+        // The signature covers the effective look (including conditional rules) and every visual
+        // property a thumbnail depends on, so a rule turning a layer red makes a new still while an
+        // untouched one is free after the first render.
+        var displayId = _displayId ?? "";
+        var effective = _automation?.Effective(displayId, layout) ?? layout;
         string key;
-        try { key = $"{layout.Id}|{width}x{height}|{System.Text.Json.JsonSerializer.Serialize(layout)}"; }
+        try { key = $"{layout.Id}|{width}x{height}|{System.Text.Json.JsonSerializer.Serialize(effective)}"; }
         catch { key = $"{layout.Id}|{width}x{height}"; }
         if (_thumbnails.TryGetValue(key, out var cached)) return cached;
         try
         {
             var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: () => _engine.State,
-                playback: null, layoutProvider: () => layout)
+                playback: null, layoutProvider: () => layout, displayId: displayId, automation: _automation)
             {
                 Width = width, Height = height
             };
@@ -1341,32 +1383,37 @@ public partial class LiveSwitchWindow : Window
         var changes = _previewLayers.ToArray();
         _previewLayers.Clear();
         _previewLayerLayoutId = "";
-        var applied = false;
+        var current = _catalog.FindLayout(layout.Id);
+        var leaving = new List<(string Id, string Sound)>();
+        var arriving = new List<string>();
         foreach (var change in changes)
         {
-            var target = layout.Elements.FirstOrDefault(item =>
+            var target = current?.Elements.FirstOrDefault(item =>
                 string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase));
             if (target is null || target.Visible == change.Value) continue;
-            var leaving = target.Visible;
-            var wanted = change.Value;
-            var id = change.Key;
-            if (!_catalog.PublishPartChange(layout.Id, leaving, edit =>
-                {
-                    var item = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
-                    if (item is not null) item.Visible = wanted;
-                }))
-            {
-                _catalog.UpdateLayout(layout.Id, edit =>
-                {
-                    var item = edit.Elements.FirstOrDefault(candidate => candidate.Id == id);
-                    if (item is not null) item.Visible = wanted;
-                });
-            }
-            // The sound belongs to the layer leaving the board, not to it coming back.
-            if (!wanted) CueSounds.Play(target.LayerOffSoundPath);
-            applied = true;
+            if (target.Visible) leaving.Add((change.Key, target.LayerOffSoundPath ?? ""));
+            else arriving.Add(change.Key);
         }
-        return applied;
+        if (leaving.Count == 0 && arriving.Count == 0) return false;
+        // Every member of a group is one publish: one serial, one save and one hand-over instead
+        // of a burst of rebuilds that cancel each other's animation.
+        if (leaving.Count > 0) PublishPartGroup(layout.Id, true, leaving.Select(member => member.Id));
+        // The sound belongs to the layer leaving the board, not to it coming back.
+        foreach (var member in leaving) CueSounds.Play(member.Sound);
+        if (arriving.Count > 0) PublishPartGroup(layout.Id, false, arriving);
+        return true;
+    }
+
+    void PublishPartGroup(string layoutId, bool leave, IEnumerable<string> elementIds)
+    {
+        var ids = new HashSet<string>(elementIds, StringComparer.OrdinalIgnoreCase);
+        var wanted = !leave;
+        void Edit(ScorebugLayout edit)
+        {
+            foreach (var item in edit.Elements.Where(candidate => ids.Contains(candidate.Id)))
+                item.Visible = wanted;
+        }
+        if (!_catalog.PublishPartChanges(layoutId, leave, Edit)) _catalog.UpdateLayout(layoutId, Edit);
     }
 
     /// <summary>This window's own keys: take, cut, step the preview and update output.</summary>
@@ -1406,8 +1453,7 @@ public partial class LiveSwitchWindow : Window
                 // The state's hand-over clip and its sound both belong to this take.
                 CueSounds.Play(sound);
                 StatusText.Text = $"TAKEN · {display.Name} · {layout.Name} · state on air";
-                Refresh();
-                CaptureLivePreview();
+                ScheduleRefresh(capturePreview: true);
                 return;
             }
         }
@@ -1415,8 +1461,7 @@ public partial class LiveSwitchWindow : Window
         {
             _previewIndex = index;
             StatusText.Text = $"TAKEN · {display.Name} · {layout?.Name} · layer change on air";
-            Refresh();
-            CaptureLivePreview();
+            ScheduleRefresh(capturePreview: true);
             return;
         }
         Publish(index, cut: false);
@@ -1452,8 +1497,7 @@ public partial class LiveSwitchWindow : Window
         _previewIndex = index;
         SwitchStatus.Text = $"{display.Layouts[index].Name} is on air ({transition.Label}{(cut ? "" : $" · {seconds:0.##}s")}).";
         StatusText.Text = $"TAKEN · {display.Name} · {display.Layouts[index].Name}";
-        Refresh();
-        CaptureLivePreview();
+        ScheduleRefresh(capturePreview: true);
     }
 
     /// <summary>Publishes this window's preview display, layout and staged changes to the shared preview.</summary>
@@ -1481,6 +1525,7 @@ public partial class LiveSwitchWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Main) return;
         if (_refreshing) return;
         var shared = PreviewSync.Shared.Copy();
         if (shared.LiveDisplayId.Length == 0 && shared.LivePreviewIndex == 0

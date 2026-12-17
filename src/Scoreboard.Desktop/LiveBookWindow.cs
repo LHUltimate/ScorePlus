@@ -1304,6 +1304,7 @@ public sealed class LiveBookWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         _overlay?.Rebuild();
         Render();
     }

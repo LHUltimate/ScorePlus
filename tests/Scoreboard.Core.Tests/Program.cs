@@ -2387,6 +2387,9 @@ finally
             "a score-speed row sets the length for that score, including a correction");
         Check(Math.Abs(speedClip.SpeedForScore(3,2)-1)<0.001&&speedClip.SpeedForScore(6,2)>1.9,
             "a two-second take plays normally for +3 and twice as fast for +6");
+        Check(Math.Abs(speedClip.SpeedForScore(3,0.4,5)-0.08)<0.001
+            &&Math.Abs(speedClip.SpeedForScore(3,5,0.25)-20)<0.001,
+            "a score rule's long or short second value keeps its exact playback rate");
         Check(speedClip.SecondsForScore(2) is null,"an unlisted score keeps the take's authored length");
         var reopened=new ScorebugCatalog(stateFile);
         var reopenedLayout=reopened.Layout;
@@ -2585,6 +2588,14 @@ finally
                 foreach(var member in edit.Elements.Where(element=>element.InGroup("part-group"))) member.Visible=true;
             })&&layout.Elements[0].Visible&&layout.PublishedMotion?.Clip?.Name=="Part wipe",
             "a part put back arrives on the custom clip it was given");
+        var groupSerialBefore=layout.PublishSerial;
+        Check(catalog.PublishPartChanges(layout.Id,true,edit=>
+            {
+                foreach(var member in edit.Elements.Where(element=>element.InGroup("part-group"))) member.Visible=false;
+            })&&layout.PublishSerial==groupSerialBefore+1
+            &&layout.Elements.All(element=>element.GroupId=="part-group"?!element.Visible:true)
+            &&layout.PublishedMotion is {Transition:LayoutTransition.SlideDown},
+            "a multi-layer group take publishes every member as one serial through its part motion");
 
         // A saved state stamps its own hand-over onto the take, so it animates even though the
         // layout it belongs to never changes identity.
@@ -3039,6 +3050,25 @@ try
         "a score motion remembers the layer it affects across a save");
     Check(featureReopened.Layout.ScoreMotionTargetFor(2) == aimedLayerId,
         "a value with no row of its own aims at the default motion's layer");
+    var featureHomeScore = featureReopened.Layout.Elements.FirstOrDefault(element =>
+        ScorebugLayout.PrintsScoreSide(element.Content, true)
+        && !ScorebugLayout.PrintsScoreSide(element.Content, false));
+    var featureAwayScore = featureReopened.Layout.Elements.FirstOrDefault(element =>
+        ScorebugLayout.PrintsScoreSide(element.Content, false)
+        && !ScorebugLayout.PrintsScoreSide(element.Content, true));
+    Check(featureHomeScore is not null && featureAwayScore is not null,
+        "the default layout has a home score layer and an away score layer to aim a motion at");
+    if (featureHomeScore is not null && featureAwayScore is not null)
+    {
+        featureReopened.Update(layout =>
+        {
+            layout.SetScoreAnimationTarget(3, featureAwayScore.Id);
+            layout.SetDefaultScoreAnimationTarget(featureAwayScore.Id);
+        });
+        Check(featureReopened.Layout.ScoreMotionTargetFor(3) == featureAwayScore.Id
+            && featureReopened.Layout.ScoreMotionTargetFor(2) == featureAwayScore.Id,
+            "a score motion aimed at the away score keeps that layer instead of moving to home");
+    }
     featureReopened.Update(layout => layout.SetStateTransition(ScorebugLayout.MainStateId, "state-2", MotionClip.AnimationPreset("Pulse")));
     var pairReopened = new ScorebugCatalog(featureCatalogPath);
     Check(pairReopened.Layout.StateTransitionFor(ScorebugLayout.MainStateId, "state-2") is not null,
@@ -3200,11 +3230,14 @@ Check(MotionClip.ScoreAnimationPresets.Contains("Shrink wheel") && MotionClip.Sc
     && MotionClip.ScoreAnimationPresets.Contains("Flip") && MotionClip.ScoreAnimationPresets.Contains("Spin flip"),
     "score animation choices include Shrink wheel, Spin, Flip and Spin flip");
 var spinFlipPreset = MotionClip.ScoreAnimationPreset("Spin flip");
-Check(spinFlipPreset.Id == "score-preset-spin-flip" && !spinFlipPreset.Loop && spinFlipPreset.Phases[0].Tracks.Any(track =>
-        track.Target == MotionTarget.Rotate) && spinFlipPreset.Phases[0].Tracks.Any(track =>
-        track.Target == MotionTarget.ScaleY) && spinFlipPreset.Phases[0].Tracks.Any(track =>
-        track.Target == MotionTarget.Y),
-    "Spin flip is a one-shot jump, spin and flip value animation");
+var spinFlipPhase = spinFlipPreset.Phases[0];
+var spinFlipTrack = spinFlipPhase.Tracks.FirstOrDefault(track => track.Target == MotionTarget.ScaleX);
+Check(spinFlipPreset.Id == "score-preset-spin-flip" && !spinFlipPreset.Loop
+    && spinFlipTrack is not null && spinFlipTrack.Keys.Any(key => key.Value <= -0.99)
+    && spinFlipPhase.Tracks.All(track => track.Target is not (MotionTarget.Rotate or MotionTarget.ScaleY))
+    && spinFlipPhase.Tracks.All(track => Math.Abs(track.End - spinFlipPhase.Seconds) < 0.002)
+    && MotionClip.AnimationPreset("Spin flip").Phases[0].Tracks.Any(track => track.Target == MotionTarget.ScaleX),
+    "Spin flip matches Jump + flip (a full vertical flip on ScaleX) and spans its whole length");
 Check(MotionClip.AnimationPresets.Contains("Shrink wheel") && MotionClip.AnimationPresets.Contains("Flip")
     && MotionClip.AnimationPresets.Contains("Spin flip")
     && !MotionClip.AnimationPreset("Spin flip").Loop,

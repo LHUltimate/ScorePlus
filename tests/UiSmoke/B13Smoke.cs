@@ -726,6 +726,239 @@ internal static class B13Smoke
                 Console.WriteLine("PASS: macro layout steps honor their on-air layout guard and can turn off all layers showing one data field");
             }
             finally { try { if (File.Exists(macroGuardPath)) File.Delete(macroGuardPath); } catch { } }
+
+            // ---------- Live Switch conditional previews and grouped layer takes ----------
+            var previewRulePath = Path.Combine(Path.GetTempPath(), $"smoke-b13-preview-{Guid.NewGuid():N}.json");
+            try
+            {
+                var previewCatalog = new ScorebugCatalog(previewRulePath);
+                var previewEngine = new GameEngine();
+                previewEngine.NewGame("football");
+                previewEngine.SetPlayClock(8);
+                var conditionalItem = new ScorebugElement
+                {
+                    Name = "Conditional play clock", Content = "{{PLAY_CLOCK}}",
+                    X = 180, Y = 180, Width = 240, Height = 90, Foreground = "#FFEEEEEE"
+                };
+                previewCatalog.Update(layout => layout.Elements.Add(conditionalItem));
+                var previewLayout = previewCatalog.Layout;
+                var previewTarget = previewLayout.Elements.First(element => element.Name == "Conditional play clock");
+                var previewRule = new AutomationRule
+                {
+                    Name = "Play clock warning", LayoutId = previewLayout.Id
+                };
+                previewRule.Conditions.Add(new AutomationCondition
+                {
+                    Field = AutomationField.PlayClock, Operator = AutomationOperator.LessOrEqual, Value = 5
+                });
+                previewRule.Actions.Add(new AutomationAction
+                {
+                    Kind = AutomationActionKind.SetTextColor, LayoutId = previewLayout.Id,
+                    ElementId = previewTarget.Id, Value = "#FFFF3B30"
+                });
+                previewCatalog.UpdateAutomations(previewCatalog.ActiveDisplay.Id, [previewRule]);
+                using var previewRuntime = new AutomationRuntime(previewCatalog, previewEngine);
+                var conditionalSwitch = new LiveSwitchWindow(previewCatalog, previewEngine, "Dark", null, null, null, previewRuntime);
+                Show(conditionalSwitch);
+                conditionalSwitch.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(180));
+                var programView = Field<ScorebugCanvasView>(conditionalSwitch, "_programView");
+                var previewView = Field<ScorebugCanvasView>(conditionalSwitch, "_previewView");
+                if (programView.Layout.Elements.First(element => element.Id == previewTarget.Id).Foreground == "#FFFF3B30"
+                    || previewView.Layout.Elements.First(element => element.Id == previewTarget.Id).Foreground == "#FFFF3B30")
+                    Fail("a play clock conditional applied in Live Switch before the clock reached its threshold");
+                previewEngine.SetPlayClock(3);
+                Pump(TimeSpan.FromMilliseconds(220));
+                if (programView.Layout.Elements.First(element => element.Id == previewTarget.Id).Foreground != "#FFFF3B30"
+                    || previewView.Layout.Elements.First(element => element.Id == previewTarget.Id).Foreground != "#FFFF3B30")
+                    Fail("Live Switch program preview and preview monitor do not show an active layout conditional");
+                var conditionalThumbs = Field<Dictionary<string, ImageSource>>(conditionalSwitch, "_thumbnails");
+                if (!conditionalThumbs.Keys.Any(key => key.Contains("#FFFF3B30", StringComparison.OrdinalIgnoreCase)))
+                    Fail("Live Switch multiview thumbnails do not show an active layout conditional");
+
+                // Two layers in one group leave together on the chosen part motion with one publish,
+                // and the program monitor starts that transition instead of snapping after a delay.
+                var existingTeam = previewCatalog.Layout.Elements.First(element => element.Name == "Home team");
+                previewCatalog.Update(layout =>
+                {
+                    foreach (var element in layout.Elements.Where(element =>
+                                 element.Id == previewTarget.Id || element.Id == existingTeam.Id))
+                        element.GroupId = "preview-group";
+                    layout.GroupNames["preview-group"] = "Preview group";
+                });
+                if (!previewCatalog.SetPartMotion(previewCatalog.Layout.Id, true, LayoutTransition.SlideLeft, 0.4, null))
+                    Fail("the conditional layout could not save its Slide left part motion");
+                conditionalSwitch.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(180));
+                var groupPanel = (WrapPanel)conditionalSwitch.FindName("GroupPanel")!;
+                var previewGroupChip = groupPanel.Children.OfType<Button>()
+                    .FirstOrDefault(button => (button.Content as string) == "Preview group");
+                if (previewGroupChip is null)
+                    Fail("the grouped conditional layers did not appear as one Live Switch group chip");
+                previewGroupChip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(160));
+                var serialBeforeGroup = previewCatalog.Layout.PublishSerial;
+                var groupTake = Descendants<Button>(conditionalSwitch)
+                    .FirstOrDefault(button => (button.Content as string) == "TAKE");
+                if (groupTake is null)
+                    Fail("Live Switch lost its TAKE button after staging a group layer");
+                groupTake.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var swapOverlay = Field<FrameworkElement?>(programView, "_swapOverlay");
+                if (previewCatalog.Layout.PublishSerial != serialBeforeGroup + 1
+                    || previewCatalog.Layout.PublishedMotion is not { Transition: LayoutTransition.SlideLeft })
+                    Fail("a two-layer group take did not publish once through its selected part motion");
+                if (swapOverlay is not Canvas { RenderTransform: TranslateTransform })
+                    Fail("the program monitor did not start the selected Slide left transition for the layer take");
+                Pump(TimeSpan.FromMilliseconds(220));
+                if (previewCatalog.Layout.Elements.First(element => element.Id == previewTarget.Id).Visible
+                    || previewCatalog.Layout.Elements.First(element => element.Id == existingTeam.Id).Visible)
+                    Fail("the grouped layer take did not turn off every member");
+                conditionalSwitch.Close();
+                Console.WriteLine("PASS: Live Switch previews and thumbnails follow layout conditionals, and a grouped layer take publishes once on its selected motion");
+            }
+            finally { try { if (File.Exists(previewRulePath)) File.Delete(previewRulePath); } catch { } }
+
+            // ---------- preview sharing ignores layer edits and layer takes ----------
+            var selectionPath = Path.Combine(Path.GetTempPath(), $"smoke-b13-selection-{Guid.NewGuid():N}.json");
+            try
+            {
+                var selectionCatalog = new ScorebugCatalog(selectionPath);
+                var selection = new ProgramSelection(selectionCatalog);
+                var selectionChanges = 0;
+                selection.Changed += () => selectionChanges++;
+                var selectionLayout = selectionCatalog.Layout;
+                selectionCatalog.SetElementVisible(selectionLayout.Id, selectionLayout.Elements[0].Id, false);
+                if (selectionChanges != 0)
+                    Fail("a layer edit raised a program selection change for every preview surface");
+                selectionCatalog.PublishPartChange(selectionLayout.Id, true, edit => edit.Elements[0].Visible = true);
+                if (selectionChanges != 0)
+                    Fail("a layer take raised a program selection change and refreshed every preview surface");
+                selectionCatalog.UpdateLayout(selectionLayout.Id, edit => edit.Name = "Renamed layout");
+                if (selectionChanges != 1)
+                    Fail("renaming the previewed layout did not raise one program selection change (" + selectionChanges + ")");
+                selection.Dispose();
+                Console.WriteLine("PASS: layer edits and layer takes leave program preview selection alone while a layout rename still updates the labels");
+            }
+            finally { try { if (File.Exists(selectionPath)) File.Delete(selectionPath); } catch { } }
+
+            // ---------- score motions follow the side that scored ----------
+            var scoreSidePath = Path.Combine(Path.GetTempPath(), $"smoke-b13-score-side-{Guid.NewGuid():N}.json");
+            try
+            {
+                var scoreSideCatalog = new ScorebugCatalog(scoreSidePath);
+                var scoreSideEngine = new GameEngine();
+                scoreSideEngine.NewGame("basketball");
+                ScorebugElement? homeScore = null, awayScore = null;
+                scoreSideCatalog.Update(layout =>
+                {
+                    layout.Elements.Clear();
+                    layout.Width = 1920;
+                    layout.Height = 1080;
+                    homeScore = new ScorebugElement
+                    {
+                        Name = "Home score", Content = "{{HOME_SCORE}}", X = 120, Y = 120,
+                        Width = 300, Height = 160, FontSize = 80, GroupId = "whole-scorebug"
+                    };
+                    awayScore = new ScorebugElement
+                    {
+                        Name = "Away score", Content = "{{AWAY_SCORE}}", X = 1320, Y = 120,
+                        Width = 300, Height = 160, FontSize = 80, GroupId = "whole-scorebug"
+                    };
+                    layout.Elements.Add(homeScore);
+                    layout.Elements.Add(awayScore);
+                    layout.GroupNames["whole-scorebug"] = "Whole scorebug";
+                });
+                // The +3 motion was aimed at the away score and both scores share a group.
+                // Pressing +3 on away moves away only; pressing +3 on home plays no motion.
+                scoreSideCatalog.ApplyScoreAnimationToLayout(3, MotionClip.ScoreAnimationPreset("Slide left"));
+                scoreSideCatalog.ApplyScoreAnimationToLayout(6, MotionClip.ScoreAnimationPreset("Pop"));
+                scoreSideCatalog.Update(layout =>
+                {
+                    layout.SetScoreAnimationTarget(3, awayScore!.Id);
+                    layout.SetScoreAnimationTarget(6, homeScore!.Id);
+                    layout.SetScoreAnimationSeconds(6, 1.2);
+                });
+                var scoreSideView = new ScorebugCanvasView(scoreSideCatalog, scoreSideEngine,
+                    stateProvider: () => scoreSideEngine.State, layoutProvider: () => scoreSideCatalog.Layout);
+                var scoreSideWindow = new TestWindow
+                {
+                    Width = 960, Height = 540, Content = scoreSideView, WindowStyle = WindowStyle.None,
+                    ShowInTaskbar = false, Left = -20000, Top = -20000
+                };
+                Show(scoreSideWindow);
+                scoreSideWindow.UpdateLayout();
+                Pump(TimeSpan.FromMilliseconds(200));
+                var scoreVisuals = Field<Dictionary<string, (FrameworkElement Host, FrameworkElement Content)>>(scoreSideView, "_visuals");
+                var homeHost = scoreVisuals[homeScore!.Id].Host;
+                var awayHost = scoreVisuals[awayScore!.Id].Host;
+                static double HostTravel(FrameworkElement host) => host.RenderTransform switch
+                {
+                    TransformGroup group => group.Children.OfType<TranslateTransform>()
+                        .Select(translate => Math.Abs(translate.X) + Math.Abs(translate.Y)).DefaultIfEmpty(0).Max(),
+                    TranslateTransform translate => Math.Abs(translate.X) + Math.Abs(translate.Y),
+                    _ => 0
+                };
+                static double HostScale(FrameworkElement host) => host.RenderTransform switch
+                {
+                    TransformGroup group => group.Children.OfType<ScaleTransform>()
+                        .Select(scale => scale.ScaleX).DefaultIfEmpty(1).Max(),
+                    ScaleTransform scale => scale.ScaleX,
+                    _ => 1
+                };
+                scoreSideEngine.Score(false, 3);
+                var homeTravel = 0d;
+                var awayTravel = 0d;
+                for (var step = 0; step < 20; step++)
+                {
+                    Pump(TimeSpan.FromMilliseconds(25));
+                    homeTravel = Math.Max(homeTravel, HostTravel(homeHost));
+                    awayTravel = Math.Max(awayTravel, HostTravel(awayHost));
+                }
+                if (scoreSideView.LastScoreMotionName != "Slide left")
+                    Fail("a +3 away score did not play its rule ('" + scoreSideView.LastScoreMotionName + "')");
+                if (awayTravel < 10)
+                    Fail($"a +3 away score did not move the away score layer (largest shift {awayTravel:0.0})");
+                if (homeTravel > 0.5)
+                    Fail($"a +3 away score also re-rendered the home score layer (largest shift {homeTravel:0.0})");
+                if (!Descendants<TextBlock>(scoreSideView).Any(text => text.Text == "3"))
+                    Fail("a +3 away score did not print the new away value");
+                Pump(TimeSpan.FromMilliseconds(900));
+                // A home press must not borrow the away score's rule: home and away both stay still.
+                scoreSideEngine.Score(true, 3);
+                homeTravel = 0;
+                awayTravel = 0;
+                for (var step = 0; step < 20; step++)
+                {
+                    Pump(TimeSpan.FromMilliseconds(25));
+                    homeTravel = Math.Max(homeTravel, HostTravel(homeHost));
+                    awayTravel = Math.Max(awayTravel, HostTravel(awayHost));
+                }
+                var skipped = Field<HashSet<string>>(scoreSideView, "_scoreAnimatedIds");
+                if (homeTravel > 0.5 || awayTravel > 0.5 || skipped.Count != 0)
+                    Fail($"a +3 home score borrowed the rule assigned to the away score (home {homeTravel:0.0}, away {awayTravel:0.0})");
+                if (Descendants<TextBlock>(scoreSideView).Count(text => text.Text == "3") < 2)
+                    Fail("a +3 home score did not print the new home value while the away rule stayed still");
+                Pump(TimeSpan.FromMilliseconds(200));
+                // The +6 row asks for 1.2 seconds on a 0.4-second Pop clip. Every key must stretch
+                // to that time and the motion must keep its full length, so at 0.6 seconds it is
+                // still in its overshoot instead of stopping at the authored length.
+                scoreSideEngine.Score(true, 6);
+                Pump(TimeSpan.FromMilliseconds(600));
+                var popScale = HostScale(homeHost);
+                var popAnimated = Field<HashSet<string>>(scoreSideView, "_scoreAnimatedIds");
+                if (scoreSideView.LastScoreMotionName != "Pop")
+                    Fail("a +6 score did not play its Pop rule ('" + scoreSideView.LastScoreMotionName + "')");
+                if (popScale < 1.01 || popScale > 1.09)
+                    Fail($"the +6 score row's 1.2-second timing stopped scaling at the authored length (scale {popScale:0.00} at 0.6s)");
+                if (!popAnimated.Contains(homeScore.Id))
+                    Fail("the +6 score row's 1.2-second motion ended before its configured time");
+                Pump(TimeSpan.FromMilliseconds(800));
+                if (popAnimated.Count != 0)
+                    Fail("the +6 score row's 1.2-second motion did not finish on time");
+                scoreSideWindow.Close();
+                Console.WriteLine("PASS: a score motion aimed at the away score moves that side only, does not move home for a home press, and keeps its configured seconds");
+            }
+            finally { try { if (File.Exists(scoreSidePath)) File.Delete(scoreSidePath); } catch { } }
             if (File.Exists(catalogPath)) File.Delete(catalogPath);
         }
         finally

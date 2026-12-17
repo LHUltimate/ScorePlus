@@ -418,6 +418,7 @@ public sealed class LiveClipsWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         _outputSignature = "";
         UpdateOutputSection();
         _previewView?.Rebuild();

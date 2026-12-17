@@ -83,7 +83,12 @@ internal static class MotionPlayback
         var colorTracks = phase.ColorsFor(pieceId);
         if (tracks.Count == 0 && colorTracks.Count == 0) { done?.Invoke(); return; }
         StopCore(host, includeDescendants);
-        var seconds = Math.Max(0.05, phase.Seconds / Math.Clamp(speed <= 0 ? 1 : speed, 0.1, 8));
+        var rate = Math.Clamp(speed <= 0 ? 1 : speed, 0.001, 1000);
+        var seconds = Math.Max(0.05, phase.Seconds / rate);
+        // Key times are authored against the phase's own length. Scale every key with the playback
+        // rate so a slower or faster score rule stretches or squeezes the whole motion, not just
+        // its last key, and a longer rule never stops at the clip's authored length.
+        var keyScale = seconds / Math.Max(0.0001, phase.Seconds);
         var duration = TimeSpan.FromSeconds(seconds);
         var repeatBehaviour = repeat ? RepeatBehavior.Forever : new RepeatBehavior(1);
 
@@ -117,7 +122,7 @@ internal static class MotionPlayback
         // Opacity always has a track so there is a reliable completion callback even for a clip that
         // only moves. A clip with no opacity keys holds the element at its normal level.
         var opacityTrack = tracks.FirstOrDefault(track => track.Target == MotionTarget.Opacity);
-        var opacity = BuildDouble(opacityTrack, seconds, 0, 1, baseOpacity);
+        var opacity = BuildDouble(opacityTrack, seconds, 0, 1, baseOpacity, 1, keyScale);
         opacity.RepeatBehavior = repeatBehaviour;
         opacity.AutoReverse = pingPong;
         opacity.Completed += (_, _) => Finish();
@@ -129,61 +134,61 @@ internal static class MotionPlayback
             switch (track.Target)
             {
                 case MotionTarget.X:
-                    AnimateTransform(translate, TranslateTransform.XProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
+                    AnimateTransform(translate, TranslateTransform.XProperty, track, seconds, repeatBehaviour, pingPong, 0, space, keyScale);
                     break;
                 case MotionTarget.Y:
-                    AnimateTransform(translate, TranslateTransform.YProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
+                    AnimateTransform(translate, TranslateTransform.YProperty, track, seconds, repeatBehaviour, pingPong, 0, space, keyScale);
                     break;
                 case MotionTarget.Scale:
-                    AnimateTransform(scale, ScaleTransform.ScaleXProperty, track, seconds, repeatBehaviour, pingPong, 1);
-                    AnimateTransform(scale, ScaleTransform.ScaleYProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(scale, ScaleTransform.ScaleXProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
+                    AnimateTransform(scale, ScaleTransform.ScaleYProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.ScaleX:
-                    AnimateTransform(scale, ScaleTransform.ScaleXProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(scale, ScaleTransform.ScaleXProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.ScaleY:
-                    AnimateTransform(scale, ScaleTransform.ScaleYProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(scale, ScaleTransform.ScaleYProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.Rotate:
-                    AnimateTransform(rotate, RotateTransform.AngleProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(rotate, RotateTransform.AngleProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.SkewX:
-                    AnimateTransform(skew, SkewTransform.AngleXProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(skew, SkewTransform.AngleXProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.SkewY:
-                    AnimateTransform(skew, SkewTransform.AngleYProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                    AnimateTransform(skew, SkewTransform.AngleYProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.Blur:
-                    AnimateBlur(host, track, seconds, repeatBehaviour, pingPong);
+                    AnimateBlur(host, track, seconds, repeatBehaviour, pingPong, keyScale);
                     break;
                 case MotionTarget.Width:
-                    AnimateElement(host, FrameworkElement.WidthProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
+                    AnimateElement(host, FrameworkElement.WidthProperty, track, seconds, repeatBehaviour, pingPong, 0, space, keyScale);
                     break;
                 case MotionTarget.Height:
-                    AnimateElement(host, FrameworkElement.HeightProperty, track, seconds, repeatBehaviour, pingPong, 0, space);
+                    AnimateElement(host, FrameworkElement.HeightProperty, track, seconds, repeatBehaviour, pingPong, 0, space, keyScale);
                     break;
                 case MotionTarget.TextOpacity:
                     foreach (var text in ScopedDescendants(host, includeDescendants).OfType<TextBlock>())
-                        AnimateElement(text, UIElement.OpacityProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                        AnimateElement(text, UIElement.OpacityProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.BackgroundOpacity:
-                    AnimateBrushOpacity(host, MotionColorRole.Background, track, seconds, repeatBehaviour, pingPong, includeDescendants);
+                    AnimateBrushOpacity(host, MotionColorRole.Background, track, seconds, repeatBehaviour, pingPong, includeDescendants, keyScale);
                     break;
                 case MotionTarget.BorderOpacity:
-                    AnimateBrushOpacity(host, MotionColorRole.Border, track, seconds, repeatBehaviour, pingPong, includeDescendants);
+                    AnimateBrushOpacity(host, MotionColorRole.Border, track, seconds, repeatBehaviour, pingPong, includeDescendants, keyScale);
                     break;
                 case MotionTarget.FontSize:
                     foreach (var text in ScopedDescendants(host, includeDescendants).OfType<TextBlock>())
-                        AnimateElement(text, TextBlock.FontSizeProperty, track, seconds, repeatBehaviour, pingPong, 1);
+                        AnimateElement(text, TextBlock.FontSizeProperty, track, seconds, repeatBehaviour, pingPong, 1, 1, keyScale);
                     break;
                 case MotionTarget.BorderThickness:
-                    AnimateBorderThickness(host, track, seconds, repeatBehaviour, pingPong, includeDescendants);
+                    AnimateBorderThickness(host, track, seconds, repeatBehaviour, pingPong, includeDescendants, keyScale);
                     break;
             }
         }
 
         // Color keys travel with the phase, relative to the same clock.
-        AnimateColors(host, colorTracks, seconds, repeatBehaviour, pingPong, includeDescendants);
+        AnimateColors(host, colorTracks, seconds, repeatBehaviour, pingPong, includeDescendants, keyScale);
     }
 
     /// <summary>
@@ -403,56 +408,59 @@ internal static class MotionPlayback
         host.Effect = null;
     }
 
-    static void AnimateTransform(Animatable transform, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1)
+    static void AnimateTransform(Animatable transform, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1, double keyScale = 1)
     {
-        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier);
+        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier, keyScale);
         animation.RepeatBehavior = repeat;
         animation.AutoReverse = pingPong;
         transform.BeginAnimation(property, animation);
     }
 
-    static void AnimateBlur(FrameworkElement host, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong)
+    static void AnimateBlur(FrameworkElement host, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double keyScale = 1)
     {
         var blur = host.Effect as BlurEffect ?? new BlurEffect { Radius = 0, KernelType = KernelType.Gaussian };
         host.Effect = blur;
-        var animation = BuildDouble(track, seconds, 0, 0, 1);
+        var animation = BuildDouble(track, seconds, 0, 0, 1, 1, keyScale);
         animation.RepeatBehavior = repeat;
         animation.AutoReverse = pingPong;
         blur.BeginAnimation(BlurEffect.RadiusProperty, animation);
     }
 
-    static void AnimateElement(IAnimatable element, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1)
+    static void AnimateElement(IAnimatable element, DependencyProperty property, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, double fallback, double multiplier = 1, double keyScale = 1)
     {
-        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier);
+        var animation = BuildDouble(track, seconds, 0, fallback, 1, multiplier, keyScale);
         animation.RepeatBehavior = repeat;
         animation.AutoReverse = pingPong;
         element.BeginAnimation(property, animation);
     }
 
-    static void AnimateBrushOpacity(FrameworkElement host, MotionColorRole role, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants)
+    static void AnimateBrushOpacity(FrameworkElement host, MotionColorRole role, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants, double keyScale = 1)
     {
         foreach (var brush in Targets(host, role, includeDescendants))
         {
             if (brush.GetValue(OriginalBrushOpacityProperty) is not double)
                 brush.SetValue(OriginalBrushOpacityProperty, brush.Opacity);
-            var animation = BuildDouble(track, seconds, 1, 1, 1);
+            var animation = BuildDouble(track, seconds, 1, 1, 1, 1, keyScale);
             animation.RepeatBehavior = repeat;
             animation.AutoReverse = pingPong;
             brush.BeginAnimation(Brush.OpacityProperty, animation);
         }
     }
 
-    static void AnimateBorderThickness(FrameworkElement host, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants)
+    static void AnimateBorderThickness(FrameworkElement host, MotionTrack track, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants, double keyScale = 1)
     {
         var keys = track.Keys.OrderBy(key => key.Time).ToList();
         if (keys.Count == 0) return;
-        var animation = new ThicknessAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd, RepeatBehavior = repeat, AutoReverse = pingPong };
+        var animation = new ThicknessAnimationUsingKeyFrames
+        {
+            FillBehavior = FillBehavior.HoldEnd, RepeatBehavior = repeat, AutoReverse = pingPong,
+            Duration = new Duration(TimeSpan.FromSeconds(seconds))
+        };
         if (keys[0].Time > 0.0001)
             animation.KeyFrames.Add(new LinearThicknessKeyFrame(new Thickness(Math.Max(0, keys[0].Value)), KeyTime.FromTimeSpan(TimeSpan.Zero)));
         foreach (var key in keys)
         {
-            var fraction = seconds <= 0.0001 ? 1 : Math.Clamp(key.Time / seconds, 0, 1);
-            animation.KeyFrames.Add(new EasingThicknessKeyFrame(new Thickness(Math.Clamp(key.Value, 0, 100)), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(fraction * seconds)))
+            animation.KeyFrames.Add(new EasingThicknessKeyFrame(new Thickness(Math.Clamp(key.Value, 0, 100)), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds))))
             {
                 EasingFunction = Ease(key.Ease)
             });
@@ -460,17 +468,24 @@ internal static class MotionPlayback
         foreach (var border in ScopedDescendants(host, includeDescendants).OfType<Border>())
             border.BeginAnimation(Border.BorderThicknessProperty, animation);
         foreach (var shape in ScopedDescendants(host, includeDescendants).OfType<Shape>())
-            shape.BeginAnimation(Shape.StrokeThicknessProperty, BuildDouble(track, seconds, 0, 0, 1));
+            shape.BeginAnimation(Shape.StrokeThicknessProperty, BuildDouble(track, seconds, 0, 0, 1, 1, keyScale));
     }
+
+    static double ScaledKeyTime(double keyTime, double keyScale, double seconds) =>
+        Math.Clamp((double.IsFinite(keyTime) ? keyTime : 0) * keyScale, 0, Math.Max(0, seconds));
 
     /// <summary>
     /// Turns one track into keyframes. A key's easing shapes the approach into it, which is why the
     /// curve belongs to the key rather than to the whole clip. Opacity is multiplied by the host's
     /// own level so the element never becomes brighter than it was designed to be.
     /// </summary>
-    static DoubleAnimationUsingKeyFrames BuildDouble(MotionTrack? track, double seconds, double defaultValue, double fallback, double ceiling, double multiplier = 1)
+    static DoubleAnimationUsingKeyFrames BuildDouble(MotionTrack? track, double seconds, double defaultValue, double fallback, double ceiling, double multiplier = 1, double keyScale = 1)
     {
-        var animation = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
+        var animation = new DoubleAnimationUsingKeyFrames
+        {
+            FillBehavior = FillBehavior.HoldEnd,
+            Duration = new Duration(TimeSpan.FromSeconds(seconds))
+        };
         var keys = track?.Keys.OrderBy(key => key.Time).ToList() ?? [];
         if (keys.Count == 0)
         {
@@ -483,17 +498,16 @@ internal static class MotionPlayback
             animation.KeyFrames.Add(new LinearDoubleKeyFrame(Limit(keys[0].Value), KeyTime.FromTimeSpan(TimeSpan.Zero)));
         foreach (var key in keys)
         {
-            var fraction = seconds <= 0.0001 ? 1 : Math.Clamp(key.Time / seconds, 0, 1);
             var value = Limit(key.Value);
             if (ceiling != 1) value = Math.Clamp(value, 0, 1) * ceiling;
             // A step key holds the previous value and jumps at its own time, exactly as the editor's
             // scrub and the graph show it.
             if (key.Ease == MotionEase.Step)
             {
-                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(fraction * seconds))));
+                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds)))));
                 continue;
             }
-            animation.KeyFrames.Add(new EasingDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(fraction * seconds)))
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds))))
             {
                 EasingFunction = Ease(key.Ease)
             });
@@ -520,12 +534,12 @@ internal static class MotionPlayback
     /// Repaints the text, plate and outline through a phase's color keys. Every brush is replaced
     /// with an unfrozen copy first, because an animated frozen brush throws.
     /// </summary>
-    public static void AnimateColors(FrameworkElement host, IEnumerable<ColorTrack> tracks, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants = true)
+    public static void AnimateColors(FrameworkElement host, IEnumerable<ColorTrack> tracks, double seconds, RepeatBehavior repeat, bool pingPong, bool includeDescendants = true, double keyScale = 1)
     {
         foreach (var track in tracks)
         {
             if (track.Keys.Count == 0) continue;
-            var animation = BuildColor(track, seconds);
+            var animation = BuildColor(track, seconds, keyScale);
             animation.RepeatBehavior = repeat;
             animation.AutoReverse = pingPong;
             foreach (var target in ColorTargets(host, track.Role, includeDescendants)) target.Animate(animation);
@@ -602,9 +616,13 @@ internal static class MotionPlayback
         }
     }
 
-    static ColorAnimationUsingKeyFrames BuildColor(ColorTrack track, double seconds)
+    static ColorAnimationUsingKeyFrames BuildColor(ColorTrack track, double seconds, double keyScale = 1)
     {
-        var animation = new ColorAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
+        var animation = new ColorAnimationUsingKeyFrames
+        {
+            FillBehavior = FillBehavior.HoldEnd,
+            Duration = new Duration(TimeSpan.FromSeconds(seconds))
+        };
         var keys = track.Keys.OrderBy(key => key.Time).ToList();
         if (keys.Count == 0) return animation;
         Color Of(string? value) => Paint.ColorOf(value, Colors.White);
@@ -612,8 +630,7 @@ internal static class MotionPlayback
             animation.KeyFrames.Add(new LinearColorKeyFrame(Of(keys[0].Color), KeyTime.FromTimeSpan(TimeSpan.Zero)));
         foreach (var key in keys)
         {
-            var fraction = seconds <= 0.0001 ? 1 : Math.Clamp(key.Time / seconds, 0, 1);
-            animation.KeyFrames.Add(new EasingColorKeyFrame(Of(key.Color), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(fraction * seconds)))
+            animation.KeyFrames.Add(new EasingColorKeyFrame(Of(key.Color), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds))))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
             });

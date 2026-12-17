@@ -94,7 +94,7 @@ public partial class OutputWindow : Window
         Title = $"ScorePlus — {DisplayName} Audience Output";
         // The audience only ever sees the layout that was published, never the one being designed.
         _scorebugView=new ScorebugCanvasView(catalog,engine,()=>_displayState,playback,muteVideo:false,layoutProvider:()=>_catalog.PublishedCompositeOf(_displayId),displayId:_displayId,automation:automation);
-        ScorebugHost.Children.Add(_scorebugView); _engine.Changed+=Update; _engine.Changed+=_scorebugView.Refresh; _catalog.Changed+=Publish; Update();
+        ScorebugHost.Children.Add(_scorebugView); _engine.Changed+=Update; _catalog.Changed+=CatalogChanged; Update();
         BuildRoutedCameraLayer();
         BuildClipAnnotationLayer();
         ApplyRoutedCamera();
@@ -226,6 +226,9 @@ public partial class OutputWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        // Live Switch staging and takes do not change the audience layout; catalog.Changed handles
+        // the actual publish, so only a main preview change needs this extra refresh.
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         SyncClipAnnotationSurface();
         RefreshClipAnnotation();
         Update();
@@ -1327,6 +1330,8 @@ public partial class OutputWindow : Window
         ? $"Telestrator Window — {DisplayName}"
         : $"ScorePlus — {DisplayName} Audience Output";
     public void Publish(){_displayState=_engine.CloneState();Update();_scorebugView.Refresh();}
+    /// <summary>A design or layer publish already rebuilt the view; only the operator labels need a repaint.</summary>
+    void CatalogChanged() => Update();
     /// <summary>Opens a staged layout's hand-over video before the layout is sent to air.</summary>
     public void PrepareTransition(ScorebugLayout layout)=>_scorebugView.PrepareTransition(layout);
     /// <summary>Re-creates the on-air visuals; used when a new game replaces everything.</summary>

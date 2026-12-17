@@ -663,6 +663,7 @@ public sealed class ReplaySwitchWindow : Window
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         _wallSignature = "\\u0000";
         RefreshWall();
         RefreshFills();

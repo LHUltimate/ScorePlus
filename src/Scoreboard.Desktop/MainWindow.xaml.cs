@@ -861,11 +861,22 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     void ApplySharedPreview()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ApplySharedPreview); return; }
+        if (PreviewSync.LastChange == PreviewChange.Live) return;
         if (_program is null) return;
         var shared = PreviewSync.Shared.Copy();
         if (shared.MainDisplayId.Length == 0 && shared.MainOutputDisplayId.Length == 0 && shared.MainStaged.Count == 0) return;
+        var beforeDisplay = _program.DisplayId;
+        var beforeOutput = _program.OutputDisplayId;
+        var beforeStaged = _program.ExportStagedLayouts();
         _program.ApplyPreviewState(shared.MainDisplayId, shared.MainOutputDisplayId, shared.MainStaged);
+        var afterStaged = _program.ExportStagedLayouts();
+        var changed = !string.Equals(beforeDisplay, _program.DisplayId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(beforeOutput, _program.OutputDisplayId, StringComparison.OrdinalIgnoreCase)
+            || beforeStaged.Count != afterStaged.Count
+            || beforeStaged.Any(pair => !afterStaged.TryGetValue(pair.Key, out var value)
+                || !string.Equals(value, pair.Value, StringComparison.OrdinalIgnoreCase));
         SyncDisplayPicker();
+        if (!changed) return;
         _audience?.SelectDisplay(_program.OutputDisplayId);
         RefreshLayoutIndicators();
         PrepareTransitionForStagedLayout();
