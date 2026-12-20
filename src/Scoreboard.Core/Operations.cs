@@ -736,6 +736,9 @@ public sealed class OperationsState
     public FailoverCluster Cluster { get; set; } = new();
     /// <summary>Work Together: a group of control machines that keep the show in sync.</summary>
     public CollaborationSettings Collaboration { get; set; } = new();
+    /// <summary>Stage 5 House: retention, archive, buffer policy, capture clock, venues and
+    /// review failover. Optional in older documents; Normalize fills it in.</summary>
+    public HouseState House { get; set; } = new();
     public List<RolloutPlan> Rollouts { get; set; } = [];
     public RehearsalSession Rehearsal { get; set; } = new();
     /// <summary>Empty means the default backups folder beside the show files.</summary>
@@ -758,6 +761,8 @@ public sealed class OperationsState
         Cluster.Normalize();
         Collaboration ??= new CollaborationSettings();
         Collaboration.Normalize();
+        House ??= new HouseState();
+        House.Normalize();
         Rollouts ??= [];
         Rollouts = Rollouts.Where(plan => plan is not null).Take(64).ToList();
         foreach (var plan in Rollouts) plan.Normalize();
@@ -793,19 +798,46 @@ public sealed class OperationsStore
 
     void Reload()
     {
+        OperationsState? loaded = null;
         try
         {
             if (File.Exists(FilePath))
-            {
-                var loaded = JsonSerializer.Deserialize<OperationsState>(File.ReadAllText(FilePath));
-                if (loaded is not null) State = loaded;
-            }
+                loaded = JsonSerializer.Deserialize<OperationsState>(File.ReadAllText(FilePath));
         }
-        catch { State = new OperationsState(); }
+        catch { loaded = null; }
+        if (loaded is null)
+        {
+            // The `.bak` beside the file is the version written before the last save. A damaged
+            // operations document recovers it instead of starting with an empty audit trail.
+            try
+            {
+                var backup = FilePath + ".bak";
+                if (File.Exists(backup))
+                    loaded = JsonSerializer.Deserialize<OperationsState>(File.ReadAllText(backup));
+            }
+            catch { loaded = null; }
+        }
+        State = loaded ?? new OperationsState();
         State.Normalize();
         Audit = new AuditTrail(State.Audit);
         Audit.Actor = "Local operator";
     }
+
+    /// <summary>The Stage 5 House settings kept in this document.</summary>
+    public HouseState House => State.House;
+
+    /// <summary>Append-only journal of review marked ranges, written beside the operations file.
+    /// Each mark is saved as it is made so failover cannot lose the last marked range.</summary>
+    public ReviewMarkJournal ReviewJournal()
+    {
+        var folder = Path.GetDirectoryName(FilePath);
+        var path = Path.Combine(string.IsNullOrWhiteSpace(folder) ? AppPaths.Root : folder, "review-marks.json");
+        return new ReviewMarkJournal(path);
+    }
+
+    /// <summary>Writes one review-product action into the same trail scoring uses.</summary>
+    public AuditEntry RecordReview(string action, string detail = "") =>
+        Audit.Record(action, detail, ReviewAudit.Category);
 
     /// <summary>The files a show cannot be rebuilt without: the game, the displays, the venue and
     /// these operations settings. A node package is content, not the show.</summary>
@@ -859,12 +891,7 @@ public sealed class OperationsStore
         {
             State.Audit = Audit.Entries.ToList();
             State.Normalize();
-            var json = JsonSerializer.Serialize(State, new JsonSerializerOptions { WriteIndented = true });
-            var folder = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
-            var temp = FilePath + ".tmp";
-            File.WriteAllText(temp, json);
-            File.Move(temp, FilePath, true);
+            HouseFiles.WriteJsonAtomic(FilePath, State, FilePath + ".bak");
         }
         catch { return; }
         try { Saved?.Invoke(); } catch { }

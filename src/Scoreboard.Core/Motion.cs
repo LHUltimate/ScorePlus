@@ -818,6 +818,9 @@ public sealed class MotionClip
         "Zoom in", "Zoom out", "Shrink wheel", "Spin", "Flip", "Spin flip", "Bounce", "Flash"
     ];
 
+    /// <summary>Builds the Spin flip tracks at a chosen lift, in design pixels above the start.</summary>
+    public static List<MotionTrack> SpinFlipTracksFor(double seconds, double jumpHeight) => SpinFlipTracks(seconds, jumpHeight);
+
     /// <summary>One numeric track with the exact easing each key approaches with.</summary>
     static MotionTrack Keyed(MotionTarget target, params (double Time, double Value, MotionEase Ease)[] keys)
     {
@@ -832,10 +835,13 @@ public sealed class MotionClip
     /// and drift, ease-in landing. Every key ends on the phase's own length so a score rule's
     /// seconds stretch the whole turn instead of stopping part way.
     /// </summary>
-    static List<MotionTrack> SpinFlipTracks(double seconds) =>
-    [
-        Keyed(MotionTarget.Y, (0, 0, MotionEase.Out), (seconds * 0.30, -20, MotionEase.Out),
-            (seconds * 0.75, -20, MotionEase.Linear), (seconds, 0, MotionEase.In)),
+    static List<MotionTrack> SpinFlipTracks(double seconds, double jumpHeight = 20)
+    {
+        var lift = Math.Clamp(double.IsFinite(jumpHeight) ? jumpHeight : 20, 0, 300);
+        return
+        [
+        Keyed(MotionTarget.Y, (0, 0, MotionEase.Out), (seconds * 0.30, -lift, MotionEase.Out),
+            (seconds * 0.75, -lift, MotionEase.Linear), (seconds, 0, MotionEase.In)),
         Keyed(MotionTarget.ScaleX, (0, 1, MotionEase.Linear), (seconds * 0.12, 1, MotionEase.Linear),
             (seconds * 0.30, 0, MotionEase.InOut), (seconds * 0.46, -1, MotionEase.InOut),
             (seconds * 0.62, 0, MotionEase.InOut), (seconds * 0.78, 1, MotionEase.InOut),
@@ -843,7 +849,50 @@ public sealed class MotionClip
         Keyed(MotionTarget.X, (0, 0, MotionEase.Linear), (seconds * 0.30, 0, MotionEase.Linear),
             (seconds * 0.46, 8, MotionEase.InOut), (seconds * 0.62, 0, MotionEase.InOut),
             (seconds, 0, MotionEase.Linear))
-    ];
+        ];
+    }
+
+    /// <summary>
+    /// Rewrites the lift of a Spin flip clip in place, so a score animation can choose how high the
+    /// value jumps without changing the clip's timing or its spin. Only clips that are Spin flip
+    /// (by preset id or name and the built-in Y key shape) are touched; other clips stay as saved.
+    /// </summary>
+    public static bool ApplySpinFlipJumpHeight(MotionClip? clip, double jumpHeight)
+    {
+        if (clip?.Phases is null) return false;
+        var id = clip.Id ?? "";
+        var name = clip.Name ?? "";
+        var isSpinFlip = string.Equals(id, "score-preset-spin-flip", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "Spin flip", StringComparison.OrdinalIgnoreCase)
+            || id.StartsWith("score-preset-spin-flip", StringComparison.OrdinalIgnoreCase);
+        if (!isSpinFlip) return false;
+        var lift = Math.Clamp(double.IsFinite(jumpHeight) ? jumpHeight : 20, 0, 300);
+        var changed = false;
+        foreach (var phase in clip.Phases)
+        {
+            if (phase?.Tracks is null) continue;
+            foreach (var track in phase.Tracks)
+            {
+                if (track?.Target != MotionTarget.Y || track.Keys is not { Count: 4 }) continue;
+                var seconds = phase.Seconds > 0.001 ? phase.Seconds : track.Keys[^1].Time;
+                if (seconds <= 0.001) continue;
+                var first = track.Keys[0];
+                var rise = track.Keys[1];
+                var hold = track.Keys[2];
+                var last = track.Keys[3];
+                // The built-in lift shape: rises to the lift, holds it, lands at zero. A custom Y
+                // channel on the same clip is left alone.
+                if (Math.Abs(first.Value) > 0.001 || Math.Abs(last.Value) > 0.001) continue;
+                if (rise.Value > 0.001 || hold.Value > 0.001 || Math.Abs(rise.Value - hold.Value) > 0.001) continue;
+                if (Math.Abs(rise.Time - seconds * 0.30) > 0.02 + seconds * 0.02) continue;
+                if (Math.Abs(hold.Time - seconds * 0.75) > 0.02 + seconds * 0.02) continue;
+                rise.Value = -lift;
+                hold.Value = -lift;
+                changed = true;
+            }
+        }
+        return changed;
+    }
 
     /// <summary>
     /// Shrink + count's scale shape without the glyph roll: shrink to the studio's 0.82 over the

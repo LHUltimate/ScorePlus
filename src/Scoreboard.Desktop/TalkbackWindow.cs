@@ -69,6 +69,12 @@ public sealed class TalkbackWindow : Window
 
     static TalkbackWindow? _open;
 
+    /// <summary>Raised after a local page or line change, so Work Together can send it.</summary>
+    public static event Action? SharedChanged;
+
+    static bool _applyingShared;
+    string? _pendingSharedJson;
+
     readonly List<Line> _lines = [];
     readonly TextBlock _hint = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
     readonly TextBlock _pageHint = new() { TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new Thickness(0, 0, 0, 12) };
@@ -432,6 +438,11 @@ public sealed class TalkbackWindow : Window
         target.Talk.Content = $"HOLD TO TALK · LINE {line + 1}";
         target.Talk.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
         target.Status.Text = "Programme back on air.";
+        if (_pendingSharedJson is { Length: > 0 } pending)
+        {
+            _pendingSharedJson = null;
+            ApplySharedJson(pending);
+        }
     }
 
     public bool IsTalking => _activeLine >= 0;
@@ -441,8 +452,134 @@ public sealed class TalkbackWindow : Window
 
     Line? GetLine(int index) => index >= 0 && index < _lines.Count ? _lines[index] : null;
 
-    static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus", "talkback.json");
+    static string SettingsPath => AppPaths.Combine("talkback.json");
+
+    /// <summary>A JSON snapshot of every page and the current page, for Work Together.</summary>
+    public static string CaptureSharedJson()
+    {
+        try
+        {
+            if (_open is { } open) return open.SnapshotSharedJson();
+            return File.Exists(SettingsPath) ? File.ReadAllText(SettingsPath) : "";
+        }
+        catch { return ""; }
+    }
+
+    string SnapshotSharedJson()
+    {
+        CaptureCurrentPage();
+        var pages = _pages.Where(page => page is not null).Select(page => new SavedPage
+        {
+            Name = page.Name ?? "",
+            Lines = NormalisePage(page.Lines)
+        }).ToList();
+        if (pages.Count == 0) pages.Add(NewPage());
+        var pageIndex = Math.Clamp(_page, 0, pages.Count - 1);
+        return JsonSerializer.Serialize(new SavedSettings
+        {
+            Lines = pages[pageIndex].Lines.Select(Normalise).ToList(),
+            Pages = pages,
+            Page = pageIndex
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
+    }
+
+    /// <summary>
+    /// Applies a peer's pages and current page to the open window (or the next one to open).
+    /// The local window is not treated as a new local edit, so the value is not echoed back out.
+    /// </summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        SavedSettings? saved;
+        try
+        {
+            saved = JsonSerializer.Deserialize<SavedSettings>(json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch { return false; }
+        if (saved is null) return false;
+        var pages = ParsePages(saved, out var page);
+        if (_open is { } open)
+        {
+            if (!open.Dispatcher.CheckAccess())
+            {
+                open.Dispatcher.BeginInvoke(new Action(() => ApplySharedJson(json)));
+                return true;
+            }
+            if (open.IsTalking)
+            {
+                open._pendingSharedJson = json;
+                return true;
+            }
+            open.ApplySharedPages(pages, page);
+            return true;
+        }
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            var normalized = new SavedSettings
+            {
+                Lines = pages[page].Lines.Select(Normalise).ToList(),
+                Pages = pages,
+                Page = page
+            };
+            var temp = SettingsPath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(normalized,
+                new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
+            File.Move(temp, SettingsPath, true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    void ApplySharedPages(List<SavedPage> pages, int page)
+    {
+        _applyingShared = true;
+        try
+        {
+            _pages = pages;
+            _page = Math.Clamp(page, 0, Math.Max(0, _pages.Count - 1));
+            _settings = _pages[_page].Lines;
+            ApplySettings();
+            FillDevices();
+            RebuildPageStrip();
+            SaveSettings();
+        }
+        finally { _applyingShared = false; }
+    }
+
+    static List<SavedPage> ParsePages(SavedSettings saved, out int page)
+    {
+        var pages = new List<SavedPage>();
+        page = 0;
+        if (saved.Pages is { Count: > 0 })
+        {
+            foreach (var stored in saved.Pages.Take(MaxPages))
+            {
+                if (stored is null) continue;
+                pages.Add(new SavedPage { Name = stored.Name ?? "", Lines = NormalisePage(stored.Lines) });
+            }
+            page = saved.Page;
+        }
+        else if (saved.Lines is { Count: > 0 })
+        {
+            pages.Add(new SavedPage { Lines = NormalisePage(saved.Lines) });
+        }
+        else if (saved.Microphone >= 0 || saved.Output is not null)
+        {
+            var lines = NormalisePage(null);
+            lines[0] = Normalise(new LineSettings
+            {
+                Microphone = saved.Microphone,
+                Output = saved.Output,
+                Volume = saved.Volume
+            });
+            pages.Add(new SavedPage { Lines = lines });
+        }
+        if (pages.Count == 0) pages.Add(NewPage());
+        page = Math.Clamp(page, 0, pages.Count - 1);
+        return pages;
+    }
 
     void LoadSettings()
     {
@@ -551,6 +688,10 @@ public sealed class TalkbackWindow : Window
             }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
         }
         catch { }
+        if (!_applyingShared)
+        {
+            try { SharedChanged?.Invoke(); } catch { }
+        }
     }
 
     /// <summary>Puts the saved settings into the built controls once the window has its lines.</summary>

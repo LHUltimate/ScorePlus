@@ -207,6 +207,13 @@
               <ComboBox x:Name="DefaultScoreAnimationTargetBox" Width="170" FontSize="10" MinHeight="26"
                         SelectionChanged="DefaultScoreAnimationTarget_Changed"
                         ToolTip="The layer the default score motion moves. Whole frame lets the view choose."/>
+              <TextBlock Text="JUMP" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                         VerticalAlignment="Center" Margin="10,0,4,0"/>
+              <TextBox x:Name="DefaultScoreJumpHeightInput" Width="48" FontSize="10" MinHeight="26"
+                       TextAlignment="Center" VerticalContentAlignment="Center"
+                       LostKeyboardFocus="DefaultScoreJumpHeight_Commit" KeyDown="DefaultScoreJumpHeight_KeyDown"
+                       ToolTip="How high Spin flip jumps, in design pixels (0–300)"/>
+              <TextBlock Text="px" FontSize="10" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="3,0,0,0"/>
               <TextBlock x:Name="DefaultScoreAnimationHintText" Text="Any score change with no row of its own plays this."
                          Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </WrapPanel>
@@ -449,7 +456,7 @@
             <CheckBox x:Name="DownscalePreviewInput" Content="Other size preview" FontSize="11" FontWeight="SemiBold"
                       Foreground="{DynamicResource OperatorTextBrush}" VerticalAlignment="Center" Margin="0,0,14,0"
                       DockPanel.Dock="Left" Checked="DownscalePreview_Changed" Unchecked="DownscalePreview_Changed"
-                      ToolTip="Show what this layout looks like at the next smaller standard size, for example 1080p from 4K. View only."/>
+                      ToolTip="Show what this layout looks like at another display size: choose a preset such as 4K or 1080p, or type exact dimensions. View only."/>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
               <TextBlock x:Name="CanvasZoomText" Text="100%" FontSize="10" Foreground="#5C6B7E"
                          VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="Scroll over the canvas to zoom"/>
@@ -515,15 +522,38 @@
               </Viewbox>
             </Border>
           </ScrollViewer>
-          <!-- View-only downscale preview: the artwork shown at the next smaller standard
-               raster, so an operator can see what 4K becomes on a 1080p screen. -->
+          <!-- View-only downscale preview: the artwork shown at a chosen display size, so an
+               operator can pick 4K, QHD, 1080p or type exact dimensions and see how it downsizes. -->
           <Border x:Name="DownscalePreviewPanel" Visibility="Collapsed" HorizontalAlignment="Right"
                   VerticalAlignment="Bottom" Margin="12" Padding="7"
                   Background="{DynamicResource OperatorPanelBrush}" BorderBrush="{DynamicResource OperatorBorderBrush}"
-                  BorderThickness="1" CornerRadius="7" IsHitTestVisible="False" Panel.ZIndex="20">
+                  BorderThickness="1" CornerRadius="7" Panel.ZIndex="20">
             <StackPanel>
               <TextBlock x:Name="DownscalePreviewLabel" Text="DOWNSCALE PREVIEW" FontSize="10" FontWeight="Bold"
                          Foreground="{DynamicResource OperatorTextBrush}" Margin="0,0,0,5"/>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                <TextBlock Text="Preset" FontSize="10" Foreground="{DynamicResource OperatorTextBrush}"
+                           VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <ComboBox x:Name="DownscalePresetInput" Width="136" FontSize="10" MinHeight="24"
+                          SelectionChanged="DownscalePreset_Changed"
+                          ToolTip="Choose a display size preset, or Custom to type any dimensions"/>
+                <TextBlock Text="W" FontSize="10" Foreground="{DynamicResource OperatorTextBrush}"
+                           VerticalAlignment="Center" Margin="6,0,3,0"/>
+                <TextBox x:Name="DownscaleWidthInput" Width="50" FontSize="10" MinHeight="24"
+                         TextAlignment="Center" VerticalContentAlignment="Center"
+                         Background="{DynamicResource OperatorInputBrush}" Foreground="{DynamicResource OperatorTextBrush}"
+                         BorderBrush="{DynamicResource OperatorBorderBrush}"
+                         TextChanged="DownscaleSize_Changed"
+                         ToolTip="Preview width in pixels"/>
+                <TextBlock Text="×" FontSize="10" Foreground="{DynamicResource OperatorTextBrush}"
+                           VerticalAlignment="Center" Margin="3,0,3,0"/>
+                <TextBox x:Name="DownscaleHeightInput" Width="50" FontSize="10" MinHeight="24"
+                         TextAlignment="Center" VerticalContentAlignment="Center"
+                         Background="{DynamicResource OperatorInputBrush}" Foreground="{DynamicResource OperatorTextBrush}"
+                         BorderBrush="{DynamicResource OperatorBorderBrush}"
+                         TextChanged="DownscaleSize_Changed"
+                         ToolTip="Preview height in pixels"/>
+              </StackPanel>
               <Border x:Name="DownscalePreviewFrame" Width="288" Height="162" Background="Black"
                       BorderBrush="{DynamicResource OperatorBorderBrush}" BorderThickness="1" ClipToBounds="True">
                 <Rectangle x:Name="DownscalePreviewImage" Stretch="Uniform"/>
@@ -609,6 +639,21 @@
           <TextBlock Text="Text alignment" Style="{StaticResource FieldLabel}"/>
           <ComboBox x:Name="TextAlignInput" Margin="10,0,10,4" SelectionChanged="Property_Changed"
                     ToolTip="Where the value sits inside its box: hard left, centred, or hard right"/>
+          <StackPanel x:Name="TextStretchSection">
+            <TextBlock Text="Text stretch (Alt-resize)" Style="{StaticResource FieldLabel}"/>
+            <StackPanel Orientation="Horizontal" Margin="10,0,10,2">
+              <TextBlock Text="X" FontSize="10" Foreground="#93A0B2" VerticalAlignment="Center" Margin="0,0,4,0"/>
+              <TextBox x:Name="TextScaleXInput" Style="{StaticResource FieldBox}" Width="56" Margin="0,0,8,0"
+                       TextChanged="Property_Changed" TextAlignment="Center" ToolTip="Horizontal text stretch; 1 is undistorted"/>
+              <TextBlock Text="Y" FontSize="10" Foreground="#93A0B2" VerticalAlignment="Center" Margin="0,0,4,0"/>
+              <TextBox x:Name="TextScaleYInput" Style="{StaticResource FieldBox}" Width="56" Margin="0,0,8,0"
+                       TextChanged="Property_Changed" TextAlignment="Center" ToolTip="Vertical text stretch; 1 is undistorted"/>
+              <Button Content="Reset" FontSize="10" Padding="8,3" Click="ResetTextStretch_Click"
+                      ToolTip="Return the text to its natural proportions (1 × 1)"/>
+            </StackPanel>
+            <TextBlock Text="Hold Alt while dragging the corner handle of a text box to stretch the lettering. 1 × 1 is normal."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,4"/>
+          </StackPanel>
           <!-- Which player and stat this element prints, whatever is selected on the desk. -->
           <StackPanel x:Name="PlayerDataSection">
             <TextBlock Text="PLAYER DATA" Style="{StaticResource SectionTitle}"/>
@@ -1175,7 +1220,7 @@
 
         <TextBlock x:Name="CanvasFitTipText" Text="Scroll over the canvas to zoom in and out; the framed edge is the artwork. The optional grid snaps moved and resized items to 20 px."
                    Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,10,10,2"/>
-        <TextBlock x:Name="ResizeTipText" Text="Resize: select one element and drag its corner, or select several to get one blue group box and drag its corner. The group scales as a whole. Hold Ctrl to scale the text with the box, Shift to keep its shape."
+        <TextBlock x:Name="ResizeTipText" Text="Resize: select one element and drag its corner, or select several to get one blue group box and drag its corner. The group scales as a whole. Hold Ctrl to scale the font with the box, Shift to keep its shape, Alt to stretch text non-uniformly."
                    Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,4,10,12"/>
       </StackPanel>
     </ScrollViewer>

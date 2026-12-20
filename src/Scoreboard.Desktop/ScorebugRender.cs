@@ -1,4 +1,8 @@
+using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -13,6 +17,70 @@ namespace Scoreboard.Desktop;
 /// <summary>Shared rendering rules so the studio and the audience output always agree.</summary>
 internal static class ScorebugRender
 {
+    // A comparable fingerprint of every game value that can change artwork, excluding the clocks
+    // that tick every second. Views use it to take the cheap clock-only path when the only change
+    // is time moving on, and the full value cap for a score, team, colour or player change.
+    static readonly System.Reflection.PropertyInfo[] StateSignatureProperties = typeof(GameState)
+        .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+        .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+        .Where(property => property.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonIgnoreAttribute), true).Length == 0)
+        .Where(property => property.Name is not ("Events" or "SavedAt"
+            or "QuickLayouts" or "QuickMedia" or "Macros" or "Cues" or "CueIndex"
+            or "MacroPages" or "MacroPageNames" or "PracticeSegments" or "PracticeIndex"
+            or "TickerGameIds" or "TickerNews" or "TickerGamesChosen" or "TickerAutoRotate"
+            or "TickerScoreAlerts" or "TickerDwellSeconds" or "TickerTransitionSeconds"
+            or "TickerSeparator" or "TickerCase" or "TickerNewsFirst" or "QuickButtonsSaved"
+            or "LeagueGames"))
+        .Where(property => property.Name is not ("ClockSeconds" or "ClockRunning"
+            or "StoppageSeconds" or "StoppageRunning"
+            or "PlayClockSeconds" or "TimeoutClockSeconds"
+            or "ShotClockSeconds" or "ShotClockRunning"
+            or "PlayClockRunning" or "TimeoutClockRunning"))
+        .ToArray();
+
+    internal static string StateSignature(GameState? state)
+    {
+        if (state is null) return "";
+        var signature = new StringBuilder(512);
+        foreach (var property in StateSignatureProperties)
+        {
+            object? value;
+            try { value = property.GetValue(state); }
+            catch { continue; }
+            if (value is null) { signature.Append('\u001e'); continue; }
+            signature.Append(property.Name).Append('=');
+            switch (value)
+            {
+                case string text: signature.Append(text); break;
+                case bool flag: signature.Append(flag ? '1' : '0'); break;
+                case int or long or double or float or decimal:
+                    signature.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
+                    break;
+                default:
+                    var type = value.GetType();
+                    if (type.IsEnum || type.IsPrimitive)
+                        signature.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
+                    else if (value is System.Collections.ICollection collection && collection.Count == 0)
+                        signature.Append("[]");
+                    else if (value is System.Collections.IDictionary dictionary && dictionary.Count == 0)
+                        signature.Append("{}");
+                    else
+                    {
+                        try { signature.Append(JsonSerializer.Serialize(value)); }
+                        catch { signature.Append(value); }
+                    }
+                    break;
+            }
+            signature.Append('\u001e');
+        }
+        return signature.ToString();
+    }
+
+    sealed record ImageCacheEntry(string Path, long Length, long WriteTicks);
+    static readonly ConditionalWeakTable<Image, ImageCacheEntry> ImageCache = new();
+    sealed record ShapeCacheEntry(string Signature);
+    static readonly ConditionalWeakTable<Shape, ShapeCacheEntry> ShapeCache = new();
+
     public static Brush ParseBrush(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return Brushes.Transparent;
@@ -216,6 +284,16 @@ internal static class ScorebugRender
         shape.BottomLeftRadius = item.RoundBottomLeft ? radius : 0;
     }
 
+    static string ShapeSignature(ScorebugElement item, GameState? state, string shapeType) =>
+        string.Join('|', shapeType, item.Kind, item.Shape,
+            item.Width.ToString("0.###", CultureInfo.InvariantCulture),
+            item.Height.ToString("0.###", CultureInfo.InvariantCulture),
+            item.CornerRadius.ToString("0.###", CultureInfo.InvariantCulture),
+            item.RoundTopLeft, item.RoundTopRight, item.RoundBottomRight, item.RoundBottomLeft,
+            Paint.Signature(item, state), item.BorderColor, item.BorderSource, ResolveBorder(item, state),
+            item.BorderThickness.ToString("0.###", CultureInfo.InvariantCulture),
+            item.BorderOpacity.ToString("0.###", CultureInfo.InvariantCulture));
+
     public static Shape CreateShape(ScorebugElement item, GameState? state = null)
     {
         Shape shape = item.Shape switch
@@ -234,11 +312,23 @@ internal static class ScorebugRender
                 ? new PerCornerRectangleShape()
                 : new Rectangle
                 {
-                    RadiusX = Math.Max(0, item.CornerRadius),
-                    RadiusY = Math.Max(0, item.CornerRadius)
+                    // All four corners off is a hard square even though a radius is still stored
+                    // for when the operator turns rounding back on. Only all four on draws the
+                    // uniform rounded rectangle.
+                    RadiusX = item.RoundTopLeft && item.RoundTopRight && item.RoundBottomRight && item.RoundBottomLeft
+                        ? Math.Max(0, item.CornerRadius) : 0,
+                    RadiusY = item.RoundTopLeft && item.RoundTopRight && item.RoundBottomRight && item.RoundBottomLeft
+                        ? Math.Max(0, item.CornerRadius) : 0
                 }
         };
-        if (shape is PerCornerRectangleShape perCorner) ApplyPerCornerShape(perCorner, item);
+                if(shape is PerCornerRectangleShape perCorner) ApplyPerCornerShape(perCorner, item);
+        if(shape is Rectangle uniformRectangle)
+        {
+            var uniformRadius = item.RoundTopLeft && item.RoundTopRight && item.RoundBottomRight && item.RoundBottomLeft
+                ? Math.Max(0, item.CornerRadius) : 0;
+            uniformRectangle.RadiusX = uniformRadius;
+            uniformRectangle.RadiusY = uniformRadius;
+        }
         shape.Stretch = Stretch.Fill;
         // A transparent shape has no flat fill, only its outline — unless an explicit gradient or
         // material paint was chosen, in which case that artwork fills the silhouette itself.
@@ -297,11 +387,20 @@ internal static class ScorebugRender
                 plain.Text = text ?? item.Content;
                 break;
             case Line line:
+            {
+                var lineSignature = ShapeSignature(item, state, "Line");
+                if (ShapeCache.TryGetValue(line, out var lineApplied) && lineApplied.Signature == lineSignature) break;
+                ShapeCache.AddOrUpdate(line, new ShapeCacheEntry(lineSignature));
                 ApplyLineDirection(line, item);
                 line.Stroke = HostBorder(item, state);
                 line.StrokeThickness = Math.Max(0, item.BorderThickness);
                 break;
+            }
             case Shape shape:
+            {
+                var shapeSignature = ShapeSignature(item, state, shape.GetType().Name);
+                if (ShapeCache.TryGetValue(shape, out var shapeApplied) && shapeApplied.Signature == shapeSignature) break;
+                ShapeCache.AddOrUpdate(shape, new ShapeCacheEntry(shapeSignature));
                 if (shape is PerCornerRectangleShape perCorner)
                 {
                     ApplyPerCornerShape(perCorner, item);
@@ -316,6 +415,7 @@ internal static class ScorebugRender
                 shape.Stroke = HostBorder(item, state);
                 shape.StrokeThickness = Math.Max(0, item.BorderThickness);
                 break;
+            }
             case ScorebugLogoView logo:
                 // Logos are set from the console: pick one up, drop one, all without a rebuild.
                 logo.Update(item, state);
@@ -327,8 +427,24 @@ internal static class ScorebugRender
                 layoutFeed.Update(item);
                 break;
             case Image image:
-                var path = ResolveImagePath(item, state);
-                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                var path = ResolveImagePath(item, state) ?? "";
+                var exists = path.Length > 0 && File.Exists(path);
+                long length = 0, ticks = 0;
+                if (exists)
+                {
+                    try
+                    {
+                        var file = new FileInfo(path);
+                        length = file.Length;
+                        ticks = file.LastWriteTimeUtc.Ticks;
+                    }
+                    catch { exists = false; }
+                }
+                var entry = new ImageCacheEntry(exists ? path : "", length, ticks);
+                if (ImageCache.TryGetValue(image, out var applied) && applied == entry) break;
+                ImageCache.AddOrUpdate(image, entry);
+                if (exists)
                 {
                     try { image.Source = LoadLogo(path); } catch { }
                 }
@@ -338,6 +454,7 @@ internal static class ScorebugRender
                     image.Source = null;
                 }
                 break;
+            }
         }
     }
 
@@ -1045,6 +1162,9 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
 /// </summary>
 public sealed class ScorebugLogoView : Grid
 {
+    string _updateSignature = "";
+    string _loadedPath = "";
+    long _loadedTicks = -1;
     readonly Image _image = new() { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
     // These washes sit over the crest and use the crest's own alpha as their opacity mask, so a
     // material slider changes the artwork itself instead of disappearing behind an opaque logo.
@@ -1073,21 +1193,50 @@ public sealed class ScorebugLogoView : Grid
 
     public void Update(ScorebugElement item, GameState? state)
     {
-        var path = ScorebugRender.ResolveLogoPath(item, state);
-        var found = false;
-        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+        var path = ScorebugRender.ResolveLogoPath(item, state) ?? "";
+        var exists = path.Length > 0 && File.Exists(path);
+        long ticks = -1;
+        if (exists)
         {
-            try
+            try { ticks = new FileInfo(path).LastWriteTimeUtc.Ticks; }
+            catch { exists = false; }
+        }
+        var signature = string.Join('|', path, exists, ticks,
+            item.Content, item.LogoSide, item.FontFamily,
+            item.FontSize.ToString("0.###", CultureInfo.InvariantCulture), item.Bold, item.Italic,
+            item.TextOpacity.ToString("0.###", CultureInfo.InvariantCulture),
+            ScorebugRender.HasPlatePaint(item),
+            item.TextTexture?.Signature() ?? "off", item.BackgroundTexture?.Signature() ?? "off",
+            Paint.TextSignature(item, state));
+        if (string.Equals(signature, _updateSignature, StringComparison.Ordinal)) return;
+        _updateSignature = signature;
+        var found = false;
+        if (exists)
+        {
+            // Reload only when the file or its timestamp changed: a logo used to be decoded from
+            // disk on every clock tick in every view that draws it.
+            if (!string.Equals(_loadedPath, path, StringComparison.OrdinalIgnoreCase) || _loadedTicks != ticks)
             {
-                _image.Source = ScorebugRender.LoadLogo(path);
-                found = true;
+                try
+                {
+                    _image.Source = ScorebugRender.LoadLogo(path);
+                    _loadedPath = path;
+                    _loadedTicks = ticks;
+                    found = true;
+                }
+                catch { _image.Source = null; _loadedPath = ""; _loadedTicks = -1; _updateSignature = ""; }
             }
-            catch { _image.Source = null; }
+            else
+            {
+                found = _image.Source is not null;
+            }
         }
         else
         {
             // Removing a team logo clears the picture now, without rebuilding the graphic.
             _image.Source = null;
+            _loadedPath = "";
+            _loadedTicks = -1;
         }
         _image.Visibility = found ? Visibility.Visible : Visibility.Collapsed;
         // A material on either side of the Paint & Texture window follows the logo's silhouette.
@@ -1130,6 +1279,10 @@ public sealed class ScorebugTextBlock : TextBlock
 {
     readonly TranslateTransform _translate = new();
     readonly ScaleTransform _scale = new(1, 1);
+    // Non-uniform stretch from Alt-resizing text. A layout transform is used instead of a render
+    // transform so value animations (which replace RenderTransform while they run) keep the
+    // distortion, and the text still centres inside its box when both scales are 1.
+    readonly ScaleTransform _stretch = new(1, 1);
     readonly RotateTransform _rotate = new();
     readonly TransformGroup _rest = new();
     DispatcherTimer? _countTimer;
@@ -1153,6 +1306,7 @@ public sealed class ScorebugTextBlock : TextBlock
     // so a stale out-phase can never put its old text back on the graphic.
     int _generation;
     ScorebugElement? _style;
+    string _styleSignature = "";
 
     /// <summary>The live game, used to choose a score-triggered take for a value animation.</summary>
     public Func<GameState>? StateProvider { get; set; }
@@ -1168,6 +1322,7 @@ public sealed class ScorebugTextBlock : TextBlock
         HorizontalAlignment = HorizontalAlignment.Center;
         TextWrapping = TextWrapping.Wrap;
         RenderTransformOrigin = new Point(0.5, 0.5);
+        LayoutTransform = _stretch;
         _rest.Children.Add(_scale);
         _rest.Children.Add(_rotate);
         _rest.Children.Add(_translate);
@@ -1195,9 +1350,27 @@ public sealed class ScorebugTextBlock : TextBlock
         && (style.Content.Contains("{{HOME_TEAM}}", StringComparison.OrdinalIgnoreCase)
             || style.Content.Contains("{{AWAY_TEAM}}", StringComparison.OrdinalIgnoreCase));
 
-    public void ApplyStyle(ScorebugElement item, GameState? state)
+    public bool ApplyStyle(ScorebugElement item, GameState? state)
     {
         _style = item;
+        var styleOpacity = Math.Clamp(item.TextOpacity, 0, 1);
+        var signature = string.Join('|', item.FontFamily,
+            item.FontSize.ToString("0.###", CultureInfo.InvariantCulture), item.Bold, item.Italic,
+            Paint.TextSignature(item, state), item.Underline, item.StrikeThrough,
+            item.Rotation.ToString("0.###", CultureInfo.InvariantCulture),
+            item.TextScaleX.ToString("0.###", CultureInfo.InvariantCulture),
+            item.TextScaleY.ToString("0.###", CultureInfo.InvariantCulture),
+            item.TextAlign, item.TextShadow, item.TextShadowColor,
+            item.TextShadowOffset.ToString("0.###", CultureInfo.InvariantCulture),
+            item.TextShadowSoftness.ToString("0.###", CultureInfo.InvariantCulture),
+            item.TextShadowAngle.ToString("0.###", CultureInfo.InvariantCulture),
+            item.Width.ToString("0.###", CultureInfo.InvariantCulture),
+            item.Height.ToString("0.###", CultureInfo.InvariantCulture), item.Content);
+        // A repeated repaint with the same style must not rebuild brushes or a new DropShadowEffect:
+        // on a full-screen output that forced the whole surface through the effect every second.
+        if (string.Equals(signature, _styleSignature, StringComparison.Ordinal)
+            && (_animating || Math.Abs(Opacity - styleOpacity) <= 0.001)) return false;
+        _styleSignature = signature;
         var teamName = IsTeamName;
         FontFamily = FontCatalog.Resolve(item.FontFamily);
         FontSize = item.FontSize;
@@ -1209,7 +1382,7 @@ public sealed class ScorebugTextBlock : TextBlock
         // repaint while that beat is running used to put the design opacity back, so a three-second
         // wait showed the new value after one clock tick. Only write the design level when nothing
         // is being animated, and let the animation own the value while it runs.
-        if (!_animating) Opacity = Math.Clamp(item.TextOpacity, 0, 1);
+        if (!_animating) Opacity = styleOpacity;
         var decorations = new TextDecorationCollection();
         if (item.Underline) decorations.Add(System.Windows.TextDecorations.Underline[0]);
         if (item.StrikeThrough) decorations.Add(System.Windows.TextDecorations.Strikethrough[0]);
@@ -1217,6 +1390,10 @@ public sealed class ScorebugTextBlock : TextBlock
         // Text turns its own glyphs; the host only positions the box. This also lets standalone
         // text (the studio preview, a paint sample and a plain canvas) rotate without a host.
         _rotate.Angle = double.IsFinite(item.Rotation) ? item.Rotation : 0;
+        // Alt-resize distortion: a non-uniform stretch of the glyphs around the box centre. The
+        // values are saved with the element, so the audience output draws the same distortion.
+        _stretch.ScaleX = Math.Clamp(double.IsFinite(item.TextScaleX) && item.TextScaleX > 0 ? item.TextScaleX : 1, 0.05, 8);
+        _stretch.ScaleY = Math.Clamp(double.IsFinite(item.TextScaleY) && item.TextScaleY > 0 ? item.TextScaleY : 1, 0.05, 8);
         // Left and right sit against the box's own edges, which needs the block to fill it; the
         // centred default keeps the block sized to its text exactly as before.
         TextAlignment = item.TextAlign switch
@@ -1248,6 +1425,7 @@ public sealed class ScorebugTextBlock : TextBlock
         }
         else Effect = null;
         FitTeamName();
+        return true;
     }
 
     /// <summary>

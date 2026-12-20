@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -16,6 +17,8 @@ namespace Scoreboard.Desktop;
 /// </summary>
 public sealed class OperationsWindow : Window
 {
+    static readonly List<OperationsWindow> OpenWindows = [];
+
     readonly ScorebugCatalog _catalog;
     readonly GameEngine _engine;
     readonly VenueEngine _venue;
@@ -73,6 +76,50 @@ public sealed class OperationsWindow : Window
     // Rehearsal
     readonly TextBlock _rehearsalText = Body("");
     readonly ListBox _heldList = new() { Height = 260 };
+    // Review failover (Stage 5)
+    readonly TextBlock _reviewFailoverText = Body("");
+    readonly CheckBox _reviewFailoverOn = new() { Content = "Review failover on for this machine", Margin = new Thickness(0, 4, 0, 4) };
+    readonly TextBox _reviewPrimaryBox = Field();
+    readonly TextBox _reviewBackupBox = Field();
+    readonly TextBox _reviewLeaseBox = Field("8");
+    readonly ListBox _reviewProcedureList = new() { Height = 120 };
+    DateTimeOffset? _reviewRehearsalStarted;
+    // Pre-show (Stage 5)
+    readonly TextBlock _preShowText = Body("");
+    readonly ListBox _preShowList = new() { Height = 220 };
+    readonly TextBox _preShowBufferBox = Field("60");
+    readonly TextBox _preShowDiskGbBox = Field("10");
+    readonly CheckBox _preShowPermissions = new() { Content = "Permissions verified", IsChecked = true, Margin = new Thickness(0, 2, 0, 2) };
+    readonly CheckBox _preShowLicences = new() { Content = "Licences verified", IsChecked = true, Margin = new Thickness(0, 2, 0, 2) };
+    // Retention, archive and storage map (Stage 5)
+    readonly ListBox _retentionRuleList = new() { Height = 120 };
+    readonly ComboBox _retentionRuleKind = new() { MinHeight = 30, Width = 150 };
+    readonly TextBox _retentionRuleValue = Field();
+    readonly CheckBox _retentionRuleKeep = new() { Content = "Keep (protect matching items)", Margin = new Thickness(6, 0, 6, 0) };
+    readonly ComboBox _archiveKind = new() { MinHeight = 30, Width = 150 };
+    readonly TextBox _archiveFolder = Field();
+    readonly CheckBox _archiveOn = new() { Content = "Archive tier on", Margin = new Thickness(0, 2, 0, 2) };
+    readonly CheckBox _archiveBeforeDelete = new() { Content = "Archive matching items before deleting", Margin = new Thickness(0, 2, 0, 2) };
+    readonly TextBox _quotaPercent = Field("85");
+    readonly TextBlock _retentionText = Body("");
+    readonly ListBox _retentionPreviewList = new() { Height = 170 };
+    readonly TextBlock _archiveText = Body("");
+    readonly TextBlock _storageText = Body("");
+    readonly ListBox _storageList = new() { Height = 120 };
+    // Multi-venue registry (Stage 5)
+    readonly ListBox _venueList = new() { Height = 140 };
+    readonly TextBox _localVenueNameBox = Field(Environment.MachineName);
+    readonly TextBox _localVenueIdBox = Field();
+    readonly TextBox _venueNameBox = Field();
+    readonly TextBox _venueUrlBox = Field();
+    readonly TextBox _venueCamerasBox = Field();
+    readonly TextBox _venueDesksBox = Field();
+    readonly CheckBox _venueOn = new() { Content = "Enabled", IsChecked = true, Margin = new Thickness(0, 2, 6, 2) };
+    readonly CheckBox _venueView = new() { Content = "View", IsChecked = true, Margin = new Thickness(0, 2, 6, 2) };
+    readonly CheckBox _venueReview = new() { Content = "Review", IsChecked = true, Margin = new Thickness(0, 2, 6, 2) };
+    readonly CheckBox _venueControl = new() { Content = "Control", Margin = new Thickness(0, 2, 6, 2) };
+    readonly CheckBox _venuePublish = new() { Content = "Publish", Margin = new Thickness(0, 2, 6, 2) };
+    readonly TextBlock _venueText = Body("");
     readonly TextBlock _status = Body("");
     readonly TabControl _tabs = new();
 
@@ -104,6 +151,7 @@ public sealed class OperationsWindow : Window
         Resources[typeof(ListBox)] = listStyle;
         _tabStyle = Application.Current?.TryFindResource("VenueTabItem") as Style;
         Content = Build();
+        OpenWindows.Add(this);
         ThemeManager.Apply(this, theme);
         // The show's own audit trail is the one this window reads and the console writes.
         _engine.Audit = _operations.Audit;
@@ -118,7 +166,41 @@ public sealed class OperationsWindow : Window
         RefreshMonitor();
         RefreshRollouts();
         RefreshRehearsal();
-        Closed += (_, _) => { _tick.Stop(); _link?.Dispose(); _link = null; };
+        RefreshReviewFailover();
+        RefreshPreShow();
+        RefreshRetention();
+        RefreshStorage();
+        RefreshVenues();
+        Closed += (_, _) =>
+        {
+            OpenWindows.Remove(this);
+            _tick.Stop();
+            _link?.Dispose();
+            _link = null;
+        };
+    }
+
+    /// <summary>Refreshes every open Operations window that shares this store after Work Together
+    /// applies Stage 5 House state from another machine.</summary>
+    public static void NotifySharedStateChanged(OperationsStore operations)
+    {
+        foreach (var window in OpenWindows.ToArray())
+        {
+            if (!ReferenceEquals(window._operations, operations)) continue;
+            void Refresh() => window.RefreshSharedHouse();
+            if (window.Dispatcher.CheckAccess()) Refresh();
+            else window.Dispatcher.BeginInvoke(new Action(Refresh));
+        }
+    }
+
+    void RefreshSharedHouse()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshSharedHouse)); return; }
+        RefreshPreShow();
+        RefreshRetention();
+        RefreshStorage();
+        RefreshVenues();
+        RefreshReviewFailover();
     }
 
     public OperationsStore Operations => _operations;
@@ -130,6 +212,15 @@ public sealed class OperationsWindow : Window
     public TextBlock RehearsalText => _rehearsalText;
     public TextBlock FailoverText => _failoverText;
     public int HeldCount => _operations.State.Rehearsal.Held.Count;
+    public TextBlock PreShowText => _preShowText;
+    public ListBox PreShowList => _preShowList;
+    public HouseCheckReport? LastPreShowReport => _operations.State.House.LastPreShow;
+    public RetentionPreview? LastRetentionPreview { get; private set; }
+    public StorageMapReport? LastStorageReport { get; private set; }
+    public ListBox RetentionRuleList => _retentionRuleList;
+    public ListBox RetentionPreviewList => _retentionPreviewList;
+    public ListBox VenueList => _venueList;
+    public TextBlock ReviewFailoverText => _reviewFailoverText;
 
     void Tick()
     {
@@ -175,6 +266,9 @@ public sealed class OperationsWindow : Window
         _tabs.Items.Add(Tab("Failover", BuildFailover()));
         _tabs.Items.Add(Tab("Work Together", BuildCollaboration()));
         _tabs.Items.Add(Tab("Backups", BuildBackups()));
+        _tabs.Items.Add(Tab("Pre-Show", BuildPreShow()));
+        _tabs.Items.Add(Tab("Retention", BuildRetention()));
+        _tabs.Items.Add(Tab("Venues", BuildVenues()));
         _tabs.Items.Add(Tab("Monitor", BuildMonitor()));
         _tabs.Items.Add(Tab("Rollouts", BuildRollouts()));
         _tabs.Items.Add(Tab("Rehearsal", BuildRehearsal()));
@@ -198,7 +292,7 @@ public sealed class OperationsWindow : Window
         _auditTime.Width = 80;
         _auditTime.ToolTip = "24-hour time, for example 19:42. The nearest entry within a minute answers.";
         _auditSearch.Width = 200;
-        _auditCategory.ItemsSource = new[] { "Any", "score", "clock", "show", "backup", "rollout", "device" };
+        _auditCategory.ItemsSource = new[] { "Any", "score", "clock", "show", "backup", "rollout", "device", "review", "storage" };
         _auditCategory.SelectedIndex = 0;
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(_auditTime);
@@ -270,6 +364,24 @@ public sealed class OperationsWindow : Window
         _procedureList.ItemsSource = FailoverRules.Procedure.ToList();
         panel.Children.Add(_procedureList);
         panel.Children.Add(Body("Both machines stay signed in and hold the same show. The backup promotes itself only after the lease has actually expired, so a network blip cannot flip the show."));
+        panel.Children.Add(Caption("REVIEW FAILOVER · SECOND REVIEW MACHINE"));
+        panel.Children.Add(_reviewFailoverText);
+        _reviewPrimaryBox.Width = 190;
+        _reviewBackupBox.Width = 190;
+        _reviewLeaseBox.Width = 60;
+        panel.Children.Add(Form(
+            ("Primary review machine", _reviewPrimaryBox),
+            ("Backup review machine", _reviewBackupBox),
+            ("Lease seconds", _reviewLeaseBox)));
+        panel.Children.Add(_reviewFailoverOn);
+        panel.Children.Add(Buttons(
+            Button("SAVE REVIEW FAILOVER", SaveReviewFailover),
+            Button("START REHEARSAL", StartReviewRehearsal),
+            Button("FINISH REHEARSAL", FinishReviewRehearsal),
+            Button("ADOPT OPEN MARKS", AdoptReviewMarks)));
+        _reviewProcedureList.ItemsSource = ReviewFailoverRules.Procedure.ToList();
+        panel.Children.Add(_reviewProcedureList);
+        panel.Children.Add(Body("Marks are written to the mark journal as they are made. If the recording desk fails, the backup adopts any open mark and the desk says which machine is recording."));
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
@@ -403,6 +515,81 @@ public sealed class OperationsWindow : Window
         var sync = _operations.State.Cluster.LastSyncAt is { } at
             ? $" · last show {Math.Max(0, (now - at).TotalSeconds):0}s ago" : " · no show sent yet";
         _failoverText.Text = $"FAILOVER · {state}{sync}" + (_link is { Listening: true } ? $" · link on port {settings.Port}" : "");
+    }
+
+    void LoadReviewFailoverFields()
+    {
+        var settings = _operations.State.House.ReviewFailover;
+        settings.Normalize();
+        _reviewPrimaryBox.Text = settings.PrimaryMachine;
+        _reviewBackupBox.Text = settings.BackupMachine;
+        _reviewLeaseBox.Text = settings.LeaseSeconds.ToString("0.#", CultureInfo.CurrentCulture);
+        _reviewFailoverOn.IsChecked = settings.Enabled;
+    }
+
+    void SaveReviewFailover()
+    {
+        var settings = _operations.State.House.ReviewFailover;
+        settings.PrimaryMachine = _reviewPrimaryBox.Text;
+        settings.BackupMachine = _reviewBackupBox.Text;
+        settings.LeaseSeconds = Number(_reviewLeaseBox.Text, settings.LeaseSeconds, 2, 120);
+        settings.Enabled = _reviewFailoverOn.IsChecked == true;
+        settings.Normalize();
+        var recording = _operations.State.House.ReviewRecording;
+        if (!settings.Enabled) recording.RecordingMachine = settings.PrimaryMachine;
+        _operations.Audit.Record("Review failover settings",
+            $"{settings.PrimaryMachine} · backup {settings.BackupMachine} · {settings.LeaseSeconds:0}s lease", "review");
+        _operations.Save();
+        _status.Text = "Review failover settings saved.";
+        RefreshReviewFailover();
+    }
+
+    void StartReviewRehearsal()
+    {
+        _reviewRehearsalStarted = DateTimeOffset.Now;
+        _operations.Audit.Record("Review failover rehearsal started", _reviewPrimaryBox.Text, "review");
+        _operations.Save();
+        _status.Text = "Review failover rehearsal started; time the switch and press Finish rehearsal.";
+        RefreshReviewFailover();
+    }
+
+    void FinishReviewRehearsal()
+    {
+        var now = DateTimeOffset.Now;
+        var seconds = _reviewRehearsalStarted is { } started
+            ? Math.Max(0.1, (now - started).TotalSeconds)
+            : 0.1;
+        _reviewRehearsalStarted = null;
+        var recording = _operations.State.House.ReviewRecording;
+        recording.LastRehearsedAt = now;
+        recording.LastRehearsalSeconds = seconds;
+        recording.RecordingMachine = _operations.State.House.ReviewFailover.PrimaryMachine;
+        var report = _operations.ReviewJournal().AdoptInProgress(recording.RecordingMachine, now);
+        _operations.RecordReview("Review failover rehearsal",
+            $"{recording.RecordingMachine} · {seconds:0.0}s · {report.Message}");
+        _operations.Save();
+        _status.Text = $"Review failover rehearsed in {seconds:0.0}s; {report.Message}";
+        RefreshReviewFailover();
+    }
+
+    void AdoptReviewMarks()
+    {
+        var setting = _operations.State.House.ReviewFailover;
+        var report = _operations.ReviewJournal().AdoptInProgress(setting.PrimaryMachine, DateTimeOffset.Now);
+        _operations.RecordReview("Review marks adopted", report.Message);
+        _operations.Save();
+        _status.Text = report.Message;
+        RefreshReviewFailover();
+    }
+
+    void RefreshReviewFailover()
+    {
+        if (_reviewPrimaryBox.Text.Trim().Length == 0) LoadReviewFailoverFields();
+        var house = _operations.State.House;
+        var settings = house.ReviewFailover;
+        var journal = _operations.ReviewJournal();
+        _reviewFailoverText.Text = ReviewFailoverRules.StateLabel(settings, house.ReviewRecording, Environment.MachineName)
+            + $" · {journal.Marks.Count} mark{(journal.Marks.Count == 1 ? "" : "s")} · {journal.InProgress().Count} in progress";
     }
 
     // ── Work Together ───────────────────────────────────────────────────────────────────────
@@ -540,6 +727,625 @@ public sealed class OperationsWindow : Window
             + (_operations.State.LastBackupAt is { } at ? $" · last {at:HH:mm:ss}" : " · no backup yet");
         _backupRetention.Text = _operations.State.BackupRetention.ToString(CultureInfo.CurrentCulture);
     }
+
+    // ── Pre-show integrity check ────────────────────────────────────────────────────────────
+
+    UIElement BuildPreShow()
+    {
+        var panel = new StackPanel { Margin = new Thickness(8) };
+        panel.Children.Add(Caption("PRE-SHOW INTEGRITY CHECK · ONE PASS OR FAIL LIST BEFORE THE GAME"));
+        panel.Children.Add(_preShowText);
+        _preShowBufferBox.Width = 70;
+        _preShowDiskGbBox.Width = 70;
+        panel.Children.Add(Form(
+            ("Minimum buffer per angle (seconds)", _preShowBufferBox),
+            ("Minimum disk headroom (GB)", _preShowDiskGbBox)));
+        panel.Children.Add(_preShowPermissions);
+        panel.Children.Add(_preShowLicences);
+        panel.Children.Add(Buttons(
+            Button("RUN PRE-SHOW CHECK", RunPreShowCheck),
+            Button("REFRESH", RefreshPreShow)));
+        panel.Children.Add(_preShowList);
+        panel.Children.Add(Body("Cameras present and online, clocks aligned, buffer depth, disk headroom, pack storage, permissions and licences are checked together. A degraded camera is named with its reason."));
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    void RefreshPreShow()
+    {
+        var house = _operations.State.House;
+        if (_preShowBufferBox.Text.Trim().Length == 0 || _preShowBufferBox.Text == "60")
+            _preShowBufferBox.Text = house.Buffer.AngleSeconds.ToString("0.#", CultureInfo.CurrentCulture);
+        var report = house.LastPreShow;
+        _preShowText.Text = report is null
+            ? "No pre-show check has run yet."
+            : $"{report.Summary} · {report.RanAt:HH:mm:ss}";
+        _preShowList.ItemsSource = report?.Checks.Select(check => check.Line).ToList() ?? new List<string>();
+    }
+
+    public void RunPreShowCheck()
+    {
+        var house = _operations.State.House;
+        var buffer = Number(_preShowBufferBox.Text, house.Buffer.AngleSeconds, 1, 3600);
+        var diskGb = Number(_preShowDiskGbBox.Text, 10, 0, 100000);
+        house.Buffer.AngleSeconds = buffer;
+        house.Buffer.Normalize();
+        var input = new PreShowInput
+        {
+            MinBufferSeconds = buffer,
+            MinDiskFreeBytes = (long)Math.Round(diskGb * 1024 * 1024 * 1024),
+            MinPackFreeBytes = Math.Min(2L * 1024 * 1024 * 1024, (long)Math.Round(diskGb * 1024 * 1024 * 1024)),
+            PermissionsOk = _preShowPermissions.IsChecked == true,
+            LicencesOk = _preShowLicences.IsChecked == true,
+            PackStoragePath = AppPaths.Combine("review", "packs")
+        };
+        var rootFree = DriveFreeBytes(AppPaths.Root);
+        input.DiskFreeBytes = rootFree;
+        input.PackStorageFreeBytes = DriveFreeBytes(input.PackStoragePath);
+        input.PackStorageWritable = ArchiveTier.IsWritable(input.PackStoragePath);
+        // Read the live capture health, not only the last saved snapshot. A camera can be
+        // present on Windows while its feed has failed, is reconnecting, or has stopped with a full disk.
+        var live = new Dictionary<int, CameraHealth>();
+        try
+        {
+            foreach (var camera in CameraFeed.HealthSnapshot()) live[camera.CameraIndex] = camera;
+        }
+        catch { }
+        var stored = house.Cameras;
+        var devices = new List<CameraDevice>();
+        try { devices = CameraFeed.NamedDevices().ToList(); } catch { }
+        if (devices.Count > 0)
+        {
+            var listed = new HashSet<int>();
+            foreach (var device in devices)
+            {
+                listed.Add(device.Index);
+                var id = device.Index.ToString(CultureInfo.InvariantCulture);
+                if (!live.TryGetValue(device.Index, out var current)) current = CameraFeed.HealthFor(device.Index);
+                var saved = stored.FirstOrDefault(camera => string.Equals(camera.CameraId, id, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(camera.Name, device.Name, StringComparison.OrdinalIgnoreCase));
+                var online = current.State is CameraCaptureState.Live;
+                var degraded = current.IsDegraded || current.State is CameraCaptureState.Degraded or CameraCaptureState.Reconnecting;
+                var reason = current.IsDegraded || current.State is CameraCaptureState.Degraded or CameraCaptureState.Reconnecting or CameraCaptureState.Failed
+                    ? (string.IsNullOrWhiteSpace(current.Detail) ? current.Message : current.Message + " — " + current.Detail)
+                    : saved?.Reason ?? "";
+                input.Cameras.Add(new PreShowCamera
+                {
+                    Name = device.Name,
+                    Present = true,
+                    Online = online,
+                    Degraded = degraded,
+                    Reason = reason,
+                    DriftMs = 0,
+                    BufferSeconds = current.BufferSeconds > 0 ? current.BufferSeconds : saved?.BufferSeconds > 0 ? saved.BufferSeconds : buffer,
+                    FreeBytes = current.DiskFreeBytes > 0 ? (long)current.DiskFreeBytes : -1
+                });
+            }
+            // A feed that is reconnecting or failed can drop out of Windows' device list. Keep it
+            // in the report so the pre-show check names the camera that needs attention.
+            foreach (var current in live.Values.Where(camera => !listed.Contains(camera.CameraIndex)))
+            {
+                input.Cameras.Add(new PreShowCamera
+                {
+                    Name = CameraFeed.CameraName(current.CameraIndex),
+                    Present = current.State != CameraCaptureState.Failed,
+                    Online = current.State == CameraCaptureState.Live,
+                    Degraded = current.IsDegraded || current.State is CameraCaptureState.Degraded or CameraCaptureState.Reconnecting,
+                    Reason = current.Detail ?? current.Message,
+                    DriftMs = 0,
+                    BufferSeconds = current.BufferSeconds > 0 ? current.BufferSeconds : buffer,
+                    FreeBytes = current.DiskFreeBytes > 0 ? (long)current.DiskFreeBytes : -1
+                });
+            }
+        }
+        else
+        {
+            var reported = live.Values.ToList();
+            if (reported.Count == 0)
+                reported = CameraFeed.HealthSnapshot().ToList();
+            foreach (var current in reported)
+                input.Cameras.Add(new PreShowCamera
+                {
+                    Name = CameraFeed.CameraName(current.CameraIndex),
+                    Online = current.State == CameraCaptureState.Live,
+                    Degraded = current.IsDegraded || current.State is CameraCaptureState.Degraded or CameraCaptureState.Reconnecting,
+                    Reason = current.Detail ?? current.Message,
+                    BufferSeconds = current.BufferSeconds > 0 ? current.BufferSeconds : buffer
+                });
+            if (reported.Count == 0)
+                foreach (var state in stored)
+                    input.Cameras.Add(new PreShowCamera
+                    {
+                        Name = state.Name,
+                        Online = state.State == CameraHealthState.Online,
+                        Degraded = state.State is CameraHealthState.Degraded or CameraHealthState.Reconnecting,
+                        Reason = state.Reason,
+                        BufferSeconds = state.BufferSeconds > 0 ? state.BufferSeconds : buffer
+                    });
+        }
+        var report = PreShowCheck.Run(input, DateTimeOffset.Now);
+        house.LastPreShowInput = input;
+        house.LastPreShow = report;
+        _operations.Audit.Record("Pre-show check", report.Summary, "show");
+        _operations.Save();
+        _status.Text = report.Summary;
+        RefreshPreShow();
+    }
+
+    static long DriveFreeBytes(string folder)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(folder));
+            if (string.IsNullOrWhiteSpace(root)) return -1;
+            return new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch { return -1; }
+    }
+
+    static (long Used, long Capacity) DiskUsage(string folder)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(folder));
+            if (string.IsNullOrWhiteSpace(root)) return (-1, 0);
+            var drive = new DriveInfo(root);
+            return (Math.Max(0, drive.TotalSize - drive.AvailableFreeSpace), drive.TotalSize);
+        }
+        catch { return (-1, 0); }
+    }
+
+    // ── Retention, archive and storage map ──────────────────────────────────────────────────
+
+    UIElement BuildRetention()
+    {
+        var panel = new StackPanel { Margin = new Thickness(8) };
+        panel.Children.Add(Caption("RETENTION RULES · PREVIEWED AGAINST THE CURRENT LIBRARY"));
+        _retentionRuleKind.ItemsSource = new[] { "Tag", "Rating at most", "Older than days", "Play", "Buffer" };
+        _retentionRuleKind.SelectedIndex = 2;
+        _retentionRuleValue.Width = 170;
+        _retentionRuleValue.ToolTip = "Tag, rating (0–5), days or play id — leave empty for Buffer";
+        var add = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        add.Children.Add(_retentionRuleKind);
+        add.Children.Add(_retentionRuleValue);
+        add.Children.Add(_retentionRuleKeep);
+        add.Children.Add(Button("ADD RULE", AddRetentionRule));
+        panel.Children.Add(add);
+        panel.Children.Add(_retentionRuleList);
+        panel.Children.Add(Buttons(
+            Button("REMOVE SELECTED", RemoveRetentionRule),
+            Button("PREVIEW", () => PreviewRetention(save: true)),
+            Button("APPLY RETENTION", ApplyRetention, destructive: true)));
+        panel.Children.Add(_retentionText);
+        panel.Children.Add(_retentionPreviewList);
+        panel.Children.Add(Body("A file referenced by a published cutup is never deleted; the preview reports the reference first. Rules are evaluated and shown before anything is removed."));
+        panel.Children.Add(Caption("ARCHIVE TIER · EXTERNAL DRIVE OR NETWORK SHARE"));
+        _archiveKind.ItemsSource = new[] { "External drive", "Network share", "Local folder" };
+        _archiveKind.SelectedIndex = 0;
+        _archiveFolder.Width = 420;
+        _quotaPercent.Width = 55;
+        panel.Children.Add(Form(("Archive folder", _archiveFolder)));
+        panel.Children.Add(_archiveKind);
+        panel.Children.Add(_archiveOn);
+        panel.Children.Add(_archiveBeforeDelete);
+        var quotaRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        quotaRow.Children.Add(new TextBlock { Text = "Quota warning %", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        quotaRow.Children.Add(_quotaPercent);
+        quotaRow.Children.Add(Button("SAVE ARCHIVE", SaveRetentionSettings));
+        quotaRow.Children.Add(Button("VERIFY ARCHIVE", VerifyArchive));
+        panel.Children.Add(quotaRow);
+        panel.Children.Add(_archiveText);
+        panel.Children.Add(Caption("STORAGE MAP · WHAT EACH GAME COSTS AND WHAT CAN BE FREED"));
+        panel.Children.Add(_storageText);
+        panel.Children.Add(_storageList);
+        panel.Children.Add(Buttons(
+            Button("SCAN STORAGE", ScanStorage),
+            Button("FREE BUFFER", FreeBufferAction, destructive: true)));
+        panel.Children.Add(Body("Free the buffer keeps every published cutup and any clip a cutup references. Nothing is deleted without a confirmation."));
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    void RefreshRetention()
+    {
+        var house = _operations.State.House;
+        var policy = house.Retention;
+        policy.Normalize();
+        _retentionRuleList.ItemsSource = policy.Rules.Select(rule => rule.ToString()).ToList();
+        _retentionText.Text = policy.Summary + " · " + house.Archive.Summary;
+        _archiveFolder.Text = house.Archive.Path;
+        _archiveOn.IsChecked = house.Archive.Enabled;
+        _archiveBeforeDelete.IsChecked = policy.ArchiveBeforeDelete;
+        _quotaPercent.Text = policy.QuotaWarningPercent.ToString("0.#", CultureInfo.CurrentCulture);
+        _archiveKind.SelectedItem = house.Archive.Kind switch
+        {
+            ArchiveTierKind.NetworkShare => "Network share",
+            ArchiveTierKind.LocalFolder => "Local folder",
+            _ => "External drive"
+        };
+        _retentionPreviewList.ItemsSource = LastRetentionPreview?.Decisions.Select(decision => decision.ToString()).ToList()
+            ?? new List<string>();
+        if (_archiveText.Text.Trim().Length == 0)
+            _archiveText.Text = house.Archive.Summary;
+    }
+
+    void ApplyRetentionFields()
+    {
+        var house = _operations.State.House;
+        var policy = house.Retention;
+        var archive = house.Archive;
+        archive.Kind = (_archiveKind.SelectedItem as string) switch
+        {
+            "Network share" => ArchiveTierKind.NetworkShare,
+            "Local folder" => ArchiveTierKind.LocalFolder,
+            _ => ArchiveTierKind.ExternalDrive
+        };
+        archive.Path = _archiveFolder.Text;
+        archive.Enabled = _archiveOn.IsChecked == true;
+        archive.Normalize();
+        policy.ArchiveFolder = archive.Path;
+        policy.ArchiveBeforeDelete = _archiveBeforeDelete.IsChecked == true;
+        policy.QuotaWarningPercent = Number(_quotaPercent.Text, policy.QuotaWarningPercent, 50, 99);
+        policy.Normalize();
+    }
+
+    void SaveRetentionSettings()
+    {
+        ApplyRetentionFields();
+        _operations.Save();
+        _status.Text = "Retention and archive settings saved.";
+        RefreshRetention();
+    }
+
+    void AddRetentionRule()
+    {
+        var policy = _operations.State.House.Retention;
+        var kind = (_retentionRuleKind.SelectedItem as string) switch
+        {
+            "Tag" => RetentionRuleKind.Tag,
+            "Rating at most" => RetentionRuleKind.RatingAtMost,
+            "Older than days" => RetentionRuleKind.OlderThanDays,
+            "Play" => RetentionRuleKind.Play,
+            "Buffer" => RetentionRuleKind.Buffer,
+            _ => RetentionRuleKind.OlderThanDays
+        };
+        var value = _retentionRuleValue.Text.Trim();
+        var rule = new RetentionRule { Kind = kind, Keep = _retentionRuleKeep.IsChecked == true };
+        if (kind == RetentionRuleKind.Tag && value.Length == 0)
+        {
+            _status.Text = "Type the tag a retention rule should match.";
+            return;
+        }
+        if (kind == RetentionRuleKind.Play && value.Length == 0)
+        {
+            _status.Text = "Type the play id a retention rule should match.";
+            return;
+        }
+        if (kind == RetentionRuleKind.Tag) rule.Value = value;
+        else if (kind == RetentionRuleKind.Play) rule.PlayId = value;
+        else if (kind == RetentionRuleKind.RatingAtMost) rule.RatingAtMost = (int)Number(value, 2, 0, 5);
+        else if (kind == RetentionRuleKind.OlderThanDays) rule.Days = (int)Number(value, 30, 1, 3650);
+        rule.Normalize();
+        policy.Rules.Add(rule);
+        policy.Normalize();
+        _retentionRuleValue.Text = "";
+        _operations.Audit.Record("Retention rule added", rule.ToString(), "storage");
+        // Preview first: the rule is written with the operations document only after the desk
+        // has seen what it would remove against the current library.
+        PreviewRetention(save: true);
+    }
+
+    void RemoveRetentionRule()
+    {
+        var policy = _operations.State.House.Retention;
+        if (_retentionRuleList.SelectedIndex < 0 || _retentionRuleList.SelectedIndex >= policy.Rules.Count)
+        {
+            _status.Text = "Choose a retention rule first.";
+            return;
+        }
+        var removed = policy.Rules[_retentionRuleList.SelectedIndex];
+        policy.Rules.RemoveAt(_retentionRuleList.SelectedIndex);
+        _operations.Audit.Record("Retention rule removed", removed.ToString(), "storage");
+        PreviewRetention(save: true);
+    }
+
+    void PreviewRetention(bool save)
+    {
+        var house = _operations.State.House;
+        if (save) ApplyRetentionFields();
+        else
+        {
+            house.Retention.ArchiveFolder = house.Archive.Path;
+            house.Retention.Normalize();
+        }
+        var items = ScanHouseMedia();
+        var usage = DiskUsage(AppPaths.Root);
+        LastRetentionPreview = house.Retention.Preview(items, DateTimeOffset.Now, usage.Used, usage.Capacity);
+        _operations.State.House.LastStorageScanAt = DateTimeOffset.Now;
+        _operations.Save();
+        _status.Text = "Retention preview · " + LastRetentionPreview.Summary;
+        RefreshRetention();
+        RefreshStorage(items);
+    }
+
+    void ApplyRetention()
+    {
+        PreviewRetention(save: false);
+        var preview = LastRetentionPreview;
+        if (preview is null || (preview.DeleteCount == 0 && preview.ArchiveCount == 0))
+        {
+            _retentionText.Text = "Retention preview · nothing to delete or archive.";
+            _status.Text = "Nothing to delete or archive.";
+            return;
+        }
+        if (MessageBox.Show(this,
+                $"Apply retention to {preview.DeleteCount + preview.ArchiveCount} file(s)?\n\n{preview.Summary}",
+                "Apply retention", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+        var report = RetentionExecutor.Apply(preview, _operations.State.House.Retention);
+        _operations.Audit.Record("Retention applied", report.Message, "storage");
+        _operations.Save();
+        _status.Text = report.Message;
+        _retentionText.Text = report.Message;
+        ScanStorage();
+    }
+
+    void RefreshStorage(IEnumerable<HouseMediaItem>? items = null)
+    {
+        var report = items is null ? LastStorageReport : StorageMap.Build(items);
+        if (report is not null)
+        {
+            LastStorageReport = report;
+            _storageText.Text = report.Summary + (_operations.State.House.LastStorageScanAt is { } at ? $" · scanned {at:HH:mm:ss}" : "");
+            _storageList.ItemsSource = report.Games.OrderByDescending(game => game.TotalBytes).Select(game => game.Summary).ToList();
+        }
+        else
+        {
+            _storageText.Text = "Press Scan storage to see what each game costs and what can be freed.";
+            _storageList.ItemsSource = new List<string>();
+        }
+    }
+
+    void ScanStorage()
+    {
+        var items = ScanHouseMedia();
+        _operations.State.House.LastStorageScanAt = DateTimeOffset.Now;
+        _operations.Save();
+        RefreshStorage(items);
+        _status.Text = "Storage scanned · " + (LastStorageReport?.Summary ?? "nothing found");
+    }
+
+    void FreeBufferAction()
+    {
+        var items = ScanHouseMedia().Where(item => item.Kind == HouseMediaKind.Buffer).ToList();
+        var plan = StorageMap.FreeBuffer(items, deleteFiles: false);
+        if (plan.Deleted == 0)
+        {
+            _storageText.Text = "No ring buffer files can be freed right now." + (plan.Message.Length == 0 ? "" : " " + plan.Message);
+            return;
+        }
+        if (MessageBox.Show(this, $"Free the ring buffer?\n\n{plan.Message}", "Free buffer",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+        var result = StorageMap.FreeBuffer(items, deleteFiles: true);
+        _operations.Audit.Record("Ring buffer freed", result.Message, "storage");
+        _operations.Save();
+        _status.Text = result.Message;
+        ScanStorage();
+    }
+
+    void VerifyArchive()
+    {
+        var house = _operations.State.House;
+        var archive = house.Archive;
+        archive.Kind = (_archiveKind.SelectedItem as string) switch
+        {
+            "Network share" => ArchiveTierKind.NetworkShare,
+            "Local folder" => ArchiveTierKind.LocalFolder,
+            _ => ArchiveTierKind.ExternalDrive
+        };
+        archive.Path = _archiveFolder.Text;
+        archive.Enabled = _archiveOn.IsChecked == true;
+        archive.Normalize();
+        var report = ArchiveService.Verify(archive.Path, DateTimeOffset.Now);
+        house.LastArchiveVerifyAt = report.At;
+        house.LastArchiveVerified = report.Passed;
+        _operations.Audit.Record("Archive verified", report.Summary, "storage");
+        _operations.Save();
+        _archiveText.Text = report.Text;
+        _status.Text = report.Summary;
+        RefreshRetention();
+    }
+
+    List<HouseMediaItem> ScanHouseMedia()
+    {
+        var items = new List<HouseMediaItem>();
+        var folders = new[] { AppPaths.Combine("review"), AppPaths.Combine("CameraClips") };
+        var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wav", ".mp3", ".zip" };
+        var root = AppPaths.Root;
+        foreach (var folder in folders)
+        {
+            if (!Directory.Exists(folder)) continue;
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+                {
+                    if (items.Count >= 2000) break;
+                    if (!extensions.Contains(Path.GetExtension(file))) continue;
+                    FileInfo info;
+                    try { info = new FileInfo(file); } catch { continue; }
+                    var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+                    var parts = relative.Split('/');
+                    var first = parts.Length > 0 ? parts[0] : "";
+                    var second = parts.Length > 1 ? parts[1] : "";
+                    var kind = first.Equals("CameraClips", StringComparison.OrdinalIgnoreCase)
+                        ? HouseMediaKind.Buffer
+                        : relative.Contains("/packs/", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(file).Equals(".zip", StringComparison.OrdinalIgnoreCase)
+                            ? HouseMediaKind.Pack
+                            : relative.Contains("cutup", StringComparison.OrdinalIgnoreCase) || relative.Contains("publish", StringComparison.OrdinalIgnoreCase)
+                                ? HouseMediaKind.CutupOutput
+                                : HouseMediaKind.Clip;
+                    items.Add(new HouseMediaItem
+                    {
+                        Id = relative,
+                        GameId = kind == HouseMediaKind.Buffer ? "ring-buffer" : second,
+                        GameName = kind == HouseMediaKind.Buffer ? "Ring buffer" : second,
+                        Name = info.Name,
+                        Path = info.FullName,
+                        Kind = kind,
+                        SizeBytes = info.Length,
+                        CreatedAt = new DateTimeOffset(info.CreationTimeUtc, TimeSpan.Zero),
+                        LastAccessedAt = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
+                        CutupReferences = 0
+                    });
+                }
+            }
+            catch { }
+        }
+        return items;
+    }
+
+    // ── Multi-venue registry ────────────────────────────────────────────────────────────────
+
+    UIElement BuildVenues()
+    {
+        var panel = new StackPanel { Margin = new Thickness(8) };
+        panel.Children.Add(Caption("MULTI-VENUE · CAMERAS AND DESKS PER VENUE WITH PERMISSIONS"));
+        panel.Children.Add(_venueText);
+        _localVenueNameBox.Width = 200;
+        _localVenueIdBox.Width = 240;
+        panel.Children.Add(Form(
+            ("This venue name", _localVenueNameBox),
+            ("This venue id", _localVenueIdBox)));
+        panel.Children.Add(Caption("VENUES ON THE HOUSE REGISTRY"));
+        _venueList.SelectionChanged += (_, _) => LoadSelectedVenue();
+        panel.Children.Add(_venueList);
+        _venueNameBox.Width = 180;
+        _venueUrlBox.Width = 240;
+        _venueCamerasBox.Width = 300;
+        _venueDesksBox.Width = 300;
+        _venueCamerasBox.ToolTip = "Camera names separated by commas, for example Court 1, Baseline";
+        _venueDesksBox.ToolTip = "Desk names separated by commas, for example Review A, Coach desk";
+        panel.Children.Add(Form(
+            ("Venue name", _venueNameBox),
+            ("LAN address", _venueUrlBox),
+            ("Cameras", _venueCamerasBox),
+            ("Desks", _venueDesksBox)));
+        var permissions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        permissions.Children.Add(_venueOn);
+        permissions.Children.Add(_venueView);
+        permissions.Children.Add(_venueReview);
+        permissions.Children.Add(_venueControl);
+        permissions.Children.Add(_venuePublish);
+        panel.Children.Add(permissions);
+        panel.Children.Add(Buttons(
+            Button("REGISTER VENUE", RegisterVenue),
+            Button("REMOVE SELECTED", RemoveVenue, destructive: true),
+            Button("SAVE LOCAL VENUE", SaveLocalVenue)));
+        panel.Children.Add(Body("Cameras and review desks belong to a venue. The same registry and permission set lets a remote desk review a venue's angles over the LAN. A disabled venue or missing permission never shows its cameras."));
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    void RefreshVenues()
+    {
+        var house = _operations.State.House;
+        var registry = house.Venues;
+        registry.Normalize();
+        _venueText.Text = registry.Summary;
+        _venueList.ItemsSource = registry.Venues.Select(venue => venue.Summary).ToList();
+        if (_localVenueIdBox.Text.Trim().Length == 0)
+        {
+            _localVenueIdBox.Text = registry.LocalVenueId.Length > 0 ? registry.LocalVenueId : _venue.Store.State.VenueId;
+            _localVenueNameBox.Text = registry.LocalVenueName.Length > 0 ? registry.LocalVenueName
+                : _venue.Store.State.VenueName.Length > 0 ? _venue.Store.State.VenueName : Environment.MachineName;
+        }
+    }
+
+    void LoadSelectedVenue()
+    {
+        var venues = _operations.State.House.Venues.Venues;
+        if (_venueList.SelectedIndex < 0 || _venueList.SelectedIndex >= venues.Count) return;
+        var venue = venues[_venueList.SelectedIndex];
+        _venueNameBox.Text = venue.Name;
+        _venueUrlBox.Text = venue.Url;
+        _venueCamerasBox.Text = string.Join(", ", venue.Cameras);
+        _venueDesksBox.Text = string.Join(", ", venue.Desks);
+        _venueOn.IsChecked = venue.Enabled;
+        _venueView.IsChecked = venue.Permissions.View;
+        _venueReview.IsChecked = venue.Permissions.Review;
+        _venueControl.IsChecked = venue.Permissions.Control;
+        _venuePublish.IsChecked = venue.Permissions.Publish;
+    }
+
+    void SaveLocalVenue()
+    {
+        var house = _operations.State.House;
+        var registry = house.Venues;
+        var id = _localVenueIdBox.Text.Trim();
+        if (id.Length == 0) id = Guid.NewGuid().ToString("N").ToUpperInvariant();
+        registry.LocalVenueId = id;
+        registry.LocalVenueName = _localVenueNameBox.Text.Trim();
+        if (registry.LocalVenueName.Length == 0) registry.LocalVenueName = Environment.MachineName;
+        _venue.Store.State.VenueId = registry.LocalVenueId;
+        _venue.Store.State.VenueName = registry.LocalVenueName;
+        _venue.Store.Save();
+        _operations.Audit.Record("Local venue registered", $"{registry.LocalVenueName} · {registry.LocalVenueId}", "show");
+        _operations.Save();
+        _status.Text = $"Local venue saved · {registry.LocalVenueName}";
+        RefreshVenues();
+    }
+
+    void RegisterVenue()
+    {
+        var registry = _operations.State.House.Venues;
+        var existing = _venueList.SelectedIndex >= 0 && _venueList.SelectedIndex < registry.Venues.Count
+            ? registry.Venues[_venueList.SelectedIndex] : null;
+        var venue = new RemoteVenue
+        {
+            Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
+            Name = _venueNameBox.Text,
+            Url = _venueUrlBox.Text,
+            Token = existing?.Token ?? "",
+            Cameras = SplitVenueList(_venueCamerasBox.Text),
+            Desks = SplitVenueList(_venueDesksBox.Text),
+            Enabled = _venueOn.IsChecked == true,
+            Permissions = new VenuePermissionSet
+            {
+                View = _venueView.IsChecked == true,
+                Review = _venueReview.IsChecked == true,
+                Control = _venueControl.IsChecked == true,
+                Publish = _venuePublish.IsChecked == true
+            }
+        };
+        venue.Normalize();
+        registry.Register(venue);
+        _operations.Audit.Record(existing is null ? "Venue registered" : "Venue updated", venue.Summary, "show");
+        _operations.Save();
+        _status.Text = $"Venue saved · {venue.Name}";
+        RefreshVenues();
+    }
+
+    void RemoveVenue()
+    {
+        var registry = _operations.State.House.Venues;
+        if (_venueList.SelectedIndex < 0 || _venueList.SelectedIndex >= registry.Venues.Count)
+        {
+            _status.Text = "Choose a venue first.";
+            return;
+        }
+        var venue = registry.Venues[_venueList.SelectedIndex];
+        if (MessageBox.Show(this, $"Remove {venue.Name} from the house registry?", "Remove venue",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        registry.Remove(venue.Id);
+        _operations.Audit.Record("Venue removed", venue.Summary, "show");
+        _operations.Save();
+        _status.Text = $"Venue removed · {venue.Name}";
+        RefreshVenues();
+    }
+
+    static List<string> SplitVenueList(string text) =>
+        (text ?? "").Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(item => item.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     // ── Monitor ─────────────────────────────────────────────────────────────────────────────
 
@@ -745,9 +1551,14 @@ public sealed class OperationsWindow : Window
         RefreshFailover();
         RefreshCollaboration();
         RefreshBackups();
+        RefreshPreShow();
+        RefreshRetention();
+        RefreshStorage();
+        RefreshVenues();
         RefreshMonitor();
         RefreshRollouts();
         RefreshRehearsal();
+        RefreshReviewFailover();
     }
 
     // ── small helpers ───────────────────────────────────────────────────────────────────────

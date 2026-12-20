@@ -534,9 +534,7 @@ public sealed class MultiviewWindow : Window
     {
         try
         {
-            var path = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ScorePlus", "multiview-wall.json");
+            var path = AppPaths.Combine("multiview-wall.json");
             if (!File.Exists(path)) return;
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             if (!document.RootElement.TryGetProperty("wall", out var wall)
@@ -545,6 +543,59 @@ public sealed class MultiviewWindow : Window
             ApplyWall(text);
         }
         catch { /* a damaged inbox file must not stop the wall from opening. */ }
+    }
+
+    /// <summary>
+    /// The wall this machine should share: the open wall when there is one, otherwise the last
+    /// wall written by the node or by Work Together. Used by the shared window state section.
+    /// </summary>
+    public static string CaptureSharedJson()
+    {
+        try
+        {
+            var open = OpenWalls.FirstOrDefault(window => window.IsLoaded) ?? OpenWalls.FirstOrDefault();
+            if (open is not null) return open.WallJson();
+            var path = AppPaths.Combine("multiview-wall.json");
+            if (!File.Exists(path)) return "";
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            return document.RootElement.TryGetProperty("wall", out var wall)
+                && wall.GetString() is { Length: > 0 } text ? text : "";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>
+    /// Applies a peer's shared wall to every open wall and saves it as the inbox wall for the next
+    /// one. It never raises <see cref="WallChanged"/>, so a peer's wall is not echoed back out.
+    /// </summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        var applied = false;
+        foreach (var window in OpenWalls.ToArray()) applied |= window.ApplyWall(json);
+        return WriteSharedInbox(json) || applied;
+    }
+
+    static bool WriteSharedInbox(string json)
+    {
+        try
+        {
+            // Reject text that is not a wall before it replaces the last good inbox.
+            var message = JsonSerializer.Deserialize<MultiviewWallMessage>(json);
+            if (message?.Tiles is not { Count: > 0 }) return false;
+            var path = AppPaths.Combine("multiview-wall.json");
+            var folder = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(new
+            {
+                sentAt = DateTimeOffset.UtcNow, from = "work-together", wall = json,
+                columns = message.Columns, tiles = message.Tiles
+            }));
+            File.Move(temp, path, true);
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>Rebuilds the wall from saved bindings. Used by the preference file and by a wall
@@ -797,6 +848,9 @@ public sealed class MultiviewWindow : Window
         PreferencesStore.Save(_preferences);
         // Tell the other machines (through whatever transport is wired) and the other walls here.
         var wall = WallJson();
+        // Keep the latest wall in the shared inbox too, so a Work Together capture while no wall
+        // window is open still carries the wall the operator last built.
+        WriteSharedInbox(wall);
         foreach (var other in OpenWalls.Where(other => other != this).ToArray()) other.ApplyWall(wall);
         WallChanged?.Invoke(wall);
     }
@@ -838,6 +892,10 @@ public sealed class MultiviewWindow : Window
             UpdateWallColumns();
         }
         SetTilesFrom(message.Tiles);
+        // Keep the wall on this machine's next open, without saving through SaveTiles (which would
+        // broadcast it back to peers). The wall is window state, not a personal preference.
+        _preferences.MultiviewTiles = Bindings();
+        try { PreferencesStore.Save(_preferences); } catch { }
         _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
         UpdateWallColumns();
         RenderTiles();

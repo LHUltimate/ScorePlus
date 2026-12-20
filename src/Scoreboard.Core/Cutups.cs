@@ -617,6 +617,170 @@ public sealed class PublishRecord
     }
 }
 
+/// <summary>One place a clip is still referenced, reported before media is deleted.</summary>
+public sealed class MediaReference
+{
+    public string Kind { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Detail { get; set; } = "";
+
+    public override string ToString() => $"{Kind} · {Name}{(Detail.Length == 0 ? "" : " · " + Detail)}";
+}
+
+/// <summary>The answer to "can this media be deleted": every play, cutup and publish that
+/// still points at the clip. The caller reports these first instead of breaking a published cutup.</summary>
+public sealed class MediaReferenceReport
+{
+    public string ClipPath { get; set; } = "";
+    public List<MediaReference> References { get; set; } = [];
+
+    [JsonIgnore] public bool Referenced => References.Count > 0;
+    [JsonIgnore] public bool SafeToDelete => References.Count == 0;
+
+    [JsonIgnore]
+    public string Summary => SafeToDelete
+        ? "Not referenced by any play, cutup or published cutup."
+        : $"Referenced by {References.Count} item{(References.Count == 1 ? "" : "s")}: " + string.Join("; ", References.Select(reference => reference.ToString()));
+}
+
+/// <summary>
+/// The portable recipe stored with an archived cutup: the cutup itself, a snapshot of its plays
+/// and each play's archived clip path. With this, a published cutup can be re-exported even when
+/// the source game is not open, as long as those archived clips still exist.
+/// </summary>
+public sealed class CutupArchiveRecipe
+{
+    public const int CurrentSchemaVersion = 1;
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public string GameId { get; set; } = "";
+    public string GameName { get; set; } = "";
+    public Cutup Cutup { get; set; } = new();
+    public List<PlayRecord> Plays { get; set; } = [];
+    /// <summary>Play id → archived clip path. Falls back to the play's ClipPath.</summary>
+    public Dictionary<string, string> ClipPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public DateTimeOffset ArchivedAt { get; set; } = DateTimeOffset.Now;
+
+    static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public void Normalize()
+    {
+        if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
+        GameId = (GameId ?? "").Trim();
+        GameName = (GameName ?? "").Trim();
+        Cutup ??= new Cutup();
+        Cutup.Normalize();
+        Plays = (Plays ?? []).Where(play => play is not null).Select(play => play.Copy())
+            .GroupBy(play => play.Id, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToList();
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in ClipPaths ?? [])
+        {
+            var key = (pair.Key ?? "").Trim();
+            var value = (pair.Value ?? "").Trim();
+            if (key.Length == 0 || value.Length == 0) continue;
+            paths[key] = value;
+        }
+        ClipPaths = paths;
+        if (ArchivedAt == default) ArchivedAt = DateTimeOffset.Now;
+    }
+
+    public static CutupArchiveRecipe Create(ReviewLibraryDocument document, Cutup cutup,
+        IEnumerable<PlayRecord>? plays = null)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(cutup);
+        var copy = cutup.Copy();
+        var resolved = (plays ?? document.ResolveCutup(copy, out _)).Where(play => play is not null)
+            .Select(play => play.Copy()).ToList();
+        var recipe = new CutupArchiveRecipe
+        {
+            GameId = document.GameId,
+            Cutup = copy,
+            Plays = resolved
+        };
+        foreach (var play in resolved)
+        {
+            if (!string.IsNullOrWhiteSpace(play.ClipPath)) recipe.ClipPaths[play.Id] = play.ClipPath.Trim();
+        }
+        recipe.Normalize();
+        return recipe;
+    }
+
+    public string Serialize()
+    {
+        Normalize();
+        return JsonSerializer.Serialize(this, JsonOptions);
+    }
+
+    public static CutupArchiveRecipe? Parse(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var recipe = JsonSerializer.Deserialize<CutupArchiveRecipe>(json, JsonOptions);
+            if (recipe is null || recipe.Cutup is null) return null;
+            if (recipe.SchemaVersion > CurrentSchemaVersion) return null;
+            recipe.Normalize();
+            return recipe;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Rebuilds a review library from the recipe. Each play points at its archived clip,
+    /// or at a path returned by <paramref name="clipResolver"/> when the original moved.</summary>
+    public ReviewLibraryDocument ToDocument(Func<string, string?>? clipResolver = null)
+    {
+        Normalize();
+        var plays = Plays.Select(play => play.Copy()).ToList();
+        foreach (var play in plays)
+        {
+            var clip = ClipPaths.TryGetValue(play.Id, out var archived) && !string.IsNullOrWhiteSpace(archived)
+                ? archived : play.ClipPath;
+            var resolved = clipResolver is null ? null : SafeResolve(clipResolver, clip);
+            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved)) clip = resolved;
+            if (!string.IsNullOrWhiteSpace(clip)) play.ClipPath = clip;
+        }
+        var document = new ReviewLibraryDocument
+        {
+            GameId = GameId,
+            Plays = plays,
+            Cutups = [Cutup.Copy()]
+        };
+        document.Normalize();
+        return document;
+    }
+
+    /// <summary>Names every play whose archived clip is missing, so a re-export can report it first.</summary>
+    public List<string> MissingClips(Func<string, string?>? clipResolver = null)
+    {
+        Normalize();
+        var missing = new List<string>();
+        var document = ToDocument(clipResolver);
+        foreach (var play in document.Plays)
+        {
+            var clip = (play.ClipPath ?? "").Trim();
+            if (clip.Length == 0 || !File.Exists(clip))
+                missing.Add($"{play.Label} ({play.TitleLine})" + (clip.Length == 0 ? " has no archived clip" : $" is missing clip {clip}"));
+        }
+        foreach (var id in Cutup.Entries.Where(entry => entry.Kind == CutupItemKind.Play)
+            .Select(entry => entry.PlayId).Where(id => document.FindPlay(id) is null)
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+            missing.Add($"play id {id}");
+        return missing;
+    }
+
+    static string? SafeResolve(Func<string, string?> resolver, string clip)
+    {
+        try { return string.IsNullOrWhiteSpace(clip) ? null : resolver(clip); }
+        catch { return null; }
+    }
+}
+
 /// <summary>
 /// The game's review library: the play log, saved views, cutups and publish records. Every edit
 /// replaces a play or cutup by id, so correcting a play keeps its clip, drawings and cutup place.
@@ -707,6 +871,67 @@ public sealed class ReviewLibraryDocument
         if (play.Cameras.Count == 0) play.Cameras = existing.Cameras.ToList();
         Plays[index] = play;
         return play;
+    }
+
+    /// <summary>Every play, cutup and publish record that still points at this clip. Used before
+    /// deleting media so a published cutup can never be broken silently.</summary>
+    public MediaReferenceReport CheckClipDeletion(string? clipPath)
+    {
+        var report = new MediaReferenceReport { ClipPath = (clipPath ?? "").Trim() };
+        if (report.ClipPath.Length == 0) return report;
+        bool Same(string? path) => ClipPathEquals(path, report.ClipPath);
+        var playIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var play in Plays)
+        {
+            if (!Same(play.ClipPath) && !Same(play.AnnotatedClipPath)) continue;
+            playIds.Add(play.Id);
+            report.References.Add(new MediaReference
+            {
+                Kind = "Play", Id = play.Id, Name = play.Label,
+                Detail = $"{play.TitleLine} · {play.ClipPath}"
+            });
+        }
+        var cutupIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cutup in Cutups)
+        {
+            var used = cutup.Entries.Any(entry => entry.Kind == CutupItemKind.Play && playIds.Contains(entry.PlayId));
+            if (!used) continue;
+            cutupIds.Add(cutup.Id);
+            report.References.Add(new MediaReference
+            {
+                Kind = "Cutup", Id = cutup.Id, Name = cutup.Name,
+                Detail = cutup.UseRecipe ? $"recipe · {cutup.Recipe?.Describe() ?? ""}" : $"{cutup.PlayCount} play{(cutup.PlayCount == 1 ? "" : "s")}"
+            });
+        }
+        foreach (var publish in Publishes)
+        {
+            var usesCutup = cutupIds.Contains(publish.CutupId);
+            var outputMatch = publish.Outputs.Any(output => Same(output));
+            if (!usesCutup && !outputMatch) continue;
+            report.References.Add(new MediaReference
+            {
+                Kind = "Published cutup", Id = publish.Id,
+                Name = publish.CutupName.Length == 0 ? publish.CutupId : publish.CutupName,
+                Detail = $"{publish.Kind} · {publish.At:yyyy-MM-dd HH:mm}"
+            });
+        }
+        return report;
+    }
+
+    public List<Cutup> CutupsReferencingPlay(string playId) => Cutups.Where(cutup => cutup.Entries.Any(entry =>
+        entry.Kind == CutupItemKind.Play && string.Equals(entry.PlayId, playId, StringComparison.OrdinalIgnoreCase))).ToList();
+
+    public List<PublishRecord> PublishesReferencingCutup(string cutupId) => Publishes.Where(publish =>
+        string.Equals(publish.CutupId, cutupId, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    public static bool ClipPathEquals(string? left, string? right)
+    {
+        var a = (left ?? "").Trim();
+        var b = (right ?? "").Trim();
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
     }
 
     /// <summary>Deletes a play from the log and from any cutup that uses it. Shared clips stay in the media library.</summary>

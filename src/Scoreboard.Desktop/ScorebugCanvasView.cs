@@ -95,6 +95,12 @@ public sealed class ScorebugCanvasView : Grid
     public static bool SuppressTransitions { get; set; }
     readonly Viewbox _viewbox;
     readonly Dictionary<string, (FrameworkElement Host, FrameworkElement Content)> _visuals = [];
+    // Full-display video layers for the MASTER A and MASTER B tags. They sit above the artwork and
+    // follow MediaPlayback exactly like a tagged video box, so no layout box is needed.
+    readonly Dictionary<string, (Border Host, VideoSurface Surface)> _masterLayers = new(StringComparer.OrdinalIgnoreCase);
+    // Hosts whose transform or opacity is owned by a running hand-over; the value painter must not
+    // snap them back to the design pose during the take.
+    readonly HashSet<string> _swapAnimatedIds = new(StringComparer.OrdinalIgnoreCase);
     // Keyed by element id so a rebuild can keep the surface (and the running picture) alive.
     readonly Dictionary<string, VideoSurface> _videoSurfaces = [];
     readonly Dictionary<string, HtmlSurface> _htmlSurfaces = [];
@@ -107,6 +113,9 @@ public sealed class ScorebugCanvasView : Grid
     // The last publish serial this view painted. A new take rebuilds every brush, so a material or
     // texture changed in the studio always reaches the audience output on the next publish.
     int _paintSerial = -1;
+    // The game values (everything except the moving clocks) the last paint saw. When only the
+    // clocks moved, the second tick updates the clock text and skips the whole artwork pass.
+    string _clockValueSignature = "";
     // Value switch delay: what each element is currently printing, and the wait before a change
     // lands. The operator sets the delay in Preferences; 0 prints instantly.
     readonly Dictionary<string,string> _shownText = [];
@@ -158,12 +167,19 @@ public sealed class ScorebugCanvasView : Grid
         _playback=playback;_muteVideo=muteVideo;_onAirVideo=onAirVideo;_transparentBackdrop=transparentBackdrop;
         _stage.Children.Add(_canvas);
         _viewbox=new Viewbox { Stretch=fillBox?Stretch.Fill:Stretch.Uniform, Child=_stage };
+        // The whole artwork is drawn at design size and scaled by this Viewbox. High-quality bitmap
+        // scaling keeps downscaled videos and stills clean in previews, multiview tiles and 4K -> HD.
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_viewbox, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_stage, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_canvas, BitmapScalingMode.HighQuality);
         Children.Add(_viewbox);
         _catalog.Changed+=Rebuild;
         if(_automation is not null)_automation.Changed+=Rebuild;
+        if(_playback is not null)_playback.Changed+=UpdateMasterOrder;
         // A roster edit changes what a specific-player binding prints, without touching the game.
         RosterStore.Changed+=UpdateValues;
-        if(stateProvider is null||liveValues)_engine.Changed+=UpdateValues;else _engine.Changed+=UpdateClockValues;
+        _engine.Changed+=UpdateEngineValues;
         // A decimal column ticks many times a second; only the clock text follows that event.
         _engine.FractionsChanged+=UpdateFractionValues;
         _blendTimer.Tick+=(_,_)=>{_blendTimer.Stop();ApplyBlending();};
@@ -174,8 +190,7 @@ public sealed class ScorebugCanvasView : Grid
             SyncWallClockRate();
             // A timecode prints frames, but only the clock text changes, so only the clock text is
             // written, and only when its words actually changed.
-            if(UsesTimecode())UpdateWallClockText();
-            else if(UsesWallClock())UpdateValues();};
+            if(UsesTimecode()||UsesWallClock())UpdateWallClockText();};
         // Pick the rate straight away: a view built on a timecode layout must not wait a whole
         // second before its first 40 ms tick, or the timecode reads late after every layout change.
         SyncWallClockRate();
@@ -244,6 +259,81 @@ public sealed class ScorebugCanvasView : Grid
         _preparedTransitionPlayer=null;
         _preparedTransitionPath="";
         try{player.Stop();player.Close();}catch{}
+    }
+
+    /// <summary>
+    /// Keeps the full-display MASTER A / MASTER B video layers at the layout's design size. A clip
+    /// carrying either tag fills the canvas with no tagged video box in the layout; the layer is
+    /// transparent while nothing on that channel is cued, so it never changes an ordinary show.
+    /// </summary>
+    void SyncMasterLayers(ScorebugLayout layout, List<UIElement> live)
+    {
+        if (_playback is null) return;
+        var width = Math.Max(1, layout.Width);
+        var height = Math.Max(1, layout.Height);
+        for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)
+        {
+            var tag = MediaLibrary.MasterTags[index];
+            // Only build a full-display layer while a clip for that master channel is cued, so an
+            // ordinary show keeps exactly the video surfaces its layout defines.
+            var order = _playback.MasterOrder(tag, preview: _muteVideo && !_onAirVideo);
+            if (order <= 0)
+            {
+                if (_masterLayers.Remove(tag, out var stale))
+                {
+                    _canvas.Children.Remove(stale.Host);
+                    stale.Surface.Dispose();
+                }
+                continue;
+            }
+            var item = new ScorebugElement
+            {
+                Name = tag,
+                Kind = ScorebugElementKind.Video,
+                MediaTag = tag,
+                X = 0, Y = 0, Width = width, Height = height,
+                // Fill the entire display (cover, cropping evenly) rather than letterboxing.
+                PreserveVideoAspect = false,
+                Opacity = 1,
+                Visible = true
+            };
+            if (!_masterLayers.TryGetValue(tag, out var layer))
+            {
+                var surface = new VideoSurface(item, _playback, _muteVideo, showPlaceholder: false, onAir: _onAirVideo);
+                var host = new Border
+                {
+                    Child = surface,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    ClipToBounds = true,
+                    IsHitTestVisible = false
+                };
+                layer = (host, surface);
+                _masterLayers[tag] = layer;
+                _canvas.Children.Add(host);
+            }
+            else
+            {
+                layer.Surface.SetElement(item);
+            }
+            layer.Host.Width = width;
+            layer.Host.Height = height;
+            Canvas.SetLeft(layer.Host, 0);
+            Canvas.SetTop(layer.Host, 0);
+            // Newer master cues sit above older ones when both MASTER A and MASTER B are on air.
+            Panel.SetZIndex(layer.Host, 8000 + index + Math.Clamp(order, 0, 99) * 2);
+            RenderOptions.SetBitmapScalingMode(layer.Host, BitmapScalingMode.HighQuality);
+            if (!live.Contains(layer.Host)) live.Add(layer.Host);
+        }
+    }
+
+    /// <summary>Keeps the newer master channel above the older one when both are on air.</summary>
+    void UpdateMasterOrder()
+    {
+        if (_disposed || _playback is null) return;
+        // Adds a master layer when its channel is cued, removes it when the cue ends, and keeps
+        // the newer channel above the older one.
+        SyncMasterLayers(Layout, []);
     }
 
     public void Rebuild()
@@ -358,6 +448,7 @@ public sealed class ScorebugCanvasView : Grid
             ApplyAnimation(item,host);
             ApplyLayerEffect(item,host);
         }
+        SyncMasterLayers(layout, live);
         ApplyTimelineToVisuals();
         if (layout.Elements.Any(item => item.HasTimeline) && !_timelineSuppressed)
         {
@@ -479,6 +570,7 @@ public sealed class ScorebugCanvasView : Grid
         var duration=TimeSpan.FromSeconds(seconds);
         var easing=new CubicEase{EasingMode=EasingMode.EaseInOut};
         var overlay=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill,IsHitTestVisible=false};
+        RenderOptions.SetBitmapScalingMode(overlay,BitmapScalingMode.HighQuality);
         var leaving=new TranslateTransform();
         var arriving=new TranslateTransform();
         overlay.RenderTransform=leaving;
@@ -563,6 +655,7 @@ public sealed class ScorebugCanvasView : Grid
             var crop=new CroppedBitmap(outgoing,new Int32Rect(x,y,w,h));
             crop.Freeze();
             var image=new Image{Source=crop,Width=w,Height=h,Stretch=Stretch.Fill,IsHitTestVisible=false,Opacity=Math.Clamp(item.Opacity,0,1)};
+            RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
             Canvas.SetLeft(image,item.X);Canvas.SetTop(image,item.Y);
             overlay.Children.Add(image);
         }
@@ -576,6 +669,7 @@ public sealed class ScorebugCanvasView : Grid
             var host=visual.Host;
             var original=host.RenderTransform??Transform.Identity;
             var originalOpacity=host.Opacity;
+            _swapAnimatedIds.Add(item.Id);
             moving.Add((item,host,original,originalOpacity));
             if(transition==LayoutTransition.Fade)
             {
@@ -632,6 +726,7 @@ public sealed class ScorebugCanvasView : Grid
                 host.BeginAnimation(UIElement.OpacityProperty,null);
                 host.Opacity=originalOpacity;
                 host.RenderTransform=original;
+                _swapAnimatedIds.Remove(item.Id);
                 // The fade replaced any ambient pulse; let the normal painter put it back.
                 _animations.Remove(item.Id);
                 ApplyAnimation(item,host);
@@ -738,6 +833,187 @@ public sealed class ScorebugCanvasView : Grid
     /// artwork follows its enter leg, with the clip's color keys repainting the new graphic as it
     /// arrives. The outgoing frame is a still, so only its movement and opacity are animated.
     /// </summary>
+    /// <summary>
+    /// Plays an Animation clip chosen as a state, layer or part hand-over. Unlike a transition it
+    /// has no Exit leg, so its motion phase is the take: changed arriving elements play it, any
+    /// element the clip scopes keys to plays it even when its look did not change, and a layer
+    /// being taken off plays the same motion on its outgoing still before it leaves. When the
+    /// incoming look is identical (a state switch used only to trigger an animation) every visible
+    /// element takes the motion instead of the take being dropped as "nothing changed".
+    /// </summary>
+    void PlayAnimationSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip, MotionPhase? motion, double width, double height)
+    {
+        FinishSwap();
+        if (motion is null || !motion.Enabled || motion.IsEmpty) return;
+        var stationary = incoming.Handover?.Where(entry => !entry.Arrives)
+            .Select(entry => entry.ElementId).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+        var changes = outgoingLayout is null ? null : ChangedElements(outgoingLayout, incoming);
+        var scoped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var phase in clip.Phases.Where(phase => phase.Enabled))
+        {
+            foreach (var track in phase.Tracks)
+                if (!string.IsNullOrWhiteSpace(track.PieceId) && track.PieceId != MotionClip.CanvasPieceId)
+                    scoped.Add(track.PieceId.Trim());
+            foreach (var track in phase.Colors)
+                if (!string.IsNullOrWhiteSpace(track.PieceId) && track.PieceId != MotionClip.CanvasPieceId)
+                    scoped.Add(track.PieceId.Trim());
+        }
+        var incomingVisible = incoming.Elements.Where(item => item.Visible).ToList();
+        var outgoingVisible = outgoingLayout?.Elements.Where(item => item.Visible).ToList() ?? [];
+
+        string PairedId(ScorebugElement leaving)
+        {
+            var match = incoming.Elements.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, leaving.Id, StringComparison.OrdinalIgnoreCase))
+                ?? incoming.Elements.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate.Name)
+                    && string.Equals(candidate.Name, leaving.Name, StringComparison.OrdinalIgnoreCase));
+            return match?.Id ?? leaving.Id;
+        }
+        bool StaysVisible(ScorebugElement leaving)
+        {
+            var match = incoming.Elements.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, leaving.Id, StringComparison.OrdinalIgnoreCase))
+                ?? incoming.Elements.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate.Name)
+                    && string.Equals(candidate.Name, leaving.Name, StringComparison.OrdinalIgnoreCase));
+            return match is { Visible: true };
+        }
+
+        // A layer taken off leaves an outgoing still to animate; a layer put on arrives in the new
+        // layout. An element that is visible on both sides is animated once, on the arriving host.
+        var leaving = outgoingVisible.Where(item => changes is not null
+            && changes.Outgoing.Contains(item.Id) && !StaysVisible(item)).ToList();
+        // A part motion (PartOff/PartOn clip) owns only the layers the part take changed; a state
+        // pair or other saved animation plays across the whole arriving graphic (clip-scoped
+        // tracks still land only on their own element because TracksFor filters by piece id).
+        var partClip = string.Equals(incoming.PartOff?.Clip?.Id, clip.Id, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(incoming.PartOn?.Clip?.Id, clip.Id, StringComparison.OrdinalIgnoreCase);
+        var targets = new List<ScorebugElement>();
+        if (partClip)
+        {
+            if (changes is not null)
+                foreach (var item in incomingVisible.Where(item => changes.Incoming.Contains(item.Id)))
+                    if (!targets.Contains(item)) targets.Add(item);
+            if (scoped.Count > 0)
+                foreach (var item in incomingVisible.Where(item => scoped.Contains(item.Id)))
+                    if (!targets.Contains(item)) targets.Add(item);
+        }
+        else
+        {
+            targets.AddRange(incomingVisible);
+        }
+        // If a part take changed only an element that is not on screen, let whole-graphic animated
+        // artwork show the take rather than silently doing nothing.
+        if (targets.Count == 0 && leaving.Count == 0)
+            targets.AddRange(incomingVisible);
+
+        // Outgoing crops for leaving parts, in the outgoing still's own pixels.
+        Canvas? outgoingHost = null;
+        var outgoingSteps = new List<(string Id, Action Play, Action? Hold)>();
+        if (leaving.Count > 0)
+        {
+            var crops = new Canvas { Width = width, Height = height, IsHitTestVisible = false };
+            var pixelWidth = Math.Max(1, outgoing.PixelWidth);
+            var pixelHeight = Math.Max(1, outgoing.PixelHeight);
+            foreach (var item in leaving)
+            {
+                var x = (int)Math.Clamp(item.X, 0, Math.Max(0, pixelWidth - 1));
+                var y = (int)Math.Clamp(item.Y, 0, Math.Max(0, pixelHeight - 1));
+                var w = (int)Math.Clamp(item.Width, 1, pixelWidth - x);
+                var h = (int)Math.Clamp(item.Height, 1, pixelHeight - y);
+                if (w < 1 || h < 1) continue;
+                var crop = new CroppedBitmap(outgoing, new Int32Rect(x, y, w, h));
+                crop.Freeze();
+                var image = new Image { Source = crop, Width = w, Height = h, Stretch = Stretch.Fill, IsHitTestVisible = false };
+                RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                Canvas.SetLeft(image, item.X); Canvas.SetTop(image, item.Y);
+                crops.Children.Add(image);
+                var stepImage = image;
+                var id = PairedId(item);
+                var hold = Math.Clamp(item.Opacity, 0, 1);
+                outgoingSteps.Add((id,
+                    () => MotionPlayback.PlayPhase(stepImage, motion, hold, pieceId: id),
+                    () => MotionPlayback.HoldAt(stepImage, motion, hold, id)));
+            }
+            if (crops.Children.Count > 0)
+            {
+                outgoingHost = crops;
+                _stage.Children.Add(outgoingHost);
+                _swapOverlay = outgoingHost;
+            }
+        }
+
+        // Temporary pieces exist only while this animation runs.
+        var temporary = new List<(FrameworkElement Host, MotionPiece Piece)>();
+        Canvas? pieces = null;
+        if (clip.Pieces.Count > 0)
+        {
+            pieces = new Canvas { Width = width, Height = height, IsHitTestVisible = false };
+            foreach (var piece in clip.Pieces)
+            {
+                var host = BuildTemporaryPiece(piece);
+                pieces.Children.Add(host);
+                temporary.Add((host, piece));
+            }
+            _stage.Children.Add(pieces);
+            _swapPieces = pieces;
+        }
+
+        var enterSteps = new List<(string Id, Action Play, Action? Hold)>();
+        foreach (var item in targets)
+        {
+            if (stationary.Contains(item.Id) || !_visuals.TryGetValue(item.Id, out var visual)) continue;
+            var host = visual.Host; var id = item.Id; var opacity = Math.Clamp(item.Opacity, 0, 1);
+            _swapAnimatedIds.Add(id);
+            enterSteps.Add((id,
+                () => MotionPlayback.PlayPhase(host, motion, opacity, pieceId: id),
+                () => MotionPlayback.HoldAt(host, motion, opacity, id)));
+        }
+        foreach (var (host, piece) in temporary)
+        {
+            var pieceId = piece.Id; var opacity = Math.Clamp(piece.Opacity, 0, 1);
+            enterSteps.Add((pieceId,
+                () => MotionPlayback.PlayPhase(host, motion, opacity, pieceId: pieceId),
+                () => MotionPlayback.HoldAt(host, motion, opacity, pieceId)));
+        }
+        if (enterSteps.Count == 0 && outgoingSteps.Count == 0) return;
+        PlayStaggered(enterSteps, motion.Seconds, clip);
+        PlayStaggered(outgoingSteps, motion.Seconds, clip);
+        var longest = Math.Max(StaggerFor(enterSteps, clip), StaggerFor(outgoingSteps, clip));
+        void FinishAnimation()
+        {
+            if (outgoingHost is not null)
+            {
+                foreach (var child in outgoingHost.Children.OfType<FrameworkElement>()) MotionPlayback.Stop(child);
+                _stage.Children.Remove(outgoingHost);
+                if (ReferenceEquals(_swapOverlay, outgoingHost)) _swapOverlay = null;
+            }
+            FinishSwapRestoringMotion();
+        }
+        StartSwapTimer(motion.Seconds + longest, FinishAnimation);
+    }
+
+    /// <summary>
+    /// Ends a hand-over and puts back any ambient animation of the elements that took part in it.
+    /// A clip phase stops the element's own loop while it plays, so without this a layer with an
+    /// idle motion (or the one just turned back on) went still after the first take.
+    /// </summary>
+    void FinishSwapRestoringMotion()
+    {
+        var ids = _swapAnimatedIds.ToArray();
+        FinishSwap();
+        if (ids.Length == 0 || _disposed) return;
+        var layout = Layout;
+        foreach (var id in ids)
+        {
+            if (!_visuals.TryGetValue(id, out var visual)) continue;
+            var item = layout.Elements.FirstOrDefault(element =>
+                string.Equals(element.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (item is null) continue;
+            _animations.Remove(id);
+            ApplyAnimation(item, visual.Host);
+        }
+    }
+
     void PlayClipSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip)
     {
         FinishSwap();
@@ -748,6 +1024,20 @@ public sealed class ScorebugCanvasView : Grid
         var score=_stateProvider();
         var exit=clip.ExitPhaseFor(score.LastScoreAmount,score.LastScoreHome);
         var enter=clip.EnterPhaseFor(score.LastScoreAmount,score.LastScoreHome);
+        // An Animation clip has a Motion/Value phase rather than Exit/Enter legs. Playing it as a
+        // hand-over must not be filtered down to only the elements whose look differed: a state
+        // pair that hides one layer changes only that hidden layer, so the filter used to animate
+        // nothing visible. Animations run on every arriving element they key and on any layer that
+        // is leaving the board; transitions keep their changed-item smart behaviour.
+        var animationTake=clip.Kind==MotionKind.Animation
+            ||(exit is null&&enter is not null
+                &&!string.Equals(enter.Leg,"Enter",StringComparison.OrdinalIgnoreCase)
+                &&!string.Equals(enter.Leg,"Exit",StringComparison.OrdinalIgnoreCase));
+        if(animationTake)
+        {
+            PlayAnimationSwap(outgoing,outgoingLayout,incoming,clip,enter??exit,width,height);
+            return;
+        }
         // Smart mode applies to custom clips too: the exit and arrival only run on the items that
         // differ between the two layouts, not on the whole canvas.
         var smart=incoming.OnlyAnimateChanges&&outgoingLayout is not null;
@@ -796,6 +1086,7 @@ public sealed class ScorebugCanvasView : Grid
                 var crop=new CroppedBitmap(outgoing,new Int32Rect(x,y,w,h));
                 crop.Freeze();
                 var image=new Image{Source=crop,Width=w,Height=h,Stretch=Stretch.Fill,IsHitTestVisible=false};
+                RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
                 Canvas.SetLeft(image,item.X);Canvas.SetTop(image,item.Y);
                 crops.Children.Add(image);
                 var step=image;var id=PieceIdFor(item);
@@ -807,6 +1098,7 @@ public sealed class ScorebugCanvasView : Grid
         else
         {
             outgoingHost=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill,IsHitTestVisible=false};
+            RenderOptions.SetBitmapScalingMode(outgoingHost,BitmapScalingMode.HighQuality);
             if(exit is not null&&!exit.IsEmpty) MotionPlayback.PlayPhase(outgoingHost,exit,1);
         }
         _stage.Children.Add(outgoingHost);
@@ -861,6 +1153,7 @@ public sealed class ScorebugCanvasView : Grid
                 if(stationary.Contains(item.Id))continue;
                 if(!_visuals.TryGetValue(item.Id,out var visual))continue;
                 var host=visual.Host;var id=item.Id;var opacity=Math.Clamp(item.Opacity,0,1);
+                _swapAnimatedIds.Add(id);
                 enterSteps.Add((id,()=>MotionPlayback.PlayPhase(host,enter,opacity,pieceId:id),()=>MotionPlayback.HoldAt(host,enter,opacity,id)));
             }
             foreach(var (host,piece) in temporary)
@@ -868,9 +1161,14 @@ public sealed class ScorebugCanvasView : Grid
             PlayStaggered(enterSteps,enter.Seconds,clip);
             // Scoped pieces finish individually; one timer ends the hand-over once the leg is over,
             // including the time the timeline spends spreading its items out.
-            StartSwapTimer(enter.Seconds+StaggerFor(enterSteps,clip),FinishSwap);
+            StartSwapTimer(enter.Seconds+StaggerFor(enterSteps,clip),FinishSwapRestoringMotion);
         }
-        if(exit is {Enabled:true,IsEmpty:false}&&exit.Seconds>0.001) StartSwapTimer(exit.Seconds+StaggerFor(exitSteps,clip),Arrive);
+        // When the exit runs on whole still (not crops) it always plays for the phase length. On
+        // crops it only takes time when something is actually leaving: a layer arriving from
+        // hidden has no outgoing crop, so waiting an empty exit phase just delayed its entrance.
+        var exitPlaying=useCrops?exitSteps.Count>0:exit is {Enabled:true,IsEmpty:false};
+        if(exitPlaying&&exit is {Enabled:true,IsEmpty:false}&&exit.Seconds>0.001)
+            StartSwapTimer(exit.Seconds+StaggerFor(exitSteps,clip),Arrive);
         else Arrive();
     }
 
@@ -1094,6 +1392,7 @@ public sealed class ScorebugCanvasView : Grid
         }
         var stack=new Grid{Width=width,Height=height,IsHitTestVisible=false};
         var still=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill};
+        RenderOptions.SetBitmapScalingMode(still,BitmapScalingMode.HighQuality);
         var prepared=TakePreparedTransition(path);
         var player=prepared??new MediaPlayer{IsMuted=true,ScrubbingEnabled=false};
         var startSeconds=Math.Clamp(incoming.TransitionVideoStartSeconds,0,3600);
@@ -1239,6 +1538,7 @@ public sealed class ScorebugCanvasView : Grid
         _swapTimer?.Stop();
         _swapTimer=null;
         RestoreMovePieces();
+        _swapAnimatedIds.Clear();
         if(_swapPlayer is { } player)
         {
             try{player.Stop();player.Close();}catch{}
@@ -1246,6 +1546,7 @@ public sealed class ScorebugCanvasView : Grid
         }
         if(_swapOverlay is not null)
         {
+            MotionPlayback.Stop(_swapOverlay);
             _stage.Children.Remove(_swapOverlay);
             _swapOverlay=null;
         }
@@ -1501,11 +1802,19 @@ public sealed class ScorebugCanvasView : Grid
         content.Contains("{{GAME_CLOCK}}",StringComparison.OrdinalIgnoreCase)
         ||content.Contains("{{PLAY_CLOCK}}",StringComparison.OrdinalIgnoreCase)
         ||content.Contains("{{STOPPAGE}}",StringComparison.OrdinalIgnoreCase)
-        ||content.Contains("{{TIMEOUT_CLOCK}}",StringComparison.OrdinalIgnoreCase);
+        ||content.Contains("{{TIMEOUT_CLOCK}}",StringComparison.OrdinalIgnoreCase)
+        ||content.Contains("{{SHOT_CLOCK}}",StringComparison.OrdinalIgnoreCase);
+
+    static bool HasBlendedLayers(ScorebugLayout layout) =>
+        layout.Elements.Any(item => item.BlendMode is not (null or "" or "Normal")
+            && item.Kind is not (ScorebugElementKind.Video or ScorebugElementKind.Html or ScorebugElementKind.Layout));
 
     void ScheduleBlending()
     {
         if(_disposed) return;
+        // Most layouts have no blended layer at all. Starting the timer anyway made every value
+        // update wake up 140 ms later and force a full visual-tree layout pass for nothing.
+        if(!HasBlendedLayers(Layout)){_blendTimer.Stop();return;}
         _blendTimer.Stop();
         _blendTimer.Start();
     }
@@ -1522,16 +1831,28 @@ public sealed class ScorebugCanvasView : Grid
         _blending = true;
         try
         {
-            var blended = Layout.Elements.Where(item => item.BlendMode is not (null or "" or "Normal")
+            var layout = Layout;
+            var blended = layout.Elements.Where(item => item.BlendMode is not (null or "" or "Normal")
                 && item.Kind is not (ScorebugElementKind.Video or ScorebugElementKind.Html or ScorebugElementKind.Layout)).ToList();
+            // No blended layer: keep the normal visual tree untouched unless an old blended
+            // overlay still needs taking down.
+            if(blended.Count == 0)
+            {
+                if(_blendOverlays.Count == 0) return;
+                foreach(var overlay in _blendOverlays.Values)
+                    if(_canvas.Children.Contains(overlay)) _canvas.Children.Remove(overlay);
+                _blendOverlays.Clear();
+                foreach(var item in layout.Elements)
+                    if(_visuals.TryGetValue(item.Id, out var visual)) visual.Host.Visibility = item.Visible ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
             // Every overlay is taken down before the new backdrop is captured, or the previous
             // blended result would be blended into itself on the next pass.
             foreach(var overlay in _blendOverlays.Values)
                 if(_canvas.Children.Contains(overlay)) _canvas.Children.Remove(overlay);
             _blendOverlays.Clear();
-            foreach(var item in Layout.Elements)
+            foreach(var item in layout.Elements)
                 if(_visuals.TryGetValue(item.Id, out var visual)) visual.Host.Visibility = item.Visible ? Visibility.Visible : Visibility.Collapsed;
-            if(blended.Count == 0) return;
             // The backdrop is taken once, with the blended layers hidden, so each layer blends with
             // the same board beneath it rather than with the previous blended result.
             foreach(var item in blended)
@@ -1636,6 +1957,7 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var item in Layout.Elements)
         {
             if(item.Logic is not { Count: > 0 } rules) continue;
+            if(_swapAnimatedIds.Contains(item.Id)) continue;
             if(!_visuals.TryGetValue(item.Id, out var visual)) continue;
             var host = visual.Host;
             var matched = rules.FirstOrDefault(rule => rule.Matches(state));
@@ -1710,22 +2032,70 @@ public sealed class ScorebugCanvasView : Grid
         host.RenderTransform = original ?? Transform.Identity;
     }
 
-    void UpdateClockValues()
+    void UpdateEngineValues()
     {
+        if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(UpdateEngineValues);return;}
+        if(_disposed)return;
         var state=_stateProvider();
-        state.ClockSeconds=_engine.State.ClockSeconds;
-        state.ClockFraction=_engine.State.ClockFraction;
-        state.PlayClockFraction=_engine.State.PlayClockFraction;
-        state.StoppageFraction=_engine.State.StoppageFraction;
-        state.StoppageSeconds=_engine.State.StoppageSeconds;
-        state.ShotClockSeconds=_engine.State.ShotClockSeconds;
-        state.ClockRunning=_engine.State.ClockRunning;
-        state.ShotClockRunning=_engine.State.ShotClockRunning;
-        state.PlayClockSeconds=_engine.State.PlayClockSeconds;
-        state.PlayClockRunning=_engine.State.PlayClockRunning;
-        state.TimeoutClockSeconds=_engine.State.TimeoutClockSeconds;
-        state.TimeoutClockRunning=_engine.State.TimeoutClockRunning;
+        if(!ReferenceEquals(state,_engine.State))
+        {
+            // The audience output reads a published copy of the game; the engine's clock fields
+            // are authoritative for it. Copying them here keeps the old clock handler's behaviour
+            // while the non-clock signature decides whether the full artwork pass is needed.
+            state.ClockSeconds=_engine.State.ClockSeconds;
+            state.ClockFraction=_engine.State.ClockFraction;
+            state.PlayClockFraction=_engine.State.PlayClockFraction;
+            state.StoppageFraction=_engine.State.StoppageFraction;
+            state.StoppageSeconds=_engine.State.StoppageSeconds;
+            state.ShotClockSeconds=_engine.State.ShotClockSeconds;
+            state.ClockRunning=_engine.State.ClockRunning;
+            state.ShotClockRunning=_engine.State.ShotClockRunning;
+            state.PlayClockSeconds=_engine.State.PlayClockSeconds;
+            state.PlayClockRunning=_engine.State.PlayClockRunning;
+            state.TimeoutClockSeconds=_engine.State.TimeoutClockSeconds;
+            state.TimeoutClockRunning=_engine.State.TimeoutClockRunning;
+        }
+        if(TryFastClockUpdate(state))return;
         UpdateValues();
+    }
+
+    /// <summary>
+    /// A running clock raises Changed once a second. If every other game value is the same as the
+    /// last paint, only the clock text needs writing; skip styles, logic, blending and the full
+    /// artwork pass on the main preview and every open output.
+    /// </summary>
+    bool TryFastClockUpdate(GameState state)
+    {
+        if(_swapOverlay is not null || _swapAnimatedIds.Count!=0 || _scoreAnimatedIds.Count!=0
+            || state.LastScoreSequence!=_lastScoreSequence || state.AnimationPulse!=_seenAnimationPulse
+            || _pendingText.Count!=0 || HasElementLogic() || HasTicker()) return false;
+        if(!string.Equals(ScorebugRender.StateSignature(state),_clockValueSignature,StringComparison.Ordinal)) return false;
+        UpdateClockTextOnly(state);
+        return true;
+    }
+
+    bool HasElementLogic() =>
+        Layout.Elements.Any(item => item.Logic is { Count: >0 });
+
+    bool HasTicker() =>
+        Layout.Elements.Any(item => item.Kind==ScorebugElementKind.Text && item.Ticker);
+
+    /// <summary>Repaints only the elements that print a clock, using the normal value transition.</summary>
+    void UpdateClockTextOnly(GameState state)
+    {
+        var changed=false;
+        foreach(var item in Layout.Elements)
+        {
+            if(!PrintsAClock(item.Content))continue;
+            if(!_visuals.TryGetValue(item.Id,out var visual))continue;
+            if(visual.Content is not ScorebugTextBlock block)continue;
+            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+            block.ApplyStyle(item,state);
+            if(string.Equals(text,_shownText.GetValueOrDefault(item.Id,""),StringComparison.Ordinal))continue;
+            ShowValue(item,block,text,false);
+            changed=true;
+        }
+        if(changed&&HasBlendedLayers(Layout))ScheduleBlending();
     }
 
     void UpdateValues()
@@ -1733,6 +2103,7 @@ public sealed class ScorebugCanvasView : Grid
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(UpdateValues);return;}
         if(_disposed)return;
         var state=_stateProvider();
+        _clockValueSignature=ScorebugRender.StateSignature(state);
         // Read the replay request once: every down-line element draws from the same counter, so
         // the whole line restarts together rather than one item per pass.
         var replayPulse=state.AnimationPulse!=_seenAnimationPulse;
@@ -1759,7 +2130,7 @@ public sealed class ScorebugCanvasView : Grid
             var visibility=item.Visible?Visibility.Visible:Visibility.Collapsed;
             if(visual.Host.Visibility!=visibility)visual.Host.Visibility=visibility;
             var scoreOwned=_scoreAnimatedIds.Contains(item.Id);
-            if(!scoreOwned&&item.Animation!=ScorebugAnimation.Pulse&&item.MotionAnimation is not { UseOnValueChange:false }&&Math.Abs(visual.Host.Opacity-item.Opacity)>0.0001)visual.Host.Opacity=item.Opacity;
+            if(!scoreOwned&&!_swapAnimatedIds.Contains(item.Id)&&item.Animation!=ScorebugAnimation.Pulse&&item.MotionAnimation is not { UseOnValueChange:false }&&Math.Abs(visual.Host.Opacity-item.Opacity)>0.0001)visual.Host.Opacity=item.Opacity;
             if(visual.Host is Border hostBorder)
             {
                 // Only touch the brush when the design or the palette changed; rebuilding brushes
@@ -1814,7 +2185,7 @@ public sealed class ScorebugCanvasView : Grid
             {
                 ScorebugRender.ApplyToContent(visual.Content,item,state);
             }
-            if(!scoreOwned)ApplyAnimation(item,visual.Host);
+            if(!scoreOwned&&!_swapAnimatedIds.Contains(item.Id))ApplyAnimation(item,visual.Host);
         }
         TryPlayScoreAnimation(state);
     }
@@ -2247,13 +2618,16 @@ public sealed class ScorebugCanvasView : Grid
         foreach(var (id,_) in _pendingText.ToArray()) CancelPending(id);
         _catalog.Changed-=Rebuild;
         if(_automation is not null)_automation.Changed-=Rebuild;
+        if(_playback is not null)_playback.Changed-=UpdateMasterOrder;
         RosterStore.Changed-=UpdateValues;
-        if(_live||_liveValues)_engine.Changed-=UpdateValues;else _engine.Changed-=UpdateClockValues;
+        _engine.Changed-=UpdateEngineValues;
         _engine.FractionsChanged-=UpdateFractionValues;
         foreach(var visual in _visuals.Values)
             if(visual.Content is ScorebugLayoutFeed feed)feed.Dispose();
         foreach(var surface in _videoSurfaces.Values) surface.Dispose();
         _videoSurfaces.Clear();
+        foreach(var layer in _masterLayers.Values) layer.Surface.Dispose();
+        _masterLayers.Clear();
         foreach(var page in _htmlSurfaces.Values) page.Dispose();
         _htmlSurfaces.Clear();
         ReleasePreparedTransition();

@@ -73,6 +73,9 @@ public partial class ScorebugEditorWindow : Window
     // The last time/date/timecode text written for each element, so the 25 fps timecode tick
     // only touches the elements that print it and only writes words that actually changed.
     readonly Dictionary<string,string> _wallText = [];
+    // The game values (excluding moving clocks) the preview last bound. A once-a-second clock tick
+    // must not re-apply every icon, logo and shape on the studio canvas.
+    string _boundStateSignature = "";
     bool _canvasLoading;
     bool _layoutLoading;
     // Layout pictures for the strip above the canvas, keyed by layout: the signature is the
@@ -81,6 +84,10 @@ public partial class ScorebugEditorWindow : Window
     bool _displayLoading;
     bool _scoreAnimationLoading;
     string _scoreAnimationSignature="";
+    // View-only downscale preview settings: a named preset or exact dimensions typed by the operator.
+    bool _downscaleLoading;
+    string _downscalePreset="Auto";
+    int _downscaleWidth=1920, _downscaleHeight=1080;
     bool _linkLoading;
     // The transitions and celebrations bar is parked in a separate window while it is open.
     Window? _motionWindow;
@@ -138,7 +145,7 @@ public partial class ScorebugEditorWindow : Window
     readonly Dictionary<string,(double X, double Y)> _dragOrigins = [];
     // The same idea for resize: a single item grows by the drag delta, while a multi-selection
     // scales the whole group around its outer box.
-    readonly Dictionary<string,(double X,double Y,double Width,double Height,double FontSize)> _resizeOrigins = [];
+    readonly Dictionary<string,(double X,double Y,double Width,double Height,double FontSize,double TextScaleX,double TextScaleY)> _resizeOrigins = [];
     Point _dragStartPoint;
     bool _resizing;
     // A property-panel save must not land inside a resize gesture (or the instant after it), or a
@@ -915,7 +922,7 @@ public partial class ScorebugEditorWindow : Window
         var rules=(layout.ScoreAnimations??[]).Where(rule=>!rule.IsEmpty).ToArray();
         var signature=layout.Id+"|"+string.Join(";",_catalog.Animations.Select(clip=>clip.Id+":"+clip.Name))
             +"|"+string.Join(";",rules.Select(rule=>
-            $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}:{rule.TargetId}:{rule.Seconds?.ToString("0.###",CultureInfo.InvariantCulture) ?? "auto"}"));
+            $"{rule.Amount}:{rule.Clip?.Id}:{rule.Clip?.Name}:{rule.TargetId}:{rule.Seconds?.ToString("0.###",CultureInfo.InvariantCulture) ?? "auto"}:{rule.JumpHeight.ToString("0.###",CultureInfo.InvariantCulture)}"));
         _scoreAnimationLoading=true;
         try
         {
@@ -1006,6 +1013,27 @@ public partial class ScorebugEditorWindow : Window
         var secondsLabel=new TextBlock{Text="s",FontSize=10,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,4,0)};
         secondsLabel.SetResourceReference(TextBlock.ForegroundProperty,"OperatorTextBrush");
         line.Children.Add(secondsLabel);
+        // Spin flip jump height: how far the value lifts off before it lands, in design pixels.
+        var jumpLabel=new TextBlock{Text="Jump",FontSize=10,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(2,0,3,0)};
+        jumpLabel.SetResourceReference(TextBlock.ForegroundProperty,"OperatorTextBrush");
+        line.Children.Add(jumpLabel);
+        var jump=new TextBox
+        {
+            Text=Math.Clamp(rule.JumpHeight,0,300).ToString("0.#",CultureInfo.InvariantCulture),
+            Width=46,FontSize=10,MinHeight=26,Margin=new Thickness(0,0,2,0),Tag=amount,
+            TextAlignment=TextAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center,
+            ToolTip="How high Spin flip jumps, in design pixels (0–300)"
+        };
+        jump.LostKeyboardFocus+=(_,_)=>CommitScoreAnimationJumpHeight(jump,amount);
+        jump.KeyDown+=(_,e)=>{
+            if(e.Key!=Key.Enter)return;
+            CommitScoreAnimationJumpHeight(jump,amount);
+            e.Handled=true;
+        };
+        line.Children.Add(jump);
+        var jumpPx=new TextBlock{Text="px",FontSize=10,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,4,0)};
+        jumpPx.SetResourceReference(TextBlock.ForegroundProperty,"OperatorTextBrush");
+        line.Children.Add(jumpPx);
         line.Children.Add(SmallScoreVideoButton("Remove",amount,ScoreAnimationRemove_Click,
             "Remove this score animation"));
         row.Child=line;
@@ -1095,6 +1123,26 @@ public partial class ScorebugEditorWindow : Window
         var existing=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
         if(existing?.Seconds==seconds)return;
         LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationSecondsToLayout(amount,seconds));
+        _scoreAnimationSignature="";
+        SyncScoreAnimations();
+    }
+
+    /// <summary>Commits the per-row jump height box for a Spin flip score motion (0–300 design px).</summary>
+    void CommitScoreAnimationJumpHeight(TextBox box,int amount)
+    {
+        if(_loading||_scoreAnimationLoading)return;
+        var text=(box.Text??"").Trim();
+        if(!double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out var parsed)
+            ||!double.IsFinite(parsed)||parsed<0)
+        {
+            var current=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
+            box.Text=Math.Clamp(current?.JumpHeight??20,0,300).ToString("0.#",CultureInfo.InvariantCulture);
+            return;
+        }
+        var jump=Math.Clamp(parsed,0,300);
+        var existing=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
+        if(existing is not null&&Math.Abs(existing.JumpHeight-jump)<0.001)return;
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationJumpHeightToLayout(amount,jump));
         _scoreAnimationSignature="";
         SyncScoreAnimations();
     }
@@ -1210,6 +1258,8 @@ public partial class ScorebugEditorWindow : Window
                 :boxSelected;
             if(DefaultScoreAnimationTargetBox is not null)
                 SyncLayerChoices(DefaultScoreAnimationTargetBox,layout.DefaultScoreAnimationTargetId);
+            if(DefaultScoreJumpHeightInput is not null)
+                DefaultScoreJumpHeightInput.Text=Math.Clamp(layout.DefaultScoreAnimationJumpHeight,0,300).ToString("0.#",CultureInfo.InvariantCulture);
             if(DefaultScoreAnimationHintText is not null)
                 DefaultScoreAnimationHintText.Text=current is null
                     ?"Any score change with no row of its own prints with no motion."
@@ -1240,6 +1290,31 @@ public partial class ScorebugEditorWindow : Window
             DefaultScoreAnimationHintText.Text=choice.Id.Length==0
                 ?"Any score change with no row of its own plays on the layer that changed."
                 :$"Any score change with no row of its own plays on {choice.Label}.";
+    }
+
+    /// <summary>Commits the default Spin flip jump height box.</summary>
+    void CommitDefaultScoreJumpHeight()
+    {
+        if(_loading||_defaultScoreLoading||DefaultScoreJumpHeightInput is null)return;
+        if(!double.TryParse(DefaultScoreJumpHeightInput.Text.Trim(),NumberStyles.Float,CultureInfo.InvariantCulture,out var parsed)
+            ||!double.IsFinite(parsed)||parsed<0)
+        {
+            DefaultScoreJumpHeightInput.Text=Math.Clamp(_catalog.Layout.DefaultScoreAnimationJumpHeight,0,300).ToString("0.#",CultureInfo.InvariantCulture);
+            return;
+        }
+        var jump=Math.Clamp(parsed,0,300);
+        if(Math.Abs(_catalog.Layout.DefaultScoreAnimationJumpHeight-jump)<0.001)return;
+        LocalCatalogEdit(()=>_catalog.ApplyDefaultScoreAnimationJumpHeightToLayout(jump));
+        DefaultScoreJumpHeightInput.Text=jump.ToString("0.#",CultureInfo.InvariantCulture);
+    }
+
+    void DefaultScoreJumpHeight_Commit(object sender,KeyboardFocusChangedEventArgs e)=>CommitDefaultScoreJumpHeight();
+
+    void DefaultScoreJumpHeight_KeyDown(object sender,KeyEventArgs e)
+    {
+        if(e.Key!=Key.Enter)return;
+        CommitDefaultScoreJumpHeight();
+        e.Handled=true;
     }
 
     static string SoundLabel(string? path)=>
@@ -1577,6 +1652,18 @@ public partial class ScorebugEditorWindow : Window
         "360° up to down"
     ];
 
+    sealed record DownscalePreset(string Label,string Key,int Width,int Height);
+    static readonly DownscalePreset[] DownscalePresets =
+    [
+        new("Auto · next smaller","Auto",0,0),
+        new("4K UHD · 3840 × 2160","4K",3840,2160),
+        new("QHD · 2560 × 1440","QHD",2560,1440),
+        new("1080p · 1920 × 1080","1080p",1920,1080),
+        new("720p · 1280 × 720","720p",1280,720),
+        new("480p · 854 × 480","480p",854,480),
+        new("Custom","Custom",0,0)
+    ];
+
     public ScorebugEditorWindow(ScorebugCatalog catalog, GameEngine engine, MediaPlayback? playback=null, string theme="Dark", AutomationRuntime? automation=null, NodeService? nodes=null)
     {
         InitializeComponent(); _catalog=catalog; _engine=engine; _playback=playback; _theme=theme; _automation=automation; _nodes=nodes;
@@ -1610,6 +1697,8 @@ public partial class ScorebugEditorWindow : Window
         // Saved clips are offered beside the presets by RefreshMotionLists.
         // Built-in arrivals plus the show's named transitions, by RefreshLayoutTransitionChoices.
         ShapeInput.ItemsSource=Enum.GetValues<ScorebugShape>();
+        DownscalePresetInput.ItemsSource=DownscalePresets.Select(p=>p.Label).ToArray();
+        DownscalePresetInput.SelectedIndex=0;
         IconInput.ItemsSource=Enum.GetValues<ScorebugIcon>();
         RefreshIconChoices();
         // Choosing a made icon sets both halves of the choice at once, so an element can never be
@@ -1666,8 +1755,7 @@ public partial class ScorebugEditorWindow : Window
         _wallClock.Tick+=(_,_)=>{
             var wanted=UsesTimecode()?TimeSpan.FromMilliseconds(40):TimeSpan.FromSeconds(1);
             if(Math.Abs((_wallClock.Interval-wanted).TotalMilliseconds)>0.5)_wallClock.Interval=wanted;
-            if(UsesTimecode())RefreshWallClockText();
-            else if(UsesWallClock())RefreshBoundText();};
+            if(UsesTimecode()||UsesWallClock())RefreshWallClockText();};
         _wallClock.Start();
         // Every text field in the property panel commits on Enter. The window handler below also
         // covers Enter, but wiring the boxes themselves means a field always settles even when it
@@ -2266,16 +2354,29 @@ public partial class ScorebugEditorWindow : Window
     static bool CanReuseVisual(ScorebugElement item,(Border Host, FrameworkElement Content, Border Handle, ScorebugElementKind Kind) prior)
     {
         if(prior.Kind!=item.Kind)return false;
-        if(item.Kind==ScorebugElementKind.Shape)
-        {
-            var perCorner=ScorebugRender.UsesPerCornerCorners(item);
-            if(perCorner!=prior.Content is PerCornerRectangleShape)return false;
-            if(item.Shape==ScorebugShape.Rectangle&&!perCorner&&prior.Content is not Rectangle)return false;
-        }
+        if(item.Kind==ScorebugElementKind.Shape&&!ShapeMatchesContent(item,prior.Content))return false;
         var wantsIcon=item.Kind==ScorebugElementKind.Text&&item.Icon!=ScorebugIcon.None;
         var hasIcon=prior.Content is ScorebugIconView;
         if(wantsIcon!=hasIcon)return false;
         return !hasIcon||((ScorebugIconView)prior.Content).Icon==item.Icon;
+    }
+
+    /// <summary>True when the shape object draws the silhouette this element now asks for.
+    /// Rectangle uses the per-corner geometry whenever only some corners are rounded, so switching
+    /// between all-rounded and per-corner needs a fresh shape instead of repainting the old one.</summary>
+    static bool ShapeMatchesContent(ScorebugElement item,FrameworkElement content)
+    {
+        if(item.Kind!=ScorebugElementKind.Shape)return true;
+        return item.Shape switch
+        {
+            ScorebugShape.Rectangle=>ScorebugRender.UsesPerCornerCorners(item)
+                ?content is PerCornerRectangleShape
+                :content is Rectangle,
+            ScorebugShape.Circle=>content is Ellipse,
+            ScorebugShape.Triangle or ScorebugShape.Parallelogram=>content is Polygon,
+            ScorebugShape.Line=>content is Line,
+            _=>false
+        };
     }
 
     Border CreateVisual(ScorebugElement item,Dictionary<string,VideoSurface>? previous=null)
@@ -2379,6 +2480,22 @@ public partial class ScorebugEditorWindow : Window
         foreach(var item in _catalog.Layout.Elements)
         {
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
+            // Rectangle corner edits can move between the uniform Rectangle and the per-corner
+            // geometry. Repainting the old shape meant the new corner choices never appeared in
+            // the studio; swap the shape object in place so the edit shows immediately without
+            // rebuilding every video on the canvas.
+            if(item.Kind==ScorebugElementKind.Shape&&visual.Content is Shape
+                &&!ShapeMatchesContent(item,visual.Content))
+            {
+                var replacement=ScorebugRender.CreateContent(item,()=>_engine.State);
+                if(replacement is Shape&&visual.Host.Child is Grid stack
+                    &&stack.Children.OfType<Border>().FirstOrDefault() is { } clip)
+                {
+                    clip.Child=replacement;
+                    visual=(visual.Host,replacement,visual.Handle,item.Kind);
+                    _visuals[item.Id]=visual;
+                }
+            }
             if(visual.Content is ScorebugTextBlock block)
                 ScorebugRender.ApplyToContent(block,item,_engine.State,ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat));
             else if(visual.Content is ScorebugIconView iconView)
@@ -2410,28 +2527,50 @@ public partial class ScorebugEditorWindow : Window
         UpdateGroupSelectionAdorners();
     }
 
+    static bool MentionsClock(string? content) =>
+        !string.IsNullOrEmpty(content)
+        && (content.Contains("{{GAME_CLOCK}}",StringComparison.OrdinalIgnoreCase)
+            || content.Contains("{{PLAY_CLOCK}}",StringComparison.OrdinalIgnoreCase)
+            || content.Contains("{{STOPPAGE}}",StringComparison.OrdinalIgnoreCase)
+            || content.Contains("{{TIMEOUT_CLOCK}}",StringComparison.OrdinalIgnoreCase)
+            || content.Contains("{{SHOT_CLOCK}}",StringComparison.OrdinalIgnoreCase));
+
     void RefreshBoundText()
     {
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(RefreshBoundText);return;}
         if(_dragElement is not null)return;
+        var state=_engine.State;
+        var stateSignature=ScorebugRender.StateSignature(state);
+        var stateChanged=!string.Equals(stateSignature,_boundStateSignature,StringComparison.Ordinal);
+        _boundStateSignature=stateSignature;
         foreach(var item in _catalog.Layout.Elements)
         {
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
-            if(visual.Content is ScorebugIconView iconView) iconView.Update();
+            if(visual.Content is ScorebugIconView iconView)
+            {
+                if(stateChanged||MentionsClock(item.IconToken)) iconView.Update();
+            }
             else if(visual.Content is ScorebugTextBlock block)
             {
-                block.ApplyStyle(item,_engine.State);
-                var bound=ScoreboardTemplates.Bind(item.Content,_engine.State,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+                var styleChanged=block.ApplyStyle(item,state);
+                var bound=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+                var textChanged=!_wallText.TryGetValue(item.Id,out var written)||!string.Equals(written,bound,StringComparison.Ordinal);
+                if(!styleChanged&&!textChanged)continue;
                 _wallText[item.Id]=bound;
                 block.UpdateText(bound,item.Transition,item.TransitionSeconds);
             }
             else if(visual.Content is TickerView tickerView)
-                tickerView.Update(item,_engine.State);
-            else if(visual.Content is Image or ScorebugLogoView or System.Windows.Shapes.Shape)
-                ScorebugRender.ApplyToContent(visual.Content,item,_engine.State);
+            {
+                if(stateChanged||MentionsClock(item.Content)) tickerView.Update(item,state);
+            }
+            else if(stateChanged&&(visual.Content is Image || visual.Content is ScorebugLogoView || visual.Content is System.Windows.Shapes.Shape))
+                ScorebugRender.ApplyToContent(visual.Content,item,state);
         }
-        RefreshColorSwatches();
-        if(Selected is {Kind:ScorebugElementKind.Text}) UpdatePlayerHint();
+        if(stateChanged)
+        {
+            RefreshColorSwatches();
+            if(Selected is {Kind:ScorebugElementKind.Text}) UpdatePlayerHint();
+        }
     }
 
     // ---------- player data ----------
@@ -2660,13 +2799,15 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,TextScaleXInput,TextScaleYInput,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
             NameInput.Text=e!.Name; ContentInput.Text=e.Content; XInput.Text=e.X.ToString("0.##"); YInput.Text=e.Y.ToString("0.##");
             WidthInput.Text=e.Width.ToString("0.##"); HeightInput.Text=e.Height.ToString("0.##");
             FontInputSize.Text=e.FontSize.ToString("0.##");
+            TextScaleXInput.Text=Math.Clamp(double.IsFinite(e.TextScaleX)&&e.TextScaleX>0?e.TextScaleX:1,0.05,8).ToString("0.###",CultureInfo.InvariantCulture);
+            TextScaleYInput.Text=Math.Clamp(double.IsFinite(e.TextScaleY)&&e.TextScaleY>0?e.TextScaleY:1,0.05,8).ToString("0.###",CultureInfo.InvariantCulture);
             RotationInput.Text=e.Rotation.ToString("0");
             var font=FontCatalog.ChoiceFor(e.FontFamily);
             FontInput.SelectedItem=FontCatalog.All.FirstOrDefault(c=>string.Equals(c.Source,font.Source,StringComparison.OrdinalIgnoreCase))??font;
@@ -2882,6 +3023,7 @@ public partial class ScorebugEditorWindow : Window
         CornerRadiusInput.Visibility=roundedCorners?Visibility.Visible:Visibility.Collapsed;
         VideoPanel.Visibility=kind==ScorebugElementKind.Video?Visibility.Visible:Visibility.Collapsed;
         TickerSection.Visibility=text?Visibility.Visible:Visibility.Collapsed;
+        TextStretchSection.Visibility=text?Visibility.Visible:Visibility.Collapsed;
         // Speed and direction only mean something once the text is actually a ticker. Keeping
         // them out of a normal text element's panel avoids offering controls that do nothing.
         TickerOptionsPanel.Visibility=text&&TickerInput.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
@@ -3384,6 +3526,10 @@ public partial class ScorebugEditorWindow : Window
         var shadowSoftnessOk=double.TryParse(TextShadowSoftnessInput.Text,out var shadowSoftness);
         var shadowAngleOk=double.TryParse(TextShadowAngleInput.Text,out var shadowAngle);
         var align=(TextAlignInput.SelectedItem as AlignOption)?.Align;
+        var textScaleXOk=double.TryParse(TextScaleXInput.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out var textScaleXRaw)&&textScaleXRaw>0;
+        var textScaleYOk=double.TryParse(TextScaleYInput.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out var textScaleYRaw)&&textScaleYRaw>0;
+        var textScaleX=textScaleXOk?Math.Clamp(textScaleXRaw,0.05,8):Math.Clamp(item.TextScaleX,0.05,8);
+        var textScaleY=textScaleYOk?Math.Clamp(textScaleYRaw,0.05,8):Math.Clamp(item.TextScaleY,0.05,8);
         var font=(FontInput.SelectedItem as FontChoice)?.Source;
         var nestedAspect=NestedAspectInput.IsChecked==true;
         var bold=BoldInput.IsChecked==true; var italic=ItalicInput.IsChecked==true;
@@ -3572,6 +3718,8 @@ public partial class ScorebugEditorWindow : Window
         if(shadowSoftnessOk&&Math.Abs(item.TextShadowSoftness-shadowSoftness)>0.001)Group(t=>t.TextShadowSoftness=Math.Clamp(shadowSoftness,0,60));
         if(shadowAngleOk&&Math.Abs(item.TextShadowAngle-shadowAngle)>0.001)Group(t=>t.TextShadowAngle=Math.Clamp(shadowAngle,0,360));
         if(align is not null&&item.TextAlign!=align)Group(t=>t.TextAlign=align.Value);
+        if(item.Kind==ScorebugElementKind.Text&&Math.Abs(item.TextScaleX-textScaleX)>0.0005)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.TextScaleX=textScaleX;});
+        if(item.Kind==ScorebugElementKind.Text&&Math.Abs(item.TextScaleY-textScaleY)>0.0005)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.TextScaleY=textScaleY;});
         var id=item.Id;
         // Switching an element to live artwork changes what it draws, so that one edit has to build
         // the new content rather than paint over the old text.
@@ -3657,6 +3805,8 @@ public partial class ScorebugEditorWindow : Window
                     target.Ticker=ticker;
                     target.TickerReverse=tickerReverse;
                     if(tickerSpeedOk)target.TickerSpeed=tickerSpeed;
+                    target.TextScaleX=textScaleX;
+                    target.TextScaleY=textScaleY;
                 }
                 if(aspectOk)target.VideoAspect=Math.Clamp(aspect,0.1,10);
                 if(target.Kind==ScorebugElementKind.Video)
@@ -3729,6 +3879,28 @@ public partial class ScorebugEditorWindow : Window
         RefreshLayerLabels();
         if(preserveAspect&&aspectOk) SyncSizeBoxes();
         if(artworkChanged)Render();
+    }
+
+    /// <summary>Returns selected text to its natural proportions after an Alt-resize stretch.</summary>
+    void ResetTextStretch_Click(object sender,RoutedEventArgs e)
+    {
+        var item=Selected;
+        if(item is null)return;
+        var ids=_selectedIds.Count>0?_selectedIds.ToArray():[item.Id];
+        EditLayout(layout=>
+        {
+            foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)&&x.Kind==ScorebugElementKind.Text))
+            {
+                target.TextScaleX=1;
+                target.TextScaleY=1;
+                _catalog.PropagateLink(target);
+            }
+        });
+        _loading=true;
+        try { TextScaleXInput.Text="1"; TextScaleYInput.Text="1"; }
+        finally { _loading=false; }
+        RefreshAllVisuals();
+        CanvasInfo.Text="Text stretch reset to 1 × 1";
     }
 
     /// <summary>Repaints every layer row's bound text and glyph after an in-place edit.</summary>
@@ -5155,6 +5327,9 @@ public partial class ScorebugEditorWindow : Window
     void CanvasFrame_PreviewMouseDown(object sender,MouseButtonEventArgs e)
     {
         if(e.ChangedButton!=MouseButton.Left)return;
+        // The downscale preview's own preset and dimension boxes live over the canvas; clicking
+        // them must not clear focus from the field the operator is typing in.
+        if(DownscalePreviewPanel is not null&&DownscalePreviewPanel.IsMouseOver)return;
         if(Keyboard.FocusedElement is TextBox)Keyboard.ClearFocus();
     }
 
@@ -5354,7 +5529,7 @@ public partial class ScorebugEditorWindow : Window
         foreach(var id in _selectedIds)
         {
             var target=_catalog.Layout.Elements.FirstOrDefault(x=>x.Id==id);
-            if(target is not null)_resizeOrigins[id]=(target.X,target.Y,target.Width,target.Height,target.FontSize);
+            if(target is not null)_resizeOrigins[id]=(target.X,target.Y,target.Width,target.Height,target.FontSize,target.TextScaleX,target.TextScaleY);
         }
         handle.CaptureMouse();
         e.Handled=true;
@@ -5373,6 +5548,7 @@ public partial class ScorebugEditorWindow : Window
         if(_gridSnap){width=Math.Clamp(SnapX(width),24,maxWidth);height=Math.Clamp(SnapY(height),24,maxHeight);}
         var ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
         var shift=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
+        var alt=(Keyboard.Modifiers&ModifierKeys.Alt)!=0;
         // A video box that preserves its aspect ratio can only be resized along one diagonal;
         // Shift asks for the same thing on any other element or on a group.
         var lockedAspect=!_groupResize&&_dragElement.PreserveVideoAspect&&_dragElement.VideoAspect>0.05
@@ -5395,13 +5571,15 @@ public partial class ScorebugEditorWindow : Window
                 target.X=origin.X; target.Y=origin.Y;
                 target.Width=origin.Width; target.Height=origin.Height;
                 target.FontSize=origin.FontSize;
+                target.TextScaleX=origin.TextScaleX; target.TextScaleY=origin.TextScaleY;
             }
             ScaleGroupElements(
                 _catalog.Layout.Elements.Where(x=>_resizeOrigins.ContainsKey(x.Id)),
                 _resizeGroupBounds,
                 width/_resizeStartWidth,
                 height/_resizeStartHeight,
-                ctrl);
+                ctrl,
+                alt);
             foreach(var (id,origin) in _resizeOrigins)
             {
                 var target=_catalog.Layout.Elements.FirstOrDefault(x=>x.Id==id);
@@ -5428,8 +5606,15 @@ public partial class ScorebugEditorWindow : Window
                 if(target is null)continue;
                 target.Width=Math.Clamp(origin.Width+deltaWidth,24,Math.Max(24,_catalog.Layout.Width-target.X));
                 target.Height=Math.Clamp(origin.Height+deltaHeight,24,Math.Max(24,_catalog.Layout.Height-target.Y));
-                // Text keeps its point size unless Ctrl asks the type to follow the box.
-                if(ctrl&&origin.Height>0.5)
+                // Text keeps its point size unless Ctrl asks the type to follow the box. Alt
+                // stretches the lettering non-uniformly with the new box, so a wide/shallow box
+                // can squash or widen the value like a broadcast lower-third.
+                if(alt&&target.Kind==ScorebugElementKind.Text&&origin.Width>0.5&&origin.Height>0.5)
+                {
+                    target.TextScaleX=Math.Clamp(origin.TextScaleX*(target.Width/origin.Width),0.05,8);
+                    target.TextScaleY=Math.Clamp(origin.TextScaleY*(target.Height/origin.Height),0.05,8);
+                }
+                else if(ctrl&&origin.Height>0.5)
                     target.FontSize=Math.Clamp(origin.FontSize*(target.Height/origin.Height),8,480);
                 if(_visuals.TryGetValue(id,out var visual))
                 {
@@ -5454,7 +5639,7 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>Scales every selected element around the group's top-left corner.</summary>
-    static void ScaleGroupElements(IEnumerable<ScorebugElement> elements,Rect bounds,double scaleX,double scaleY,bool scaleText)
+    static void ScaleGroupElements(IEnumerable<ScorebugElement> elements,Rect bounds,double scaleX,double scaleY,bool scaleText,bool distortText=false)
     {
         foreach(var target in elements)
         {
@@ -5463,6 +5648,11 @@ public partial class ScorebugEditorWindow : Window
             target.Width=Math.Max(8,target.Width*scaleX);
             target.Height=Math.Max(8,target.Height*scaleY);
             if(scaleText)target.FontSize=Math.Clamp(target.FontSize*Math.Min(scaleX,scaleY),8,480);
+            if(distortText&&target.Kind==ScorebugElementKind.Text)
+            {
+                target.TextScaleX=Math.Clamp(target.TextScaleX*scaleX,0.05,8);
+                target.TextScaleY=Math.Clamp(target.TextScaleY*scaleY,0.05,8);
+            }
         }
     }
 
@@ -5472,7 +5662,7 @@ public partial class ScorebugEditorWindow : Window
         _propertySave.Stop(); _resizeSettling=true;
         var resized=_catalog.Layout.Elements
             .Where(x=>_resizeOrigins.ContainsKey(x.Id))
-            .ToDictionary(x=>x.Id,x=>(x.X,x.Y,x.Width,x.Height,x.FontSize));
+            .ToDictionary(x=>x.Id,x=>(x.X,x.Y,x.Width,x.Height,x.FontSize,x.TextScaleX,x.TextScaleY));
         _dragElement=null; _resizing=false; _groupResize=false;
         _resizeOrigins.Clear();
         if(resized.Count>0)
@@ -5489,6 +5679,11 @@ public partial class ScorebugEditorWindow : Window
                     target.Y=Math.Clamp(value.Y,0,Math.Max(0,layout.Height-height));
                     target.Width=width; target.Height=height;
                     target.FontSize=Math.Clamp(value.FontSize,8,480);
+                    if(target.Kind==ScorebugElementKind.Text)
+                    {
+                        target.TextScaleX=Math.Clamp(double.IsFinite(value.TextScaleX)&&value.TextScaleX>0?value.TextScaleX:1,0.05,8);
+                        target.TextScaleY=Math.Clamp(double.IsFinite(value.TextScaleY)&&value.TextScaleY>0?value.TextScaleY:1,0.05,8);
+                    }
                     _catalog.PropagateLink(target);
                 }
             });
@@ -5852,8 +6047,67 @@ public partial class ScorebugEditorWindow : Window
 
     void DownscalePreview_Changed(object sender,RoutedEventArgs e)=>RefreshDownscalePreview();
 
-    /// <summary>Shows the artwork at the next smaller standard raster (4K → 1080p, 1080p → 720p).
-    /// The preview is a live VisualBrush of the design canvas: view only, never a layout change.</summary>
+    /// <summary>Picks a display size preset for the downscale preview and shows it.</summary>
+    void DownscalePreset_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_downscaleLoading||_catalog is null)return;
+        if(DownscalePresetInput?.SelectedIndex is not int index||index<0||index>=DownscalePresets.Length)return;
+        var preset=DownscalePresets[index];
+        _downscalePreset=preset.Key;
+        if(preset.Key=="Auto")
+        {
+            RefreshDownscalePreview();
+            return;
+        }
+        if(preset.Key=="Custom")
+        {
+            // Keep the dimensions that are already shown, so switching to Custom starts from the
+            // current preset and can be nudged instead of starting from a blank box.
+            if(string.IsNullOrWhiteSpace(DownscaleWidthInput?.Text))SetDownscaleBoxes(_downscaleWidth,_downscaleHeight);
+            RefreshDownscalePreview();
+            return;
+        }
+        _downscaleWidth=preset.Width;
+        _downscaleHeight=preset.Height;
+        SetDownscaleBoxes(preset.Width,preset.Height);
+        RefreshDownscalePreview();
+    }
+
+    /// <summary>Typing an exact width or height switches the preview to Custom.</summary>
+    void DownscaleSize_Changed(object sender,TextChangedEventArgs e)
+    {
+        if(_downscaleLoading||_catalog is null)return;
+        if(_downscalePreset!="Custom")
+        {
+            var customIndex=Array.FindIndex(DownscalePresets,p=>p.Key=="Custom");
+            if(customIndex>=0&&DownscalePresetInput is not null&&DownscalePresetInput.SelectedIndex!=customIndex)
+            {
+                _downscaleLoading=true;
+                try { DownscalePresetInput.SelectedIndex=customIndex; }
+                finally { _downscaleLoading=false; }
+            }
+            _downscalePreset="Custom";
+        }
+        RefreshDownscalePreview();
+    }
+
+    void SetDownscaleBoxes(int width,int height)
+    {
+        if(DownscaleWidthInput is null||DownscaleHeightInput is null)return;
+        var was=_downscaleLoading; _downscaleLoading=true;
+        try
+        {
+            if(!string.Equals(DownscaleWidthInput.Text,width.ToString(CultureInfo.InvariantCulture),StringComparison.Ordinal))
+                DownscaleWidthInput.Text=width.ToString(CultureInfo.InvariantCulture);
+            if(!string.Equals(DownscaleHeightInput.Text,height.ToString(CultureInfo.InvariantCulture),StringComparison.Ordinal))
+                DownscaleHeightInput.Text=height.ToString(CultureInfo.InvariantCulture);
+        }
+        finally { _downscaleLoading=was; }
+    }
+
+    /// <summary>Shows the artwork at a chosen display size: a standard preset such as 4K, QHD or
+    /// 1080p, or exact dimensions the operator typed. The preview is a live VisualBrush of the
+    /// design canvas at that size: view only, never a layout change.</summary>
     void RefreshDownscalePreview()
     {
         if(DownscalePreviewPanel is null||DownscalePreviewImage is null||DownscalePreviewFrame is null)return;
@@ -5865,22 +6119,54 @@ public partial class ScorebugEditorWindow : Window
         var layout=_catalog.Layout;
         var sourceWidth=Math.Max(1,layout.Width);
         var sourceHeight=Math.Max(1,layout.Height);
-        var longSide=Math.Max(sourceWidth,sourceHeight);
-        double targetLong=longSide>=2560?1920:longSide>=1920?1280:longSide>=1280?720:Math.Max(160,longSide/2.0);
-        var targetWidth=Math.Max(1,(int)Math.Round(sourceWidth*targetLong/longSide));
-        var targetHeight=Math.Max(1,(int)Math.Round(sourceHeight*targetLong/longSide));
-        var percent=Math.Round(100.0*targetLong/longSide);
-        var label=targetLong>=1920?"1080p":targetLong>=1280?"720p":targetLong>=720?"360p":$"{targetWidth} px";
-        DownscalePreviewLabel.Text=$"DOWNSCALE PREVIEW · {targetWidth} × {targetHeight} ({label}, {percent:0}%)";
+        int targetWidth,targetHeight;
+        string label;
+        if(_downscalePreset=="Custom")
+        {
+            if(int.TryParse((DownscaleWidthInput?.Text??"").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out var typedWidth)
+                &&typedWidth>=32&&typedWidth<=16384) targetWidth=typedWidth; else targetWidth=Math.Max(32,_downscaleWidth);
+            if(int.TryParse((DownscaleHeightInput?.Text??"").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out var typedHeight)
+                &&typedHeight>=32&&typedHeight<=16384) targetHeight=typedHeight; else targetHeight=Math.Max(32,_downscaleHeight);
+            _downscaleWidth=targetWidth; _downscaleHeight=targetHeight;
+            label="Custom";
+        }
+        else if(_downscalePreset=="Auto")
+        {
+            NextSmallerDownscale(sourceWidth,sourceHeight,out targetWidth,out targetHeight,out label);
+            _downscaleWidth=targetWidth; _downscaleHeight=targetHeight;
+            SetDownscaleBoxes(targetWidth,targetHeight);
+        }
+        else
+        {
+            var preset=DownscalePresets.FirstOrDefault(p=>p.Key==_downscalePreset)??DownscalePresets[1];
+            targetWidth=preset.Width; targetHeight=preset.Height; label=preset.Key;
+            _downscaleWidth=targetWidth; _downscaleHeight=targetHeight;
+            SetDownscaleBoxes(targetWidth,targetHeight);
+        }
+        targetWidth=Math.Max(32,targetWidth); targetHeight=Math.Max(32,targetHeight);
+        var percent=100.0*targetWidth/sourceWidth;
+        DownscalePreviewLabel.Text=$"PREVIEW · {targetWidth} × {targetHeight} · {label} · {percent:0}% of {sourceWidth} × {sourceHeight}";
         var previewScale=Math.Min(288.0/targetWidth,200.0/targetHeight);
         DownscalePreviewFrame.Width=Math.Max(32,targetWidth*previewScale);
         DownscalePreviewFrame.Height=Math.Max(32,targetHeight*previewScale);
+        // Uniform keeps the artwork's own shape when the chosen raster has a different aspect, so
+        // the preview shows the bars a display would actually add instead of distorting artwork.
         DownscalePreviewImage.Fill=new VisualBrush(DesignCanvas)
         {
-            Stretch=Stretch.Fill,
-            AlignmentX=AlignmentX.Left,AlignmentY=AlignmentY.Top
+            Stretch=Stretch.Uniform,
+            AlignmentX=AlignmentX.Center,AlignmentY=AlignmentY.Center
         };
         DownscalePreviewPanel.Visibility=Visibility.Visible;
+    }
+
+    /// <summary>The automatic preview target: the next smaller standard raster, source shape kept.</summary>
+    static void NextSmallerDownscale(int sourceWidth,int sourceHeight,out int targetWidth,out int targetHeight,out string label)
+    {
+        var longSide=Math.Max(sourceWidth,sourceHeight);
+        double targetLong=longSide>=2560?1920:longSide>=1920?1280:longSide>=1280?720:Math.Max(160,longSide/2.0);
+        targetWidth=Math.Max(1,(int)Math.Round(sourceWidth*targetLong/longSide));
+        targetHeight=Math.Max(1,(int)Math.Round(sourceHeight*targetLong/longSide));
+        label=targetLong>=1920?"1080p":targetLong>=1280?"720p":targetLong>=720?"360p":$"{targetWidth} px";
     }
 
     void CanvasFrame_SizeChanged(object sender,SizeChangedEventArgs e)=>FitCanvas();

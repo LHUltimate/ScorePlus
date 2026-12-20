@@ -69,13 +69,26 @@ internal sealed class CameraRoutingWindow : Window
                 Opacity = 0.7
             });
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var buttons = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var capture = new Button { Content = "Capture settings…", MinHeight = 36, Padding = new Thickness(12, 6, 12, 6), HorizontalAlignment = HorizontalAlignment.Left };
+        capture.ToolTip = "Resolution, frame rate, exposure, audio on record, buffer length and clock offset for this camera";
+        capture.Click += (_, _) =>
+        {
+            var camera = (_devices.SelectedItem as DeviceChoice)?.Index ?? entry.CameraIndex;
+            CameraSettingsWindow.Ask(this, camera, theme);
+        };
+        buttons.Children.Add(capture);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Cancel", IsCancel = true, MinHeight = 36, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(4, 0, 0, 0) };
         var save = new Button { Content = "Apply", IsDefault = true, MinHeight = 36, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(4, 0, 0, 0) };
         cancel.Click += (_, _) => { DialogResult = false; Close(); };
         save.Click += (_, _) => Accept();
-        buttons.Children.Add(cancel);
-        buttons.Children.Add(save);
+        actions.Children.Add(cancel);
+        actions.Children.Add(save);
+        Grid.SetColumn(actions, 1);
+        buttons.Children.Add(actions);
         root.Children.Add(buttons);
 
         Content = root;

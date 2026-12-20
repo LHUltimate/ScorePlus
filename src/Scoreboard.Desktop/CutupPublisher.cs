@@ -92,6 +92,9 @@ public static class CutupPublisher
             // The await above resumes on the caller's UI context when there is one.
             document.RecordPublish(record);
             if (ReviewHub.Current is { } hub && ReferenceEquals(hub.Document, document)) hub.Save();
+            // Stage 5: audit the publish and keep the recipe/archived clip list so the cutup can
+            // be re-exported later even when the source game is not open.
+            ReviewAuditWiring.RecordPublishedCutup(document, cutupCopy, plays, record);
             var message = kind switch
             {
                 PublishKind.ReviewPack => $"Review pack published · {plays.Count} play{(plays.Count == 1 ? "" : "s")} · {outputPath}",
@@ -107,6 +110,54 @@ public static class CutupPublisher
             status?.Invoke(message);
             return new(false, message);
         }
+    }
+
+    /// <summary>Checks whether an archived cutup's recipe and clips are still complete enough to
+    /// re-export without the source game. The reason names the first missing clip.</summary>
+    public static bool CanReexport(ArchivedCutup? archived, out string reason,
+        Func<string, string?>? clipResolver = null)
+    {
+        reason = "";
+        if (archived is null) { reason = "That published cutup has no archive record."; return false; }
+        var recipe = CutupArchiveRecipe.Parse(archived.RecipeJson);
+        if (recipe is null)
+        {
+            reason = "This cutup was published before its recipe was archived; publish it once more to keep its recipe.";
+            return false;
+        }
+        var missing = recipe.MissingClips(clipResolver);
+        if (missing.Count > 0)
+        {
+            reason = "Re-export refused: archived clip" + (missing.Count == 1 ? " is" : "s are")
+                + " missing for " + string.Join("; ", missing) + ".";
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Re-exports an archived cutup from its saved recipe and archived clips, without the
+    /// source game being open. The usual publish record and audit entry are written too.</summary>
+    public static async Task<PublishOutcome> ReexportAsync(ArchivedCutup? archived, PublishKind kind,
+        string outputPath, Action<string>? status = null, string? by = null,
+        Func<string, string?>? clipResolver = null)
+    {
+        if (!CanReexport(archived, out var reason, clipResolver))
+        {
+            status?.Invoke(reason);
+            return new(false, reason);
+        }
+        var recipe = CutupArchiveRecipe.Parse(archived!.RecipeJson)!;
+        var document = recipe.ToDocument(clipResolver);
+        var cutup = document.Cutups.FirstOrDefault(item =>
+            string.Equals(item.Id, recipe.Cutup.Id, StringComparison.OrdinalIgnoreCase));
+        if (cutup is null)
+        {
+            const string missing = "Re-export refused: the archived recipe has no cutup.";
+            status?.Invoke(missing);
+            return new(false, missing);
+        }
+        return await PublishAsync(document, cutup, kind, outputPath,
+            string.IsNullOrWhiteSpace(by) ? "Archive re-export" : by, status);
     }
 
     static string? BuildReviewPack(ReviewLibraryDocument document, Cutup cutup, List<PlayRecord> plays,
@@ -191,7 +242,13 @@ public static class CutupPublisher
         var ffmpeg = StreamPushService.FindFfmpeg(null);
         if (string.IsNullOrWhiteSpace(ffmpeg))
             return "Publishing a cutup video needs ffmpeg. Open Stream Studio once to install it, or set the ffmpeg path in Preferences, then try again.";
-        var work = Path.Combine(Path.GetTempPath(), $"scoreplus-cutup-{Guid.NewGuid():N}");
+        // Build the intermediate segments beside the chosen output, not in the system temp
+        // folder: a disk that holds one full copy of the show holds the whole export, and the
+        // system drive cannot be filled by a large cutup.
+        var outputFolder = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+        if (string.IsNullOrWhiteSpace(outputFolder)) outputFolder = Path.GetTempPath();
+        Directory.CreateDirectory(outputFolder);
+        var work = Path.Combine(outputFolder, $".scoreplus-cutup-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
         try
         {

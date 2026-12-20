@@ -2548,7 +2548,7 @@ internal static class Program
                         new ScorebugElement { X = 100, Y = 100, Width = 100, Height = 50, FontSize = 20 },
                         new ScorebugElement { X = 200, Y = 150, Width = 60, Height = 40, FontSize = 20 }
                     };
-                    scaleGroup.Invoke(null, new object[] { groupItems, new Rect(100, 100, 160, 90), 2.0, 0.5, true });
+                    scaleGroup.Invoke(null, new object[] { groupItems, new Rect(100, 100, 160, 90), 2.0, 0.5, true, false });
                     if (Math.Abs(groupItems[0].Width - 200) > 0.01 || Math.Abs(groupItems[0].Height - 25) > 0.01
                         || Math.Abs(groupItems[1].X - 300) > 0.01 || Math.Abs(groupItems[1].Y - 125) > 0.01
                         || Math.Abs(groupItems[1].Width - 120) > 0.01 || Math.Abs(groupItems[1].Height - 20) > 0.01

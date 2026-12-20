@@ -41,6 +41,10 @@ public sealed class ReplaySwitchWindow : Window
     // settle timer keeps one drag to one seek instead of one seek per pixel.
     readonly DispatcherTimer _rewindPreview = new() { Interval = TimeSpan.FromMilliseconds(140) };
     Fill? _rewinding;
+    // A marked range is written to the failover journal as it is made, debounced so dragging the
+    // start bar keeps one journal entry for the settled moment instead of one per pixel.
+    readonly DispatcherTimer _markJournal = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    Fill? _markJournalFill;
     // The desk watches a recording that is still being written, so the depth, the seconds back and
     // the pictures must keep moving without the operator touching anything. One timer paints the
     // fills and the depth labels ten times a second, the same rate the booth's own monitor runs.
@@ -49,6 +53,10 @@ public sealed class ReplaySwitchWindow : Window
     // When the timed update is on, this is when the cameras were last read.
     DateTime _autoUpdateAt;
     bool _disposed;
+    bool _loaded;
+    // A shared reload that arrived while this desk's replay was on air waits for CLEAR or RETURN
+    // TO LIVE, so the incoming pages never close the decoders under a picture on air.
+    bool _pendingSharedReload;
 
     CutupsWindow? _reviewWindow;
 
@@ -236,11 +244,15 @@ public sealed class ReplaySwitchWindow : Window
         // all bindable in Settings · Keybinds.
         WindowKeybinds.Attach(this, WindowKeys.ReplaySwitch, RunShortcut);
         PreviewSync.Changed += SharedPreviewChanged;
+        ReplayLiveReload.Changed += OnReplayLiveReload;
         Activated += (_, _) => _preferences = PreferencesStore.Load();
 
         Loaded += (_, _) =>
         {
             Background = Solid("#050505");
+            _loaded = true;
+            _pendingSharedReload = false;
+            _preferences = PreferencesStore.Load();
             LoadDesk();
             RefreshWall();
             // The saved page is what the desk opens on, so the fills come back as they were left.
@@ -252,10 +264,14 @@ public sealed class ReplaySwitchWindow : Window
         {
             SaveDesk();
             _disposed = true;
+            _loaded = false;
+            ReplayLiveReload.Changed -= OnReplayLiveReload;
             PreviewSync.Changed -= SharedPreviewChanged;
+            FlushMarkJournal();
             DetachWall();
             foreach (var fill in _fills) ClosePreview(fill);
             _rewindPreview.Stop();
+            _markJournal.Stop();
             _live.Stop();
             if (_catalog is not null) _catalog.Changed -= CatalogChanged;
         };
@@ -267,6 +283,7 @@ public sealed class ReplaySwitchWindow : Window
             _rewindPreview.Stop();
             ShowRewound(_rewinding);
         };
+        _markJournal.Tick += (_, _) => FlushMarkJournal();
         if (_catalog is not null) _catalog.Changed += CatalogChanged;
         RefreshWall();
         RefreshFills();
@@ -275,6 +292,61 @@ public sealed class ReplaySwitchWindow : Window
 
     public int WallTileCount => _wall.Children.Count;
     public IReadOnlyList<string> CameraLabels => _fills.Select(fill => fill.CameraLabel).ToArray();
+
+    /// <summary>
+    /// Work Together applied replay data or the shared replay files changed on disk. An open desk
+    /// loads the new pages, prefs and wall now instead of waiting for the next activation.
+    /// </summary>
+    void OnReplayLiveReload(ReplayLiveReloadReason reason)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => OnReplayLiveReload(reason))); return; }
+        if (_disposed) return;
+        _preferences = PreferencesStore.Load();
+        if (!_loaded) { _pendingSharedReload = true; return; }
+        ReloadSharedFiles(reason);
+    }
+
+    /// <summary>Public entry point for the main window or a test to reload the open desk now.</summary>
+    public void ReloadSharedState()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(ReloadSharedState)); return; }
+        if (_disposed) return;
+        _preferences = PreferencesStore.Load();
+        if (!_loaded) { _pendingSharedReload = true; return; }
+        ReloadSharedFiles(ReplayLiveReloadReason.FilesChanged, forceBoothReload: true);
+    }
+
+    void ReloadSharedFiles(ReplayLiveReloadReason reason, bool forceBoothReload = false)
+    {
+        // The booth controller refreshes the camera list and replay prefs first; its version guard
+        // also makes this safe if this window was opened after the notification point.
+        if (_booth is not null && (forceBoothReload || _booth.SharedVersion != ReplayLiveReload.Version))
+            _booth.ReloadSharedState();
+        _preferences = PreferencesStore.Load();
+        if (ReplayOnAir)
+        {
+            // Keep the replay on air intact; load the new pages as soon as it is cleared.
+            _pendingSharedReload = true;
+            _status.Text = "WORK TOGETHER · replay desk updated · current replay stays on air";
+            return;
+        }
+        _pendingSharedReload = false;
+        LoadDesk();
+        RefreshWall();
+        LoadPage(_page);
+        RebuildPageStrip();
+        RefreshFills();
+        _status.Text = reason == ReplayLiveReloadReason.PeerUpdate
+            ? "WORK TOGETHER · replay desk updated from another machine"
+            : "REPLAY SWITCH · replay files reloaded";
+    }
+
+    void ApplyPendingSharedReload()
+    {
+        if (!_pendingSharedReload || _disposed || ReplayOnAir) return;
+        _pendingSharedReload = false;
+        ReloadSharedFiles(ReplayLiveReloadReason.PeerUpdate);
+    }
 
     UIElement BuildHeader()
     {
@@ -551,6 +623,7 @@ public sealed class ReplaySwitchWindow : Window
             _rewinding = fill;
             _rewindPreview.Stop();
             _rewindPreview.Start();
+            ScheduleMarkJournal(fill);
         };
         transition.SelectionChanged += (_, _) =>
         {
@@ -864,6 +937,7 @@ public sealed class ReplaySwitchWindow : Window
     void LiveTick()
     {
         if (_disposed) return;
+        if (_pendingSharedReload && !ReplayOnAir) ApplyPendingSharedReload();
         // New footage arrives only when the operator asks for it. The timed update is a setting and
         // ships off, so the fills keep the footage they were given until REFRESH is pressed.
         if (_preferences.ReplaySwitchAutoUpdate)
@@ -1244,6 +1318,7 @@ public sealed class ReplaySwitchWindow : Window
         SavePage(_page);
         try
         {
+            ReplayLiveReload.SuppressLocalWrites();
             Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
             File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages }));
         }
@@ -1285,6 +1360,7 @@ public sealed class ReplaySwitchWindow : Window
     /// </summary>
     void Take(int index, bool cut = false)
     {
+        FlushMarkJournal();
         var fill = _fills.ElementAtOrDefault(index);
         if (fill is null) return;
         if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return; }
@@ -1437,6 +1513,30 @@ public sealed class ReplaySwitchWindow : Window
         App.ShowQuiet(_reviewWindow);
     }
 
+    void ScheduleMarkJournal(Fill fill)
+    {
+        if (_disposed || fill.CameraIndex < 0) return;
+        _markJournalFill = fill;
+        _markJournal.Stop();
+        _markJournal.Start();
+    }
+
+    void FlushMarkJournal()
+    {
+        _markJournal.Stop();
+        var fill = _markJournalFill;
+        _markJournalFill = null;
+        if (_disposed || fill is null || fill.CameraIndex < 0) return;
+        var hub = ReviewHub.Current;
+        if (hub is null) return;
+        try
+        {
+            ReviewAuditWiring.RecordReviewMark(hub.GameId, "", fill.RewindSeconds, 0, fill.CameraIndex,
+                note: $"Replay Switch fill {fill.Name} start bar");
+        }
+        catch { /* a journal write failure must never stop a take or log */ }
+    }
+
     /// <summary>The library entry for one camera index, so the take carries that camera's settings.</summary>
     MediaEntry CameraEntry(int index, string label) =>
         _session?.Library.FirstOrDefault(entry => entry.IsCamera && entry.CameraIndex == index)
@@ -1498,6 +1598,7 @@ public sealed class ReplaySwitchWindow : Window
         _onAir.Text = "PROGRAMME · layout";
         _status.Text = "Replay cleared · the audience output is back on the published layout.";
         RefreshFills();
+        ApplyPendingSharedReload();
     }
 
     void ReturnToLive()
@@ -1507,6 +1608,7 @@ public sealed class ReplaySwitchWindow : Window
         _onAir.Text = "PROGRAMME · layout";
         _status.Text = "Returned the programme to the published layout.";
         RefreshFills();
+        ApplyPendingSharedReload();
     }
 
     void CatalogChanged()

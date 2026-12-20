@@ -217,6 +217,12 @@ public sealed class ScoreAnimationRule
     /// </summary>
     public double? Seconds { get; set; }
 
+    /// <summary>
+    /// For a Spin flip score motion: how far the value jumps up, in design pixels. The default 20
+    /// matches the built-in Spin flip; 0 keeps the spin on the baseline.
+    /// </summary>
+    public double JumpHeight { get; set; } = 20;
+
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsEmpty => Amount == 0 || Clip is null || Clip.IsEmpty;
 
@@ -225,7 +231,8 @@ public sealed class ScoreAnimationRule
         Amount = Amount,
         Clip = Clip?.Snapshot(),
         TargetId = TargetId,
-        Seconds = Seconds
+        Seconds = Seconds,
+        JumpHeight = JumpHeight
     };
 
     public void Normalize()
@@ -235,7 +242,9 @@ public sealed class ScoreAnimationRule
         Seconds = Seconds is { } seconds && double.IsFinite(seconds)
             ? Math.Clamp(seconds, 0.05, 30)
             : null;
+        JumpHeight = Math.Clamp(double.IsFinite(JumpHeight) ? JumpHeight : 20, 0, 300);
         Clip?.Normalize();
+        MotionClip.ApplySpinFlipJumpHeight(Clip, JumpHeight);
     }
 }
 
@@ -540,6 +549,19 @@ public sealed class ScorebugElement
 
     /// <summary>Clockwise rotation of the whole element, in degrees: plate, artwork and text.</summary>
     public double Rotation { get; set; }
+
+    /// <summary>
+    /// Horizontal stretch of the lettering, 1 is normal. Alt-resizing text in the Display Studio
+    /// records a non-uniform stretch here so the distortion is part of the saved artwork and
+    /// renders the same on the studio canvas, preview and every audience output.
+    /// </summary>
+    public double TextScaleX { get; set; } = 1;
+
+    /// <summary>Vertical stretch of the lettering, 1 is normal. See <see cref="TextScaleX"/>.</summary>
+    public double TextScaleY { get; set; } = 1;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsTextDistorted => Math.Abs(TextScaleX - 1) > 0.001 || Math.Abs(TextScaleY - 1) > 0.001;
 
     /// <summary>Outline drawn around the element. Zero hides the border entirely.</summary>
     public double BorderThickness { get; set; }
@@ -1082,6 +1104,9 @@ public sealed class ScorebugLayout
     /// </summary>
     public MotionClip? DefaultScoreAnimation { get; set; }
 
+    /// <summary>How far the default score motion jumps when it is a Spin flip, in design pixels.</summary>
+    public double DefaultScoreAnimationJumpHeight { get; set; } = 20;
+
     /// <summary>The motion one score change plays: its own value first, then the layout default.</summary>
     public MotionClip? ScoreMotionFor(int amount) =>
         ScoreAnimationForAmount(amount)
@@ -1174,10 +1199,22 @@ public sealed class ScorebugLayout
         var existing = ScoreAnimations.FirstOrDefault(rule => rule.Amount == amount);
         var target = existing?.TargetId ?? "";
         var seconds = existing?.Seconds;
+        var jumpHeight = existing?.JumpHeight ?? 20;
         ScoreAnimations.RemoveAll(rule => rule.Amount == amount);
         if (clip is null || clip.IsEmpty) return;
-        ScoreAnimations.Add(new ScoreAnimationRule { Amount = amount, Clip = clip, TargetId = target, Seconds = seconds });
+        var stored = clip.Snapshot();
+        MotionClip.ApplySpinFlipJumpHeight(stored, jumpHeight);
+        ScoreAnimations.Add(new ScoreAnimationRule { Amount = amount, Clip = stored, TargetId = target, Seconds = seconds, JumpHeight = jumpHeight });
         ScoreAnimations = ScoreAnimations.OrderBy(rule => rule.Amount).ToList();
+    }
+
+    /// <summary>Sets how high a Spin flip score motion jumps, in design pixels (0–300).</summary>
+    public void SetScoreAnimationJumpHeight(int amount, double jumpHeight)
+    {
+        var rule = ScoreAnimations?.FirstOrDefault(candidate => candidate.Amount == amount);
+        if (rule is null) return;
+        rule.JumpHeight = Math.Clamp(double.IsFinite(jumpHeight) ? jumpHeight : 20, 0, 300);
+        MotionClip.ApplySpinFlipJumpHeight(rule.Clip, rule.JumpHeight);
     }
 
     /// <summary>Sets how long one score value's motion runs, or null to keep the clip's length.</summary>
@@ -1203,6 +1240,14 @@ public sealed class ScorebugLayout
     {
         DefaultScoreAnimation = clip is null || clip.IsEmpty ? null : clip.Snapshot();
         DefaultScoreAnimationTargetId = (targetId ?? "").Trim();
+        MotionClip.ApplySpinFlipJumpHeight(DefaultScoreAnimation, DefaultScoreAnimationJumpHeight);
+    }
+
+    /// <summary>Sets how high the default score motion jumps when it is a Spin flip.</summary>
+    public void SetDefaultScoreAnimationJumpHeight(double jumpHeight)
+    {
+        DefaultScoreAnimationJumpHeight = Math.Clamp(double.IsFinite(jumpHeight) ? jumpHeight : 20, 0, 300);
+        MotionClip.ApplySpinFlipJumpHeight(DefaultScoreAnimation, DefaultScoreAnimationJumpHeight);
     }
 
     /// <summary>Aims the default score motion at a layer. Empty means the automatic choice.</summary>
@@ -1892,6 +1937,7 @@ public sealed class ScorebugCatalog
             ScoreAnimations = first.ScoreAnimations,
             DefaultScoreAnimation = first.DefaultScoreAnimation,
             DefaultScoreAnimationTargetId = first.DefaultScoreAnimationTargetId,
+            DefaultScoreAnimationJumpHeight = first.DefaultScoreAnimationJumpHeight,
             TransitionVideoPath = first.TransitionVideoPath,
             TransitionVideoStartSeconds = first.TransitionVideoStartSeconds,
             TransitionVideoChromaKeyColor = first.TransitionVideoChromaKeyColor,
@@ -2278,6 +2324,9 @@ public sealed class ScorebugCatalog
                     .OrderBy(rule => rule.Amount).ToList();
                 layout.DefaultScoreAnimation?.Normalize();
                 layout.DefaultScoreAnimationTargetId = (layout.DefaultScoreAnimationTargetId ?? "").Trim();
+                layout.DefaultScoreAnimationJumpHeight = Math.Clamp(
+                    double.IsFinite(layout.DefaultScoreAnimationJumpHeight) ? layout.DefaultScoreAnimationJumpHeight : 20, 0, 300);
+                MotionClip.ApplySpinFlipJumpHeight(layout.DefaultScoreAnimation, layout.DefaultScoreAnimationJumpHeight);
                 layout.TransitionVideoChromaKeys = ChromaKeySpec.NormalizeAll(
                     layout.TransitionVideoChromaKeys, layout.TransitionVideoChromaKeyColor,
                     layout.TransitionVideoChromaKeyTolerance);
@@ -2342,6 +2391,8 @@ public sealed class ScorebugCatalog
                     item.FontSize = Math.Clamp(double.IsFinite(item.FontSize) ? item.FontSize : 24, 8, 480);
                     item.Opacity = Math.Clamp(double.IsFinite(item.Opacity) ? item.Opacity : 1, 0, 1);
                     item.Rotation = Math.Clamp(double.IsFinite(item.Rotation) ? item.Rotation : 0, -360, 360);
+                    item.TextScaleX = Math.Clamp(double.IsFinite(item.TextScaleX) && item.TextScaleX > 0 ? item.TextScaleX : 1, 0.05, 8);
+                    item.TextScaleY = Math.Clamp(double.IsFinite(item.TextScaleY) && item.TextScaleY > 0 ? item.TextScaleY : 1, 0.05, 8);
                     item.BorderThickness = Math.Clamp(double.IsFinite(item.BorderThickness) ? item.BorderThickness : 0, 0, 40);
                     item.TransitionSeconds = Math.Clamp(double.IsFinite(item.TransitionSeconds) ? item.TransitionSeconds : 0.2, 0, 5);
                     item.TimelineIn = Math.Clamp(double.IsFinite(item.TimelineIn) ? item.TimelineIn : 0, 0, 3600);
@@ -3340,8 +3391,10 @@ public sealed class ScorebugCatalog
                 foreach (var rule in layout.ScoreAnimations ?? [])
                     text.Append("SA|").Append(rule.Amount).Append('|')
                         .Append(rule.Seconds?.ToString("0.###") ?? "auto").Append('|')
-                        .Append(rule.TargetId).Append('\n');
-                text.Append("SD|").Append(layout.DefaultScoreAnimationTargetId).Append('\n');
+                        .Append(rule.TargetId).Append('|')
+                        .Append(rule.JumpHeight.ToString("0.###")).Append('\n');
+                text.Append("SD|").Append(layout.DefaultScoreAnimationTargetId)
+                    .Append('|').Append(layout.DefaultScoreAnimationJumpHeight.ToString("0.###")).Append('\n');
             }
             parts.Add(($"display {display.Name}", SignatureHash(text.ToString())));
         }
@@ -3527,6 +3580,17 @@ public sealed class ScorebugCatalog
         if (amount == 0) return;
         Update(layout => layout.SetScoreAnimationTarget(amount, targetId));
     }
+
+    /// <summary>Sets how high one score change's Spin flip jumps, in design pixels.</summary>
+    public void ApplyScoreAnimationJumpHeightToLayout(int amount, double jumpHeight)
+    {
+        if (amount == 0) return;
+        Update(layout => layout.SetScoreAnimationJumpHeight(amount, jumpHeight));
+    }
+
+    /// <summary>Sets how high the default score motion's Spin flip jumps, in design pixels.</summary>
+    public void ApplyDefaultScoreAnimationJumpHeightToLayout(double jumpHeight) =>
+        Update(layout => layout.SetDefaultScoreAnimationJumpHeight(jumpHeight));
 
     /// <summary>Aims the default score motion at a layer. Empty means the automatic choice.</summary>
     public void ApplyDefaultScoreAnimationTargetToLayout(string? targetId) =>

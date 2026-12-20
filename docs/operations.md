@@ -73,7 +73,7 @@ network drop or a machine rejoining. A network drop never clears a machine's loc
 link listens on all interfaces, so it works on a LAN, Tailscale or any other VPN.
 
 Shared parts are `game`, `design`, `venue`, `media`, `camera`, `preview`, `review`, `replay`,
-`playback` and `files`. Opening or importing a `.spg`, starting or saving a game, taking a layout,
+`playback`, `files` and `windows`. Opening or importing a `.spg`, starting or saving a game, taking a layout,
 state or layer to air, switching a camera, cueing media or a saved replay, logging or editing a play,
 and saving a replay desk file all notify the link at once. The current media/replay cue and its
 play/pause state ride in `playback`, so taking media to air on one machine takes it to air on the
@@ -90,19 +90,53 @@ not flip-flop paths. Camera, screen, microphone and speaker entries are virtual 
 transferred. Annotation sidecars reload the open clip drawing when they arrive. Review library
 data (`review/<game>.json`: plays, cutups, saved views, publishes and cutup outputs) syncs in the
 `review` section and through file transfer. Replay Booth layout/offsets/sequences and Replay
-Switch pages sync from `replay-booth.json`, `replay-sequences.json` and `replay-switch.json`; an
-already open Replay Booth or Replay Switch picks the new file up on its next open or activation.
+Switch pages sync from `replay-booth.json`, `replay-sequences.json` and `replay-switch.json`. An
+already open Replay Booth or Replay Switch loads the new files immediately when Work Together
+applies them (and when the files change on disk), without reopening the window. The `windows`
+section carries the other operator-window state: the Multiview wall layout, Talkback pages and
+current page, Live Switch choices, Live Clips fills and the Stage 5 House operations state. Open
+windows apply these changes live, and preferences are never copied automatically.
 
 Work Together still does not sync these local parts:
 
 - Preferences and keybinds (`preferences.json`, `keybinds.json`): theme, interface colors, hints,
-  remote password and port, operator lock, update feed, recording intervals and annotation shadow.
-- Operations state (`operations.json`): failover, rehearsal, audits, backups/rollouts, Work
-  Together settings and `collab-state.json`; autosaves, logs and local backups.
-- Talkback pages and peer list (`talkback.json`, `talkback-peers.json`), Stream Studio/provider
-  settings (`streams.json`), and the Multiview wall layout (`multiview-wall.json`).
+  remote password and port, operator lock, update feed, recording intervals, annotation shadow,
+  Talkback peer list and Stream Studio/provider settings (`streams.json`).
+- Machine-local operations settings in `operations.json`: failover identity, rehearsal switch,
+  audit/backup/rollout local history, Work Together settings and `collab-state.json`; autosaves,
+  logs and local backups. The shared House part (capture settings, retention, archive, venues,
+  review failover and review journals) travels in `windows`.
 - Hardware and capture-device bindings, local output windows and headend state, the phone remote
-  and HTTP API state, data-feed and League Cloud settings, and open-window/layout state.
+  and HTTP API state, data-feed and League Cloud settings.
+
+## Capture, storage and House (Stage 5)
+
+**Camera settings and health.** Open **Capture settings…** beside a camera item (or on the Media
+tab's camera rail). Each camera has resolution, frame rate, exposure lock and exposure, audio on
+record, buffer length, reconnect and clock offset. The media rail shows a live health line and
+camera tile tooltips name any degraded camera and its reason; capture reconnects with backoff and
+rejects stale frames from before a reconnect. Camera clips finalize with a SHA-256 digest, and
+full-disk recording stops with one clear message. Replay buffer policy keeps a chosen length per
+angle, spills to disk when configured, and drops the oldest angle's oldest frames under memory
+pressure instead of stopping every recording. Audio on record writes a matching WAV sidecar.
+
+**Operations → Pre-Show / Retention / Venues.** Pre-Show runs one pass or fail list: cameras
+present and online, degraded cameras and reasons, clock drift, buffer depth, disk headroom, pack
+storage, permissions and licences. Retention previews rules against the current library before
+saving, keeps pinned and cutup-referenced media, warns before quota and can archive to an external
+drive or network share with a verify pass that reads every file back. Storage shows what each game
+costs, the ring buffer that can be freed safely, and one action to free the buffer while keeping
+published cutups. Venues registers remote venues, cameras, desks and permissions, and a disabled
+venue never exposes its cameras. Review Failover names the recording machine, runs a timed
+rehearsal and adopts in-progress marks; marks are written to the journal as they are made so a
+failover loses nothing.
+
+**Review audit and archive.** Marking, logging, editing, drawing, publishing and deleting in the
+review product join the audit trail with the machine name and time. Published cutups keep their
+recipe and archived clip list; the Archive picker in the Review Library can re-export a video or
+offline pack without the source game while the archived clips still exist. Deleting media that a
+play, cutup or published cutup references is refused first with the reference named. Pack exports
+stage beside the destination and reserve free space, so an export cannot fill the system drive.
 
 ## Review library (Stage 3)
 

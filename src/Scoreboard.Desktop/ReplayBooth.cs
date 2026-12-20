@@ -98,6 +98,7 @@ public static class ReplaySequenceStore
         {
             try
             {
+                ReplayLiveReload.SuppressLocalWrites();
                 File.WriteAllText(AppPaths.Combine("replay-sequences.json"),
                     JsonSerializer.Serialize(sequences.ToList(), new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -138,6 +139,7 @@ public static class ReplayBoothSettingsStore
         {
             try
             {
+                ReplayLiveReload.SuppressLocalWrites();
                 File.WriteAllText(AppPaths.Combine("replay-booth.json"),
                     JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -245,7 +247,7 @@ public sealed class ReplayBoothController : IDisposable
     readonly Dictionary<int, ReplayFeed> _feeds = [];
     readonly Dictionary<int, List<CameraSegment>> _segments = [];
     readonly Dictionary<int, (BitmapSource Frame, byte[] Data)> _liveJpegCache = [];
-    readonly ReplayBoothSettings _settings = ReplayBoothSettingsStore.Load();
+    ReplayBoothSettings _settings = ReplayBoothSettingsStore.Load();
     int _selected;
     bool _active;
     bool _prepared;
@@ -259,7 +261,7 @@ public sealed class ReplayBoothController : IDisposable
     readonly Dictionary<int, long> _lastVersion = [];
     readonly Dictionary<int, DateTime> _lastVersionAt = [];
     // Replay sequences: the saved replays, and the one currently playing to air.
-    readonly List<ReplaySequence> _sequences = ReplaySequenceStore.Load();
+    List<ReplaySequence> _sequences = ReplaySequenceStore.Load();
     ReplaySequence? _sequenceOnAir;
     int _sequenceStepIndex;
     DateTime _sequenceStepStarted = DateTime.MinValue;
@@ -275,6 +277,50 @@ public sealed class ReplayBoothController : IDisposable
         _preferences = preferences;
         _ui = Dispatcher.CurrentDispatcher;
         _timer.Tick += (_, _) => Refresh();
+        // Work Together replay updates and external replay file changes reach an open booth
+        // controller even when neither Replay Booth nor Replay Switch is on screen yet.
+        ReplayLiveReload.Changed += OnSharedFilesChanged;
+    }
+
+    /// <summary>Raised after the shared replay settings, sequences or prefs were reloaded.</summary>
+    public event Action? SharedStateChanged;
+
+    /// <summary>The shared-file revision this controller last loaded.</summary>
+    public long SharedVersion { get; private set; }
+
+    void OnSharedFilesChanged(ReplayLiveReloadReason reason)
+    {
+        if (_ui.CheckAccess()) ReloadSharedState();
+        else _ui.BeginInvoke(new Action(ReloadSharedState));
+    }
+
+    /// <summary>
+    /// Reloads the booth settings, saved sequences and replay preferences from disk and refreshes
+    /// the camera list. Safe to call while a window is open; it does not write any files back.
+    /// </summary>
+    public void ReloadSharedState()
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(new Action(ReloadSharedState)); return; }
+        SharedVersion = ReplayLiveReload.Version;
+        ReplayLiveReload.CopySharedPreferences(_preferences);
+        _settings = ReplayBoothSettingsStore.Load();
+        _sequences = ReplaySequenceStore.Load();
+        _previewClips.Clear();
+        var previousIndex = SelectedCamera?.Index ?? -1;
+        RefreshCameras();
+        if (!SequenceOnAir && _cameras.Count > 0)
+        {
+            var sport = _engine.State.SportId ?? "";
+            var preferred = _settings.SportCameras.TryGetValue(sport, out var bySport) && !string.IsNullOrWhiteSpace(bySport)
+                ? bySport
+                : _settings.LastCameraPath;
+            var preferredIndex = _cameras.FindIndex(camera => string.Equals(camera.Path, preferred, StringComparison.OrdinalIgnoreCase));
+            var keptIndex = _cameras.FindIndex(camera => camera.Index == previousIndex);
+            _selected = preferredIndex >= 0 ? preferredIndex : keptIndex >= 0 ? keptIndex : _cameras.Count > 0 ? 0 : -1;
+        }
+        // An open replay keeps its playhead and decoder; only the settings and camera list changed.
+        if (_active && _prepared) RefreshBuffer();
+        SharedStateChanged?.Invoke();
     }
 
     public IReadOnlyList<ReplayBoothCamera> Cameras => _cameras;
@@ -1410,6 +1456,8 @@ public sealed class ReplayBoothController : IDisposable
     public void Dispose()
     {
         _timer.Stop();
+        ReplayLiveReload.Changed -= OnSharedFilesChanged;
+        SharedStateChanged = null;
         foreach (var feed in _feeds.Values) feed.Dispose();
         _feeds.Clear();
         _segments.Clear();

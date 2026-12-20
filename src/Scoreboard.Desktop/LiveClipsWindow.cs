@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,6 +20,23 @@ namespace Scoreboard.Desktop;
 /// </summary>
 public sealed class LiveClipsWindow : Window
 {
+    static readonly List<LiveClipsWindow> OpenWindows = [];
+    bool _applyingShared;
+
+    /// <summary>The fill values Work Together shares: loaded/staged clips, cameras, mark-in and selected fill.</summary>
+    public sealed class LiveClipsSharedState
+    {
+        public string EntryA { get; set; } = "";
+        public string EntryB { get; set; } = "";
+        public string StagedA { get; set; } = "";
+        public string StagedB { get; set; } = "";
+        public int? CameraA { get; set; }
+        public int? CameraB { get; set; }
+        public double MarkInA { get; set; }
+        public double MarkInB { get; set; }
+        public int Target { get; set; }
+    }
+
     readonly MediaSession? _session;
     readonly MediaPlayback? _playback;
     readonly VenueStore _venue;
@@ -107,6 +125,7 @@ public sealed class LiveClipsWindow : Window
     BitmapSource? _stillBitmap;
     string _drawKey = "";
     string _drawPublished = "";
+    string _drawAudited = "";
     int _drawFrame = -1;
     bool _drawOn;
     bool _drawLoading;
@@ -118,6 +137,7 @@ public sealed class LiveClipsWindow : Window
         ScorebugCatalog? catalog = null, GameEngine? engine = null, UserPreferences? preferences = null)
     {
         _session = session;
+        OpenWindows.Add(this);
         _playback = playback;
         _venue = venue;
         _catalog = catalog;
@@ -172,6 +192,7 @@ public sealed class LiveClipsWindow : Window
         RefreshChoices();
         SelectTarget(0);
         RefreshTagBoxes();
+        ApplySavedSharedState();
     }
 
     public ClipChannelPlayer ChannelA => _channelA;
@@ -638,6 +659,21 @@ public sealed class LiveClipsWindow : Window
         if (_drawEntry is null || string.IsNullOrWhiteSpace(_drawLayer.DocumentPath)) return;
         if (_drawLayer.Document.Sets.All(set => set.Marks.Count == 0)) return;
         _drawLayer.Save();
+        AuditDrawSaved(_drawEntry);
+    }
+
+    /// <summary>Adds one review audit entry for the drawing the operator saved on this clip. A
+    /// repeated save of the same marks does not flood the trail.</summary>
+    void AuditDrawSaved(MediaEntry entry)
+    {
+        var sets = _drawLayer.Document.Sets;
+        var marks = sets.Sum(set => set.Marks.Count);
+        if (marks <= 0) return;
+        var points = sets.Sum(set => set.Marks.Sum(mark => mark.Points.Count));
+        var signature = $"{entry.Path}|{_drawLayer.ActiveSetId}|{marks}|{points}";
+        if (string.Equals(signature, _drawAudited, StringComparison.Ordinal)) return;
+        _drawAudited = signature;
+        ReviewAuditWiring.AuditDraw($"Live Clips drawing · {entry.Label} · {marks} mark{(marks == 1 ? "" : "s")}");
     }
 
     void ExportAnnotated()
@@ -666,7 +702,11 @@ public sealed class LiveClipsWindow : Window
             if (dialog.ShowDialog(this) != true) return;
             var result = AnnotationExport.ExportStill(source, dialog.FileName, _drawLayer.Document, 0, -1);
             _status.Text = result.Message;
-            if (result.Success) _drawPublished = "";
+            if (result.Success)
+            {
+                _drawPublished = "";
+                ReviewAuditWiring.AuditPublish($"Live Clips annotated still · {entry.Label} · {dialog.FileName}");
+            }
             return;
         }
         if (!File.Exists(entry.Path)) { _status.Text = "EXPORT · the clip file was not found"; return; }
@@ -681,6 +721,8 @@ public sealed class LiveClipsWindow : Window
         var clipResult = AnnotationExport.ExportClip(entry.Path, clipDialog.FileName, _drawLayer.Document,
             0, 0, duration, DrawFps, entry.IsCamera ? entry.CameraIndex : -1);
         _status.Text = clipResult.Message;
+        if (clipResult.Success)
+            ReviewAuditWiring.AuditPublish($"Live Clips annotated clip · {entry.Label} · {clipDialog.FileName}");
     }
 
     string OutputName(bool preview)
@@ -1315,7 +1357,8 @@ public sealed class LiveClipsWindow : Window
         ResetMark(channel, player);
         player.SetMuted(false);
         // The preview monitors follow the loaded clip; the audience monitor keeps the live cue.
-        _playback?.SetPreview(entry);
+        // A peer apply restores the fill without changing this machine's shared preview cue.
+        if (!_applyingShared) _playback?.SetPreview(entry);
         if (channel == 0) { _entryA = entry; _cameraIndexA = null; _channelAStatus.Text = $"{entry.Label} · loaded"; }
         else { _entryB = entry; _cameraIndexB = null; _channelBStatus.Text = $"{entry.Label} · loaded"; }
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
@@ -1398,7 +1441,7 @@ public sealed class LiveClipsWindow : Window
         else { _entryB = null; _stagedB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
-        _playback?.SetPreview(null);
+        if (!_applyingShared) _playback?.SetPreview(null);
         RefreshTagBox(channel);
         if (_onAirFill == channel)
         {
@@ -1484,8 +1527,161 @@ public sealed class LiveClipsWindow : Window
         UpdateOutputSection();
     }
 
+    /// <summary>This window's shared fill values as JSON.</summary>
+    public string CaptureSharedWindowJson()
+    {
+        string PathOf(MediaEntry? entry) => entry is null || entry.IsCamera ? "" : _session?.SharedPath(entry.Path) ?? entry.Path;
+        int? CameraOf(MediaEntry? entry, int? index) => entry is { IsCamera: true } ? entry.CameraIndex : index;
+        return JsonSerializer.Serialize(new LiveClipsSharedState
+        {
+            EntryA = PathOf(_entryA), EntryB = PathOf(_entryB),
+            StagedA = PathOf(_stagedA), StagedB = PathOf(_stagedB),
+            CameraA = CameraOf(_entryA, _cameraIndexA), CameraB = CameraOf(_entryB, _cameraIndexB),
+            MarkInA = _markIn[0], MarkInB = _markIn[1], Target = _target
+        });
+    }
+
+    public static string CaptureSharedJson()
+    {
+        var open = OpenWindows.FirstOrDefault(window => window.IsLoaded) ?? OpenWindows.FirstOrDefault();
+        if (open is not null) return open.CaptureSharedWindowJson();
+        try
+        {
+            var path = AppPaths.Combine("live-clips.json");
+            return File.Exists(path) ? File.ReadAllText(path) : "";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>Applies shared fill values to every open window and saves them for the next one.</summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        LiveClipsSharedState? state;
+        try { state = JsonSerializer.Deserialize<LiveClipsSharedState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+        catch { return false; }
+        if (state is null) return false;
+        foreach (var window in OpenWindows.ToArray()) window.ApplySharedState(state);
+        return WriteSharedState(json);
+    }
+
+    void ApplySavedSharedState()
+    {
+        try
+        {
+            var path = AppPaths.Combine("live-clips.json");
+            if (!File.Exists(path)) return;
+            var state = JsonSerializer.Deserialize<LiveClipsSharedState>(File.ReadAllText(path),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (state is not null) ApplySharedState(state);
+        }
+        catch { }
+    }
+
+    static bool WriteSharedState(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            var path = AppPaths.Combine("live-clips.json");
+            var folder = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    void ApplySharedState(LiveClipsSharedState state)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ApplySharedState(state))); return; }
+        if (_applyingShared) return;
+        _applyingShared = true;
+        try
+        {
+            SelectTarget(state.Target == 1 ? 1 : 0);
+            ApplyFill(0, state.EntryA, state.StagedA, state.CameraA, state.MarkInA);
+            ApplyFill(1, state.EntryB, state.StagedB, state.CameraB, state.MarkInB);
+        }
+        finally { _applyingShared = false; }
+    }
+
+    void ApplyFill(int channel, string entryPath, string stagedPath, int? cameraIndex, double markIn)
+    {
+        var player = channel == 0 ? _channelA : _channelB;
+        var current = TakeEntry(channel);
+        if (cameraIndex is int camera)
+        {
+            var cameraEntry = ResolveCameraEntry(camera);
+            if (cameraEntry is not null && (!ReferenceEquals(current, cameraEntry) || current?.CameraIndex != camera))
+                LoadCamera(cameraEntry, channel);
+        }
+        else if (!string.IsNullOrWhiteSpace(entryPath))
+        {
+            var entry = ResolveClipEntry(entryPath);
+            if (entry is not null && !SameClip(current, entry)) LoadClip(entry, channel);
+            var staged = ResolveClipEntry(stagedPath);
+            if (staged is not null && !SameClip(channel == 0 ? _stagedA : _stagedB, staged))
+            {
+                if (channel == 0) _stagedA = staged; else _stagedB = staged;
+                RefreshTagBox(channel);
+            }
+            if (double.IsFinite(markIn) && markIn >= 0 && Math.Abs(_markIn[channel] - markIn) > 0.001)
+            {
+                _markIn[channel] = markIn;
+                if (_markSlider[channel] is { } slider)
+                {
+                    _markSyncing = true;
+                    slider.Maximum = player.Duration > 0.1 ? player.Duration : 7200;
+                    slider.Value = Math.Min(markIn, slider.Maximum);
+                    _markSyncing = false;
+                }
+                if (_markLabel[channel] is { } label) label.Text = $"MARK IN {Stamp(markIn)}";
+            }
+        }
+        else if (current is not null && !FillIsLive(channel))
+        {
+            Clear(channel);
+        }
+    }
+
+    MediaEntry? ResolveClipEntry(string? sharedPath)
+    {
+        if (_session is null || string.IsNullOrWhiteSpace(sharedPath)) return null;
+        var remote = sharedPath.Trim();
+        var local = CollabFiles.LocalMediaPath(remote);
+        return _session.Library.FirstOrDefault(entry => entry is { IsCamera: false, IsMicrophone: false, IsScreen: false, IsSpeaker: false }
+            && (string.Equals(entry.Path, remote, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Path, local, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(_session.SharedPath(entry.Path), remote, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    MediaEntry? ResolveCameraEntry(int cameraIndex)
+    {
+        var fromLibrary = _session?.Library.FirstOrDefault(entry => entry.IsCamera && entry.CameraIndex == cameraIndex);
+        if (fromLibrary is not null) return fromLibrary;
+        var device = _session?.CameraDevices().FirstOrDefault(item => item.Index == cameraIndex);
+        if (device is null && _session is not null) return null;
+        var label = device?.Label ?? $"Camera {cameraIndex + 1}";
+        return new MediaEntry(MediaLibrary.CameraPath(cameraIndex), "Camera", Name: label);
+    }
+
+    bool SameClip(MediaEntry? left, MediaEntry? right)
+    {
+        if (left is null || right is null) return ReferenceEquals(left, right);
+        if (left.IsCamera || right.IsCamera) return left.IsCamera && right.IsCamera && left.CameraIndex == right.CameraIndex;
+        var leftPath = _session?.SharedPath(left.Path) ?? left.Path;
+        var rightPath = _session?.SharedPath(right.Path) ?? right.Path;
+        return string.Equals(leftPath, rightPath, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(left.Path, right.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
     void Shutdown()
     {
+        OpenWindows.Remove(this);
+        WriteSharedState(CaptureSharedWindowJson());
         _watch.Stop();
         _drawWatch.Stop();
         SaveDrawDocument();

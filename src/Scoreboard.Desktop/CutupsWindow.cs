@@ -74,7 +74,11 @@ public sealed class CutupsWindow : Window
     readonly CheckBox _useRecipe = new() { Content = "Recipe-driven (rebuild adds new matching plays)" };
     readonly TextBlock _cutupSummary = new() { Margin = new Thickness(0, 4, 0, 4), TextWrapping = TextWrapping.Wrap };
     readonly Button _publishVideo = new(), _publishAnnotated = new(), _publishPack = new();
+    readonly Button _reexportVideo = new(), _reexportPack = new();
+    readonly ComboBox _archiveBox = new() { MinWidth = 190 };
     readonly TextBlock _cutupStatus = new() { TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock _archiveStatus = new() { TextWrapping = TextWrapping.Wrap };
+    bool _archiveLoading;
 
     // Report controls
     readonly TextBox _reportOpponent = new() { Width = 150 };
@@ -681,6 +685,7 @@ public sealed class CutupsWindow : Window
         view.CreatedBy = Environment.UserName;
         _hub.Document.SaveView(view);
         _hub.Save();
+        ReviewAuditWiring.AuditAction("Saved view saved", $"{name} · {_filter.Describe()}");
         _savedViewName.Text = "";
         RefreshSavedViews(view.Id);
         SetStatus($"VIEW SAVED · {name} · {_filter.Describe()}");
@@ -695,6 +700,7 @@ public sealed class CutupsWindow : Window
         }
         _hub.Document.DeleteView(view.Id);
         _hub.Save();
+        ReviewAuditWiring.AuditDelete($"Saved view {view.Name}");
         RefreshSavedViews(null);
         SetStatus($"VIEW DELETED · {view.Name}");
     }
@@ -807,9 +813,22 @@ public sealed class CutupsWindow : Window
         publishRow.Children.Add(_publishPack);
         sidePanel.Children.Add(publishRow);
         sidePanel.Children.Add(_cutupStatus);
+        var archiveRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
+        archiveRow.Children.Add(Label("PUBLISHED ARCHIVE"));
+        _archiveBox.DisplayMemberPath = "Label";
+        _archiveBox.ToolTip = "Pick a published cutup whose recipe and clips were saved for re-export";
+        archiveRow.Children.Add(_archiveBox);
+        StyleButton(_reexportVideo, "Re-export video…");
+        StyleButton(_reexportPack, "Re-export pack…");
+        _reexportVideo.Click += (_, _) => ReexportArchived(PublishKind.Video);
+        _reexportPack.Click += (_, _) => ReexportArchived(PublishKind.ReviewPack);
+        archiveRow.Children.Add(_reexportVideo);
+        archiveRow.Children.Add(_reexportPack);
+        sidePanel.Children.Add(archiveRow);
+        sidePanel.Children.Add(_archiveStatus);
         sidePanel.Children.Add(new TextBlock
         {
-            Text = "Publishing checks every play's clip first. A missing clip or an empty trim refuses and names the play, so no short file is written.",
+            Text = "Publishing checks every play's clip first. A missing clip or an empty trim refuses and names the play, so no short file is written. A published cutup is archived with its recipe so it can be re-exported later even after the source game is archived.",
             FontSize = 10,
             TextWrapping = TextWrapping.Wrap,
             Foreground = Brush("OperatorTextBrush", Color.FromRgb(147, 160, 178)),
@@ -834,6 +853,7 @@ public sealed class CutupsWindow : Window
 
     void RefreshCutups(string? selectId = null)
     {
+        RefreshArchive();
         _cutupLoading = true;
         try
         {
@@ -846,6 +866,89 @@ public sealed class CutupsWindow : Window
             LoadCutup();
         }
         finally { _cutupLoading = false; }
+    }
+
+    void RefreshArchive(string? selectId = null)
+    {
+        if (_archiveLoading) return;
+        _archiveLoading = true;
+        try
+        {
+            var previous = selectId ?? (_archiveBox.SelectedItem as ArchiveChoice)?.Archived.CutupId;
+            var archived = ReviewAuditWiring.ArchivedCutups()
+                .Where(cutup => !string.IsNullOrWhiteSpace(cutup.RecipeJson))
+                .Select(cutup => new ArchiveChoice(cutup))
+                .ToList();
+            _archiveBox.ItemsSource = archived;
+            _archiveBox.SelectedItem = archived.FirstOrDefault(choice =>
+                string.Equals(choice.Archived.CutupId, previous, StringComparison.OrdinalIgnoreCase))
+                ?? archived.FirstOrDefault();
+            _archiveStatus.Text = archived.Count == 0
+                ? "No published cutups are archived yet. Publishing a cutup saves its recipe and clip list for later re-export."
+                : "Re-export uses the saved recipe and archived clips, even when the source game is closed or archived.";
+        }
+        finally { _archiveLoading = false; }
+    }
+
+    async void ReexportArchived(PublishKind kind)
+    {
+        if (_publishing) return;
+        if (_archiveBox.SelectedItem is not ArchiveChoice choice)
+        {
+            _archiveStatus.Text = "Choose an archived cutup first. Publish a cutup once to archive its recipe.";
+            SetStatus("RE-EXPORT · no archived cutup chosen");
+            return;
+        }
+        var archived = choice.Archived;
+        if (!CutupPublisher.CanReexport(archived, out var reason))
+        {
+            _archiveStatus.Text = reason;
+            SetStatus("RE-EXPORT REFUSED · " + reason);
+            return;
+        }
+        var pack = kind == PublishKind.ReviewPack;
+        var dialog = new SaveFileDialog
+        {
+            Title = pack ? "Re-export archived review pack" : "Re-export archived cutup video",
+            Filter = pack ? "Review pack (*.zip)|*.zip" : "Video (*.mp4)|*.mp4",
+            DefaultExt = pack ? ".zip" : ".mp4",
+            FileName = SafeName(archived.Name) + (pack ? "-review-pack.zip" : ".mp4")
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        _publishing = true;
+        SetPublishEnabled(false);
+        _cutupStatus.Text = "Re-exporting " + archived.Name + "…";
+        _archiveStatus.Text = "Re-exporting " + archived.Name + "…";
+        SetStatus("RE-EXPORTING · " + archived.Name);
+        try
+        {
+            var outcome = await CutupPublisher.ReexportAsync(archived, kind, dialog.FileName,
+                message => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _archiveStatus.Text = message;
+                    _cutupStatus.Text = message;
+                })), Environment.UserName);
+            _archiveStatus.Text = outcome.Message;
+            _cutupStatus.Text = outcome.Message;
+            SetStatus(outcome.Message);
+            if (outcome.Success)
+            {
+                RefreshReports();
+                RefreshArchive(archived.CutupId);
+            }
+        }
+        catch (Exception ex)
+        {
+            var message = "Re-export failed: " + ex.Message;
+            _archiveStatus.Text = message;
+            _cutupStatus.Text = message;
+            SetStatus("RE-EXPORT FAILED · " + ex.Message);
+        }
+        finally
+        {
+            _publishing = false;
+            SetPublishEnabled(_currentCutup is { PlayCount: > 0 });
+        }
     }
 
     void LoadCutup()
@@ -970,6 +1073,7 @@ public sealed class CutupsWindow : Window
         var name = _currentCutup.Name;
         _hub.Document.DeleteCutup(_currentCutup.Id);
         _hub.Save();
+        ReviewAuditWiring.AuditDelete($"Cutup {name}");
         _currentCutup = null;
         RefreshCutups();
         SetStatus($"CUTUP DELETED · {name}");
@@ -1081,8 +1185,10 @@ public sealed class CutupsWindow : Window
     {
         if (_currentCutup is null || _cutupEntries.SelectedIndex < 0) return;
         var index = _cutupEntries.SelectedIndex;
+        var removed = _currentCutup.Entries[index];
         _currentCutup.Entries.RemoveAt(index);
         SaveCurrentCutup();
+        ReviewAuditWiring.AuditAction("Cutup entry removed", $"{_currentCutup.Name} · {DescribeEntry(removed)}");
         if (_cutupEntries.Items.Count > 0) _cutupEntries.SelectedIndex = Math.Min(index, _cutupEntries.Items.Count - 1);
         SetStatus("CUTUP · entry removed");
     }
@@ -1478,5 +1584,13 @@ public sealed class CutupsWindow : Window
     {
         var clean = new string((name ?? "report").Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character).ToArray()).Trim();
         return clean.Length == 0 ? "report" : clean;
+    }
+
+    sealed class ArchiveChoice
+    {
+        public ArchiveChoice(ArchivedCutup archived) => Archived = archived;
+        public ArchivedCutup Archived { get; }
+        public string Label => $"{Archived.Name}{(Archived.GameName.Length == 0 ? "" : " · " + Archived.GameName)} · {Archived.ArchivedClips.Count} archived clip{(Archived.ArchivedClips.Count == 1 ? "" : "s")}";
+        public override string ToString() => Label;
     }
 }

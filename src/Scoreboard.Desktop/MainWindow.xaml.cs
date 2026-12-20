@@ -241,6 +241,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _collab = new CollabLink(_operations.State.Collaboration, Dispatcher, CollabSnapshot, ApplyCollabSection,
             AppPaths.Combine("collab-state.json"));
         _operations.Saved += EnsureCollaboration;
+        // Review audit entries, cutup archives and failover marks join the live operations store.
+        ReviewAuditWiring.Attach(_operations);
         // Send every local edit the moment it is made: game values, graphics, venue, media,
         // camera routes and preview staging all notify the Work Together link directly.
         _engine.Changed += _collab.NotifyLocalChange;
@@ -250,6 +252,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _session.StateChanged += _collab.NotifyLocalChange;
         CameraRouting.Changed += _collab.NotifyLocalChange;
         PreviewSync.Changed += _collab.NotifyLocalChange;
+        WindowSync.Changed += _collab.NotifyLocalChange;
         // Review edits, media file manifests and newly arrived peer files use the same link.
         HookReviewHub(ReviewHub.Current);
         TouchlineRemote.Changed += OnTouchlineChanged;
@@ -295,7 +298,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _session.StateChanged -= _collab.NotifyLocalChange;
             CameraRouting.Changed -= _collab.NotifyLocalChange;
             PreviewSync.Changed -= _collab.NotifyLocalChange;
+            WindowSync.Changed -= _collab.NotifyLocalChange;
             _program.Changed -= _collab.NotifyLocalChange;
+            ReviewAuditWiring.Attach(null);
             _collab.PeerFilesReceived -= PeerFilesReceived;
             _collab.FileResolver = null;
             _collab.Dispose();
@@ -1210,6 +1215,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         CollaborationSections.Playback => _session.PlaybackSnapshot(),
         CollaborationSections.Files => CollabFiles.BuildManifestJson(CollabLocalFiles(),
             _operations.State.Collaboration.MachineId, _operations.State.Collaboration.MachineName),
+        CollaborationSections.Windows => WindowSync.CaptureJson(_operations),
         _ => ""
     };
 
@@ -1432,6 +1438,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             case CollaborationSections.Files:
             {
                 StatusText.Text = "WORK TOGETHER · media file list updated from another machine";
+                break;
+            }
+            case CollaborationSections.Windows:
+            {
+                if (WindowSync.ApplyJson(json, _operations))
+                    StatusText.Text = "WORK TOGETHER · window state updated from another machine";
                 break;
             }
         }
@@ -2231,14 +2243,22 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var board = BoardFor(displayId);
         if (annotations)
         {
-            var existing = _outputs.FirstOrDefault(output => output.IsVisible
-                && string.Equals(output.DisplayId, displayId, StringComparison.OrdinalIgnoreCase));
+            // Reuse any audience output for this display, even if it was minimised or hidden, so
+            // opening the Telestrator never replaces or closes the window on the projector.
+            var existing = _outputs.FirstOrDefault(output =>
+                string.Equals(output.DisplayId, displayId, StringComparison.OrdinalIgnoreCase));
             if (existing is not null)
             {
                 board.Open();
-                foreach (var other in _outputs.Where(output => output.IsVisible
+                foreach (var other in _outputs.Where(output => !ReferenceEquals(output, existing)
                     && string.Equals(output.DisplayId, displayId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (other.WindowState == WindowState.Minimized) other.WindowState = WindowState.Normal;
+                    if (!other.IsVisible) other.Show();
                     other.ShowAudienceInk();
+                }
+                if (!existing.IsVisible) existing.Show();
+                if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
                 existing.OpenAnnotationTools();
                 App.ActivateQuiet(existing);
                 return existing;

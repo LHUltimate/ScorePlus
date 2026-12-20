@@ -63,8 +63,8 @@ internal static class Stage8Smoke
             Show(window);
             window.UpdateLayout();
             Pump(TimeSpan.FromMilliseconds(120));
-            if (window.Pages.Items.Count != 6)
-                Fail($"the operations desk has {window.Pages.Items.Count} pages, not six");
+            if (window.Pages.Items.Count != 10)
+                Fail($"the operations desk has {window.Pages.Items.Count} pages, not ten");
             // A tab's content is skipped by the theme pass, and an unstyled ListBox keeps the
             // system's white plate: every list in this window used to be a white block.
             var listBackground = window.AuditList.Background as SolidColorBrush;
@@ -88,7 +88,7 @@ internal static class Stage8Smoke
                 Fail($"monitoring listed {window.MonitorList.Items.Count} surfaces, not the console and its display");
             if (window.FailoverText.Text.Length == 0)
                 Fail("the failover page has no state label");
-            Console.WriteLine("PASS: the operations desk opens with six pages, records the score, holds a publish in rehearsal and lists the building");
+            Console.WriteLine("PASS: the operations desk opens with ten pages (including Pre-Show, Retention and Venues), records the score, holds a publish in rehearsal and lists the building");
             window.Close();
 
             Link();

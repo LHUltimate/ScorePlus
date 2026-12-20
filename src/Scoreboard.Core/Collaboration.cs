@@ -19,7 +19,8 @@ public static class CollaborationSections
     public const string Replay = "replay";
     public const string Playback = "playback";
     public const string Files = "files";
-    public static readonly string[] All = [Game, Design, Venue, Media, Camera, Preview, Review, Replay, Playback, Files];
+    public const string Windows = "windows";
+    public static readonly string[] All = [Game, Design, Venue, Media, Camera, Preview, Review, Replay, Playback, Files, Windows];
 
     public static string Label(string? name) => (name ?? "").ToLowerInvariant() switch
     {
@@ -33,6 +34,7 @@ public static class CollaborationSections
         Replay => "replay desks",
         Playback => "media on air",
         Files => "media files",
+        Windows => "window state",
         _ => name ?? ""
     };
 }

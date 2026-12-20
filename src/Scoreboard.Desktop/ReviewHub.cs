@@ -33,8 +33,37 @@ public sealed class ReviewHub
     public GameEngine Engine => _engine;
     public MediaSession Session => _session;
 
-    /// <summary>The active replay desk marked range, so logging from live carries the desk range.</summary>
-    public ReplaySelection? ActiveSelection { get; set; }
+    ReplaySelection? _activeSelection;
+    string _activeMarkSignature = "";
+
+    /// <summary>The active replay desk marked range, so logging from live carries the desk range.
+    /// A changed range is written to the failover journal as soon as it is marked.</summary>
+    public ReplaySelection? ActiveSelection
+    {
+        get => _activeSelection;
+        set
+        {
+            _activeSelection = value;
+            RecordActiveMark(value);
+        }
+    }
+
+    void RecordActiveMark(ReplaySelection? selection)
+    {
+        if (selection is null) return;
+        var markIn = Math.Max(0, selection.MarkInBack);
+        var markOut = Math.Max(0, selection.MarkOutBack);
+        var signature = $"{markIn:0.###}|{markOut:0.###}|{selection.CameraIndex}";
+        if (string.Equals(signature, _activeMarkSignature, StringComparison.Ordinal)) return;
+        _activeMarkSignature = signature;
+        if (markIn <= 0.001 && markOut <= 0.001) return;
+        try
+        {
+            ReviewAuditWiring.RecordReviewMark(_gameId, "", markIn, markOut, selection.CameraIndex,
+                note: "Replay Booth mark");
+        }
+        catch { /* the desk must keep working even if the journal cannot be written */ }
+    }
 
     public event Action? Changed;
 
@@ -104,6 +133,11 @@ public sealed class ReviewHub
             var play = PlayRecord.FromGameState(_engine.State, _gameId, chosen);
             _document!.AddPlay(play);
             SaveInternal();
+            ReviewAuditWiring.AuditLog($"{play.Label} · {play.TitleLine}"
+                + (chosen is null ? "" : $" · range {chosen.MarkInBack:0.0}s–{chosen.MarkOutBack:0.0}s"));
+            if (chosen is not null && (chosen.MarkInBack > 0.001 || chosen.MarkOutBack > 0.001 || chosen.CameraIndex >= 0))
+                ReviewAuditWiring.RecordReviewMark(_gameId, play.Id, chosen.MarkInBack, chosen.MarkOutBack,
+                    chosen.CameraIndex, note: $"Logged {play.Label}");
             RaiseChanged();
             return play.Copy();
         });
@@ -121,6 +155,7 @@ public sealed class ReviewHub
             var updated = _document.UpdatePlay(copy);
             if (updated is null) return null;
             SaveInternal();
+            ReviewAuditWiring.AuditAction("Play updated", $"{updated.Label} · {updated.TitleLine}");
             RaiseChanged();
             return updated.Copy();
         });
@@ -132,8 +167,10 @@ public sealed class ReviewHub
         return OnUi(() =>
         {
             EnsureGame();
-            if (!_document!.DeletePlay(playId)) return false;
+            var existing = _document!.FindPlay(playId);
+            if (!_document.DeletePlay(playId)) return false;
             SaveInternal();
+            ReviewAuditWiring.AuditDelete(existing is null ? $"Play {playId}" : $"Play {existing.Label} · {existing.TitleLine}");
             RaiseChanged();
             return true;
         });

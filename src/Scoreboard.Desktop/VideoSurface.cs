@@ -119,6 +119,12 @@ public sealed class VideoSurface : Grid
             Stretch = Stretch.Fill,
             IsHitTestVisible = false
         };
+        // A camera or replay frame arrives at the sensor's native size (often 4K). High-quality
+        // filtering keeps a box in the scorebug or a downscaled studio preview sharp instead of
+        // turning fine detail into shimmer when the picture is reduced.
+        RenderOptions.SetBitmapScalingMode(_live, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_replay, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_video, BitmapScalingMode.HighQuality);
         // A surface built from an already-cropped element must start cropped, not wait for the
         // first property edit to call SetElement.
         ApplyCrop();
@@ -271,7 +277,15 @@ public sealed class VideoSurface : Grid
         Children.Insert(0, stacked);
     }
 
-    void SyncClip() => _clip.Rect = new Rect(0, 0, Math.Max(0, ActualWidth), Math.Max(0, ActualHeight));
+    void SyncClip()
+    {
+        _clip.Rect = new Rect(0, 0, Math.Max(0, ActualWidth), Math.Max(0, ActualHeight));
+        // The source may be much larger than the box (downscaled multiview tile or studio
+        // preview). Keep the same high-quality filter after layout so a resize does not drop it.
+        RenderOptions.SetBitmapScalingMode(_live, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_replay, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(_video, BitmapScalingMode.HighQuality);
+    }
 
     /// <summary>The source rectangle selected by the element's four crop percentages.</summary>
     Rect CropRect()

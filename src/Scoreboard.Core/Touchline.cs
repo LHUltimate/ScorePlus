@@ -1219,6 +1219,8 @@ public sealed class OfflinePackOptions
     public bool IncludeThumbnails { get; set; } = true;
     public DateTimeOffset? ExpiresUtc { get; set; }
     public bool Pinned { get; set; }
+    /// <summary>Free space kept on the destination drive after the pack is written.</summary>
+    public long ReserveFreeBytes { get; set; } = 64L * 1024 * 1024;
     public string Author { get; set; } = "";
     /// <summary>Optional filter used when neither a cutup nor explicit play ids are given.</summary>
     public PlayFilter? Filter { get; set; }
@@ -1402,6 +1404,18 @@ public static class TouchlinePackBuilder
             ExpiresUtc = options.ExpiresUtc,
             Pinned = options.Pinned
         };
+        // Refuse before writing anything when the destination drive cannot hold the pack and
+        // keep a safety reserve. The staging file is always beside the chosen output, never in
+        // the system temp folder, so a pack export cannot fill the system drive.
+        var requiredBytes = EstimateBuildBytes(plays, options);
+        if (!EnsureDestinationSpace(outputZipPath, requiredBytes, options.ReserveFreeBytes, out var spaceError))
+        {
+            result.Ok = false;
+            result.Message = spaceError;
+            result.Manifest = manifest;
+            result.Warnings.Add(spaceError);
+            return result;
+        }
         var files = new List<OfflinePackFile>();
         var unpackaged = new List<object>();
         string? tempPath = null;
@@ -1522,7 +1536,9 @@ public static class TouchlinePackBuilder
         catch (Exception ex)
         {
             result.Ok = false;
-            result.Message = "Could not build offline pack: " + ex.Message;
+            result.Message = IsDiskFull(ex)
+                ? "Could not build offline pack: the destination drive ran out of space. The partial file was removed; free space or choose another output folder."
+                : "Could not build offline pack: " + ex.Message;
             result.Manifest = manifest;
             result.Warnings.Add(ex.Message);
             return result;
@@ -1534,6 +1550,43 @@ public static class TouchlinePackBuilder
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
+    }
+
+    /// <summary>Builds a pack from an archived published cutup's recipe and archived clips, without
+    /// needing the source game or its review library to be open.</summary>
+    public static OfflinePackBuildResult BuildFromArchive(ArchivedCutup? archived, string outputZipPath,
+        OfflinePackOptions? options = null, TouchlineDocument? touchline = null,
+        CancellationToken cancellationToken = default, Func<string, string?>? clipResolver = null)
+    {
+        var result = new OfflinePackBuildResult { ZipPath = outputZipPath };
+        if (archived is null)
+        {
+            result.Ok = false;
+            result.Message = "That published cutup has no archive record.";
+            return result;
+        }
+        var recipe = CutupArchiveRecipe.Parse(archived.RecipeJson);
+        if (recipe is null)
+        {
+            result.Ok = false;
+            result.Message = "This cutup was published before its recipe was archived; publish it once more to keep its recipe.";
+            return result;
+        }
+        var missing = recipe.MissingClips(clipResolver);
+        if (missing.Count > 0)
+        {
+            result.Ok = false;
+            result.Message = "Re-export refused: archived clip" + (missing.Count == 1 ? " is" : "s are")
+                + " missing for " + string.Join("; ", missing) + ".";
+            return result;
+        }
+        var document = recipe.ToDocument(clipResolver);
+        var packOptions = options ?? new OfflinePackOptions();
+        packOptions.CutupId = recipe.Cutup.Id;
+        packOptions.Name = string.IsNullOrWhiteSpace(packOptions.Name)
+            ? (string.IsNullOrWhiteSpace(archived.Name) ? recipe.Cutup.Name : archived.Name)
+            : packOptions.Name;
+        return Build(document, outputZipPath, null, packOptions, touchline, cancellationToken);
     }
 
     /// <summary>Reads only manifest.json from a pack. Returns null when the file is missing or invalid.</summary>
@@ -1653,6 +1706,55 @@ public static class TouchlinePackBuilder
         }
         catch { return null; }
     }
+
+    static long EstimateBuildBytes(IEnumerable<PlayRecord> plays, OfflinePackOptions options)
+    {
+        long total = 0;
+        long Size(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return 0;
+            try { return File.Exists(path) ? new FileInfo(path).Length : 0; }
+            catch { return 0; }
+        }
+        string? Thumbnail(PlayRecord play)
+        {
+            if (options.ThumbnailPath is null) return null;
+            try { return options.ThumbnailPath(play); }
+            catch { return null; }
+        }
+        foreach (var play in plays)
+        {
+            if (options.IncludeVideo) total += Size(play.ClipPath);
+            if (options.IncludeAnnotations) total += Size(AnnotationFileFor(play, options));
+            if (options.IncludeThumbnails) total += Size(Thumbnail(play));
+        }
+        return total + 1024L * 1024;
+    }
+
+    static bool EnsureDestinationSpace(string outputZipPath, long requiredBytes, long reserveBytes, out string error)
+    {
+        error = "";
+        if (requiredBytes <= 0) return true;
+        try
+        {
+            var full = Path.GetFullPath(outputZipPath);
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrWhiteSpace(root)) return true;
+            var drive = new DriveInfo(root);
+            if (!drive.IsReady) return true;
+            var reserve = Math.Max(0, reserveBytes);
+            var needed = requiredBytes + reserve;
+            if (drive.AvailableFreeSpace >= needed) return true;
+            error = $"Not enough free disk space on {drive.Name}: the pack needs about {FormatBytes(requiredBytes)} "
+                + $"plus a {FormatBytes(reserve)} reserve, and {FormatBytes(drive.AvailableFreeSpace)} is free. "
+                + "Free space or choose another output folder.";
+            return false;
+        }
+        catch { return true; }
+    }
+
+    static bool IsDiskFull(Exception ex) => ex is IOException
+        && ((ex.HResult & 0xFFFF) == 112 || (ex.HResult & 0xFFFF) == 39);
 
     static string? ResolveClip(PlayRecord play, OfflinePackOptions options, List<string> warnings)
     {

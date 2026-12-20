@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,6 +13,16 @@ namespace Scoreboard.Desktop;
 
 public partial class LiveSwitchWindow : Window
 {
+    static readonly List<LiveSwitchWindow> OpenWindows = [];
+
+    /// <summary>Extra window state Work Together shares beyond the preview section.</summary>
+    public sealed class LiveSwitchSharedState
+    {
+        public int MultiviewPage { get; set; }
+        public string Transition { get; set; } = "";
+        public double TransitionSeconds { get; set; } = 0.5;
+    }
+
     readonly ScorebugCatalog _catalog;
     readonly GameEngine _engine;
     readonly VenueStore _venue;
@@ -109,6 +122,7 @@ public partial class LiveSwitchWindow : Window
         MediaSession? session, ReplayBoothController? booth, AutomationRuntime? automation = null)
     {
         InitializeComponent();
+        OpenWindows.Add(this);
         _catalog = catalog;
         _engine = engine;
         _venue = venueStore ?? VenueStore.Load();
@@ -131,6 +145,7 @@ public partial class LiveSwitchWindow : Window
         BuildProductionTabs();
         WindowKeybinds.Attach(this, WindowKeys.LiveSwitch, RunWindowShortcut);
         Refresh();
+        ApplySavedSharedWindowState();
         PreviewSync.Changed += SharedPreviewChanged;
         if (!string.IsNullOrWhiteSpace(PreviewSync.Shared.LiveDisplayId) || PreviewSync.Shared.LiveLayers.Count > 0
             || PreviewSync.Shared.LiveStateId is not null)
@@ -140,6 +155,8 @@ public partial class LiveSwitchWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            OpenWindows.Remove(this);
+            WriteSharedWindowState(CaptureSharedWindowJson());
             PreviewSync.Changed -= SharedPreviewChanged;
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= EngineChanged;
@@ -861,6 +878,10 @@ public partial class LiveSwitchWindow : Window
     // TAKE is what puts it on the programme.
     readonly Dictionary<string, bool> _previewLayers = new(StringComparer.OrdinalIgnoreCase);
     string _previewLayerLayoutId = "";
+    // The preview monitor gets a synthetic publish serial and hand-over for its staged look, so a
+    // state or layer staged there animates just like the program take without touching the catalog.
+    int _previewStageSerial;
+    string _previewStageSignature = "";
 
     /// <summary>
     /// The picture the preview monitor draws: the look on air, with the staged state and the staged
@@ -868,7 +889,11 @@ public partial class LiveSwitchWindow : Window
     /// </summary>
     ScorebugLayout StagedLook(ScorebugLayout preview, LayoutState? staged)
     {
-        if (staged is null && _previewLayers.Count == 0) return preview;
+        if (staged is null && _previewLayers.Count == 0)
+        {
+            _previewStageSignature = "";
+            return preview;
+        }
         var copy = _catalog.CopyLayoutWithState(preview.Id, staged?.Id ?? preview.ActiveStateId) ?? preview;
         foreach (var change in _previewLayers)
         {
@@ -876,7 +901,64 @@ public partial class LiveSwitchWindow : Window
                 string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase));
             if (element is not null) element.Visible = change.Value;
         }
+        var layerKey = string.Join(";", _previewLayers.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair => $"{pair.Key}={pair.Value}"));
+        var signature = $"{preview.Id}|{preview.ActiveStateId}|{staged?.Id ?? ""}|{layerKey}";
+        if (!string.Equals(signature, _previewStageSignature, StringComparison.Ordinal))
+        {
+            _previewStageSignature = signature;
+            _previewStageSerial++;
+        }
+        var motion = PreviewStageMotion(preview, staged);
+        if (motion is not null)
+        {
+            copy.PublishedMotion = motion;
+            copy.Transition = motion.Clip is not null ? LayoutTransition.Fade : motion.Transition;
+            copy.TransitionSeconds = motion.Clip is { } clip ? clip.TotalSeconds : motion.Seconds;
+            copy.TransitionClip = motion.Clip?.Snapshot();
+            // Keep the synthetic serial far above catalog serials so it never collides with a press.
+            copy.PublishSerial = preview.PublishSerial + 500000 + _previewStageSerial;
+        }
         return copy;
+    }
+
+    /// <summary>The hand-over a staged state or layer would use when it is taken for real.</summary>
+    LayoutMotion? PreviewStageMotion(ScorebugLayout preview, LayoutState? staged)
+    {
+        if (staged is not null)
+        {
+            var pair = preview.StateTransitionRuleFor(preview.ActiveStateId, staged.Id)?.Clip;
+            var clip = pair is { IsEmpty: false } pairClip ? pairClip.Snapshot()
+                : staged.TransitionClip is { IsEmpty: false } stateClip ? stateClip.Snapshot() : null;
+            if (clip is not null)
+                return new LayoutMotion
+                {
+                    Transition = LayoutTransition.Fade,
+                    Seconds = Math.Clamp(clip.TotalSeconds > 0.001 ? clip.TotalSeconds : staged.Seconds, 0, 5),
+                    Clip = clip
+                };
+            return new LayoutMotion
+            {
+                Transition = staged.Transition,
+                Seconds = Math.Clamp(staged.Seconds, 0, 5),
+                Clip = null
+            };
+        }
+        if (_previewLayers.Count > 0)
+        {
+            // PartOff is used when a staged chip takes a visible layer off; PartOn when it puts one
+            // back. A mixed set still animates every changed item on one motion instead of snapping.
+            var leaving = _previewLayers.Any(pair =>
+            {
+                var element = preview.Elements.FirstOrDefault(item =>
+                    string.Equals(item.Id, pair.Key, StringComparison.OrdinalIgnoreCase));
+                return element is { Visible: true } && !pair.Value;
+            });
+            var motion = (leaving ? preview.PartOff : preview.PartOn)?.Copy() ?? LayoutMotion.Cut();
+            motion.Normalize();
+            return motion;
+        }
+        return null;
     }
 
     void BuildLayers(ScorebugLayout layout)
@@ -1529,6 +1611,90 @@ public partial class LiveSwitchWindow : Window
             PreviewSync.Shared.LiveLayerLayoutId = layerLayoutId;
             PreviewSync.Shared.LiveLayers = layers;
         });
+    }
+
+    /// <summary>The current window's shared values as JSON: tile page, hand-over choice and duration.</summary>
+    public string CaptureSharedWindowJson()
+    {
+        var state = new LiveSwitchSharedState
+        {
+            MultiviewPage = _multiviewPage,
+            Transition = (TransitionBox?.SelectedItem as TransitionChoice)?.Label ?? "",
+            TransitionSeconds = double.TryParse(DurationInput?.Text, out var seconds) && double.IsFinite(seconds)
+                ? Math.Clamp(seconds, 0, 5) : 0.5
+        };
+        return JsonSerializer.Serialize(state);
+    }
+
+    /// <summary>Applies shared window values to every open Live Switch window.</summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        LiveSwitchSharedState? state;
+        try { state = JsonSerializer.Deserialize<LiveSwitchSharedState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+        catch { return false; }
+        if (state is null) return false;
+        foreach (var window in OpenWindows.ToArray()) window.ApplySharedWindowState(state, writeFile: false);
+        return WriteSharedWindowState(json);
+    }
+
+    /// <summary>Captures the first open window or the saved file, for Work Together.</summary>
+    public static string CaptureSharedJson()
+    {
+        var open = OpenWindows.FirstOrDefault(window => window.IsLoaded) ?? OpenWindows.FirstOrDefault();
+        if (open is not null) return open.CaptureSharedWindowJson();
+        try
+        {
+            var path = AppPaths.Combine("live-switch.json");
+            return File.Exists(path) ? File.ReadAllText(path) : "";
+        }
+        catch { return ""; }
+    }
+
+    void ApplySharedWindowState(LiveSwitchSharedState state, bool writeFile = false)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ApplySharedWindowState(state, writeFile))); return; }
+        if (_closed) return;
+        _multiviewPage = Math.Max(0, state.MultiviewPage);
+        Refresh();
+        if (TransitionBox is not null && !string.IsNullOrWhiteSpace(state.Transition))
+        {
+            var choice = TransitionBox.Items.OfType<TransitionChoice>()
+                .FirstOrDefault(item => string.Equals(item.Label, state.Transition, StringComparison.OrdinalIgnoreCase));
+            if (choice is not null) TransitionBox.SelectedItem = choice;
+        }
+        if (DurationInput is not null && double.IsFinite(state.TransitionSeconds))
+            DurationInput.Text = Math.Clamp(state.TransitionSeconds, 0, 5).ToString("0.##", CultureInfo.InvariantCulture);
+        if (writeFile) WriteSharedWindowState(CaptureSharedWindowJson());
+    }
+
+    void ApplySavedSharedWindowState()
+    {
+        try
+        {
+            var path = AppPaths.Combine("live-switch.json");
+            if (!File.Exists(path)) return;
+            var state = JsonSerializer.Deserialize<LiveSwitchSharedState>(File.ReadAllText(path),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (state is not null) ApplySharedWindowState(state);
+        }
+        catch { }
+    }
+
+    static bool WriteSharedWindowState(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            var path = AppPaths.Combine("live-switch.json");
+            var folder = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, true);
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>Applies the shared preview to this Live Switch window without echoing it back out.</summary>

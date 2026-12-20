@@ -28,6 +28,7 @@ public sealed class ReplayFeed : IDisposable
     double _position;
     double _duration;
     bool _failed;
+    string? _expectedSha256;
     bool _framePending;
     // The newest decoded frame, kept even while an earlier one is still on its way to the UI.
     // Without it a prepared replay's first frame could be dropped by the one-in-flight guard, and
@@ -45,6 +46,9 @@ public sealed class ReplayFeed : IDisposable
 
     /// <summary>Raised on the UI thread when the clip reaches its last frame while playing.</summary>
     public event Action? Ended;
+
+    /// <summary>Raised on the UI thread when the clip cannot be opened or fails its digest.</summary>
+    public event Action<string>? Failed;
 
     /// <summary>The clip being decoded, or null when no replay is open.</summary>
     public string? Path { get; private set; }
@@ -67,6 +71,9 @@ public sealed class ReplayFeed : IDisposable
 
     public bool HasFailed => _failed;
 
+    /// <summary>Plain reason the clip failed to open, decode or verify.</summary>
+    public string? Error { get; private set; }
+
     /// <summary>The frame last decoded, so a surface that attaches late still has a picture.</summary>
     public BitmapSource? Frame { get; private set; }
 
@@ -74,7 +81,10 @@ public sealed class ReplayFeed : IDisposable
     public bool Contains(string? path) => path is not null && string.Equals(Path, path, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Opens a clip at a point inside it. The same clip keeps its decoder and just seeks.</summary>
-    public void Open(string path, double seconds, bool playing)
+    public void Open(string path, double seconds, bool playing) => Open(path, seconds, playing, null);
+
+    /// <summary>Opens a clip and checks its recorded digest before any frame is decoded.</summary>
+    public void Open(string path, double seconds, bool playing, string? expectedSha256)
     {
         lock (_gate)
         {
@@ -84,6 +94,8 @@ public sealed class ReplayFeed : IDisposable
             _restart = true;
             _playing = playing;
             _failed = false;
+            Error = null;
+            _expectedSha256 = string.IsNullOrWhiteSpace(expectedSha256) ? null : expectedSha256.Trim();
             _run = true;
             // Never hand a surface the previous replay's last picture while the new clip opens.
             Frame = null;
@@ -185,11 +197,30 @@ public sealed class ReplayFeed : IDisposable
 
                 if (opened is null || !string.Equals(opened, path, StringComparison.Ordinal))
                 {
+                    string? expected;
+                    lock (_gate) expected = _expectedSha256;
+                    if (!string.IsNullOrWhiteSpace(expected))
+                    {
+                        try
+                        {
+                            var actual = CameraFeed.ComputeSha256(path);
+                            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                            {
+                                Fail($"Clip digest mismatch: {System.IO.Path.GetFileName(path)}");
+                                break;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Fail($"Clip could not be verified: {ex.Message}");
+                            break;
+                        }
+                    }
                     try { capture?.Release(); capture?.Dispose(); } catch { }
                     capture = new VideoCapture(path);
                     if (!capture.IsOpened())
                     {
-                        Fail();
+                        Fail($"Replay clip could not be opened: {System.IO.Path.GetFileName(path)}");
                         break;
                     }
                     opened = path;
@@ -250,7 +281,7 @@ public sealed class ReplayFeed : IDisposable
                 if (wait > 1) Thread.Sleep((int)Math.Round(wait));
             }
         }
-        catch { Fail(); }
+        catch (Exception ex) { Fail(ex.Message); }
         finally
         {
             try { capture?.Release(); capture?.Dispose(); } catch { }
@@ -302,10 +333,17 @@ public sealed class ReplayFeed : IDisposable
         _ui.BeginInvoke(() => { try { PositionChanged?.Invoke(at); } catch { } });
     }
 
-    void Fail()
+    void Fail(string? error = null)
     {
         _failed = true;
+        Error = string.IsNullOrWhiteSpace(error) ? "Replay clip could not be decoded." : error;
         lock (_gate) _playing = false;
+        var message = Error;
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            try { _ui.BeginInvoke(() => { try { Failed?.Invoke(message!); } catch { } }); }
+            catch { }
+        }
     }
 
     static double SafeFps(VideoCapture capture)

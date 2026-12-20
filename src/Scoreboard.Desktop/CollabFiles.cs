@@ -363,6 +363,9 @@ public static class CollabReplay
         if (state is null || preferences is null) return false;
         try
         {
+            // These writes are the peer's data, not a local edit: keep the file watcher quiet so
+            // the desks reload once from the explicit notification below.
+            ReplayLiveReload.SuppressLocalWrites(TimeSpan.FromMilliseconds(700));
             WriteAtomic(AppPaths.Combine("replay-booth.json"),
                 JsonSerializer.Serialize(state.Booth ?? new ReplayBoothSettings(), WriteOptions));
             WriteAtomic(AppPaths.Combine("replay-sequences.json"),
@@ -394,10 +397,17 @@ public static class CollabReplay
             preferences.ReplaySwitchUpdateSeconds = Math.Clamp(
                 incoming.ReplaySwitchUpdateSeconds <= 0 ? 5 : incoming.ReplaySwitchUpdateSeconds, 1, 60);
             try { PreferencesStore.Save(preferences); } catch { }
+            // Open Replay Booth and Replay Switch windows reload their pages, settings, sequences
+            // and prefs now, instead of waiting for the operator to close and reopen them.
+            CollabReplay.Applied?.Invoke();
+            ReplayLiveReload.NotifyPeerUpdate();
             return true;
         }
         catch { return false; }
     }
+
+    /// <summary>Raised after <see cref="Apply"/> writes the peer's replay desk data.</summary>
+    public static event Action? Applied;
 
     static void WriteAtomic(string path, string text)
     {

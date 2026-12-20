@@ -37,6 +37,19 @@ public partial class MediaDock : UserControl
     MediaSession? _session;
     string _theme = "Dark";
     bool _showHints;
+    readonly TextBlock _cameraHealthText = new()
+    {
+        FontSize = 9,
+        Opacity = 0.75,
+        TextWrapping = TextWrapping.NoWrap,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Right,
+        MaxWidth = 128,
+        Margin = new Thickness(4, 0, 0, 0)
+    };
+    readonly Button _cameraSettingsButton = new() { Content = "Capture settings…" };
+    bool _healthHooked;
     bool _scrubbing;
     // Guards the bar's own Value writes. Without it, a focused bar turns every transport update
     // into another seek, which re-enters this method and storms the decoder until it dies.
@@ -124,6 +137,138 @@ public partial class MediaDock : UserControl
         Loaded += (_, _) => { if (_large) ApplyControlSize(this); };
         // The dock starts hidden behind the console tab, so it is restyled when the tab reveals it.
         IsVisibleChanged += (_, _) => { if (IsVisible) ApplyControlSize(this); };
+        // Stage 5 capture health and settings live beside the camera route controls. They are
+        // added in code so the existing XAML rail keeps its compact layout.
+        _cameraHealthText.SetResourceReference(TextBlock.ForegroundProperty, "DockMuted");
+        // The health line shares the ADD & ROUTE heading row so the rail keeps its height and
+        // the replay speed control stays inside the dock.
+        if (SpeakerStatus.Parent is StackPanel rail && rail.Children.Count > 0
+            && rail.Children[0] is DockPanel heading)
+        {
+            heading.LastChildFill = false;
+            DockPanel.SetDock(_cameraHealthText, Dock.Right);
+            heading.Children.Add(_cameraHealthText);
+        }
+        _cameraSettingsButton.Style = (Style)Resources["DockAction"];
+        _cameraSettingsButton.ToolTip = "Resolution, frame rate, exposure, audio on record, buffer length and clock offset for the selected camera";
+        _cameraSettingsButton.Click += CameraSettings_Click;
+        if (RouteSelectedButton.Parent is WrapPanel routePanel)
+        {
+            var index = routePanel.Children.IndexOf(RouteSelectedButton);
+            if (index >= 0) routePanel.Children.Insert(index + 1, _cameraSettingsButton);
+            else routePanel.Children.Add(_cameraSettingsButton);
+        }
+        Loaded += (_, _) => { HookCameraHealth(); RefreshCameraHealth(); };
+        Unloaded += (_, _) => UnhookCameraHealth();
+    }
+
+    void HookCameraHealth()
+    {
+        if (_healthHooked) return;
+        _healthHooked = true;
+        CameraFeed.AnyHealthChanged += OnCameraHealthChanged;
+    }
+
+    void UnhookCameraHealth()
+    {
+        if (!_healthHooked) return;
+        _healthHooked = false;
+        CameraFeed.AnyHealthChanged -= OnCameraHealthChanged;
+    }
+
+    void OnCameraHealthChanged(CameraHealth health)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshCameraHealth)); return; }
+        RefreshCameraHealth();
+    }
+
+    void RefreshCameraHealth()
+    {
+        if (_cameraHealthText is null || _session is null) return;
+        void Show(string text)
+        {
+            _cameraHealthText.Text = text;
+            _cameraHealthText.ToolTip = text;
+        }
+        var selected = _session.Selected?.IsCamera == true ? _session.Selected
+            : _session.Current?.IsCamera == true ? _session.Current : null;
+        if (selected is not null)
+        {
+            var health = CameraFeed.HealthFor(selected.CameraIndex);
+            Show($"CAM {selected.CameraIndex + 1} · {CameraHealthLine(health)}");
+            return;
+        }
+        var indexes = _session.Library.Where(entry => entry.IsCamera).Select(entry => entry.CameraIndex)
+            .Distinct().OrderBy(index => index).ToList();
+        var healths = indexes.Count > 0
+            ? indexes.Select(CameraFeed.HealthFor).ToList()
+            : CameraFeed.HealthSnapshot().ToList();
+        if (healths.Count == 0)
+        {
+            Show("CAMERAS · none added yet");
+            return;
+        }
+        var needsAttention = healths.Where(health => health.IsDegraded
+            || health.State is CameraCaptureState.Reconnecting or CameraCaptureState.Failed or CameraCaptureState.Degraded).ToList();
+        if (needsAttention.Count > 0)
+        {
+            var details = string.Join(" · ", needsAttention.Take(4).Select(health =>
+                $"CAM {health.CameraIndex + 1} {CameraHealthLine(health)}"));
+            if (needsAttention.Count > 4) details += $" · +{needsAttention.Count - 4} more";
+            Show(needsAttention.Count == 1
+                ? $"CAMERAS · {details}"
+                : $"CAMERAS · {needsAttention.Count} need attention · {details}");
+            return;
+        }
+        var live = healths.Count(health => health.State == CameraCaptureState.Live);
+        var disk = healths.Where(health => health.DiskFreeBytes > 0).Select(health => health.DiskFreeBytes).DefaultIfEmpty(0).Min();
+        Show($"CAMERAS · {live}/{healths.Count} live · "
+            + (disk > 0 ? DiskLabel(disk) + " free" : "disk unknown"));
+    }
+
+    static string CameraHealthLine(CameraHealth health)
+    {
+        var state = health.State switch
+        {
+            CameraCaptureState.Live => health.IsDegraded ? "DEGRADED" : "LIVE",
+            CameraCaptureState.Connecting => "CONNECTING",
+            CameraCaptureState.Reconnecting => "RECONNECTING",
+            CameraCaptureState.Degraded => "DEGRADED",
+            CameraCaptureState.Failed => "UNAVAILABLE",
+            _ => "STOPPED"
+        };
+        var reason = !string.IsNullOrWhiteSpace(health.Detail) ? health.Detail! : health.Message ?? "";
+        if (state is not "LIVE")
+            return reason.Length == 0 ? state : $"{state} — {reason}";
+        var drop = health.DroppedFrames > 0 ? $" · {health.DroppedFrames} dropped" : "";
+        return $"{health.MeasuredFps:0.#} fps · {health.BufferSeconds:0}s buffer · {DiskLabel(health.DiskFreeBytes)} free{drop}";
+    }
+
+    static string DiskLabel(double bytes)
+    {
+        if (!double.IsFinite(bytes) || bytes <= 0) return "unknown disk";
+        const double gb = 1024d * 1024 * 1024;
+        return bytes >= 10 * gb ? $"{bytes / gb:0} GB" : $"{bytes / gb:0.0} GB";
+    }
+
+    void CameraSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session is null) return;
+        var entry = _session.Selected?.IsCamera == true ? _session.Selected
+            : _session.Current?.IsCamera == true ? _session.Current : null;
+        if (entry is null)
+        {
+            _session.Report("SELECT A CAMERA ITEM FIRST");
+            return;
+        }
+        OpenCameraSettings(entry.CameraIndex);
+    }
+
+    void OpenCameraSettings(int cameraIndex)
+    {
+        if (!CameraSettingsWindow.Ask(Window.GetWindow(this), cameraIndex, _theme)) return;
+        Refresh();
+        RefreshCameraHealth();
     }
 
     /// <summary>Matches the dock to the operator theme (Dark is near-black, Light is white).</summary>
@@ -336,6 +481,7 @@ public partial class MediaDock : UserControl
         finally { _syncing = false; }
 
         RefreshTransport();
+        RefreshCameraHealth();
     }
 
     /// <summary>
@@ -964,6 +1110,7 @@ public partial class MediaDock : UserControl
             Cursor = Cursors.Hand,
             Tag = entry,
             ToolTip = $"{entry.Label}\n{entry.KindLabel} · tag {entry.Tag} · {entry.FolderLabel}{(entry.Loop ? "\nloops" : "")}\n"
+                + (entry.IsCamera ? $"CAM {entry.CameraIndex + 1} · {CameraHealthLine(CameraFeed.HealthFor(entry.CameraIndex))}\n" : "")
                 + (playlist is null
                     ? "Double-click to put it on air, again to take it off air · drag onto a folder or playlist"
                     : $"Double-click to put it on air, again to take it off air · plays from here in {playlist.Name}")
@@ -971,12 +1118,22 @@ public partial class MediaDock : UserControl
         ThemeManager.SetSkipTheme(tile, true);
         // A clip can become a hand-over without leaving the media tab: right-clicking it opens the
         // maker with the file already chosen, and the saved entry appears in every live surface.
-        if (entry.IsVideo)
+        // A camera opens its Stage 5 capture settings from the same place.
+        if (entry.IsVideo || entry.IsCamera)
         {
             var menu = new ContextMenu();
-            var create = new MenuItem { Header = "Create video transition…" };
-            create.Click += (_, _) => OpenVideoTransition(entry);
-            menu.Items.Add(create);
+            if (entry.IsCamera)
+            {
+                var capture = new MenuItem { Header = "Camera settings…" };
+                capture.Click += (_, _) => OpenCameraSettings(entry.CameraIndex);
+                menu.Items.Add(capture);
+            }
+            if (entry.IsVideo)
+            {
+                var create = new MenuItem { Header = "Create video transition…" };
+                create.Click += (_, _) => OpenVideoTransition(entry);
+                menu.Items.Add(create);
+            }
             tile.ContextMenu = menu;
         }
 
@@ -1451,8 +1608,15 @@ public partial class MediaDock : UserControl
         if (_session?.Selected is not { } selected) return;
         if (_view == MediaView.Playlist && OpenPlaylist() is { } playlist)
             _session.RemoveFromPlaylist(playlist, selected);
-        else
-            _session.Remove(selected);
+        else if (!_session.CanRemove(selected, out var refusal))
+        {
+            // A clip still used by a logged play or a published cutup is named before anything
+            // is removed, so deleting library media cannot break a cutup that still points at it.
+            _session.Report(refusal);
+            MessageBox.Show(Window.GetWindow(this), refusal, "Media in use",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        else _session.Remove(selected);
     }
 
     void TagApply_Click(object sender, RoutedEventArgs e)

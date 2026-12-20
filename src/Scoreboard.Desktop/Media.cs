@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json.Serialization;
 using Scoreboard.Core;
 
@@ -63,6 +63,12 @@ public sealed record MediaEntry(
     /// <summary>Every tag this item carries. The tag field accepts a comma-separated list, so one
     /// clip can serve several video boxes at once (for example "Ads, Highlights").</summary>
     public IReadOnlyList<string> TagList => MediaLibrary.SplitTags(Tag);
+    /// <summary>The full-display master channel this clip belongs to (MASTER A / MASTER B), or empty.</summary>
+    public string MasterTag => MediaLibrary.MasterTagIn(Tag);
+    public bool HasMasterTag(string? master) =>
+        MasterTag.Length > 0 && string.Equals(MasterTag, MediaLibrary.CanonicalMasterTag(master), StringComparison.OrdinalIgnoreCase);
+    /// <summary>True for a MASTER A / MASTER B video that fills the display without a layout box.</summary>
+    public bool IsMasterVideo => IsVideo && MasterTag.Length > 0;
     public string KindLabel => IsCamera ? "LIVE" : IsScreen ? "SCREEN" : IsMicrophone ? "MIC" : IsSpeaker ? "SPEAKER" : IsImage ? "IMAGE" : IsVideo ? "VIDEO" : "AUDIO";
     public string FolderLabel => string.IsNullOrWhiteSpace(Folder) ? MediaLibrary.RootFolderLabel : Folder;
     public string TagAndFolder => string.IsNullOrWhiteSpace(Folder) ? Tag : $"{Tag} · {Folder}";
@@ -176,7 +182,14 @@ public static class MediaLibrary
         return int.TryParse(path[ScreenPrefix.Length..], out var index) ? index : 0;
     }
 
-    public static readonly string[] SuggestedTags = [AnyTag, ReplayTagName, "General", "Ads", "Highlights", "Music", "Anthem", "Sponsors", "Camera", "Microphone"];
+    /// <summary>Full-display video tags: a clip carrying one fills the whole display with no box.</summary>
+    public const string MasterATag = "MASTER A";
+    public const string MasterBTag = "MASTER B";
+
+    /// <summary>Every full-display master channel, in base layer order.</summary>
+    public static readonly string[] MasterTags = [MasterATag, MasterBTag];
+
+    public static readonly string[] SuggestedTags = [AnyTag, ReplayTagName, "General", "Ads", "Highlights", "Music", "Anthem", "Sponsors", "Camera", "Microphone", MasterATag, MasterBTag];
 
     /// <summary>True for either spelling of the catch-all tag.</summary>
     public static bool IsAnyTag(string? tag)
@@ -234,11 +247,42 @@ public static class MediaLibrary
         return int.TryParse(path[MicrophonePrefix.Length..], out var index) ? index : 0;
     }
 
+    /// <summary>
+    /// The canonical form of a full-display master tag, or empty when the text is not one. Spacing
+    /// and case are forgiving so "master a", "MASTER  A" and "Master A" all reach MASTER A.
+    /// </summary>
+    public static string CanonicalMasterTag(string? tag)
+    {
+        var text = string.Join(" ", (tag ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (text.Equals(MasterATag, StringComparison.OrdinalIgnoreCase)
+            || text.Replace("-", " ").Replace("_", " ").Equals(MasterATag, StringComparison.OrdinalIgnoreCase)
+            || text.Replace("-", " ").Replace("_", " ").Equals(MasterATag.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+            return MasterATag;
+        if (text.Equals(MasterBTag, StringComparison.OrdinalIgnoreCase)
+            || text.Replace("-", " ").Replace("_", " ").Equals(MasterBTag, StringComparison.OrdinalIgnoreCase)
+            || text.Replace("-", " ").Replace("_", " ").Equals(MasterBTag.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+            return MasterBTag;
+        return "";
+    }
+
+    /// <summary>True when the text names MASTER A or MASTER B, alone or in a comma list.</summary>
+    public static bool IsMasterTag(string? tag) => MasterTagIn(tag).Length > 0;
+
+    /// <summary>The master channel a possibly multi-tag field belongs to, or empty.</summary>
+    public static string MasterTagIn(string? tag)
+    {
+        foreach (var part in (tag ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (CanonicalMasterTag(part) is { Length: > 0 } master) return master;
+        return "";
+    }
+
     public static string NormalizeTag(string? tag)
     {
         // A tag field may hold one tag or a comma/semicolon-separated list. Canonical spacing and
         // case-insensitive de-duplication keep routing predictable while the field stays readable.
+        // MASTER A / MASTER B always come back in their canonical full-display spelling.
         var parts = (tag ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(part => CanonicalMasterTag(part) is { Length: > 0 } master ? master : part)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return parts.Length == 0 ? DefaultTag : string.Join(", ", parts);
     }
@@ -397,13 +441,22 @@ public static class MediaLibrary
     /// <summary>True when a scorebug element with this tag should show this clip. GLOBAL and blank match everything.</summary>
     public static bool TagMatches(string? elementTag, string clipTag)
     {
+        // Full-display master tags are their own channel: MASTER A only shows clips tagged MASTER A,
+        // and a master clip is never repeated inside an ordinary or GLOBAL video box.
+        var wantedMaster = MasterTagIn(elementTag);
+        var clipMaster = MasterTagIn(clipTag);
+        if (wantedMaster.Length > 0)
+            return string.Equals(clipMaster, wantedMaster, StringComparison.OrdinalIgnoreCase)
+                || SplitTags(clipTag).Any(tag =>
+                    string.Equals(CanonicalMasterTag(tag), wantedMaster, StringComparison.OrdinalIgnoreCase));
+        if (clipMaster.Length > 0) return false;
         if (string.IsNullOrWhiteSpace(elementTag)) return true;
         if (IsAnyTag(elementTag)) return true;
         // A media item may carry several tags. It matches when any one of them matches the video
         // box's tag, and a GLOBAL tag on the item matches every box.
         var wanted = NormalizeTag(elementTag);
-        return SplitTags(clipTag).Any(tag => IsAnyTag(tag)
-            || string.Equals(NormalizeTag(tag), wanted, StringComparison.OrdinalIgnoreCase));
+        return SplitTags(clipTag).Any(tag => CanonicalMasterTag(tag).Length == 0
+            && (IsAnyTag(tag) || string.Equals(NormalizeTag(tag), wanted, StringComparison.OrdinalIgnoreCase)));
     }
 }
 
@@ -808,6 +861,30 @@ public sealed class MediaPlayback
     }
 
     public bool Matches(MediaEntry entry, string? elementTag) => MediaLibrary.TagMatches(elementTag, entry.Tag);
+
+    /// <summary>
+    /// How recent a full-display master channel is: the newest cue wins when both MASTER A and
+    /// MASTER B are on air, and a preview cue sits above the live one only on preview surfaces.
+    /// </summary>
+    public int MasterOrder(string masterTag, bool preview)
+    {
+        var wanted = MediaLibrary.CanonicalMasterTag(masterTag);
+        if (wanted.Length == 0) return 0;
+        var order = 0;
+        var rank = 0;
+        void Consider(MediaEntry? entry)
+        {
+            rank++;
+            if (entry is { IsVideo: true } && entry.HasMasterTag(wanted)) order = Math.Max(order, rank);
+        }
+        if (preview) Consider(_previewEntry);
+        foreach (var file in _activeFiles) Consider(file);
+        foreach (var camera in _liveCameras) Consider(camera);
+        Consider(ReplayOnAir ? _staged : null);
+        Consider(NowPlaying);
+        if (preview) Consider(_staged);
+        return order;
+    }
 
     /// <summary>The video this element should be showing right now, or null. Audio cues never fill a video box.</summary>
     /// <remarks>

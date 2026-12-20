@@ -102,6 +102,7 @@ public sealed class MediaSession
     public MediaSession(UserPreferences preferences)
     {
         _preferences = preferences;
+        CameraFeed.AnyHealthChanged += OnCameraHealthChanged;
         Playback = new MediaPlayback();
         _replay = new ReplayFeed(_ui) { Speed = ReplaySpeed };
         BindPrimaryReplay(_replay);
@@ -205,6 +206,11 @@ public sealed class MediaSession
         {
             if (ReferenceEquals(_replay, feed) && IsReplaying) AdvancePrimaryReplay();
         };
+        feed.Failed += message =>
+        {
+            if (!ReferenceEquals(_replay, feed)) return;
+            Status?.Invoke($"REPLAY ERROR · {message}");
+        };
     }
 
     /// <summary>Subscribes the separate decoder used while another replay remains on air.</summary>
@@ -219,6 +225,11 @@ public sealed class MediaSession
         feed.Ended += () =>
         {
             if (ReferenceEquals(_previewReplay, feed)) AdvancePreviewReplay();
+        };
+        feed.Failed += message =>
+        {
+            if (!ReferenceEquals(_previewReplay, feed)) return;
+            Status?.Invoke($"REPLAY PREVIEW ERROR · {message}");
         };
     }
 
@@ -456,6 +467,15 @@ public sealed class MediaSession
     /// <summary>The capture device's last error, for the dock's status line.</summary>
     public string? Error => Current?.IsMicrophone == true ? _microphone?.Error : _camera?.Error;
 
+    /// <summary>Capture health for every angle, for the desk and the pre-show check.</summary>
+    public IReadOnlyList<CameraHealth> CameraHealthSnapshot() => CameraFeed.HealthSnapshot();
+
+    void OnCameraHealthChanged(CameraHealth health)
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(() => CameraHealthChanged?.Invoke(health)); return; }
+        CameraHealthChanged?.Invoke(health);
+    }
+
     /// <summary>How far behind live the replay playhead is, in seconds. 0 is the live edge.</summary>
     public double ReplayBack => HasReplayPreview ? _previewReplayBack : _replayBack;
 
@@ -510,6 +530,9 @@ public sealed class MediaSession
 
     /// <summary>Raised when a thumbnail becomes available for the given path.</summary>
     public event Action<string>? ThumbnailReady;
+
+    /// <summary>Raised on the UI thread whenever any camera's capture health changes.</summary>
+    public event Action<CameraHealth>? CameraHealthChanged;
 
     /// <summary>Status-bar style message for whichever dock is active.</summary>
     public event Action<string>? Status;
@@ -735,15 +758,52 @@ public sealed class MediaSession
         Status?.Invoke("MEDIA CLEARED OFF AIR · library, folders and playlists kept");
     }
 
-    public void Remove(MediaEntry entry)
+    /// <summary>True when the library entry can be removed without breaking a play, cutup or
+    /// published cutup. When it is referenced, <paramref name="message"/> names the references.</summary>
+    public bool CanRemove(MediaEntry? entry, out string message)
     {
+        if (entry is null) { message = "No media selected."; return false; }
+        if (entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen)
+        {
+            message = "";
+            return true;
+        }
+        var clip = (entry.Path ?? "").Trim();
+        if (!ReviewAuditWiring.CanDeleteMedia(clip, out message)) return false;
+        try
+        {
+            var archived = ReviewAuditWiring.ArchivedCutups().FirstOrDefault(cutup =>
+                cutup.ArchivedClips.Any(path => string.Equals((path ?? "").Trim(), clip, StringComparison.OrdinalIgnoreCase)));
+            if (archived is not null)
+            {
+                message = $"Delete refused: published cutup \"{(string.IsNullOrWhiteSpace(archived.Name) ? archived.CutupId : archived.Name)}\" still references this clip. Remove it from that cutup or re-export it first.";
+                return false;
+            }
+        }
+        catch { }
+        message = "No play, cutup or published cutup references this clip.";
+        return true;
+    }
+
+    /// <summary>Removes a library entry. Returns false with a status message when a play, cutup
+    /// or published cutup still references the clip, so deleting media cannot break a cutup.</summary>
+    public bool Remove(MediaEntry entry)
+    {
+        if (!CanRemove(entry, out var refusal))
+        {
+            Status?.Invoke(refusal);
+            return false;
+        }
+        var virtualEntry = entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen;
         Library.Remove(entry);
         foreach (var playlist in Playlists) playlist.Paths.RemoveAll(p => string.Equals(p, entry.Path, StringComparison.OrdinalIgnoreCase));
         if (ReferenceEquals(Selected, entry)) Selected = null;
         if (ReferenceEquals(Current, entry)) Stop();
         Save();
         StateChanged?.Invoke();
+        if (!virtualEntry) ReviewAuditWiring.AuditMediaDeleted(entry.Path, entry.Label);
         Status?.Invoke($"REMOVED · {entry.Label}");
+        return true;
     }
 
     public void Retag(MediaEntry entry, string? tag)
@@ -1810,7 +1870,7 @@ public sealed class MediaSession
         IsReplaying = true;
         _replayIndex = -1;
         _replayCue = ++_replayCueSequence;
-        _replayDepth = Math.Min(CameraFeed.ReplayWindowSeconds, (_replayBuffer[^1].EndsAt - _replayBuffer[0].StartedAt).TotalSeconds);
+        _replayDepth = Math.Min(feed.BufferSeconds, (_replayBuffer[^1].EndsAt - _replayBuffer[0].StartedAt).TotalSeconds);
         // Replay opens frozen on the newest frame and stays paused: the operator drags back to the
         // start of the play, then presses Start replay to run it. Nothing runs on its own, and the
         // audience keeps watching the live camera until it is started.
@@ -1839,7 +1899,7 @@ public sealed class MediaSession
         _previewReplayCamera = camera;
         _previewReplayIndex = -1;
         _previewReplayCue = ++_replayCueSequence;
-        _previewReplayDepth = Math.Min(CameraFeed.ReplayWindowSeconds, (_previewReplayBuffer[^1].EndsAt - _previewReplayBuffer[0].StartedAt).TotalSeconds);
+        _previewReplayDepth = Math.Min(CameraFeed.Get(camera.CameraIndex).BufferSeconds, (_previewReplayBuffer[^1].EndsAt - _previewReplayBuffer[0].StartedAt).TotalSeconds);
         _previewReplayBack = 0;
         _previewReplayPlaying = false;
         _previewReplayEntry = null;
@@ -2010,9 +2070,9 @@ public sealed class MediaSession
         _duration = segment.Seconds;
         _seekApply.Stop();
         _pendingSeek = null;
-        // The clip is decoded to frames rather than handed to a media player — a camera clip is
-        // recorded without sound, so there is no audio to open either.
-        _replay.Open(segment.Path, offset, play);
+        // The clip is decoded to frames rather than handed to a media player. Any audio-on-record
+        // sidecar stays beside the AVI for exports; the replay picture uses the decoded frames.
+        _replay.Open(segment.Path, offset, play, segment.Sha256);
         // Before Start replay the cue is staged: only the previews pick it up. Once on air it stays
         // on air across every segment and scrub, even while a newer replay is being prepared.
         if (_replayOnAir)
@@ -2042,7 +2102,7 @@ public sealed class MediaSession
         Current = entry;
         _duration = segment.Seconds;
         // The library selection stays where the operator left it, exactly like the on-air replay.
-        _previewReplay?.Open(segment.Path, offset, play);
+        _previewReplay?.Open(segment.Path, offset, play, segment.Sha256);
         Playback.AttachPreviewReplay(_previewReplay);
         Playback.Stage(entry);
     }
@@ -2138,7 +2198,22 @@ public sealed class MediaSession
         Task.Run(() =>
         {
             var ok = CameraFeed.Export(segments, from, live, path, out var error);
-            _ui.BeginInvoke(() => Status?.Invoke(ok ? $"REPLAY SAVED · {name}" : $"REPLAY NOT SAVED · {error}"));
+            string? digest = null;
+            if (ok)
+            {
+                try
+                {
+                    digest = CameraFeed.ComputeSha256(path);
+                    var sidecar = path + ".sha256";
+                    var temp = sidecar + ".tmp";
+                    File.WriteAllText(temp, $"{digest}  {name}{Environment.NewLine}");
+                    File.Move(temp, sidecar, true);
+                }
+                catch (Exception ex) { error = $"saved, but the digest could not be written: {ex.Message}"; }
+            }
+            _ui.BeginInvoke(() => Status?.Invoke(ok
+                ? $"REPLAY SAVED · {name}" + (digest is null ? $" · {error}" : $" · SHA-256 {digest[..12]}… verified")
+                : $"REPLAY NOT SAVED · {error}"));
         });
         return true;
     }
@@ -3357,6 +3432,7 @@ public sealed class MediaSession
                     // frame was soft once the fill monitors grew.
                     const int width = 640, height = 360;
                     var visual = new DrawingVisual();
+                    RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
                     using (var context = visual.RenderOpen())
                     {
                         context.DrawRectangle(Brushes.Black, null, new Rect(0, 0, width, height));
@@ -3442,6 +3518,7 @@ public sealed class MediaSession
 
     public void Dispose()
     {
+        CameraFeed.AnyHealthChanged -= OnCameraHealthChanged;
         _transport.Stop();
         _seekApply.Stop();
         ResetReplaySessions();

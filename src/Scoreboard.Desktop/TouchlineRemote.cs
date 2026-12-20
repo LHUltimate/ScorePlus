@@ -333,6 +333,8 @@ public static class TouchlineRemote
         var path = AnnotationStore.PathForClip(play.ClipPath);
         if (!AnnotationStore.Save(document, path)) { await Error(stream, 500, "The drawing file could not be saved."); return; }
         var author = Str(root, "author").Trim();
+        ReviewAuditWiring.AuditDraw($"Touchline drawing · {play.Label} · play {play.Id}"
+            + (author.Length > 0 ? " · by " + author : string.Empty));
         RaiseChanged($"TOUCHLINE · drawing saved{(author.Length > 0 ? " by " + author : string.Empty)} · {play.Label}");
         await JsonAsync(stream, 200, new { ok = true, annotation = document });
     }
@@ -421,6 +423,11 @@ public static class TouchlineRemote
             if (!message.StartsWith('!')) TouchlineStore.Save(doc, path);
         }
         if (message.StartsWith('!')) { await Error(stream, 400, message[1..]); return; }
+        if (action == "delete")
+            ReviewAuditWiring.AuditDelete($"Touchline note · {gameId}" + (author.Length > 0 ? " · by " + author : string.Empty));
+        else if (action is "add" or "reply" or "edit")
+            ReviewAuditWiring.AuditAction(action == "edit" ? "Note edited" : action == "reply" ? "Note reply" : "Note added",
+                $"Touchline note · play {result?.PlayId ?? ""} · {gameId}" + (author.Length > 0 ? " · by " + author : string.Empty));
         RaiseChanged(message);
         await JsonAsync(stream, 200, new { ok = true, note = result, notes = doc.Notes });
     }
@@ -452,6 +459,7 @@ public static class TouchlineRemote
             saved = doc.AddNote(note);
             TouchlineStore.Save(doc, path);
         }
+        ReviewAuditWiring.AuditMark($"Review requested · {play.Label} · play {play.Id} · by {author}");
         RaiseChanged($"TOUCHLINE · review request from {author} · {play.Label} · {bodyText}");
         await JsonAsync(stream, 200, new { ok = true, note = saved, notes = doc.Notes });
     }
@@ -548,6 +556,8 @@ public static class TouchlineRemote
             if (error.Length == 0) TouchlineStore.Save(doc, path);
         }
         if (error.Length > 0) { await Error(stream, 400, error); return; }
+        if (action == "delete")
+            ReviewAuditWiring.AuditDelete($"Touchline playbook · {gameId}");
         await JsonAsync(stream, 200, new { ok = true, playbooks = doc.Playbooks });
     }
 
@@ -596,6 +606,8 @@ public static class TouchlineRemote
             if (error.Length == 0) TouchlineStore.Save(doc, path);
         }
         if (error.Length > 0) { await Error(stream, 400, error); return; }
+        if (action == "delete")
+            ReviewAuditWiring.AuditDelete($"Touchline practice script · {gameId}");
         await JsonAsync(stream, 200, new { ok = true, scripts = doc.Scripts });
     }
 
@@ -751,13 +763,13 @@ public static class TouchlineRemote
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            CleanupBuildTemp(temp);
             await Error(stream, 500, "Could not build offline pack: " + ex.Message);
             return;
         }
         if (!result.Ok || result.Manifest is null)
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            CleanupBuildTemp(temp);
             await JsonAsync(stream, 500, new { ok = false, message = result.Message, warnings = result.Warnings });
             return;
         }
@@ -771,7 +783,7 @@ public static class TouchlineRemote
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            CleanupBuildTemp(temp);
             await Error(stream, 500, "The offline pack file could not be stored: " + ex.Message);
             return;
         }
@@ -781,6 +793,7 @@ public static class TouchlineRemote
             doc.RecordPack(result.Manifest.Copy());
             TouchlineStore.Save(doc, path);
         }
+        ReviewAuditWiring.AuditPublish($"Touchline offline pack · {result.Manifest.Name} · {result.Manifest.PlayIds.Count} play{(result.Manifest.PlayIds.Count == 1 ? "" : "s")} · {final}");
         await JsonAsync(stream, 200, new
         {
             ok = true, manifest = result.Manifest, message = result.Message, warnings = result.Warnings,
@@ -840,6 +853,9 @@ public static class TouchlineRemote
         var path = TouchlineStore.PathForGame(gameId);
         var doc = LoadDoc(gameId);
         JsonObject? manifestNode = null;
+        var packNames = doc.Packs.GroupBy(pack => pack.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First().Name, StringComparer.OrdinalIgnoreCase);
+        var deletedPacks = new List<string>();
         if (action == "refresh")
         {
             var existing = doc.Packs.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -858,13 +874,13 @@ public static class TouchlineRemote
             try { built = TouchlinePackBuilder.Build(library, temp, existing.PlayIds, options, doc, CancellationToken.None); }
             catch (Exception ex)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                CleanupBuildTemp(temp);
                 await Error(stream, 500, "Could not refresh the offline pack: " + ex.Message);
                 return;
             }
             if (!built.Ok || built.Manifest is null)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                CleanupBuildTemp(temp);
                 await Error(stream, 500, built.Message);
                 return;
             }
@@ -893,7 +909,7 @@ public static class TouchlineRemote
             }
             catch (Exception ex)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                CleanupBuildTemp(temp);
                 await Error(stream, 500, "The refreshed pack could not be stored: " + ex.Message);
                 return;
             }
@@ -902,6 +918,7 @@ public static class TouchlineRemote
                 doc.RecordPack(refreshed);
                 TouchlineStore.Save(doc, path);
             }
+            ReviewAuditWiring.AuditPublish($"Touchline offline pack refreshed · {refreshed.Name} · {refreshed.PlayIds.Count} play{(refreshed.PlayIds.Count == 1 ? "" : "s")}");
             manifestNode = JsonSerializer.SerializeToNode(refreshed, JsonOptions) as JsonObject;
             await JsonAsync(stream, 200, new { ok = true, packs = PackNodes(doc, DateTimeOffset.UtcNow), manifest = manifestNode });
             return;
@@ -919,6 +936,7 @@ public static class TouchlineRemote
             }
             else if (action == "delete")
             {
+                deletedPacks.Add(pack.Name);
                 doc.RemovePack(id);
                 TouchlineStore.Save(doc, path);
                 try { if (File.Exists(PackPath(id))) File.Delete(PackPath(id)); } catch { }
@@ -929,6 +947,7 @@ public static class TouchlineRemote
                 TouchlineStore.Save(doc, path);
                 foreach (var removedId in removed)
                 {
+                    deletedPacks.Add(packNames.TryGetValue(removedId, out var packName) ? packName : removedId);
                     try { if (File.Exists(PackPath(removedId))) File.Delete(PackPath(removedId)); } catch { }
                 }
             }
@@ -939,6 +958,8 @@ public static class TouchlineRemote
             await Error(stream, error.StartsWith("That offline pack is not", StringComparison.Ordinal) ? 404 : 400, error);
             return;
         }
+        foreach (var deleted in deletedPacks)
+            ReviewAuditWiring.AuditDelete($"Touchline offline pack · {deleted}");
         await JsonAsync(stream, 200, new { ok = true, packs = PackNodes(doc, DateTimeOffset.UtcNow), manifest = manifestNode });
     }
 
@@ -1033,6 +1054,7 @@ public static class TouchlineRemote
         }
         OfflineSyncBatch? appliedBatch = null;
         TouchlineSyncResult? result = null;
+        var savedDrawings = new List<string>();
         lock (Gate)
         {
             appliedBatch = batch.CopyForSync();
@@ -1048,6 +1070,8 @@ public static class TouchlineRemote
                 if (AnnotationStore.Save(drawing.Document, AnnotationStore.PathForClip(clipPath)))
                 {
                     if (drawing.PlayId.Length > 0) updatedPlayIds.Add(drawing.PlayId);
+                    var label = string.IsNullOrWhiteSpace(drawing.PlayId) ? clipPath : $"play {drawing.PlayId}";
+                    savedDrawings.Add(label + (string.IsNullOrWhiteSpace(drawing.Author) ? "" : " · by " + drawing.Author.Trim()));
                 }
                 else result.Warnings.Add("A drawing sidecar could not be saved.");
             }
@@ -1071,6 +1095,11 @@ public static class TouchlineRemote
             }
             TouchlineStore.Save(doc, path);
         }
+        foreach (var savedDraw in savedDrawings)
+            ReviewAuditWiring.AuditDraw($"Touchline offline drawing · {savedDraw}");
+        if (result.NotesAdded + result.NotesUpdated + result.NotesConflicted > 0)
+            ReviewAuditWiring.AuditAction("Note sync",
+                $"Touchline offline sync from {author} · {result.NotesAdded} added, {result.NotesUpdated} updated, {result.NotesConflicted} conflicted");
         RaiseChanged($"TOUCHLINE · offline sync from {author} · {result.NotesAdded + result.NotesUpdated + result.NotesConflicted} note(s), {result.DrawingsAccepted} drawing(s)");
         await JsonAsync(stream, 200, new
         {
@@ -1089,6 +1118,15 @@ public static class TouchlineRemote
     static void RaiseChanged(string message)
     {
         try { Changed?.Invoke(message); } catch { }
+    }
+
+    /// <summary>Removes a failed pack staging file, and the builder's own partial beside it.</summary>
+    static void CleanupBuildTemp(string temp)
+    {
+        foreach (var path in new[] { temp, temp + ".tmp" })
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
     }
 
     static string ResolveGame(string? requested, string? bodyGameId, GameEngine? engine)

@@ -154,6 +154,10 @@ public sealed class VenueChannel
 public sealed class VenueState
 {
     public int Schema { get; set; } = 1;
+    /// <summary>Stable identity of this venue in the Stage 5 multi-venue registry. Empty means
+    /// the local venue has not been registered yet.</summary>
+    public string VenueId { get; set; } = "";
+    public string VenueName { get; set; } = "";
     public List<VenuePlaylist> Playlists { get; set; } = [];
     public List<VenueSchedule> Schedules { get; set; } = [];
     public List<VenueSponsor> Sponsors { get; set; } = [];
@@ -234,6 +238,8 @@ public sealed class VenueStore
     public void Normalize()
     {
         State ??= new VenueState();
+        State.VenueId = (State.VenueId ?? "").Trim();
+        State.VenueName = (State.VenueName ?? "").Trim();
         State.Playlists ??= [];
         State.Schedules ??= [];
         State.Sponsors ??= [];

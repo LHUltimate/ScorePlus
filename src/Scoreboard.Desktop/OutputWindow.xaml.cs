@@ -59,6 +59,11 @@ public partial class OutputWindow : Window
     DispatcherTimer? _clipAnnotationTimer;
     int _clipAnnotationFrame = -1;
     DispatcherTimer? _annotationFadeTimer;
+    // Layout dimensions only change when the catalog or published layout changes. Reading the
+    // published composite on every clock tick allocated a new composite layout once a second.
+    bool _layoutDirty = true;
+    string _backgroundKey = "";
+    bool _annotationEffectsAttached;
     bool _highlighter;
     bool _eraser;
     // The arrow-end toggle is a setting, not a tool: it stays on across brush changes and adds a
@@ -108,6 +113,8 @@ public partial class OutputWindow : Window
             if (_playback is not null) _playback.Changed -= PlaybackChanged;
             PreviewSync.Changed -= SharedPreviewChanged;
             _clipAnnotationTimer?.Stop();
+            _catalog.Changed -= CatalogChanged;
+            _engine.Changed -= Update;
             DetachRoutedCamera();
         };
         BuildAnnotationLayer();
@@ -125,6 +132,11 @@ public partial class OutputWindow : Window
     {
         BuildAnnotationLayer();
         if (_annotationLayer is null) return;
+        // The Telestrator is the audience window with the pen over it. Opening the pen must never
+        // hide, minimise or replace that window: restore it if it was minimised or hidden, and
+        // leave F11 fullscreen exactly as the operator set it.
+        if (IsLoaded && !IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         _annotationBoard.Open();
         _annotationLayer.Visibility = Visibility.Visible;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Visible;
@@ -146,14 +158,16 @@ public partial class OutputWindow : Window
         if (_annotationLayer is null) return;
         _annotationLayer.Visibility = Visibility.Visible;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Collapsed;
+        SyncAnnotationEffects();
         UpdateAnnotationTitle();
     }
 
     public void CloseAnnotationTools()
     {
         FinishLiveStroke();
-        _annotationBoard.Dismiss();
-        HideAnnotationLayer();
+        if (_annotationBoard.IsOpen || _annotationBoard.HasMarks) _annotationBoard.Dismiss();
+        if (_annotationLayer?.Visibility == Visibility.Visible
+            || _annotationToolbar?.Visibility == Visibility.Visible) HideAnnotationLayer();
     }
 
     void HideAnnotationLayer()
@@ -161,6 +175,7 @@ public partial class OutputWindow : Window
         if (_annotationLayer is not null) _annotationLayer.Visibility = Visibility.Collapsed;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Collapsed;
         ClearAnnotationsImmediately();
+        SyncAnnotationEffects();
         UpdateAnnotationTitle();
     }
 
@@ -211,9 +226,11 @@ public partial class OutputWindow : Window
         // The routed camera sits above the layout, the saved drawing above both, and live ink above that.
         Panel.SetZIndex(_clipAnnotationLayer, 2);
         root.Children.Add(_clipAnnotationLayer);
+        // Polling is only needed while a saved clip drawing is actually on air. Starting this
+        // 80 ms timer for every output made every window do 12.5 refreshes a second forever.
         _clipAnnotationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
         _clipAnnotationTimer.Tick += (_, _) => RefreshClipAnnotation();
-        _clipAnnotationTimer.Start();
+        _layoutDirty = true;
         RefreshClipAnnotation();
     }
 
@@ -229,7 +246,8 @@ public partial class OutputWindow : Window
         // Live Switch staging and takes do not change the audience layout; catalog.Changed handles
         // the actual publish, so only a main preview change needs this extra refresh.
         if (PreviewSync.LastChange == PreviewChange.Live) return;
-        SyncClipAnnotationSurface();
+        _layoutDirty = true;
+        SyncLayoutSurfaces();
         RefreshClipAnnotation();
         Update();
         _scorebugView.Refresh();
@@ -250,21 +268,25 @@ public partial class OutputWindow : Window
         if (document is not null && string.IsNullOrWhiteSpace(clipPath) && string.IsNullOrWhiteSpace(nowPath)) active = true;
         if (!active || document is null || _playback is null)
         {
-            if (_clipAnnotationLayer.Visibility != Visibility.Collapsed) _clipAnnotationLayer.Visibility = Visibility.Collapsed;
+            var changed = _clipAnnotationLayer.Visibility != Visibility.Collapsed
+                || _clipAnnotationFrame != -1
+                || _clipAnnotationHost.Document is not null;
+            if (_clipAnnotationLayer.Visibility != Visibility.Collapsed)
+                _clipAnnotationLayer.Visibility = Visibility.Collapsed;
             _clipAnnotationFrame = -1;
             _clipAnnotationHost.Document = null;
-            _clipAnnotationHost.Refresh();
+            if (changed || _clipAnnotationHost.NeedsRefresh) _clipAnnotationHost.Refresh();
+            SetClipAnnotationTimer(false);
             return;
         }
-        SyncClipAnnotationSurface();
+        SyncLayoutSurfaces();
+        SetClipAnnotationTimer(true);
         var rate = _playback.AnnotationFrameRate > 0 ? _playback.AnnotationFrameRate : 60;
         var seconds = _playback.LivePosition > 0.001 ? _playback.LivePosition : _playback.Position;
         if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
         var frame = Math.Max(0, (int)Math.Floor(seconds * rate + 0.0001));
         _clipAnnotationHost.Document = document;
         _clipAnnotationHost.Frame = frame;
-        _clipAnnotationHost.Width = Math.Max(1, _clipAnnotationHost.Width);
-        _clipAnnotationHost.Height = Math.Max(1, _clipAnnotationHost.Height);
         if (_clipAnnotationFrame != frame || _clipAnnotationLayer.Visibility != Visibility.Visible
             || _clipAnnotationHost.NeedsRefresh)
         {
@@ -274,17 +296,40 @@ public partial class OutputWindow : Window
         }
     }
 
-    /// <summary>Keeps saved drawings on the scorebug's design aspect, like the live ink layer.</summary>
-    void SyncClipAnnotationSurface()
+    void SetClipAnnotationTimer(bool running)
     {
-        if (_clipAnnotationHost is null) return;
+        if (_clipAnnotationTimer is null) return;
+        if (running)
+        {
+            if (!_clipAnnotationTimer.IsEnabled) _clipAnnotationTimer.Start();
+        }
+        else if (_clipAnnotationTimer.IsEnabled) _clipAnnotationTimer.Stop();
+    }
+
+    /// <summary>Keeps the live ink and saved drawings on the published design size.</summary>
+    void SyncLayoutSurfaces()
+    {
+        if (!_layoutDirty) return;
         var layout = _scorebugView.Layout;
         var width = Math.Max(1, layout.Width);
         var height = Math.Max(1, layout.Height);
-        if (Math.Abs(_clipAnnotationHost.Width - width) < 0.5 && Math.Abs(_clipAnnotationHost.Height - height) < 0.5) return;
-        _clipAnnotationHost.Width = width;
-        _clipAnnotationHost.Height = height;
-        _clipAnnotationHost.Refresh();
+        if (_annotationSurface is not null
+            && (Math.Abs(_annotationSurface.Width - width) >= 0.5
+                || Math.Abs(_annotationSurface.Height - height) >= 0.5))
+        {
+            _annotationSurface.Width = width;
+            _annotationSurface.Height = height;
+            ApplyAnnotationDrawingAttributes();
+        }
+        if (_clipAnnotationHost is not null
+            && (Math.Abs(_clipAnnotationHost.Width - width) >= 0.5
+                || Math.Abs(_clipAnnotationHost.Height - height) >= 0.5))
+        {
+            _clipAnnotationHost.Width = width;
+            _clipAnnotationHost.Height = height;
+            _clipAnnotationHost.Refresh();
+        }
+        _layoutDirty = false;
     }
 
     /// <summary>
@@ -362,6 +407,7 @@ public partial class OutputWindow : Window
         {
             // A stroke under the hand is not finished: its hold starts only on mouse-up.
             if (!_annotationFading && !_annotationBoard.IsDrawing) RestartAnnotationHold();
+            SyncAnnotationEffects();
         };
         _ink.PreviewMouseDown += (_, _) => CancelAnnotationFade();
         _ink.PreviewStylusDown += (_, _) => CancelAnnotationFade();
@@ -560,7 +606,9 @@ public partial class OutputWindow : Window
 
         RefreshToolButtonSelection();
         _annotationLayer.Children.Add(bar);
-        SyncAnnotationSurface();
+        _layoutDirty = true;
+        SyncLayoutSurfaces();
+        SyncAnnotationEffects();
         // Live ink sits above the routed camera and any saved clip drawing.
         Panel.SetZIndex(_annotationLayer, 3);
         root.Children.Add(_annotationLayer);
@@ -924,22 +972,6 @@ public partial class OutputWindow : Window
         };
     }
 
-    /// <summary>
-    /// Keeps the pen on the scorebug's design space, so a tall window that letterboxes the graphic
-    /// moves the pen with it instead of leaving it above the artwork.
-    /// </summary>
-    void SyncAnnotationSurface()
-    {
-        if (_annotationSurface is null) return;
-        var layout = _scorebugView.Layout;
-        var width = Math.Max(1, layout.Width);
-        var height = Math.Max(1, layout.Height);
-        if (Math.Abs(_annotationSurface.Width - width) < 0.5
-            && Math.Abs(_annotationSurface.Height - height) < 0.5) return;
-        _annotationSurface.Width = width;
-        _annotationSurface.Height = height;
-        ApplyAnnotationDrawingAttributes();
-    }
 
     /// <summary>How many screen pixels one design unit covers in this window.</summary>
     double AnnotationScale
@@ -995,14 +1027,24 @@ public partial class OutputWindow : Window
     }
 
     /// <summary>Applies the shared broadcast shadow to the live ink and the filled area marks.</summary>
-    void ApplyAnnotationShadow()
+    void ApplyAnnotationShadow() => SyncAnnotationEffects(force: true);
+
+    /// <summary>
+    /// A DropShadowEffect on an empty full-screen InkCanvas makes Windows render the whole
+    /// annotation surface through the effect even when there is nothing to draw. Only attach the
+    /// effect while the layer is visible and there are real marks; detach it again when idle.
+    /// </summary>
+    void SyncAnnotationEffects(bool force = false)
     {
-        if (_ink is null && _zoneCanvas is null) return;
-        var enabled = PenShadowSettings.Enabled && PenShadowSettings.Size > 0;
-        if (!enabled)
+        var wants = PenShadowSettings.Enabled && PenShadowSettings.Size > 0
+            && _annotationLayer?.Visibility == Visibility.Visible
+            && ((_ink?.Strokes.Count ?? 0) > 0 || _annotationBoard.HasMarks);
+        if (!force && wants == _annotationEffectsAttached) return;
+        if (!wants)
         {
-            if (_ink is not null) _ink.Effect = null;
-            if (_zoneCanvas is not null) _zoneCanvas.Effect = null;
+            if (_ink is not null && _ink.Effect is not null) _ink.Effect = null;
+            if (_zoneCanvas is not null && _zoneCanvas.Effect is not null) _zoneCanvas.Effect = null;
+            _annotationEffectsAttached = false;
             return;
         }
         var size = PenShadowSettings.Size;
@@ -1017,6 +1059,7 @@ public partial class OutputWindow : Window
         };
         if (_ink is not null) _ink.Effect = MakeShadow();
         if (_zoneCanvas is not null) _zoneCanvas.Effect = MakeShadow();
+        _annotationEffectsAttached = true;
     }
 
     void PenShadowChanged()
@@ -1115,6 +1158,7 @@ public partial class OutputWindow : Window
         _zoneCanvas.Children.Clear();
         foreach (var zone in _annotationBoard.Zones)
             if (ZoneElement(zone) is { } element) _zoneCanvas.Children.Add(element);
+        SyncAnnotationEffects();
     }
 
     /// <summary>
@@ -1246,6 +1290,7 @@ public partial class OutputWindow : Window
             surface.BeginAnimation(OpacityProperty, null);
             surface.Opacity = 1;
         }
+        SyncAnnotationEffects();
     }
 
     void CancelAnnotationFade()
@@ -1331,11 +1376,11 @@ public partial class OutputWindow : Window
         : $"ScorePlus — {DisplayName} Audience Output";
     public void Publish(){_displayState=_engine.CloneState();Update();_scorebugView.Refresh();}
     /// <summary>A design or layer publish already rebuilt the view; only the operator labels need a repaint.</summary>
-    void CatalogChanged() => Update();
+    void CatalogChanged(){_layoutDirty=true;Update();}
     /// <summary>Opens a staged layout's hand-over video before the layout is sent to air.</summary>
     public void PrepareTransition(ScorebugLayout layout)=>_scorebugView.PrepareTransition(layout);
     /// <summary>Re-creates the on-air visuals; used when a new game replaces everything.</summary>
-    public void Rebuild(){Update();_scorebugView.Rebuild();}
+    public void Rebuild(){_layoutDirty=true;Update();_scorebugView.Rebuild();}
     /// <summary>Copies controller-owned game values to the audience without staging them.</summary>
     public void UpdateLiveController(GameState source)
     {
@@ -1366,6 +1411,31 @@ public partial class OutputWindow : Window
 
     public void UpdateLiveScoreClock(GameState source)
     {
+        var shown=_displayState;
+        var nonClockChanged=
+            shown.HomeScore!=source.HomeScore || shown.AwayScore!=source.AwayScore
+            || shown.LastScoreAmount!=source.LastScoreAmount || shown.LastScoreHome!=source.LastScoreHome
+            || shown.LastScoreSequence!=source.LastScoreSequence
+            || shown.HomeTeam!=source.HomeTeam || shown.AwayTeam!=source.AwayTeam
+            || shown.HomeAbbreviation!=source.HomeAbbreviation || shown.AwayAbbreviation!=source.AwayAbbreviation
+            || shown.HomeLogoPath!=source.HomeLogoPath || shown.AwayLogoPath!=source.AwayLogoPath
+            || shown.HomeMascot!=source.HomeMascot || shown.AwayMascot!=source.AwayMascot
+            || shown.HomeRecord!=source.HomeRecord || shown.AwayRecord!=source.AwayRecord
+            || shown.HomeDivisionRecord!=source.HomeDivisionRecord || shown.AwayDivisionRecord!=source.AwayDivisionRecord
+            || shown.HomeRanking!=source.HomeRanking || shown.AwayRanking!=source.AwayRanking
+            || shown.HomePrimaryColor!=source.HomePrimaryColor || shown.AwayPrimaryColor!=source.AwayPrimaryColor
+            || shown.HomeSecondaryColor!=source.HomeSecondaryColor || shown.AwaySecondaryColor!=source.AwaySecondaryColor
+            || (source.DownPending && (shown.Down!=source.Down || !shown.DownPending))
+            || shown.ClockMessage!=source.ClockMessage
+            || shown.HomePlayerCleared!=source.HomePlayerCleared || shown.AwayPlayerCleared!=source.AwayPlayerCleared
+            || !Equals(shown.HomePlayer,source.HomePlayer) || !Equals(shown.AwayPlayer,source.AwayPlayer);
+        var clockChanged=
+            shown.ClockSeconds!=source.ClockSeconds || shown.ClockRunning!=source.ClockRunning
+            || shown.ClockCountsUp!=source.ClockCountsUp
+            || shown.ShotClockSeconds!=source.ShotClockSeconds || shown.ShotClockRunning!=source.ShotClockRunning
+            || shown.StoppageSeconds!=source.StoppageSeconds || shown.StoppageRunning!=source.StoppageRunning
+            || shown.PlayClockSeconds!=source.PlayClockSeconds || shown.PlayClockRunning!=source.PlayClockRunning
+            || shown.TimeoutClockSeconds!=source.TimeoutClockSeconds || shown.TimeoutClockRunning!=source.TimeoutClockRunning;
         _displayState.HomeScore=source.HomeScore;_displayState.AwayScore=source.AwayScore;
         _displayState.LastScoreAmount=source.LastScoreAmount;_displayState.LastScoreHome=source.LastScoreHome;_displayState.LastScoreSequence=source.LastScoreSequence;
         _displayState.HomeTeam=source.HomeTeam;_displayState.AwayTeam=source.AwayTeam;
@@ -1391,6 +1461,9 @@ public partial class OutputWindow : Window
         // Player data goes live with the score, so a substitution prints on air immediately.
         _displayState.HomePlayerCleared=source.HomePlayerCleared;_displayState.AwayPlayerCleared=source.AwayPlayerCleared;
         _displayState.HomePlayer=source.HomePlayer;_displayState.AwayPlayer=source.AwayPlayer;
+        // The published engine's Changed event already ran Update() and the view's clock path before
+        // this call. Re-running the full update for an ordinary clock tick doubled the work on air.
+        if(!nonClockChanged && !clockChanged) return;
         Update();_scorebugView.Refresh();
     }
     public void RefreshDisplay(){Update();_scorebugView.Refresh();}
@@ -1431,10 +1504,10 @@ public partial class OutputWindow : Window
     void Update()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(Update); return; }
-        SyncAnnotationSurface();
-        SyncClipAnnotationSurface();
+        SyncLayoutSurfaces();
         var s = _displayState;
-        Background=ColorBrush(ThemeManager.Resolve(_broadcastTheme)=="Light"?"#FFF3F5F8":"#FF000000");
+        var backgroundKey=ThemeManager.Resolve(_broadcastTheme)=="Light"?"#FFF3F5F8":"#FF000000";
+        if(_backgroundKey!=backgroundKey){_backgroundKey=backgroundKey;Background=ColorBrush(backgroundKey);}
         HomeLabel.Text = s.HomeTeam; AwayLabel.Text = s.AwayTeam;
         HomeScore.Text = s.HomeScore.ToString(); AwayScore.Text = s.AwayScore.ToString();
         Period.Text = PeriodDisplay.Format(s).ToUpperInvariant(); Clock.Text = s.GameClockText;
@@ -1524,7 +1597,8 @@ public partial class OutputWindow : Window
         _annotationBoard.StrokeFinished -= RestartAnnotationHold;
         _annotationBoard.ZonesChanged -= RenderZones;
         InkSurface?.BeginAnimation(OpacityProperty,null);
-        _engine.Changed-=Update; _engine.Changed-=_scorebugView.Refresh; _catalog.Changed-=Publish;
+        _engine.Changed-=Update;
+        _catalog.Changed-=CatalogChanged;
         _scorebugView.Dispose();
         base.OnClosed(e);
     }

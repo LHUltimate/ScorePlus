@@ -250,6 +250,7 @@ public sealed class ReplayBoothWindow : Window
         ScreenFit.Track(this);
 
         _booth.Activate();
+        ReplayLiveReload.Changed += OnReplayLiveReload;
         try
         {
             _scrub.Style = (Style)Application.Current.FindResource("ReplayTransportSlider");
@@ -326,6 +327,7 @@ public sealed class ReplayBoothWindow : Window
         {
             try { _telestration.Save(); } catch { }
             AnnotationRemote.Clear();
+            ReplayLiveReload.Changed -= OnReplayLiveReload;
             PreviewSync.Changed -= PreviewChanged;
             _telestration.Changed -= OnTelestrationChanged;
             _telestration.StateChanged -= OnTelestrationStateChanged;
@@ -1920,6 +1922,44 @@ public sealed class ReplayBoothWindow : Window
             _switchAnimationSeconds.IsEnabled = !string.Equals(key, "Camera", StringComparison.OrdinalIgnoreCase);
         }
         finally { _syncingSwitch = false; }
+    }
+
+    void OnReplayLiveReload(ReplayLiveReloadReason reason)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => OnReplayLiveReload(reason))); return; }
+        ReloadSharedStateCore(reason, forceBoothReload: false);
+    }
+
+    /// <summary>Public entry point for the main window or a test to reload the open booth now.</summary>
+    public void ReloadSharedState()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(ReloadSharedState)); return; }
+        ReloadSharedStateCore(ReplayLiveReloadReason.FilesChanged, forceBoothReload: true);
+    }
+
+    void ReloadSharedStateCore(ReplayLiveReloadReason reason, bool forceBoothReload)
+    {
+        // The controller normally reloads first in the notification order. The version guard makes
+        // this window safe if it opened after the controller subscribed.
+        if (forceBoothReload || _booth.SharedVersion != ReplayLiveReload.Version) _booth.ReloadSharedState();
+        ReplayLiveReload.CopySharedPreferences(_preferences);
+        _labelsCheck.IsChecked = _booth.ShowLabels;
+        var speed = _booth.Speed;
+        if (Math.Abs(_speedSlider.Value - speed) > 0.001) _speedSlider.Value = speed;
+        _speedText.Text = $"{speed:0.0}×";
+        _windowLabel.Text = WindowLabel();
+        _wallWindow.Text = WindowLabel();
+        SyncSwitchVideo();
+        if (_editing) BuildWallEditor();
+        _cameraSignature = "";
+        _selectedIndex = -2;
+        _sequenceSignature = "";
+        RenderWall();
+        RefreshSequences();
+        RefreshUi();
+        _status.Text = reason == ReplayLiveReloadReason.PeerUpdate
+            ? "WORK TOGETHER · replay desk updated from another machine"
+            : "REPLAY BOOTH · replay files reloaded";
     }
 
     void RefreshUi()

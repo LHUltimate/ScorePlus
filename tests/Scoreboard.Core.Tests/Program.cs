@@ -3257,15 +3257,16 @@ Check(collabPeers.SequenceEqual(["http://100.64.0.12:8792", "http://ribbon.ts.ne
     && collabSettings.Token == "secret" && collabSettings.MachineId.Length > 0,
     "Work Together settings normalize peer URLs, port, token and machine id");
 Check(collabSettings.Copy().MachineId == collabSettings.MachineId
-    && CollaborationSections.All.Length == 10
+    && CollaborationSections.All.Length == 11
     && CollaborationSections.All.Contains(CollaborationSections.Preview)
     && CollaborationSections.All.Contains(CollaborationSections.Review)
     && CollaborationSections.All.Contains(CollaborationSections.Replay)
     && CollaborationSections.All.Contains(CollaborationSections.Playback)
     && CollaborationSections.All.Contains(CollaborationSections.Files)
+    && CollaborationSections.All.Contains(CollaborationSections.Windows)
     && CollaborationSections.All.All(section => collabSettings.Shares(section))
     && !collabSettings.Shares("unknown"),
-    "Work Together keeps one machine id and shares every part of the show, including previews, review, replays, playback and files");
+    "Work Together keeps one machine id and shares every part of the show, including previews, review, replays, playback, files and window state");
 var tickJsonOptions = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
 var tickEngine = new GameEngine(); tickEngine.NewGame("basketball");
 var tickBeforeState = tickEngine.CloneState();
@@ -3409,3 +3410,4 @@ Check(migratedAnnotations.SchemaVersion == AnnotationDocument.CurrentSchemaVersi
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();
+Stage5Tests.Run();
