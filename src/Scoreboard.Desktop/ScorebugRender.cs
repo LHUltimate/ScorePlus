@@ -197,6 +197,25 @@ internal static class ScorebugRender
         return block;
     }
 
+    /// <summary>True when a rectangle has a radius and at least one corner turned off, so the
+    /// uniform Rectangle shape cannot draw it and the per-corner geometry is needed.</summary>
+    internal static bool UsesPerCornerCorners(ScorebugElement item) =>
+        item.Shape == ScorebugShape.Rectangle
+        && item.CornerRadius > 0.01
+        && (item.RoundTopLeft || item.RoundTopRight || item.RoundBottomRight || item.RoundBottomLeft)
+        && !(item.RoundTopLeft && item.RoundTopRight && item.RoundBottomRight && item.RoundBottomLeft);
+
+    internal static void ApplyPerCornerShape(PerCornerRectangleShape shape, ScorebugElement item)
+    {
+        var radius = Math.Max(0, item.CornerRadius);
+        shape.DesignWidth = Math.Max(1, item.Width);
+        shape.DesignHeight = Math.Max(1, item.Height);
+        shape.TopLeftRadius = item.RoundTopLeft ? radius : 0;
+        shape.TopRightRadius = item.RoundTopRight ? radius : 0;
+        shape.BottomRightRadius = item.RoundBottomRight ? radius : 0;
+        shape.BottomLeftRadius = item.RoundBottomLeft ? radius : 0;
+    }
+
     public static Shape CreateShape(ScorebugElement item, GameState? state = null)
     {
         Shape shape = item.Shape switch
@@ -211,12 +230,15 @@ internal static class ScorebugRender
                 StrokeLineJoin = PenLineJoin.Round
             },
             ScorebugShape.Line => CreateLine(item),
-            _ => new Rectangle
-            {
-                RadiusX = Math.Max(0, item.CornerRadius),
-                RadiusY = Math.Max(0, item.CornerRadius)
-            }
+            _ => UsesPerCornerCorners(item)
+                ? new PerCornerRectangleShape()
+                : new Rectangle
+                {
+                    RadiusX = Math.Max(0, item.CornerRadius),
+                    RadiusY = Math.Max(0, item.CornerRadius)
+                }
         };
+        if (shape is PerCornerRectangleShape perCorner) ApplyPerCornerShape(perCorner, item);
         shape.Stretch = Stretch.Fill;
         // A transparent shape has no flat fill, only its outline — unless an explicit gradient or
         // material paint was chosen, in which case that artwork fills the silhouette itself.
@@ -280,10 +302,15 @@ internal static class ScorebugRender
                 line.StrokeThickness = Math.Max(0, item.BorderThickness);
                 break;
             case Shape shape:
-                if (shape is Rectangle rounded)
+                if (shape is PerCornerRectangleShape perCorner)
                 {
-                    rounded.RadiusX = Math.Max(0, item.CornerRadius);
-                    rounded.RadiusY = Math.Max(0, item.CornerRadius);
+                    ApplyPerCornerShape(perCorner, item);
+                }
+                else if (shape is Rectangle rounded)
+                {
+                    var allRounded = item.RoundTopLeft && item.RoundTopRight && item.RoundBottomRight && item.RoundBottomLeft;
+                    rounded.RadiusX = Math.Max(0, allRounded ? item.CornerRadius : 0);
+                    rounded.RadiusY = Math.Max(0, allRounded ? item.CornerRadius : 0);
                 }
                 shape.Fill = ShapeFill(item, state);
                 shape.Stroke = HostBorder(item, state);
@@ -2965,5 +2992,66 @@ public sealed class ScorebugIconView : Grid
     {
         square.Fill = on ? _baseFill : Brushes.Transparent;
         square.Stroke = on ? _baseBrush : _baseFaint;
+    }
+}
+/// <summary>A rectangle whose four corners can each be rounded or square. Geometry is authored at
+/// the design size and stretched to the shape's box, so a Viewbox or a 4K output keeps crisp arcs.</summary>
+public sealed class PerCornerRectangleShape : Shape
+{
+    public static readonly DependencyProperty DesignWidthProperty = DependencyProperty.Register(
+        nameof(DesignWidth), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(100d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty DesignHeightProperty = DependencyProperty.Register(
+        nameof(DesignHeight), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(100d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty TopLeftRadiusProperty = DependencyProperty.Register(
+        nameof(TopLeftRadius), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty TopRightRadiusProperty = DependencyProperty.Register(
+        nameof(TopRightRadius), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty BottomRightRadiusProperty = DependencyProperty.Register(
+        nameof(BottomRightRadius), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty BottomLeftRadiusProperty = DependencyProperty.Register(
+        nameof(BottomLeftRadius), typeof(double), typeof(PerCornerRectangleShape),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public double DesignWidth { get => (double)GetValue(DesignWidthProperty); set => SetValue(DesignWidthProperty, value); }
+    public double DesignHeight { get => (double)GetValue(DesignHeightProperty); set => SetValue(DesignHeightProperty, value); }
+    public double TopLeftRadius { get => (double)GetValue(TopLeftRadiusProperty); set => SetValue(TopLeftRadiusProperty, value); }
+    public double TopRightRadius { get => (double)GetValue(TopRightRadiusProperty); set => SetValue(TopRightRadiusProperty, value); }
+    public double BottomRightRadius { get => (double)GetValue(BottomRightRadiusProperty); set => SetValue(BottomRightRadiusProperty, value); }
+    public double BottomLeftRadius { get => (double)GetValue(BottomLeftRadiusProperty); set => SetValue(BottomLeftRadiusProperty, value); }
+
+    protected override Geometry DefiningGeometry
+    {
+        get
+        {
+            var w = Math.Max(0, DesignWidth);
+            var h = Math.Max(0, DesignHeight);
+            if (w <= 0.01 || h <= 0.01) return Geometry.Empty;
+            var limit = Math.Min(w, h) / 2;
+            var tl = Math.Clamp(TopLeftRadius, 0, limit);
+            var tr = Math.Clamp(TopRightRadius, 0, limit);
+            var br = Math.Clamp(BottomRightRadius, 0, limit);
+            var bl = Math.Clamp(BottomLeftRadius, 0, limit);
+            var figure = new PathFigure { StartPoint = new Point(tl, 0), IsClosed = true, IsFilled = true };
+            void Line(double x, double y) => figure.Segments.Add(new LineSegment(new Point(x, y), true));
+            void Arc(double x, double y, double radius) => figure.Segments.Add(new ArcSegment(new Point(x, y),
+                new Size(radius, radius), 0, false, SweepDirection.Clockwise, true));
+            Line(w - tr, 0);
+            if (tr > 0.001) Arc(w, tr, tr);
+            Line(w, h - br);
+            if (br > 0.001) Arc(w - br, h, br);
+            Line(bl, h);
+            if (bl > 0.001) Arc(0, h - bl, bl);
+            Line(0, tl);
+            if (tl > 0.001) Arc(tl, 0, tl);
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+            geometry.Freeze();
+            return geometry;
+        }
     }
 }

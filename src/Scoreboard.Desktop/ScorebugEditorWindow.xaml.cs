@@ -131,6 +131,9 @@ public partial class ScorebugEditorWindow : Window
     // so the normal property save can write it with the rest of the element.
     string? _logoImagePath;
     ScorebugElement? _dragElement;
+    // True once the pointer has really moved past click jitter, so selecting an off-grid item
+    // never snaps it; only a drag or resize snaps it to the grid.
+    bool _dragStarted;
     // Where each selected element started, so dragging one object carries the whole selection.
     readonly Dictionary<string,(double X, double Y)> _dragOrigins = [];
     // The same idea for resize: a single item grows by the drag delta, while a multi-selection
@@ -162,6 +165,12 @@ public partial class ScorebugEditorWindow : Window
     // True while a state chip is loading a look: that change must not be captured straight back.
     bool _applyingState;
     bool _stateAutoSaving;
+    // Local canvas edits bump this so auto-save knows the change came from this studio, not from
+    // another window taking a state, an automation rule or a preview paint.
+    int _localArtworkEdit;
+    // A state command (add, rename, remove, hand-over edit) must not look like an external edit.
+    bool _stateCommand;
+    string _observedActiveStateId = ScorebugLayout.MainStateId;
     KeybindSettings _keybinds = KeybindStore.Current;
 
     /// <summary>How long a timecode element's clock prints: the full time of day, or to the second, or to the minute.</summary>
@@ -333,7 +342,7 @@ public partial class ScorebugEditorWindow : Window
         };
         if(dialog.ShowDialog(this)!=true)return;
         var path=dialog.FileName;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             layout.TransitionVideoPath=path;
             layout.TransitionVideoAttachment=VideoAttachmentKind.FullFrame;
@@ -353,7 +362,7 @@ public partial class ScorebugEditorWindow : Window
     {
         VideoTransitionWindow.Manage(this,_catalog,transition=>
         {
-            _catalog.ApplyVideoTransitionToLayout(_catalog.Layout.Id,transition);
+            LocalCatalogEdit(()=>_catalog.ApplyVideoTransitionToLayout(_catalog.Layout.Id,transition));
             SyncTransitionVideo();
             LoadProperties();
         });
@@ -361,7 +370,7 @@ public partial class ScorebugEditorWindow : Window
 
     void TransitionVideoClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoStartSeconds=0;layout.TransitionVideoCutSeconds=0;layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();layout.TransitionVideoAttachment=VideoAttachmentKind.FullFrame;layout.TransitionVideoTargetLayoutId="";layout.TransitionVideoTargetElementId="";layout.TransitionVideoTargetTag="";});
+        EditLayout(layout=>{layout.TransitionVideoPath="";layout.TransitionVideoStartSeconds=0;layout.TransitionVideoCutSeconds=0;layout.TransitionVideoChromaKeyColor="";layout.TransitionVideoChromaKeys?.Clear();layout.TransitionVideoAttachment=VideoAttachmentKind.FullFrame;layout.TransitionVideoTargetLayoutId="";layout.TransitionVideoTargetElementId="";layout.TransitionVideoTargetTag="";});
         SyncTransitionVideo();
         LoadProperties();
     }
@@ -372,7 +381,7 @@ public partial class ScorebugEditorWindow : Window
         var current=_catalog.Layout.TransitionVideoChromaKeyColor;
         var chosen=ColorPickerWindow.Pick(this,string.IsNullOrWhiteSpace(current)?"#FF00B140":current);
         if(chosen is null)return;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             // The button edits the first key. Writing only the legacy field left the old key in
             // the list, so the clip was keyed on both colors and the change read as ignored.
@@ -389,7 +398,7 @@ public partial class ScorebugEditorWindow : Window
 
     void TransitionChromaKeyClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             layout.TransitionVideoChromaKeyColor="";
             layout.TransitionVideoChromaKeys?.Clear();
@@ -402,7 +411,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_loading)return;
         if(!double.TryParse(TransitionKeyToleranceInput.Text,out var tolerance))return;
-        _catalog.Update(layout=>layout.TransitionVideoChromaKeyTolerance=Math.Clamp(tolerance,0,1));
+        EditLayout(layout=>layout.TransitionVideoChromaKeyTolerance=Math.Clamp(tolerance,0,1));
     }
 
     /// <summary>
@@ -430,7 +439,7 @@ public partial class ScorebugEditorWindow : Window
         var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if(ids.Count==0){CanvasInfo.Text="Select a video box first";return;}
         var any=false;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)&&x.Kind==ScorebugElementKind.Video))
             {
@@ -499,7 +508,7 @@ public partial class ScorebugEditorWindow : Window
     void ApplyElementChromaKey(int slot,ChromaKeySpec key)
     {
         var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)))
             {
@@ -514,7 +523,7 @@ public partial class ScorebugEditorWindow : Window
     void RemoveElementChromaKey(int slot)
     {
         var ids=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             foreach(var target in layout.Elements.Where(x=>ids.Contains(x.Id)))
             {
@@ -529,7 +538,7 @@ public partial class ScorebugEditorWindow : Window
     /// <summary>Adds one more key color to this layout's hand-over video.</summary>
     void TransitionKeyAdd_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             layout.TransitionVideoChromaKeys??=[];
             if(layout.TransitionVideoChromaKeys.Count>=ChromaKeySpec.Max)return;
@@ -550,14 +559,14 @@ public partial class ScorebugEditorWindow : Window
             var slot=index;
             TransitionKeyRows.Children.Add(ChromaKeyRow(keys[slot],slot,
                 key=>{
-                    _catalog.Update(edit=>{
+                    EditLayout(edit=>{
                         if(edit.TransitionVideoChromaKeys.Count<=slot)return;
                         edit.TransitionVideoChromaKeys[slot]=key;
                     });
                     SyncTransitionVideo();
                 },
                 ()=>{
-                    _catalog.Update(edit=>{
+                    EditLayout(edit=>{
                         if(edit.TransitionVideoChromaKeys.Count<=slot)return;
                         edit.TransitionVideoChromaKeys.RemoveAt(slot);
                     });
@@ -575,7 +584,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_loading||_canvasLoading)return;
         if(!double.TryParse(TransitionVideoCutInput.Text,out var seconds))return;
-        _catalog.Update(layout=>layout.TransitionVideoCutSeconds=Math.Clamp(seconds,0,30));
+        EditLayout(layout=>layout.TransitionVideoCutSeconds=Math.Clamp(seconds,0,30));
     }
 
     /// <summary>Names the chosen hand-over video and its optional chroma key.</summary>
@@ -622,6 +631,20 @@ public partial class ScorebugEditorWindow : Window
     {
         if (StateStrip is null || StateTransitionBox is null) return;
         var layout = _catalog.Layout;
+        // A state take from Live Switch changes ActiveStateId and restores that look onto the
+        // layout. Follow it here so the studio edits the state that is really showing. A take of
+        // another state must never be captured into the chip that happened to be selected before.
+        if (!_applyingState && !_stateCommand && !_stateLoading)
+        {
+            var active = string.IsNullOrWhiteSpace(layout.ActiveStateId) ? ScorebugLayout.MainStateId : layout.ActiveStateId;
+            if (!string.Equals(active, _observedActiveStateId, StringComparison.OrdinalIgnoreCase)
+                && layout.StateFor(active) is not null)
+            {
+                _observedActiveStateId = active;
+                _stateSelectionId = active;
+                _stateSignature = "";
+            }
+        }
         if (layout.StateFor(_stateSelectionId) is null) _stateSelectionId = ScorebugLayout.MainStateId;
         var signature = layout.Id + "|" + _stateSelectionId + "|" + (layout.MainState is { } main
             ? $"{main.Name}:{main.Transition}:{main.Seconds:0.##}"
@@ -656,8 +679,8 @@ public partial class ScorebugEditorWindow : Window
             var selectedName = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
                 ? "Main" : state?.Name ?? "Main";
             StateHintText.Text = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
-                ? $"  Main is the layout as designed · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s. Click a state to load its look."
-                : $"  {selectedName} · loaded in the studio · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s · Update saves the canvas back into it.";
+                ? $"  Main is the layout as designed · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s. Edits save automatically."
+                : $"  {selectedName} · loaded in the studio · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s · edits save to this state automatically.";
         }
         finally { _stateLoading = false; }
     }
@@ -670,28 +693,31 @@ public partial class ScorebugEditorWindow : Window
             Content = label, FontSize = 10, Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 0, 4, 0),
             MinHeight = 26, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
             BorderThickness = new Thickness(selected ? 2 : 1),
-            ToolTip = selected ? $"{label} — being edited" : $"Choose {label} to edit its hand-over, take it, or update it"
+            ToolTip = selected ? $"{label} — being edited" : $"Choose {label} to edit its look and hand-over"
         };
         if (selected) button.SetResourceReference(Control.BorderBrushProperty, "Accent");
         else button.BorderBrush = new SolidColorBrush(Color.FromRgb(0x2E, 0x3B, 0x4A));
         button.Click += (_, _) =>
         {
+            // Flush a pending property edit into the state or design being left before the canvas
+            // loads the next look. Otherwise the old state's debounced values landed on the newly
+            // selected state and appeared to change every state at once.
+            _propertySave.Stop();
+            SaveProperties();
             _stateSelectionId = id;
             _stateSignature = "";
             // Picking a state loads its saved look into the studio canvas, so every state can be
-            // inspected and edited on its own instead of every chip showing the same design. This
-            // is the preview step: nothing goes on air until Take is pressed. The guard stops the
-            // load from being captured straight back into the state it came from.
+            // inspected and edited on its own. The guard stops the load from being captured straight
+            // back into the state it came from.
             _applyingState = true;
             try { _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false); }
             finally { _applyingState = false; }
             Render();
             RefreshStates();
-            // A state can carry its own sound: choosing it previews the look and plays the cue, so
-            // the operator hears it before the Take goes to air.
+            // A state can carry its own sound: choosing it previews the look and plays the cue.
             CueSounds.Play(SelectedLayoutState?.SoundPath);
             SyncScoreSettings();
-            StateHintText.Text = $"  {label} previewed in the studio · press Take to put it on air · Update saves the canvas into it.";
+            StateHintText.Text = $"  {label} loaded in the studio · edits save to this state automatically.";
         };
         return button;
     }
@@ -711,21 +737,19 @@ public partial class ScorebugEditorWindow : Window
         var name = TextPromptWindow.Ask(this, "Layout state",
             "Name this look (for example: Clock only)", $"State {_catalog.Layout.States.Count + 1}");
         if (name is null) return;
-        if (!_catalog.AddLayoutState(_catalog.Layout.Id, name, out var id)) return;
+        _propertySave.Stop();
+        SaveProperties();
+        _stateCommand = true;
+        bool added;
+        string id;
+        try { added = _catalog.AddLayoutState(_catalog.Layout.Id, name, out id); }
+        finally { _stateCommand = false; }
+        if (!added) return;
         _stateSelectionId = id;
         _stateSignature = "";
         Render();
-        StateHintText.Text = $"  {name} saved from the canvas · change the layers and press Update to save a new version of it.";
-    }
-
-    void StateUpdate_Click(object sender, RoutedEventArgs e)
-    {
-        var isMain = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase);
-        var name = isMain ? "Main" : SelectedLayoutState?.Name ?? "the state";
-        if (!_catalog.UpdateLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
-        _stateSignature = "";
         RefreshStates();
-        StateHintText.Text = $"  Updated {name} with the current canvas · it keeps this text, color, size and position every time it is taken.";
+        StateHintText.Text = $"  {name} saved from the canvas · every change you make now saves to it automatically.";
     }
 
     void StateRename_Click(object sender, RoutedEventArgs e)
@@ -739,8 +763,13 @@ public partial class ScorebugEditorWindow : Window
         if (state is null) return;
         var name = TextPromptWindow.Ask(this, "Rename state", "New name", state.Name);
         if (name is null) return;
-        if (!_catalog.RenameLayoutState(_catalog.Layout.Id, _stateSelectionId, name)) return;
+        _stateCommand = true;
+        bool renamed;
+        try { renamed = _catalog.RenameLayoutState(_catalog.Layout.Id, _stateSelectionId, name); }
+        finally { _stateCommand = false; }
+        if (!renamed) return;
         _stateSignature = "";
+        Render();
         RefreshStates();
     }
 
@@ -751,9 +780,19 @@ public partial class ScorebugEditorWindow : Window
             StateHintText.Text = "  Main cannot be removed — it is the layout as designed.";
             return;
         }
-        if (!_catalog.RemoveLayoutState(_catalog.Layout.Id, _stateSelectionId)) return;
+        _propertySave.Stop();
+        SaveProperties();
+        _stateCommand = true;
+        bool removed;
+        try { removed = _catalog.RemoveLayoutState(_catalog.Layout.Id, _stateSelectionId); }
+        finally { _stateCommand = false; }
+        if (!removed) return;
         _stateSelectionId = ScorebugLayout.MainStateId;
         _stateSignature = "";
+        _applyingState = true;
+        try { _catalog.ApplyLayoutState(_catalog.Layout.Id, ScorebugLayout.MainStateId, publish: false); }
+        finally { _applyingState = false; }
+        Render();
         RefreshStates();
     }
 
@@ -766,10 +805,17 @@ public partial class ScorebugEditorWindow : Window
     // selected state's look must not be captured back at the same time.
     bool _stateTransitionEditing;
 
-    void AutoSaveSelectedState()
+    /// <summary>Writes the current canvas into the selected non-Main state. Called only after a
+    /// local edit made in this studio: an external state take or automation change must never be
+    /// captured into whichever state chip happens to be selected.</summary>
+    void SaveSelectedState()
     {
-        if (_applyingState || _stateAutoSaving || _stateLoading || _loading || _stateTransitionEditing) return;
-        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)) return;
+        if (_applyingState || _stateCommand || _stateAutoSaving || _stateLoading || _loading || _stateTransitionEditing) return;
+        var isMain = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase);
+        // Main is the designed look; once any state exists its Main snapshot must follow design edits
+        // or taking Main later would restore an older design. Before the first state there is no
+        // Main snapshot to keep in sync.
+        if (isMain && _catalog.Layout.MainState is null) return;
         if (SelectedLayoutState is null) return;
         _stateAutoSaving = true;
         try { _catalog.UpdateLayoutState(_catalog.Layout.Id, _stateSelectionId); }
@@ -777,22 +823,44 @@ public partial class ScorebugEditorWindow : Window
         _stateSignature = "";
     }
 
-    void StateTake_Click(object sender, RoutedEventArgs e)
+    /// <summary>Runs one local canvas/artwork edit inside the studio, then saves the selected state.
+    /// Replaces direct _catalog.Update calls in this window so auto-save cannot react to edits made
+    /// by Live Switch, a macro or another window.</summary>
+    void EditLayout(Action<ScorebugLayout> edit)
     {
-        // The chip stages a look in the studio; Take is the button that puts that look on air.
-        _applyingState = true;
-        bool taken;
-        try { taken = _catalog.ApplyLayoutState(_catalog.Layout.Id, _stateSelectionId); }
-        finally { _applyingState = false; }
-        if (!taken) return;
+        _localArtworkEdit++;
+        try { _catalog.Update(edit); }
+        finally { _localArtworkEdit--; }
+        SaveSelectedState();
+    }
+
+    /// <summary>Runs a local catalog command (transition, score motion, link) without letting the
+    /// external-change guard think another window changed the layout.</summary>
+    void LocalCatalogEdit(Action action)
+    {
+        _localArtworkEdit++;
+        try { action(); }
+        finally { _localArtworkEdit--; }
+    }
+
+    /// <summary>Keeps the state chips honest when the layout is changed outside this window. A
+    /// state take is followed; any other external edit returns the editor to Main so the next save
+    /// cannot overwrite a saved state with somebody else's look.</summary>
+    void TrackExternalStateChange()
+    {
+        if (_localArtworkEdit > 0 || _applyingState || _stateCommand || _stateAutoSaving || _stateLoading || _stateTransitionEditing) return;
+        var layout = _catalog.Layout;
+        var active = string.IsNullOrWhiteSpace(layout.ActiveStateId) ? ScorebugLayout.MainStateId : layout.ActiveStateId;
+        if (!string.Equals(active, _observedActiveStateId, StringComparison.OrdinalIgnoreCase))
+        {
+            _observedActiveStateId = active;
+            return;
+        }
+        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)) return;
+        if (layout.StateFor(_stateSelectionId) is null) return;
+        _stateSelectionId = ScorebugLayout.MainStateId;
         _stateSignature = "";
         RefreshStates();
-        Render();
-        CueSounds.Play(SelectedLayoutState?.SoundPath);
-        SyncScoreSettings();
-        var name = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
-            ? "Main" : SelectedLayoutState?.Name ?? "the state";
-        StateHintText.Text = $"  {name} is on air. Click another state to preview it, then Take to switch.";
     }
 
     void StateTransition_Changed(object sender, SelectionChangedEventArgs e)
@@ -986,7 +1054,7 @@ public partial class ScorebugEditorWindow : Window
         }
         // A new row starts on a ready-made score motion, so the value does something before a pick
         // is made.
-        _catalog.ApplyScoreAnimationToLayout(amount,MotionClip.ScoreAnimationPreset("Pop"));
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationToLayout(amount,MotionClip.ScoreAnimationPreset("Pop")));
         SyncScoreAnimations();
     }
 
@@ -996,14 +1064,14 @@ public partial class ScorebugEditorWindow : Window
         if(sender is not ComboBox{Tag:int amount} picker)return;
         // A transient null while the list is rebuilt must never write "None" over a live rule.
         if(picker.SelectedIndex<0||picker.SelectedItem is not ScoreAnimationChoice choice)return;
-        _catalog.ApplyScoreAnimationToLayout(amount,choice.Clip);
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationToLayout(amount,choice.Clip));
         SyncScoreAnimations();
     }
 
     void ScoreAnimationRemove_Click(object sender,RoutedEventArgs e)
     {
         if(sender is not FrameworkElement{Tag:int amount})return;
-        _catalog.ApplyScoreAnimationToLayout(amount,null);
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationToLayout(amount,null));
         SyncScoreAnimations();
     }
 
@@ -1026,7 +1094,7 @@ public partial class ScorebugEditorWindow : Window
         }
         var existing=_catalog.Layout.ScoreAnimations?.FirstOrDefault(rule=>rule.Amount==amount);
         if(existing?.Seconds==seconds)return;
-        _catalog.ApplyScoreAnimationSecondsToLayout(amount,seconds);
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationSecondsToLayout(amount,seconds));
         _scoreAnimationSignature="";
         SyncScoreAnimations();
     }
@@ -1076,7 +1144,7 @@ public partial class ScorebugEditorWindow : Window
         if(_loading||_scoreAnimationLoading)return;
         if(sender is not ComboBox{Tag:int amount} picker)return;
         if(picker.SelectedIndex<0||picker.SelectedItem is not LayerChoice choice)return;
-        _catalog.ApplyScoreAnimationTargetToLayout(amount,choice.Id);
+        LocalCatalogEdit(()=>_catalog.ApplyScoreAnimationTargetToLayout(amount,choice.Id));
         _scoreAnimationSignature="";
         SyncScoreAnimations();
     }
@@ -1156,7 +1224,7 @@ public partial class ScorebugEditorWindow : Window
         if(DefaultScoreAnimationBox.SelectedIndex<0||DefaultScoreAnimationBox.SelectedItem is not ScoreAnimationChoice choice)return;
         // The layer the default motion was aimed at is kept when only the motion changes.
         var target=_catalog.Layout.DefaultScoreAnimationTargetId;
-        _catalog.Update(layout=>layout.SetDefaultScoreAnimation(choice.Clip,target));
+        EditLayout(layout=>layout.SetDefaultScoreAnimation(choice.Clip,target));
         if(DefaultScoreAnimationHintText is not null)
             DefaultScoreAnimationHintText.Text=choice.Clip is null
                 ?"Any score change with no row of its own prints with no motion."
@@ -1167,7 +1235,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(_loading||_defaultScoreLoading)return;
         if(DefaultScoreAnimationTargetBox?.SelectedItem is not LayerChoice choice)return;
-        _catalog.ApplyDefaultScoreAnimationTargetToLayout(choice.Id);
+        LocalCatalogEdit(()=>_catalog.ApplyDefaultScoreAnimationTargetToLayout(choice.Id));
         if(DefaultScoreAnimationHintText is not null)
             DefaultScoreAnimationHintText.Text=choice.Id.Length==0
                 ?"Any score change with no row of its own plays on the layer that changed."
@@ -1209,14 +1277,14 @@ public partial class ScorebugEditorWindow : Window
     {
         var path=PickSoundFile("Choose the sound for this layout going on air");
         if(path is null)return;
-        _catalog.Update(layout=>layout.SwitchSoundPath=path);
+        EditLayout(layout=>layout.SwitchSoundPath=path);
         CueSounds.Play(path);
         SyncScoreSettings();
     }
 
     void SwitchSoundClear_Click(object sender,RoutedEventArgs e)
     {
-        _catalog.Update(layout=>layout.SwitchSoundPath="");
+        EditLayout(layout=>layout.SwitchSoundPath="");
         SyncScoreSettings();
     }
 
@@ -1227,7 +1295,7 @@ public partial class ScorebugEditorWindow : Window
         var path=PickSoundFile($"Choose the sound for {state.Name}");
         if(path is null)return;
         var id=state.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.StateFor(id);
             if(target is not null)target.SoundPath=path;
@@ -1241,7 +1309,7 @@ public partial class ScorebugEditorWindow : Window
         var state=SelectedLayoutState;
         if(state is null)return;
         var id=state.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.StateFor(id);
             if(target is not null)target.SoundPath="";
@@ -1256,7 +1324,7 @@ public partial class ScorebugEditorWindow : Window
         var path=PickSoundFile($"Choose the sound for {element.Name} switching off");
         if(path is null)return;
         var id=element.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
             if(target is not null)target.LayerOffSoundPath=path;
@@ -1270,7 +1338,7 @@ public partial class ScorebugEditorWindow : Window
         var element=Selected;
         if(element is null)return;
         var id=element.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(item=>string.Equals(item.Id,id,StringComparison.OrdinalIgnoreCase));
             if(target is not null)target.LayerOffSoundPath="";
@@ -1362,7 +1430,9 @@ public partial class ScorebugEditorWindow : Window
             StateTransitionHintText.Text="Pick two different states — a state cannot transition to itself.";
             return;
         }
-        _catalog.Update(layout=>layout.SetStateTransition(from.Id,to.Id,MotionClip.TransitionPreset("Dissolve")));
+        _stateTransitionEditing = true;
+        try { EditLayout(layout=>layout.SetStateTransition(from.Id,to.Id,MotionClip.TransitionPreset("Dissolve"))); }
+        finally { _stateTransitionEditing = false; }
         StateTransitionHintText.Text=$"Saved {from.Label} → {to.Label}. Design its clip or pick a saved one.";
         SyncScoreSettings();
     }
@@ -1370,7 +1440,9 @@ public partial class ScorebugEditorWindow : Window
     void StateTransitionRemove_Click(object sender,RoutedEventArgs e)
     {
         if(sender is not FrameworkElement{Tag:StatePair pair})return;
-        _catalog.Update(layout=>layout.SetStateTransition(pair.From,pair.To,null));
+        _stateTransitionEditing = true;
+        try { EditLayout(layout=>layout.SetStateTransition(pair.From,pair.To,null)); }
+        finally { _stateTransitionEditing = false; }
         StateTransitionHintText.Text="Removed. The state's own hand-over is used again for that change.";
         SyncScoreSettings();
     }
@@ -1391,7 +1463,9 @@ public partial class ScorebugEditorWindow : Window
             :_catalog.Transitions.FirstOrDefault(clip=>string.Equals(clip.Id,existing.Id,StringComparison.OrdinalIgnoreCase));
         made??=_catalog.Transitions.LastOrDefault(clip=>!known.Contains(clip.Id));
         if(made is null)return;
-        _catalog.Update(edit=>edit.SetStateTransition(pair.From,pair.To,made));
+        _stateTransitionEditing = true;
+        try { EditLayout(edit=>edit.SetStateTransition(pair.From,pair.To,made)); }
+        finally { _stateTransitionEditing = false; }
         var current=_catalog.Layout;
         StateTransitionHintText.Text=$"Saved · {made.Name} joins {StateNameOf(current,pair.From)} → {StateNameOf(current,pair.To)}.";
         SyncScoreSettings();
@@ -1433,7 +1507,7 @@ public partial class ScorebugEditorWindow : Window
         if(sender is not ComboBox{Tag:StatePair pair} picker)return;
         if(picker.SelectedItem is not StateClipChoice choice)return;
         _stateTransitionEditing = true;
-        try { _catalog.Update(layout=>layout.SetStateTransition(pair.From,pair.To,choice.Clip)); }
+        try { EditLayout(layout=>layout.SetStateTransition(pair.From,pair.To,choice.Clip)); }
         finally { _stateTransitionEditing = false; }
         var current=_catalog.Layout;
         StateTransitionHintText.Text=choice.Clip is null
@@ -1506,6 +1580,8 @@ public partial class ScorebugEditorWindow : Window
     public ScorebugEditorWindow(ScorebugCatalog catalog, GameEngine engine, MediaPlayback? playback=null, string theme="Dark", AutomationRuntime? automation=null, NodeService? nodes=null)
     {
         InitializeComponent(); _catalog=catalog; _engine=engine; _playback=playback; _theme=theme; _automation=automation; _nodes=nodes;
+        _observedActiveStateId = string.IsNullOrWhiteSpace(catalog.Layout.ActiveStateId) ? ScorebugLayout.MainStateId : catalog.Layout.ActiveStateId;
+        if (catalog.Layout.StateFor(_observedActiveStateId) is not null) _stateSelectionId = _observedActiveStateId;
         SendToNodesButton.Visibility = nodes is null ? Visibility.Collapsed : Visibility.Visible;
         GroupResizeHandle.PreviewMouseLeftButtonDown+=Resize_MouseDown;
         GroupResizeHandle.PreviewMouseMove+=Resize_MouseMove;
@@ -1542,7 +1618,7 @@ public partial class ScorebugEditorWindow : Window
         {
             if(_loading||IconCustomInput.SelectedItem is not CustomIconChoice choice||Selected is null)return;
             var id=Selected.Id;
-            _catalog.Update(layout=>
+            EditLayout(layout=>
             {
                 var target=layout.Elements.FirstOrDefault(z=>z.Id==id);
                 if(target is null)return;
@@ -1583,7 +1659,7 @@ public partial class ScorebugEditorWindow : Window
         _propertySave.Tick+=(_,_)=>{_propertySave.Stop();if(_resizing||_resizeSettling)return;SaveProperties();RefreshAllVisuals();};
         _catalog.Changed += Render;
         _catalog.Changed += CaptureLayoutHistory;
-        _catalog.Changed += AutoSaveSelectedState;
+        _catalog.Changed += TrackExternalStateChange;
         _engine.Changed += RefreshBoundText;
         // A timecode changes 25 times a second; plain time and date text needs one tick a second.
         // The old one-second tick made a timecode in the studio jump once a second.
@@ -1800,6 +1876,7 @@ public partial class ScorebugEditorWindow : Window
         // the canvas edge is unmistakable at the top and the bottom.
         DesignCanvas.Background=backdrop;
         RefreshCanvasGrid();
+        RefreshDownscalePreview();
         if(!_canvasLoading)
         {
             _canvasLoading=true;
@@ -2089,9 +2166,9 @@ public partial class ScorebugEditorWindow : Window
     void Transition_Changed(object sender,SelectionChangedEventArgs e)
     {
         if(_displayLoading)return;
-        if(TransitionBox.SelectedItem is MotionClipChoice clip){ _catalog.ApplyTransitionToLayout(clip.Clip); return; }
+        if(TransitionBox.SelectedItem is MotionClipChoice clip){ LocalCatalogEdit(()=>_catalog.ApplyTransitionToLayout(clip.Clip)); return; }
         if(TransitionBox.SelectedItem is not LayoutTransitionOption option)return;
-        _catalog.SetTransitionPreset(option.Transition,_catalog.Layout.TransitionSeconds);
+        LocalCatalogEdit(()=>_catalog.SetTransitionPreset(option.Transition,_catalog.Layout.TransitionSeconds));
     }
 
     void TransitionSeconds_Changed(object sender,TextChangedEventArgs e)
@@ -2099,13 +2176,13 @@ public partial class ScorebugEditorWindow : Window
         if(_displayLoading)return;
         // Half-typed text ("", "0.") leaves the setting alone instead of snapping it to zero.
         if(!double.TryParse(TransitionSecondsInput.Text,out var seconds))return;
-        _catalog.SetTransition(_catalog.Layout.Transition,seconds);
+        LocalCatalogEdit(()=>_catalog.SetTransition(_catalog.Layout.Transition,seconds));
     }
 
     void OnlyChanges_Changed(object sender,RoutedEventArgs e)
     {
         if(_displayLoading||_layoutLoading)return;
-        _catalog.Update(layout=>layout.OnlyAnimateChanges=OnlyChangesInput.IsChecked==true);
+        EditLayout(layout=>layout.OnlyAnimateChanges=OnlyChangesInput.IsChecked==true);
     }
 
     /// <summary>Shows this layout's link to another display, if it has one that still resolves.</summary>
@@ -2165,8 +2242,8 @@ public partial class ScorebugEditorWindow : Window
         var back=target.Layouts[index];
         var pointsBack=string.Equals(back.LinkDisplayId,display.Id,StringComparison.OrdinalIgnoreCase)
             &&string.Equals(back.LinkLayoutId,layout.Id,StringComparison.OrdinalIgnoreCase);
-        if(enabled&&!pointsBack)_catalog.SetLink(target.Id,index,display.Id,layout.Id);
-        else if(!enabled&&pointsBack)_catalog.SetLink(target.Id,index,null,null);
+        if(enabled&&!pointsBack)LocalCatalogEdit(()=>_catalog.SetLink(target.Id,index,display.Id,layout.Id));
+        else if(!enabled&&pointsBack)LocalCatalogEdit(()=>_catalog.SetLink(target.Id,index,null,null));
     }
 
     void FillLinkLayouts(string? displayId,string? selectedLayoutId)
@@ -2189,6 +2266,12 @@ public partial class ScorebugEditorWindow : Window
     static bool CanReuseVisual(ScorebugElement item,(Border Host, FrameworkElement Content, Border Handle, ScorebugElementKind Kind) prior)
     {
         if(prior.Kind!=item.Kind)return false;
+        if(item.Kind==ScorebugElementKind.Shape)
+        {
+            var perCorner=ScorebugRender.UsesPerCornerCorners(item);
+            if(perCorner!=prior.Content is PerCornerRectangleShape)return false;
+            if(item.Shape==ScorebugShape.Rectangle&&!perCorner&&prior.Content is not Rectangle)return false;
+        }
         var wantsIcon=item.Kind==ScorebugElementKind.Text&&item.Icon!=ScorebugIcon.None;
         var hasIcon=prior.Content is ScorebugIconView;
         if(wantsIcon!=hasIcon)return false;
@@ -2239,8 +2322,7 @@ public partial class ScorebugEditorWindow : Window
             // what made the corner setting look like it did nothing.
             BorderBrush=shapeHost?Brushes.Transparent:ScorebugRender.HostBorder(item,_engine.State),
             BorderThickness=new Thickness(shapeHost?0:Math.Max(1,item.BorderThickness)),
-            CornerRadius=item.Kind==ScorebugElementKind.Shape&&item.Shape==ScorebugShape.Rectangle
-                ?new CornerRadius(Math.Max(0,item.CornerRadius)):new CornerRadius(0)
+            CornerRadius=HostCornerRadius(item)
         };
         Canvas.SetLeft(host,item.X); Canvas.SetTop(host,item.Y);
         var layer=_catalog.Layout.Elements.IndexOf(item);
@@ -2253,6 +2335,11 @@ public partial class ScorebugEditorWindow : Window
         ApplyAnimation(item,host);
         return host;
     }
+
+    static CornerRadius HostCornerRadius(ScorebugElement item) =>
+        item.Kind==ScorebugElementKind.Shape&&item.Shape==ScorebugShape.Rectangle
+        &&item.CornerRadius>0.01&&item.RoundTopLeft&&item.RoundTopRight&&item.RoundBottomRight&&item.RoundBottomLeft
+            ?new CornerRadius(Math.Max(0,item.CornerRadius)):new CornerRadius(0);
 
     void ApplyAnimation(ScorebugElement item,FrameworkElement host)
     {
@@ -2314,8 +2401,7 @@ public partial class ScorebugEditorWindow : Window
             var shapeHost=item.Kind==ScorebugElementKind.Shape;
             visual.Host.BorderBrush=shapeHost?Brushes.Transparent:ScorebugRender.HostBorder(item,_engine.State);
             visual.Host.BorderThickness=new Thickness(shapeHost?0:Math.Max(1,item.BorderThickness));
-            visual.Host.CornerRadius=item.Kind==ScorebugElementKind.Shape&&item.Shape==ScorebugShape.Rectangle
-                ?new CornerRadius(Math.Max(0,item.CornerRadius)):new CornerRadius(0);
+            visual.Host.CornerRadius=HostCornerRadius(item);
             ApplyAnimation(item,visual.Host);
         }
         // The property panel's color previews follow the typed colors in place, since an edit no
@@ -2447,9 +2533,19 @@ public partial class ScorebugEditorWindow : Window
             : $"Prints now: \"{printed}\"";
     }
 
+    void FlushPendingPropertyEdit()
+    {
+        _propertySave.Stop();
+        if(_loading||_resizing||_resizeSettling)return;
+        SaveProperties();
+    }
+
     void Layers_SelectionChanged(object sender,SelectionChangedEventArgs e)
     {
         if(_loading||_syncingLayers)return;
+        // Commit an edit still waiting on the debounce timer to the item being left before the
+        // panel reloads for the new selection.
+        FlushPendingPropertyEdit();
         // Extended mode hands over the whole range: Ctrl adds rows one at a time, Shift takes every
         // row between the anchor and the click. A locked row is refused, and a grouped row brings
         // its whole group along so the two can never be separated by a Shift-click.
@@ -2504,7 +2600,7 @@ public partial class ScorebugEditorWindow : Window
         var ids=targets.SelectMany(x=>GroupOf(layout,x)).Select(x=>x.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if(ids.Count==0)return;
-        _catalog.Update(l=>
+        EditLayout(l=>
         {
             foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))target.Locked=locked;
         });
@@ -2531,7 +2627,7 @@ public partial class ScorebugEditorWindow : Window
             return;
         }
         var groupId=Guid.NewGuid().ToString("N");
-        _catalog.Update(l=>
+        EditLayout(l=>
         {
             foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))target.AddGroup(groupId);
         });
@@ -2549,7 +2645,7 @@ public partial class ScorebugEditorWindow : Window
             CanvasInfo.Text="The selection is not grouped";
             return;
         }
-        _catalog.Update(l=>
+        EditLayout(l=>
         {
             foreach(var target in l.Elements.Where(x=>ids.Contains(x.Id)))
             {
@@ -2564,7 +2660,7 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
@@ -2619,7 +2715,13 @@ public partial class ScorebugEditorWindow : Window
                 ? MotionChoice(TransitionInput,handover)
                 : (object)e.Transition;
             ShapeInput.SelectedItem=e.Shape;
-            RoundedCornersInput.IsChecked=e.Kind==ScorebugElementKind.Shape&&e.Shape==ScorebugShape.Rectangle&&e.CornerRadius>0.01;
+            var rectangleShape=e.Kind==ScorebugElementKind.Shape&&e.Shape==ScorebugShape.Rectangle;
+            var radiusActive=rectangleShape&&e.CornerRadius>0.01;
+            RoundedCornersInput.IsChecked=radiusActive&&e.RoundTopLeft&&e.RoundTopRight&&e.RoundBottomRight&&e.RoundBottomLeft;
+            RoundTopLeftInput.IsChecked=radiusActive&&e.RoundTopLeft;
+            RoundTopRightInput.IsChecked=radiusActive&&e.RoundTopRight;
+            RoundBottomRightInput.IsChecked=radiusActive&&e.RoundBottomRight;
+            RoundBottomLeftInput.IsChecked=radiusActive&&e.RoundBottomLeft;
             CornerRadiusInput.Text=Math.Clamp(e.CornerRadius,0,200).ToString("0.#");
             VisibleInput.IsChecked=e.Visible; TransparentBackgroundInput.IsChecked=e.TransparentBackground;
             MediaTagInput.Text=e.MediaTag;
@@ -2771,8 +2873,11 @@ public partial class ScorebugEditorWindow : Window
         NestedSectionTitle.Text="LIVE LAYOUT";
         ShapePanel.Visibility=kind==ScorebugElementKind.Shape?Visibility.Visible:Visibility.Collapsed;
         var rectangleShape=kind==ScorebugElementKind.Shape&&e?.Shape==ScorebugShape.Rectangle;
-        RoundedCornersInput.Visibility=rectangleShape?Visibility.Visible:Visibility.Collapsed;
-        var roundedCorners=rectangleShape&&RoundedCornersInput.IsChecked==true;
+        RoundedCornersInput.Visibility=rectangleShape?Visibility:Visibility.Collapsed;
+        CornerChoicesPanel.Visibility=rectangleShape?Visibility.Visible:Visibility.Collapsed;
+        var roundedCorners=rectangleShape&&(RoundedCornersInput.IsChecked==true
+            ||RoundTopLeftInput.IsChecked==true||RoundTopRightInput.IsChecked==true
+            ||RoundBottomRightInput.IsChecked==true||RoundBottomLeftInput.IsChecked==true);
         CornerRadiusLabel.Visibility=roundedCorners?Visibility.Visible:Visibility.Collapsed;
         CornerRadiusInput.Visibility=roundedCorners?Visibility.Visible:Visibility.Collapsed;
         VideoPanel.Visibility=kind==ScorebugElementKind.Video?Visibility.Visible:Visibility.Collapsed;
@@ -3013,10 +3118,41 @@ public partial class ScorebugEditorWindow : Window
         }
         if(sender==RoundedCornersInput)
         {
-            // The checkbox is the friendly switch; the radius field still holds the exact value.
-            // Setting its text here keeps one save path and lets the operator fine-tune afterwards.
+            // "All" is the friendly switch for every corner; the per-corner boxes and radius field
+            // still hold the exact choice. Setting them here keeps one save path.
             var was=_loading; _loading=true;
-            try { CornerRadiusInput.Text=RoundedCornersInput.IsChecked==true?"8":"0"; }
+            try
+            {
+                var on=RoundedCornersInput.IsChecked==true;
+                RoundTopLeftInput.IsChecked=on;
+                RoundTopRightInput.IsChecked=on;
+                RoundBottomRightInput.IsChecked=on;
+                RoundBottomLeftInput.IsChecked=on;
+                var hasRadius=double.TryParse(CornerRadiusInput.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out var radius)&&radius>0.01;
+                CornerRadiusInput.Text=on?(hasRadius?radius.ToString("0.#",CultureInfo.InvariantCulture):"8"):"0";
+            }
+            finally { _loading=was; }
+            SaveProperties();
+            UpdatePropertyVisibility();
+            RefreshAllVisuals();
+            return;
+        }
+        if(sender==RoundTopLeftInput||sender==RoundTopRightInput||sender==RoundBottomRightInput||sender==RoundBottomLeftInput)
+        {
+            // Rounding one corner turns the rectangle into a per-corner shape. A fresh corner starts
+            // at the soft 8 px radius when the field still says 0; clearing every corner squares it.
+            var was=_loading; _loading=true;
+            try
+            {
+                var any=RoundTopLeftInput.IsChecked==true||RoundTopRightInput.IsChecked==true
+                    ||RoundBottomRightInput.IsChecked==true||RoundBottomLeftInput.IsChecked==true;
+                var hasRadius=double.TryParse(CornerRadiusInput.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out var radius)&&radius>0.01;
+                if(any&&!hasRadius)CornerRadiusInput.Text="8";
+                if(!any)CornerRadiusInput.Text="0";
+                RoundedCornersInput.IsChecked=any
+                    &&RoundTopLeftInput.IsChecked==true&&RoundTopRightInput.IsChecked==true
+                    &&RoundBottomRightInput.IsChecked==true&&RoundBottomLeftInput.IsChecked==true;
+            }
             finally { _loading=was; }
             SaveProperties();
             UpdatePropertyVisibility();
@@ -3030,7 +3166,7 @@ public partial class ScorebugEditorWindow : Window
             if(!_loading&&double.TryParse(TransitionHoldInput.Text,out var holdSeconds))
             {
                 var holdIds=_selectedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                _catalog.Update(layout=>
+                EditLayout(layout=>
                 {
                     foreach(var target in layout.Elements.Where(x=>holdIds.Contains(x.Id)))
                         target.TransitionHoldSeconds=Math.Clamp(holdSeconds,0,30);
@@ -3112,7 +3248,7 @@ public partial class ScorebugEditorWindow : Window
                 ?.FirstOrDefault(choice=>string.Equals(choice.Icon.Id,madeIconId,StringComparison.OrdinalIgnoreCase));
         if(Selected is null||IconCustomInput.SelectedItem is not CustomIconChoice choice)return;
         var id=Selected.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(z=>z.Id==id);
             if(target is null)return;
@@ -3164,10 +3300,16 @@ public partial class ScorebugEditorWindow : Window
         var transitionClip=TransitionInput.SelectedItem as MotionClipChoice;
         var shape=ShapeInput.SelectedItem is ScorebugShape s?(ScorebugShape?)s:null;
         var cornerRadiusOk=double.TryParse(CornerRadiusInput.Text,out var cornerRadiusRaw);
-        // Unticking Rounded corners gives a hard rectangle; ticking it restores a soft 8 px edge
-        // unless a radius was typed.
+        // Any corner ticked keeps the radius; unticking every corner gives a hard rectangle, and
+        // ticking one restores a soft 8 px edge unless a radius was typed.
         var roundedCorners=RoundedCornersInput.IsChecked==true;
-        var cornerRadius=roundedCorners?Math.Clamp(cornerRadiusOk&&cornerRadiusRaw>0?cornerRadiusRaw:8,0,200):0;
+        var roundTopLeft=roundedCorners||RoundTopLeftInput.IsChecked==true;
+        var roundTopRight=roundedCorners||RoundTopRightInput.IsChecked==true;
+        var roundBottomRight=roundedCorners||RoundBottomRightInput.IsChecked==true;
+        var roundBottomLeft=roundedCorners||RoundBottomLeftInput.IsChecked==true;
+        var anyCorner=roundTopLeft||roundTopRight||roundBottomRight||roundBottomLeft;
+        var cornerRadius=anyCorner?Math.Clamp(cornerRadiusOk&&cornerRadiusRaw>0?cornerRadiusRaw:8,0,200):0;
+        if(!anyCorner){roundTopLeft=false;roundTopRight=false;roundBottomRight=false;roundBottomLeft=false;}
         var visible=VisibleInput.IsChecked==true; var transparent=TransparentBackgroundInput.IsChecked==true;
         var mediaTag=MediaTagInput.Text.Trim();
         var preserveAspect=PreserveAspectInput.IsChecked==true;
@@ -3271,7 +3413,10 @@ public partial class ScorebugEditorWindow : Window
                 ? string.Equals(item.MotionTransition?.Id,transitionClip.Clip.Id,StringComparison.OrdinalIgnoreCase)
                 : (transition is null||item.MotionTransition is null))
             &&(shape is null||item.Shape==shape)
-            &&(item.Kind!=ScorebugElementKind.Shape||item.Shape!=ScorebugShape.Rectangle||Math.Abs(item.CornerRadius-cornerRadius)<0.001)
+            &&(item.Kind!=ScorebugElementKind.Shape||item.Shape!=ScorebugShape.Rectangle
+                ||(Math.Abs(item.CornerRadius-cornerRadius)<0.001
+                    &&item.RoundTopLeft==roundTopLeft&&item.RoundTopRight==roundTopRight
+                    &&item.RoundBottomRight==roundBottomRight&&item.RoundBottomLeft==roundBottomLeft))
             &&item.Visible==visible&&item.TransparentBackground==transparent
             &&item.MediaTag==mediaTag&&(periodFormat is null||item.PeriodFormat==periodFormat)
             &&(timecodeFormat is null||item.TimecodeFormat==timecodeFormat)
@@ -3345,6 +3490,10 @@ public partial class ScorebugEditorWindow : Window
         if(shape is not null&&item.Shape!=shape)Group(t=>t.Shape=shape.Value);
         if(Math.Abs(item.CornerRadius-cornerRadius)>0.001)
             Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.CornerRadius=cornerRadius;});
+        if(item.RoundTopLeft!=roundTopLeft)Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.RoundTopLeft=roundTopLeft;});
+        if(item.RoundTopRight!=roundTopRight)Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.RoundTopRight=roundTopRight;});
+        if(item.RoundBottomRight!=roundBottomRight)Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.RoundBottomRight=roundBottomRight;});
+        if(item.RoundBottomLeft!=roundBottomLeft)Group(t=>{if(t.Kind==ScorebugElementKind.Shape&&t.Shape==ScorebugShape.Rectangle)t.RoundBottomLeft=roundBottomLeft;});
         if(item.Visible!=visible)Group(t=>t.Visible=visible);
         if(item.Ticker!=ticker)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.Ticker=ticker;});
         if(item.TickerReverse!=tickerReverse)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.TickerReverse=tickerReverse;});
@@ -3432,7 +3581,7 @@ public partial class ScorebugEditorWindow : Window
         _skipRebuild=true;
         try
         {
-        _catalog.Update(layout=>{
+        EditLayout(layout=>{
             foreach(var target in layout.Elements.Where(z=>ids.Contains(z.Id)))
             {
                 // Name and content belong to one element. With a group selected, a secondary element
@@ -3477,7 +3626,14 @@ public partial class ScorebugEditorWindow : Window
                 if(downOn&&downTransition is not null){target.TransitionDown=downTransition;if(downSpeedOk)target.TransitionDownSeconds=Math.Clamp(downSpeed,0,5);}
                 if(!downOn){target.TransitionDown=null;target.TransitionDownSeconds=null;}
                 if(shape is not null)target.Shape=shape.Value;
-                if(target.Kind==ScorebugElementKind.Shape&&target.Shape==ScorebugShape.Rectangle)target.CornerRadius=cornerRadius;
+                if(target.Kind==ScorebugElementKind.Shape&&target.Shape==ScorebugShape.Rectangle)
+                {
+                    target.CornerRadius=cornerRadius;
+                    target.RoundTopLeft=roundTopLeft;
+                    target.RoundTopRight=roundTopRight;
+                    target.RoundBottomRight=roundBottomRight;
+                    target.RoundBottomLeft=roundBottomLeft;
+                }
                 target.Visible=visible; target.TransparentBackground=transparent;
                 if(target.Kind==ScorebugElementKind.Layout)target.NestedPreserveAspect=nestedAspect;
                 if(target.Kind==ScorebugElementKind.Video)target.MediaTag=mediaTag;
@@ -3705,7 +3861,7 @@ public partial class ScorebugEditorWindow : Window
         if(option?.Id is null)
         {
             ApplyReciprocal(false);
-            _catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,null,null);
+            LocalCatalogEdit(()=>_catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,null,null));
         }
     }
 
@@ -3718,14 +3874,14 @@ public partial class ScorebugEditorWindow : Window
         var bothWays=LinkBothWaysInput.IsChecked==true;
         // A fresh target means any previous coming-back link belongs to the old pair.
         ApplyReciprocal(false);
-        _catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,display.Id,layout.Id);
+        LocalCatalogEdit(()=>_catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,display.Id,layout.Id));
         if(bothWays)ApplyReciprocal(true);
     }
 
     void LinkClear_Click(object sender,RoutedEventArgs e)
     {
         ApplyReciprocal(false);
-        _catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,null,null);
+        LocalCatalogEdit(()=>_catalog.SetLink(_catalog.ActiveDisplay.Id,_catalog.ActiveIndex,null,null));
         Render();
     }
 
@@ -3970,7 +4126,7 @@ public partial class ScorebugEditorWindow : Window
             // A read-only source still draws from where it is; the design keeps a usable path.
         }
         _logoImagePath=path;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(z=>z.Id==item.Id);
             if(target is null)return;
@@ -3984,7 +4140,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(Selected is not {Kind:ScorebugElementKind.Logo} item)return;
         _logoImagePath=null;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(z=>z.Id==item.Id);
             if(target is not null)target.ImagePath=null;
@@ -4106,7 +4262,7 @@ public partial class ScorebugEditorWindow : Window
         _skipRebuild=true;
         try
         {
-            _catalog.Update(layout=>
+            EditLayout(layout=>
             {
                 var targetItem=layout.Elements.FirstOrDefault(element=>element.Id==id);
                 if(targetItem is not null)targetItem.NestedLayoutId=choice?.Id;
@@ -4362,7 +4518,10 @@ public partial class ScorebugEditorWindow : Window
     void ApplyCanvasSize(int width,int height)
     {
         if(width<320||height<240)return;
-        _catalog.Resize(width,height);
+        _localArtworkEdit++;
+        try { _catalog.Resize(width,height); }
+        finally { _localArtworkEdit--; }
+        SaveSelectedState();
         Render();
     }
 
@@ -4437,7 +4596,7 @@ public partial class ScorebugEditorWindow : Window
         _historyApplying=true; _skipRebuild=true;
         try
         {
-            _catalog.Update(layout=>CopyLayout(layout,restored));
+            EditLayout(layout=>CopyLayout(layout,restored));
             _historyLayoutId=_catalog.Layout.Id;
             _historyBaseline=snapshot;
         }
@@ -4480,7 +4639,7 @@ public partial class ScorebugEditorWindow : Window
         // A pasted group is a new group, not a second handle on the original: sharing a GroupId
         // would make selecting the copy drag the source artwork with it.
         var groups=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             foreach(var source in _clipboardElements)
             {
@@ -4540,7 +4699,7 @@ public partial class ScorebugEditorWindow : Window
         {
             if(_blendSync || Selected is not { } element || _blendBox.SelectedItem is not string mode) return;
             var id = element.Id;
-            _catalog.Update(layout =>
+            EditLayout(layout =>
             {
                 var target = layout.Elements.FirstOrDefault(item => item.Id == id);
                 if(target is not null) target.BlendMode = mode;
@@ -4588,7 +4747,7 @@ public partial class ScorebugEditorWindow : Window
             if (_effectSync || Selected is not { } element || _effectBox.SelectedItem is not string name) return;
             var kind = name switch { "Blur" => LayerEffectKind.Blur, "Glow" => LayerEffectKind.Glow, _ => LayerEffectKind.None };
             var id = element.Id;
-            _catalog.Update(layout =>
+            EditLayout(layout =>
             {
                 var target = layout.Elements.FirstOrDefault(item => item.Id == id);
                 if (target is not null) target.Effect = kind;
@@ -4614,7 +4773,7 @@ public partial class ScorebugEditorWindow : Window
             var id = element.Id;
             var amount = _effectAmount.Value / 100.0;
             if (_effectReadout is not null) _effectReadout.Text = $"{_effectAmount.Value:0}%";
-            _catalog.Update(layout =>
+            EditLayout(layout =>
             {
                 var target = layout.Elements.FirstOrDefault(item => item.Id == id);
                 if (target is not null) target.EffectAmount = amount;
@@ -4777,7 +4936,7 @@ public partial class ScorebugEditorWindow : Window
             Exit = _logicExit?.SelectedItem is LogicActionChoice exit ? exit.Action : ElementLogicAction.None
         };
         var id = element.Id;
-        _catalog.Update(layout => layout.Elements.FirstOrDefault(item => item.Id == id)?.Logic.Add(rule));
+        EditLayout(layout => layout.Elements.FirstOrDefault(item => item.Id == id)?.Logic.Add(rule));
         RefreshLogicPanel();
         RefreshAllVisuals();
       }
@@ -4786,7 +4945,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if (Selected is not { } element || _logicList?.SelectedIndex is not int index || index < 0) return;
         var id = element.Id;
-        _catalog.Update(layout =>
+        EditLayout(layout =>
         {
             var target = layout.Elements.FirstOrDefault(item => item.Id == id);
             if (target is not null && index < target.Logic.Count) target.Logic.RemoveAt(index);
@@ -4797,7 +4956,7 @@ public partial class ScorebugEditorWindow : Window
 
     void Add(ScorebugElement item)
     {
-        _catalog.Update(layout=>layout.Elements.Add(item));
+        EditLayout(layout=>layout.Elements.Add(item));
         ClearSelection();
         _selectedIds.Add(item.Id);
         _selectedId=item.Id;
@@ -4813,7 +4972,7 @@ public partial class ScorebugEditorWindow : Window
     {
         var source=items.ToArray();
         if(source.Length==0)return;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             foreach(var item in source)
             {
@@ -4923,7 +5082,7 @@ public partial class ScorebugEditorWindow : Window
         if(_selectedIds.Count==0)return;
         var ids=_selectedIds.ToArray();
         ClearSelection();
-        _catalog.Update(layout=>layout.Elements.RemoveAll(x=>ids.Contains(x.Id)));
+        EditLayout(layout=>layout.Elements.RemoveAll(x=>ids.Contains(x.Id)));
         Render();
     }
 
@@ -5005,7 +5164,7 @@ public partial class ScorebugEditorWindow : Window
         var item=Selected;
         if(item is null||string.IsNullOrWhiteSpace(item.LinkId))return;
         var id=item.Id;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(x=>x.Id==id);
             if(target is not null)target.LinkId=null;
@@ -5019,6 +5178,7 @@ public partial class ScorebugEditorWindow : Window
         // Clicking the artwork takes focus out of a property field. Without this, Ctrl+C after a
         // click copied the text still focused in the property panel instead of the selected item.
         ReleaseFocus();
+        FlushPendingPropertyEdit();
         // The click belongs to the artwork from here on: the window keeps the keyboard so Delete,
         // Ctrl+Z and the arrow keys act on the layer that was just picked on the canvas.
         Focus();
@@ -5071,6 +5231,7 @@ public partial class ScorebugEditorWindow : Window
         LoadProperties();
         if(_selectedIds.Count==0||_selectedId!=id)return;
         _dragElement=item;
+        _dragStarted=false;
         _dragStartPoint=e.GetPosition(DesignCanvas);
         _dragOrigins.Clear();
         foreach(var selectedId in _selectedIds)
@@ -5092,6 +5253,14 @@ public partial class ScorebugEditorWindow : Window
         var p=e.GetPosition(DesignCanvas);
         var dx=p.X-_dragStartPoint.X;
         var dy=p.Y-_dragStartPoint.Y;
+        // A click on an off-grid item may jitter a little. Only a real drag starts moving and
+        // snapping; selection alone never changes its position.
+        if(!_dragStarted)
+        {
+            var threshold=Math.Max(2,4/Math.Max(0.05,_canvasFit*_canvasZoom));
+            if(Math.Max(Math.Abs(dx),Math.Abs(dy))<threshold)return;
+            _dragStarted=true;
+        }
         // The whole selection moves by the same offset, each box still kept inside the artwork.
         foreach(var (selectedId,origin) in _dragOrigins)
         {
@@ -5125,13 +5294,15 @@ public partial class ScorebugEditorWindow : Window
     void SaveDrag()
     {
         if(_dragElement is null)return;
+        var dragged=_dragStarted;
         _dragElement=null;
+        _dragStarted=false;
         var moved=_catalog.Layout.Elements
             .Where(x=>_dragOrigins.ContainsKey(x.Id))
             .ToDictionary(x=>x.Id,x=>(x.X,x.Y));
         _dragOrigins.Clear();
-        if(moved.Count==0)return;
-        _catalog.Update(layout=>
+        if(!dragged||moved.Count==0)return;
+        EditLayout(layout=>
         {
             foreach(var (id,position) in moved)
             {
@@ -5306,7 +5477,7 @@ public partial class ScorebugEditorWindow : Window
         _resizeOrigins.Clear();
         if(resized.Count>0)
         {
-            _catalog.Update(layout=>
+            EditLayout(layout=>
             {
                 foreach(var (id,value) in resized)
                 {
@@ -5366,7 +5537,7 @@ public partial class ScorebugEditorWindow : Window
         var from=_catalog.Layout.Elements.FindIndex(x=>x.Id==movedId);
         var to=_catalog.Layout.Elements.FindIndex(x=>x.Id==drop.Element.Id);
         if(from<0||to<0||from==to)return;
-        _catalog.Update(layout=>{var item=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(Math.Clamp(to,0,layout.Elements.Count),item);});
+        EditLayout(layout=>{var item=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(Math.Clamp(to,0,layout.Elements.Count),item);});
     }
 
     void IconColor_Click(object sender,RoutedEventArgs e)=>ChoosePresetColor(IconColorInput);
@@ -5432,7 +5603,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(string.Equals(_catalog.Layout.Background,color,StringComparison.OrdinalIgnoreCase))return;
         // The catalog's Changed event repaints the studio, so the backdrop appears without a reopen.
-        _catalog.Update(layout=>layout.Background=color);
+        EditLayout(layout=>layout.Background=color);
     }
 
     void TextColor_Click(object sender,RoutedEventArgs e)=>ChoosePresetColor(ColorInput);
@@ -5532,7 +5703,7 @@ public partial class ScorebugEditorWindow : Window
         foreach(var surface in _videoSurfaces.Values) surface.Dispose();
         _videoSurfaces.Clear();
         _wallClock.Stop();
-        _catalog.Changed-=Render; _catalog.Changed-=CaptureLayoutHistory; _engine.Changed-=RefreshBoundText;
+        _catalog.Changed-=Render; _catalog.Changed-=CaptureLayoutHistory; _catalog.Changed-=TrackExternalStateChange; _engine.Changed-=RefreshBoundText;
         base.OnClosed(e);
     }
     /// <summary>Moves the selected element to the front or all the way to the back.</summary>
@@ -5543,7 +5714,7 @@ public partial class ScorebugEditorWindow : Window
         if(from<0) return;
         var to=delta>0?_catalog.Layout.Elements.Count-1:0;
         if(from==to) return;
-        _catalog.Update(layout=>{var moved=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(to,moved);});
+        EditLayout(layout=>{var moved=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(to,moved);});
     }
 
     /// <summary>Rounds to the drawn grid's own column, so a drag lands on a line that is visible.</summary>
@@ -5606,7 +5777,7 @@ public partial class ScorebugEditorWindow : Window
         _skipRebuild=true;
         try
         {
-            _catalog.Update(layout=>
+            EditLayout(layout=>
             {
                 foreach(var target in layout.Elements.Where(z=>ids.Contains(z.Id)))edit(target);
             });
@@ -5644,7 +5815,12 @@ public partial class ScorebugEditorWindow : Window
             YInput.Text=primary.Y.ToString("0");
             _loading=false;
         }
-        _propertySave.Stop(); _propertySave.Start();
+        // The move already changed the live boxes; one catalog save persists it and auto-saves
+        // the selected state, instead of waiting on the property debounce timer.
+        _propertySave.Stop();
+        _skipRebuild=true;
+        try { EditLayout(layout=>{ }); }
+        finally { _skipRebuild=false; }
     }
 
     void CanvasGrid_Changed(object sender,RoutedEventArgs e)
@@ -5672,6 +5848,39 @@ public partial class ScorebugEditorWindow : Window
         }
         GridCanvas.Background=GridBrush(layout.Width,layout.Height,_snapX,_snapY);
         GridCanvas.Visibility=Visibility.Visible;
+    }
+
+    void DownscalePreview_Changed(object sender,RoutedEventArgs e)=>RefreshDownscalePreview();
+
+    /// <summary>Shows the artwork at the next smaller standard raster (4K → 1080p, 1080p → 720p).
+    /// The preview is a live VisualBrush of the design canvas: view only, never a layout change.</summary>
+    void RefreshDownscalePreview()
+    {
+        if(DownscalePreviewPanel is null||DownscalePreviewImage is null||DownscalePreviewFrame is null)return;
+        if(_catalog is null||DownscalePreviewInput?.IsChecked!=true)
+        {
+            if(DownscalePreviewPanel is not null)DownscalePreviewPanel.Visibility=Visibility.Collapsed;
+            return;
+        }
+        var layout=_catalog.Layout;
+        var sourceWidth=Math.Max(1,layout.Width);
+        var sourceHeight=Math.Max(1,layout.Height);
+        var longSide=Math.Max(sourceWidth,sourceHeight);
+        double targetLong=longSide>=2560?1920:longSide>=1920?1280:longSide>=1280?720:Math.Max(160,longSide/2.0);
+        var targetWidth=Math.Max(1,(int)Math.Round(sourceWidth*targetLong/longSide));
+        var targetHeight=Math.Max(1,(int)Math.Round(sourceHeight*targetLong/longSide));
+        var percent=Math.Round(100.0*targetLong/longSide);
+        var label=targetLong>=1920?"1080p":targetLong>=1280?"720p":targetLong>=720?"360p":$"{targetWidth} px";
+        DownscalePreviewLabel.Text=$"DOWNSCALE PREVIEW · {targetWidth} × {targetHeight} ({label}, {percent:0}%)";
+        var previewScale=Math.Min(288.0/targetWidth,200.0/targetHeight);
+        DownscalePreviewFrame.Width=Math.Max(32,targetWidth*previewScale);
+        DownscalePreviewFrame.Height=Math.Max(32,targetHeight*previewScale);
+        DownscalePreviewImage.Fill=new VisualBrush(DesignCanvas)
+        {
+            Stretch=Stretch.Fill,
+            AlignmentX=AlignmentX.Left,AlignmentY=AlignmentY.Top
+        };
+        DownscalePreviewPanel.Visibility=Visibility.Visible;
     }
 
     void CanvasFrame_SizeChanged(object sender,SizeChangedEventArgs e)=>FitCanvas();
@@ -5724,6 +5933,12 @@ public partial class ScorebugEditorWindow : Window
             ((++row%5)==0?major:minor).Children.Add(new LineGeometry(new Point(0,y),new Point(width,y)));
         group.Children.Add(new GeometryDrawing(null,new Pen(new SolidColorBrush(Color.FromArgb(0x45,0x38,0xD7,0xA3)),1),minor));
         group.Children.Add(new GeometryDrawing(null,new Pen(new SolidColorBrush(Color.FromArgb(0x85,0x38,0xD7,0xA3)),1),major));
+        // White center cross: one vertical and one horizontal line meet at the exact canvas center
+        // so placement and symmetry are obvious. Guides only; never part of the artwork or output.
+        var center=new GeometryGroup();
+        center.Children.Add(new LineGeometry(new Point(width/2,0),new Point(width/2,height)));
+        center.Children.Add(new LineGeometry(new Point(0,height/2),new Point(width,height/2)));
+        group.Children.Add(new GeometryDrawing(null,new Pen(new SolidColorBrush(Color.FromArgb(0xD8,0xFF,0xFF,0xFF)),1.5),center));
         group.Freeze();
         return new DrawingBrush(group)
         {
@@ -5736,7 +5951,7 @@ public partial class ScorebugEditorWindow : Window
     void OpaqueBackdrop_Click(object sender,RoutedEventArgs e)
     {
         if(Selected is not { } chosen)return;
-        _catalog.Update(layout=>
+        EditLayout(layout=>
         {
             var target=layout.Elements.FirstOrDefault(item=>item.Id==chosen.Id);
             if(target is null)return;
@@ -5769,7 +5984,7 @@ public partial class ScorebugEditorWindow : Window
         var from=_catalog.Layout.Elements.IndexOf(item);
         var to=Math.Clamp(from+step,0,_catalog.Layout.Elements.Count-1);
         if(from<0||from==to)return;
-        _catalog.Update(layout=>{var moved=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(to,moved);});
+        EditLayout(layout=>{var moved=layout.Elements[from];layout.Elements.RemoveAt(from);layout.Elements.Insert(to,moved);});
     }
 
     sealed class LayerItem : INotifyPropertyChanged

@@ -48,6 +48,7 @@ public sealed class CollabLink : IDisposable
     int _pendingPush;
     int _pendingForce;
     bool _disposed;
+    bool _applyingRemote;
 
     public CollabLink(CollaborationSettings settings, Dispatcher dispatcher,
         Func<string, string> snapshot, Action<string, string> apply, string? statePath = null)
@@ -73,11 +74,19 @@ public sealed class CollabLink : IDisposable
         };
     }
 
+    /// <summary>Raised on the UI thread after a peer's file manifest changed, with the peer URL and manifest JSON.</summary>
+    public event Action<string, string>? PeerFilesReceived;
+
+    /// <summary>Maps a manifest key to a local file that this machine is allowed to serve.</summary>
+    public Func<string, string?>? FileResolver { get; set; }
+
     /// <summary>Called by the console when a shared part changed locally; sends it at once.</summary>
     public void NotifyLocalChange()
     {
         if (_disposed || !_settings.Enabled || _listener is null) return;
         if (!_dispatcher.CheckAccess()) { _dispatcher.BeginInvoke(new Action(NotifyLocalChange)); return; }
+        // An event raised while another machine's state is being applied is not a local edit.
+        if (_applyingRemote) return;
         Interlocked.Exchange(ref _pendingPush, 1);
         _pushTimer.Stop();
         _pushTimer.Interval = TimeSpan.FromMilliseconds(25);
@@ -275,7 +284,8 @@ public sealed class CollabLink : IDisposable
     {
         var exchange = new CollaborationExchange
         {
-            MachineId = _settings.MachineId, MachineName = _settings.MachineName, Clock = _clock
+            MachineId = _settings.MachineId, MachineName = _settings.MachineName,
+            Port = _settings.Port, Clock = _clock
         };
         foreach (var name in CollaborationSections.All)
         {
@@ -317,7 +327,7 @@ public sealed class CollabLink : IDisposable
             await _dispatcher.InvokeAsync(() =>
             {
                 if (generation != _generation || _disposed) return;
-                MergeExchange(response);
+                MergeExchange(response, url);
                 Interlocked.Increment(ref _sentExchanges);
                 _lastSync = DateTimeOffset.Now;
                 _peerErrors[url] = "";
@@ -383,32 +393,48 @@ public sealed class CollabLink : IDisposable
         ? "timed out" : ex.InnerException?.Message ?? ex.Message;
 
     /// <summary>Merges one exchange on the UI thread and applies any newer section to the show.</summary>
-    void MergeExchange(CollaborationExchange exchange)
+    void MergeExchange(CollaborationExchange exchange, string? peerUrl = null)
     {
         exchange.Normalize();
         _clock = Math.Max(_clock, exchange.Clock);
-        foreach (var incoming in exchange.Sections)
+        string? filesManifest = null;
+        _applyingRemote = true;
+        try
         {
-            var name = incoming.Name;
-            if (!CollaborationSections.All.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-            if (!_sections.TryGetValue(name, out var local))
+            foreach (var incoming in exchange.Sections)
             {
-                local = new CollaborationSection
+                var name = incoming.Name;
+                if (!CollaborationSections.All.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                if (!_sections.TryGetValue(name, out var local))
                 {
-                    Name = name, Version = 0, Origin = _settings.MachineId, Hash = "", Data = ""
-                };
-                _sections[name] = local;
+                    local = new CollaborationSection
+                    {
+                        Name = name, Version = 0, Origin = _settings.MachineId, Hash = "", Data = ""
+                    };
+                    _sections[name] = local;
+                }
+                var previous = CollaborationRules.CopyOf(local);
+                if (!CollaborationRules.ApplyIncoming(local, incoming, out var applied) || !applied) continue;
+                try
+                {
+                    _apply(local.Name, local.Data);
+                    if (string.Equals(local.Name, CollaborationSections.Files, StringComparison.OrdinalIgnoreCase))
+                        filesManifest = local.Data;
+                }
+                catch (Exception ex)
+                {
+                    // A failed apply must not leave the link claiming it holds the new show.
+                    _sections[name] = previous;
+                    _lastStatus = $"Work Together could not apply {CollaborationSections.Label(name)}: {ex.Message}";
+                }
+                SaveMetadata();
             }
-            var previous = CollaborationRules.CopyOf(local);
-            if (!CollaborationRules.ApplyIncoming(local, incoming, out var applied) || !applied) continue;
-            try { _apply(local.Name, local.Data); }
-            catch (Exception ex)
-            {
-                // A failed apply must not leave the link claiming it holds the new show.
-                _sections[name] = previous;
-                _lastStatus = $"Work Together could not apply {CollaborationSections.Label(name)}: {ex.Message}";
-            }
-            SaveMetadata();
+        }
+        finally { _applyingRemote = false; }
+        if (filesManifest is { Length: > 0 } && !string.IsNullOrWhiteSpace(peerUrl))
+        {
+            try { PeerFilesReceived?.Invoke(peerUrl!, filesManifest); }
+            catch { }
         }
     }
 
@@ -507,14 +533,40 @@ public sealed class CollabLink : IDisposable
                 using var stream = client.GetStream();
                 var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
                 if (request is null) return;
-                var path = request.Path.TrimEnd('/').ToLowerInvariant();
+                var raw = request.Path ?? "";
+                var queryAt = raw.IndexOf('?');
+                var path = (queryAt >= 0 ? raw[..queryAt] : raw).TrimEnd('/').ToLowerInvariant();
+                var settings = _settings;
+                if (string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(path, "/collab/file", StringComparison.Ordinal))
+                {
+                    // File bodies can be large, so this one request gets a long-lived timeout.
+                    timeout.CancelAfter(TimeSpan.FromHours(2));
+                    var key = QueryValue(queryAt >= 0 ? raw[(queryAt + 1)..] : "", "key");
+                    var supplied = request.Headers.TryGetValue("x-scoreplus-token", out var fileToken) ? fileToken : "";
+                    var signed = request.Headers.TryGetValue("x-scoreplus-signature", out var fileSignature) ? fileSignature : "";
+                    var wanted = CollaborationRules.FileSignature(settings.Token, key);
+                    if (key.Length == 0 || !string.Equals(supplied, settings.Token, StringComparison.Ordinal)
+                        || !string.Equals(signed, wanted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await ReplyAsync(stream, 403, "token", timeout.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    var resolved = FileResolver?.Invoke(key);
+                    if (resolved is null || !File.Exists(resolved))
+                    {
+                        await ReplyAsync(stream, 404, "not found", timeout.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    await StreamFileAsync(stream, resolved, timeout.Token).ConfigureAwait(false);
+                    return;
+                }
                 if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase)
                     || !path.EndsWith("/collab/exchange", StringComparison.Ordinal))
                 {
                     await ReplyAsync(stream, 404, "not found", timeout.Token).ConfigureAwait(false);
                     return;
                 }
-                var settings = _settings;
                 var suppliedToken = request.Headers.TryGetValue("x-scoreplus-token", out var tokenHeader) ? tokenHeader : "";
                 var signature = request.Headers.TryGetValue("x-scoreplus-signature", out var signatureHeader) ? signatureHeader : "";
                 var expected = Sign(request.BodyText, settings.Token);
@@ -535,14 +587,16 @@ public sealed class CollabLink : IDisposable
                     await ReplyAsync(stream, 400, "bad request", timeout.Token).ConfigureAwait(false);
                     return;
                 }
+                var peerUrl = PeerUrlFor(client, settings, exchange.Port);
                 var generation = _generation;
                 var response = _dispatcher.Invoke(() =>
                 {
                     if (generation != _generation || _disposed) return new CollaborationExchange
                     {
-                        MachineId = settings.MachineId, MachineName = settings.MachineName, Clock = _clock
+                        MachineId = settings.MachineId, MachineName = settings.MachineName,
+                        Port = settings.Port, Clock = _clock
                     };
-                    MergeExchange(exchange);
+                    MergeExchange(exchange, peerUrl);
                     Interlocked.Increment(ref _receivedExchanges);
                     _lastSync = DateTimeOffset.Now;
                     var answer = BuildExchange();
@@ -554,6 +608,49 @@ public sealed class CollabLink : IDisposable
             }
             catch { }
         }
+    }
+
+    static string PeerUrlFor(TcpClient client, CollaborationSettings settings, int senderPort)
+    {
+        try
+        {
+            if (client.Client.RemoteEndPoint is IPEndPoint endPoint)
+            {
+                var address = endPoint.Address;
+                var host = address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString();
+                var port = senderPort > 0 ? senderPort : settings.Port;
+                return $"http://{host}:{port}";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    static string QueryValue(string query, string name)
+    {
+        foreach (var pair in (query ?? "").Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var equals = pair.IndexOf('=');
+            var key = equals < 0 ? pair : pair[..equals];
+            if (!string.Equals(Uri.UnescapeDataString(key.Replace('+', ' ')), name, StringComparison.OrdinalIgnoreCase)) continue;
+            var value = equals < 0 ? "" : pair[(equals + 1)..];
+            return Uri.UnescapeDataString(value.Replace('+', ' '));
+        }
+        return "";
+    }
+
+    static async Task StreamFileAsync(NetworkStream stream, string path, CancellationToken token)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var header = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {file.Length}\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(header, token).ConfigureAwait(false);
+        var buffer = new byte[64 * 1024];
+        int read;
+        while ((read = await file.ReadAsync(buffer.AsMemory(0, buffer.Length), token).ConfigureAwait(false)) > 0)
+            await stream.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+        await stream.FlushAsync(token).ConfigureAwait(false);
     }
 
     sealed record HttpRequestData(string Method, string Path, Dictionary<string, string> Headers, string BodyText);

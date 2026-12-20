@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -249,6 +250,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _session.StateChanged += _collab.NotifyLocalChange;
         CameraRouting.Changed += _collab.NotifyLocalChange;
         PreviewSync.Changed += _collab.NotifyLocalChange;
+        // Review edits, media file manifests and newly arrived peer files use the same link.
+        HookReviewHub(ReviewHub.Current);
+        TouchlineRemote.Changed += OnTouchlineChanged;
+        Closed += (_, _) => TouchlineRemote.Changed -= OnTouchlineChanged;
+        _collab.FileResolver = key => CollabFiles.TryResolveKey(key, out var filePath) ? filePath : null;
+        _collab.PeerFilesReceived += PeerFilesReceived;
         _dataDock = new DataDock(_engine, _preferences.Theme, _leagueCloud)
         {
             OpenLeagueCloudRequested = () => LeagueCloud_Click(this, new RoutedEventArgs()),
@@ -289,6 +296,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             CameraRouting.Changed -= _collab.NotifyLocalChange;
             PreviewSync.Changed -= _collab.NotifyLocalChange;
             _program.Changed -= _collab.NotifyLocalChange;
+            _collab.PeerFilesReceived -= PeerFilesReceived;
+            _collab.FileResolver = null;
             _collab.Dispose();
         };
         _program = new ProgramSelection(_scorebug);
@@ -1139,6 +1148,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             return;
         }
         var hub = ReviewHub.Current ?? ReviewHub.Attach(_engine, _session);
+        HookReviewHub(hub);
         _cutupsWindow = new CutupsWindow(hub, _preferences.Theme) { Owner = this };
         _cutupsWindow.SelectTab(tabIndex);
         _cutupsWindow.Closed += (_, _) => _cutupsWindow = null;
@@ -1195,8 +1205,129 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         CollaborationSections.Media => _session.ProductionSnapshot(),
         CollaborationSections.Camera => JsonSerializer.Serialize(CameraRouting.Active),
         CollaborationSections.Preview => PreviewSync.Snapshot(),
+        CollaborationSections.Review => ReviewSnapshot(),
+        CollaborationSections.Replay => JsonSerializer.Serialize(CollabReplay.Capture(), CollabJson),
+        CollaborationSections.Playback => _session.PlaybackSnapshot(),
+        CollaborationSections.Files => CollabFiles.BuildManifestJson(CollabLocalFiles(),
+            _operations.State.Collaboration.MachineId, _operations.State.Collaboration.MachineName),
         _ => ""
     };
+
+    string ReviewSnapshot()
+    {
+        var document = ReviewHub.Current?.Snapshot() ?? new ReviewLibraryDocument();
+        document.Normalize();
+        return JsonSerializer.Serialize(document, CollabJson);
+    }
+
+    /// <summary>Every file Work Together should offer a peer: library clips, saved replays, their
+    /// drawing sidecars, review outputs and the assets the show's artwork names.</summary>
+    IReadOnlyList<CollabLocalFile> CollabLocalFiles()
+    {
+        var list = new List<CollabLocalFile>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? localPath, string kind = "asset", string? clipPath = null)
+        {
+            var clean = (localPath ?? "").Trim();
+            if (clean.Length == 0) return;
+            try
+            {
+                clean = System.IO.Path.GetFullPath(clean);
+                if (!System.IO.File.Exists(clean)) return;
+            }
+            catch { return; }
+            var canonicalClip = string.IsNullOrWhiteSpace(clipPath) ? "" : _session.SharedPath(clipPath);
+            var canonical = canonicalClip.Length > 0
+                ? canonicalClip + AnnotationStore.Extension
+                : _session.SharedPath(clean);
+            if (!seen.Add(canonical)) return;
+            list.Add(new CollabLocalFile
+            {
+                Path = canonical, SourcePath = clean, Kind = kind, ClipPath = canonicalClip
+            });
+        }
+
+        foreach (var entry in _session.Library)
+        {
+            if (entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen) continue;
+            if (string.IsNullOrWhiteSpace(entry.Path) || !System.IO.File.Exists(entry.Path)) continue;
+            Add(entry.Path, "media");
+            if (!string.IsNullOrWhiteSpace(entry.SwitchVideoPath)) Add(entry.SwitchVideoPath);
+            var drawing = entry.Path + AnnotationStore.Extension;
+            if (System.IO.File.Exists(drawing)) Add(drawing, "annotation", entry.Path);
+        }
+        try
+        {
+            var annotationFolder = AppPaths.Combine("annotations");
+            if (Directory.Exists(annotationFolder))
+                foreach (var file in Directory.EnumerateFiles(annotationFolder, "*.annotations.json"))
+                    Add(file, "annotation");
+        }
+        catch { }
+
+        if (ReviewHub.Current is { } reviewHub)
+        {
+            try
+            {
+                var document = reviewHub.Document;
+                foreach (var play in document.Plays)
+                {
+                    if (!string.IsNullOrWhiteSpace(play.ClipPath))
+                    {
+                        Add(play.ClipPath, "media");
+                        var drawing = play.ClipPath + AnnotationStore.Extension;
+                        if (System.IO.File.Exists(drawing)) Add(drawing, "annotation", play.ClipPath);
+                    }
+                    if (!string.IsNullOrWhiteSpace(play.AnnotatedClipPath)) Add(play.AnnotatedClipPath, "review-output");
+                }
+                foreach (var publish in document.Publishes)
+                    foreach (var output in publish.Outputs ?? [])
+                        Add(output, "review-output");
+            }
+            catch { }
+        }
+
+        // Artwork assets and sound cues named by the show travel too, matching the asset list a
+        // node receives with its content package.
+        Add(_scorebug.Brand.LogoPath);
+        foreach (var display in _scorebug.Displays)
+            foreach (var layout in display.Layouts)
+            {
+                Add(layout.TransitionVideoPath);
+                Add(layout.PublishedMotion?.VideoPath);
+                Add(layout.SwitchSoundPath);
+                foreach (var state in (layout.States ?? []).Append(layout.MainState))
+                    if (state is not null) Add(state.SoundPath);
+                if (layout.TouchdownVideo is { } touchdown) Add(touchdown.Path);
+                if (layout.FieldGoalVideo is { } fieldGoal) Add(fieldGoal.Path);
+                foreach (var rule in layout.ScoreVideos ?? [])
+                    if (rule?.Video is { } clip) Add(clip.Path);
+                foreach (var element in layout.Elements ?? [])
+                {
+                    Add(element.LayerOffSoundPath);
+                    Add(element.ImagePath);
+                }
+            }
+        foreach (var sponsor in _scorebug.Sponsors ?? [])
+            Add(sponsor.AssetPath);
+        foreach (var video in _scorebug.VideoTransitions.Concat(_scorebug.VideoAnimations))
+            Add(video.Path);
+        foreach (var rule in _scorebug.LayoutTransitions)
+            Add(rule.VideoPath);
+        Add(_engine.State.HomeLogoPath);
+        Add(_engine.State.AwayLogoPath);
+        Add(_preferences.ReplaySwitchVideo);
+        foreach (var binding in _preferences.QuickMedia ?? [])
+            Add(binding.Path);
+        try
+        {
+            foreach (var playlist in _venue.Store.State.Playlists)
+                foreach (var item in playlist.Items)
+                    Add(item.MediaPath);
+        }
+        catch { }
+        return list;
+    }
 
     /// <summary>Applies a newer shared part from another machine on the UI thread.</summary>
     void ApplyCollabSection(string section, string json)
@@ -1274,7 +1405,77 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 StatusText.Text = "WORK TOGETHER · preview updated from another machine";
                 break;
             }
+            case CollaborationSections.Review:
+            {
+                var document = JsonSerializer.Deserialize<ReviewLibraryDocument>(json, CollabJson);
+                var hub = ReviewHub.Current ?? ReviewHub.Attach(_engine, _session);
+                HookReviewHub(hub);
+                if (document is null || hub is null) return;
+                hub.ApplyRemote(document);
+                StatusText.Text = "WORK TOGETHER · review library updated from another machine";
+                break;
+            }
+            case CollaborationSections.Replay:
+            {
+                var state = JsonSerializer.Deserialize<CollabReplayState>(json, CollabJson);
+                if (state is null || !CollabReplay.Apply(state, _preferences)) return;
+                _session.NotifySharedSettingsChanged();
+                StatusText.Text = "WORK TOGETHER · replay desks updated from another machine";
+                break;
+            }
+            case CollaborationSections.Playback:
+            {
+                if (_session.ApplySharedPlayback(json))
+                    StatusText.Text = "WORK TOGETHER · media on air updated from another machine";
+                break;
+            }
+            case CollaborationSections.Files:
+            {
+                StatusText.Text = "WORK TOGETHER · media file list updated from another machine";
+                break;
+            }
         }
+    }
+
+    void HookReviewHub(ReviewHub? hub)
+    {
+        if (hub is null) return;
+        hub.Changed -= _collab.NotifyLocalChange;
+        hub.Changed += _collab.NotifyLocalChange;
+        hub.Saved -= _collab.NotifyLocalChange;
+        hub.Saved += _collab.NotifyLocalChange;
+    }
+
+    /// <summary>A note, drawing, review request or offline sync arrived from Touchline.</summary>
+    void OnTouchlineChanged(string message)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => OnTouchlineChanged(message))); return; }
+        if (!string.IsNullOrWhiteSpace(message)) StatusText.Text = message;
+        try { _session.ExternalFilesChanged(); } catch { }
+    }
+
+    /// <summary>Pulls files a peer published in its manifest on a background thread, then tells the
+    /// library, the current clip's drawing and any waiting media cue that new files are here.</summary>
+    void PeerFilesReceived(string peerUrl, string manifestJson)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => PeerFilesReceived(peerUrl, manifestJson))); return; }
+        var token = _operations.State.Collaboration.Token ?? "";
+        _ = Task.Run(() =>
+        {
+            IReadOnlyList<string> arrived;
+            try { arrived = CollabFiles.PullMissing(peerUrl, manifestJson, token); }
+            catch (Exception ex)
+            {
+                Dispatcher.BeginInvoke(new Action(() => StatusText.Text = "WORK TOGETHER · file sync failed · " + ex.Message));
+                return;
+            }
+            if (arrived.Count == 0) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _session.ExternalFilesChanged();
+                StatusText.Text = $"WORK TOGETHER · received {arrived.Count} file{(arrived.Count == 1 ? "" : "s")} from another machine";
+            }));
+        });
     }
 
     /// <summary>
@@ -1914,6 +2115,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         RefreshLayoutIndicators();
         _macroDock?.RefreshView(force: true);
         if (announce) StatusText.Text = $"NEW {_engine.Sport.Name.ToUpperInvariant()} GAME";
+        try { _collab?.NotifyLocalChange(); } catch { }
     }
 
     /// <summary>
@@ -1977,6 +2179,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _savedStateJson = _engine.ExportJson();
             _savedDesignJson = DesignJson();
             StatusText.Text = $"GAME LOADED · {System.IO.Path.GetFileName(path)}";
+            // Opening/importing a game changes every shared part at once; send it to the peers now.
+            try { _collab?.NotifyLocalChange(); } catch { }
             return true;
         }
         catch (Exception ex)
@@ -2314,6 +2518,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _savedStateJson = _engine.ExportJson();
             _savedDesignJson = DesignJson();
             StatusText.Text = $"GAME SAVED · {System.IO.Path.GetFileName(path)}";
+            try { _collab?.NotifyLocalChange(); } catch { }
             return true;
         }
         catch (Exception ex)

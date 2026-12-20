@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows.Threading;
 using Scoreboard.Core;
 
@@ -36,6 +37,10 @@ public sealed class ReviewHub
     public ReplaySelection? ActiveSelection { get; set; }
 
     public event Action? Changed;
+
+    /// <summary>Raised after a direct document edit is saved (views, cutups, publishes) so Work
+    /// Together sends the library even when no hub helper method made the change.</summary>
+    public event Action? Saved;
 
     public string GameId
     {
@@ -156,13 +161,42 @@ public sealed class ReviewHub
     public void Save()
     {
         if (_disposed) return;
-        OnUi(() =>
+        var changed = OnUi(() =>
         {
             EnsureGame();
+            var before = Digest();
             SaveInternal();
+            return !string.Equals(before, Digest(), StringComparison.Ordinal);
+        });
+        if (!changed) return;
+        if (_dispatcher.CheckAccess()) Saved?.Invoke();
+        else _dispatcher.BeginInvoke(new Action(() => Saved?.Invoke()));
+    }
+
+    /// <summary>Applies another machine's review library. The whole document is replaced by the
+    /// newer shared section and saved to its game file; a current-game change repaints the desks.</summary>
+    public bool ApplyRemote(ReviewLibraryDocument? incoming)
+    {
+        if (incoming is null) return false;
+        return OnUi(() =>
+        {
+            if (_disposed) return false;
+            EnsureGame();
+            var copy = incoming;
+            copy.Normalize();
+            var remoteGame = string.IsNullOrWhiteSpace(copy.GameId) ? _gameId : copy.GameId.Trim();
+            copy.GameId = remoteGame;
+            var path = ReviewLibraryStore.PathForGame(remoteGame);
+            lock (_gate) { ReviewLibraryStore.Save(copy, path); }
+            if (!string.Equals(remoteGame, _gameId, StringComparison.OrdinalIgnoreCase)) return true;
+            _document = copy;
+            _path = path;
+            RaiseChanged();
             return true;
         });
     }
+
+    string Digest() => _document is null ? "" : JsonSerializer.Serialize(_document);
 
     /// <summary>Adds any b1.3 marked replays that are not in the log yet and returns how many were added.</summary>
     public int MergeLegacyReplays()

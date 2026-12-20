@@ -1816,8 +1816,8 @@ internal static class Program
             sizeBox.SelectedItem = quarterChoice;
             Pump(TimeSpan.FromMilliseconds(120));
             var wallGrid = FindAll<UniformGrid>(multiview).First();
-            if (wallGrid.Columns != 2 || wallGrid.Rows != 2)
-                throw new Exception($"FAIL: quarter-screen tile size did not make a 2×2 wall ({wallGrid.Columns}×{wallGrid.Rows})");
+            if (wallGrid.Columns != 2 || wallGrid.Rows < 2 || wallGrid.Columns * wallGrid.Rows < wallGrid.Children.Count)
+                throw new Exception($"FAIL: quarter-screen tile size did not make a fitting 2-column wall ({wallGrid.Columns}×{wallGrid.Rows} for {wallGrid.Children.Count} tiles)");
             var sixteenthChoice = sizeBox.Items.Cast<object>()
                 .First(item => (item.ToString() ?? "").Contains("Quarter of a quarter", StringComparison.Ordinal));
             sizeBox.SelectedItem = sixteenthChoice;
@@ -2138,14 +2138,23 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(120));
                 var stateBody = (FrameworkElement)studio.FindName("StateBody")!;
                 var collapse = (Button)studio.FindName("StateCollapseButton")!;
-                if (stateBody.Visibility != Visibility.Visible)
-                    throw new Exception("FAIL: the Display Studio states section does not start open");
+                var stateChevron = (TextBlock)studio.FindName("StateChevron")!;
+                if (stateBody.Visibility != Visibility.Collapsed || stateChevron.Text != "▸")
+                    throw new Exception("FAIL: the Display Studio states section does not start collapsed");
+                collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (stateBody.Visibility != Visibility.Visible || stateChevron.Text != "▾")
+                    throw new Exception("FAIL: the Display Studio states section does not open from the States button");
                 collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (stateBody.Visibility != Visibility.Collapsed)
                     throw new Exception("FAIL: the Display Studio states section does not collapse");
                 collapse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (stateBody.Visibility != Visibility.Visible)
                     throw new Exception("FAIL: the Display Studio states section does not reopen");
+                if (FindAll<Button>(stateBody).Any(button => (button.Content as string) is "Update" or "Take"))
+                    throw new Exception("FAIL: the states section still shows Update or Take buttons");
+                foreach (var controlName in new[] { "DownscalePreviewInput", "RoundTopLeftInput", "RoundTopRightInput", "RoundBottomLeftInput", "RoundBottomRightInput" })
+                    if (studio.FindName(controlName) is null)
+                        throw new Exception($"FAIL: Display Studio is missing its {controlName} control");
                 var lookLayout = studioCatalog.Layout;
                 lookLayout.Elements[0].Content = "MAIN LOOK";
                 studioCatalog.AddLayoutState(lookLayout.Id, "Look one", out var lookOne);
@@ -2169,24 +2178,24 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(120));
                 if (studioCatalog.Layout.Elements[0].Content != "LOOK TWO")
                     throw new Exception("FAIL: each state did not load its own look");
-                studioCatalog.Layout.Elements[0].Content = "LOOK TWO EDITED";
-                var stateUpdateButton = FindAll<Button>(studio).First(button => (button.Content as string) == "Update");
-                stateUpdateButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                // Local edits auto-save to the selected state with no Update button, and leave the
+                // other state's look untouched.
+                var editLayout = typeof(ScorebugEditorWindow).GetMethod("EditLayout", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?? throw new Exception("FAIL: Display Studio has no local layout edit hook");
+                editLayout.Invoke(studio, [ (Action<ScorebugLayout>)(layout => layout.Elements[0].Content = "LOOK TWO EDITED") ]);
                 Pump(TimeSpan.FromMilliseconds(120));
                 if (lookLayout.StateFor(lookTwo)!.Look!.First(element => element.Id == lookLayout.Elements[0].Id).Content != "LOOK TWO EDITED")
-                    throw new Exception("FAIL: Update did not save the canvas into the selected state");
+                    throw new Exception("FAIL: editing a selected state did not auto-save the canvas into that state");
                 if (lookLayout.StateFor(lookOne)!.Look!.First(element => element.Id == lookLayout.Elements[0].Id).Content != "LOOK ONE")
-                    throw new Exception("FAIL: updating one state changed another state");
-                // A chip only previews; Take is what publishes the previewed look.
-                var takeState = FindAll<Button>(studio).FirstOrDefault(button => (button.Content as string) == "Take")
-                    ?? throw new Exception("FAIL: Display Studio has no Take button for a previewed state");
-                takeState.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    throw new Exception("FAIL: editing one state changed another state");
+                // Display Studio has no Take button; a state is taken on air by the publisher (Live Switch).
+                studioCatalog.ApplyLayoutState(lookLayout.Id, lookTwo);
                 Pump(TimeSpan.FromMilliseconds(180));
                 var publishedDisplay = studioCatalog.ActiveDisplay;
                 if (publishedDisplay.Layouts[publishedDisplay.PublishedIndex].Elements[0].Content != "LOOK TWO EDITED")
-                    throw new Exception("FAIL: Take did not put the previewed state on air");
+                    throw new Exception("FAIL: taking the state did not put its look on air");
                 studio.Close();
-                Console.WriteLine("PASS: Display Studio states collapse, load their own look, and update one at a time");
+                Console.WriteLine("PASS: Display Studio states start collapsed, auto-save one state at a time, and have no Update or Take buttons");
             }
             finally { try { if (File.Exists(studioStateFile)) File.Delete(studioStateFile); } catch { } }
 
@@ -7961,10 +7970,30 @@ internal static class Program
                     var panelHtml = WaitWithPump(http.GetStringAsync(baseUrl + "/"));
                     if (!panelHtml.Contains("src=\"/logo.png\"", StringComparison.Ordinal))
                         throw new Exception("FAIL: the remote page does not show the brand mark");
-                    if (!panelHtml.Contains("Experimental:", StringComparison.Ordinal)
-                        || !panelHtml.Contains("speakerNow", StringComparison.Ordinal)
+                    if (panelHtml.Contains("Experimental:", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the remote page still shows its experimental warning banner");
+                    if (!panelHtml.Contains("speakerNow", StringComparison.Ordinal)
                         || !panelHtml.Contains("PAUSED ·", StringComparison.Ordinal))
-                        throw new Exception("FAIL: the remote media card is missing its paused state, speaker row or experimental warning");
+                        throw new Exception("FAIL: the remote media card is missing its paused state or speaker row");
+                    if (!panelHtml.Contains("/touchline?mode=review", StringComparison.Ordinal)
+                        || !panelHtml.Contains("/touchline?mode=coach", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the remote page does not link to the Touchline review and coach modes");
+                    var touchlineHtml = WaitWithPump(http.GetStringAsync(baseUrl + "/touchline"));
+                    if (!touchlineHtml.Contains("touchline.webmanifest", StringComparison.Ordinal)
+                        || !touchlineHtml.Contains("touchline-sw.js", StringComparison.Ordinal)
+                        || !touchlineHtml.Contains("Coach", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the Touchline page is missing its manifest, service worker or Coach mode");
+                    var touchlineManifest = WaitWithPump(http.GetAsync(baseUrl + "/touchline.webmanifest"));
+                    var touchlineManifestText = WaitWithPump(touchlineManifest.Content.ReadAsStringAsync());
+                    var touchlineWorker = WaitWithPump(http.GetAsync(baseUrl + "/touchline-sw.js"));
+                    if ((int)touchlineManifest.StatusCode != 200 || !touchlineManifestText.Contains("ScorePlus Touchline", StringComparison.Ordinal)
+                        || (int)touchlineWorker.StatusCode != 200)
+                        throw new Exception("FAIL: the Touchline PWA manifest or service worker is missing");
+                    var touchlineData = WaitWithPump(http.GetStringAsync(baseUrl + "/api/touchline/data"));
+                    if (!touchlineData.Contains("\"library\"", StringComparison.Ordinal)
+                        || !touchlineData.Contains("\"notes\"", StringComparison.Ordinal)
+                        || !touchlineData.Contains("\"packs\"", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the Touchline data route did not return the review library, notes and packs");
                     if (!panelHtml.Contains("href=\"/replay\"", StringComparison.Ordinal)
                         || !panelHtml.Contains("href=\"/multiview\"", StringComparison.Ordinal))
                         throw new Exception("FAIL: the remote console does not link to the browser camera walls");

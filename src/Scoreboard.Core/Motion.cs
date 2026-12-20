@@ -818,19 +818,54 @@ public sealed class MotionClip
         "Zoom in", "Zoom out", "Shrink wheel", "Spin", "Flip", "Spin flip", "Bounce", "Flash"
     ];
 
+    /// <summary>One numeric track with the exact easing each key approaches with.</summary>
+    static MotionTrack Keyed(MotionTarget target, params (double Time, double Value, MotionEase Ease)[] keys)
+    {
+        var track = new MotionTrack { Target = target };
+        foreach (var (time, value, ease) in keys) track.Keys.Add(new MotionKey(time, value, ease));
+        return track;
+    }
+
     /// <summary>
     /// The studio's Jump + flip turn: lift off, flip through a full 360° on the vertical axis and
-    /// land. Every key ends on the phase's own length so a score rule's seconds stretch the whole
-    /// turn instead of stopping part way.
+    /// land. The key frames and easing are the built-in Jump + flip's: ease-out lift, eased flip
+    /// and drift, ease-in landing. Every key ends on the phase's own length so a score rule's
+    /// seconds stretch the whole turn instead of stopping part way.
     /// </summary>
     static List<MotionTrack> SpinFlipTracks(double seconds) =>
     [
-        new MotionTrack(MotionTarget.Y, (0, 0), (seconds * 0.30, -20), (seconds * 0.75, -20), (seconds, 0)),
-        new MotionTrack(MotionTarget.ScaleX,
-            (0, 1), (seconds * 0.12, 1), (seconds * 0.30, 0), (seconds * 0.46, -1),
-            (seconds * 0.62, 0), (seconds * 0.78, 1), (seconds, 1)),
-        new MotionTrack(MotionTarget.X,
-            (0, 0), (seconds * 0.30, 0), (seconds * 0.46, 8), (seconds * 0.62, 0), (seconds, 0))
+        Keyed(MotionTarget.Y, (0, 0, MotionEase.Out), (seconds * 0.30, -20, MotionEase.Out),
+            (seconds * 0.75, -20, MotionEase.Linear), (seconds, 0, MotionEase.In)),
+        Keyed(MotionTarget.ScaleX, (0, 1, MotionEase.Linear), (seconds * 0.12, 1, MotionEase.Linear),
+            (seconds * 0.30, 0, MotionEase.InOut), (seconds * 0.46, -1, MotionEase.InOut),
+            (seconds * 0.62, 0, MotionEase.InOut), (seconds * 0.78, 1, MotionEase.InOut),
+            (seconds, 1, MotionEase.Linear)),
+        Keyed(MotionTarget.X, (0, 0, MotionEase.Linear), (seconds * 0.30, 0, MotionEase.Linear),
+            (seconds * 0.46, 8, MotionEase.InOut), (seconds * 0.62, 0, MotionEase.InOut),
+            (seconds, 0, MotionEase.Linear))
+    ];
+
+    /// <summary>
+    /// Shrink + count's scale shape without the glyph roll: shrink to the studio's 0.82 over the
+    /// first 28%, hold through the counting middle, then grow back over the last 28%. Matches the
+    /// built-in ShrinkWheel value transition and ends exactly on the phase length.
+    /// </summary>
+    static List<MotionTrack> ShrinkWheelTracks(double seconds) =>
+    [
+        Keyed(MotionTarget.Scale, (0, 1, MotionEase.Linear), (seconds * 0.28, 0.82, MotionEase.InOut),
+            (seconds * 0.72, 0.82, MotionEase.Linear), (seconds, 1, MotionEase.InOut))
+    ];
+
+    /// <summary>Flip's incoming card turn: edge-on 0.05 back to full height, with no fade.</summary>
+    static List<MotionTrack> FlipTracks(double seconds) =>
+    [
+        Keyed(MotionTarget.ScaleY, (0, 0.05, MotionEase.Linear), (seconds, 1, MotionEase.Out))
+    ];
+
+    /// <summary>A full 360° turn, the same motion and length as the Animation Maker's Spin.</summary>
+    static List<MotionTrack> SpinTracks(double seconds) =>
+    [
+        Keyed(MotionTarget.Rotate, (0, 0, MotionEase.Linear), (seconds, 360, MotionEase.Out))
     ];
 
     public static MotionClip ScoreAnimationPreset(string name)
@@ -845,43 +880,63 @@ public sealed class MotionClip
         {
             case "Wheel down":
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, -24), (0.5, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                phase.Tracks = [Keyed(MotionTarget.Y, (0, -24, MotionEase.Out), (phase.Seconds, 0, MotionEase.Out))];
                 break;
             case "Fade":
                 phase.Seconds = 0.6;
-                phase.Tracks = [new MotionTrack(MotionTarget.Opacity, (0, 0), (0.3, 1)), new MotionTrack(MotionTarget.Scale, (0, 1.02), (0.6, 1))];
+                phase.Tracks = [Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))];
                 break;
             case "Pop":
                 phase.Seconds = 0.4;
-                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.82), (0.26, 1.06), (0.4, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.Scale, (0, 0.88, MotionEase.Out), (phase.Seconds * 0.62, 1.06, MotionEase.Out), (phase.Seconds, 1, MotionEase.Linear)),
+                    Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             case "Slide left":
                 phase.Seconds = 0.45;
-                phase.Tracks = [new MotionTrack(MotionTarget.X, (0, 44), (0.45, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.2, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.X, (0, 44, MotionEase.Out), (phase.Seconds, 0, MotionEase.Out)),
+                    Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             case "Slide right":
                 phase.Seconds = 0.45;
-                phase.Tracks = [new MotionTrack(MotionTarget.X, (0, -44), (0.45, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.2, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.X, (0, -44, MotionEase.Out), (phase.Seconds, 0, MotionEase.Out)),
+                    Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             case "Zoom in":
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.62), (0.5, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.22, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.Scale, (0, 0.6, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out)),
+                    Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             case "Zoom out":
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 1.38), (0.5, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0.2), (0.3, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.Scale, (0, 1.38, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out)),
+                    Keyed(MotionTarget.Opacity, (0, 0, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             case "Shrink wheel":
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.5), (0.32, 1)), new MotionTrack(MotionTarget.Y, (0, 12), (0.32, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.14, 1))];
+                phase.Tracks = ShrinkWheelTracks(phase.Seconds);
                 break;
             case "Spin":
-                phase.Seconds = 0.55;
-                phase.Tracks = [new MotionTrack(MotionTarget.Rotate, (0, 0), (0.55, 360)), new MotionTrack(MotionTarget.Scale, (0, 0.8), (0.4, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                phase.Seconds = 2.4;
+                phase.Tracks = SpinTracks(phase.Seconds);
                 break;
             case "Flip":
                 phase.Seconds = 0.45;
-                phase.Tracks = [new MotionTrack(MotionTarget.ScaleY, (0, 0.02), (0.45, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                phase.Tracks = FlipTracks(phase.Seconds);
                 break;
             case "Spin flip":
                 phase.Seconds = 0.65;
@@ -889,15 +944,23 @@ public sealed class MotionClip
                 break;
             case "Bounce":
                 phase.Seconds = 0.68;
-                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 0), (0.18, -16), (0.36, 0), (0.52, -7), (0.68, 0))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.Y, (0, 0, MotionEase.Out), (0.18, -16, MotionEase.Out),
+                        (0.36, 0, MotionEase.In), (0.52, -7, MotionEase.Out), (phase.Seconds, 0, MotionEase.In))
+                ];
                 break;
             case "Flash":
                 phase.Seconds = 0.42;
-                phase.Tracks = [new MotionTrack(MotionTarget.Opacity, (0, 1), (0.1, 0.3), (0.42, 1)), new MotionTrack(MotionTarget.Scale, (0, 1), (0.12, 1.1), (0.42, 1))];
+                phase.Tracks =
+                [
+                    Keyed(MotionTarget.Opacity, (0, 1, MotionEase.Linear), (0.1, 0.3, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out)),
+                    Keyed(MotionTarget.Scale, (0, 1, MotionEase.Linear), (0.12, 1.1, MotionEase.Out), (phase.Seconds, 1, MotionEase.Out))
+                ];
                 break;
             default: // Wheel up
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Y, (0, 24), (0.5, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.16, 1))];
+                phase.Tracks = [Keyed(MotionTarget.Y, (0, 24, MotionEase.Out), (phase.Seconds, 0, MotionEase.Out))];
                 break;
         }
         clip.Normalize();
@@ -1003,17 +1066,17 @@ public sealed class MotionClip
             case "Spin":
                 clip.Loop = false;
                 phase.Seconds = 2.4;
-                phase.Tracks = [new MotionTrack(MotionTarget.Rotate, (0, 0), (2.4, 360))];
+                phase.Tracks = SpinTracks(phase.Seconds);
                 break;
             case "Shrink wheel":
                 clip.Loop = false;
                 phase.Seconds = 0.5;
-                phase.Tracks = [new MotionTrack(MotionTarget.Scale, (0, 0.5), (0.32, 1)), new MotionTrack(MotionTarget.Y, (0, 12), (0.32, 0)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.14, 1))];
+                phase.Tracks = ShrinkWheelTracks(phase.Seconds);
                 break;
             case "Flip":
                 clip.Loop = false;
                 phase.Seconds = 0.45;
-                phase.Tracks = [new MotionTrack(MotionTarget.ScaleY, (0, 0.02), (0.45, 1)), new MotionTrack(MotionTarget.Opacity, (0, 0), (0.12, 1))];
+                phase.Tracks = FlipTracks(phase.Seconds);
                 break;
             case "Spin flip":
                 clip.Loop = false;

@@ -460,10 +460,14 @@ internal static class MotionPlayback
             animation.KeyFrames.Add(new LinearThicknessKeyFrame(new Thickness(Math.Max(0, keys[0].Value)), KeyTime.FromTimeSpan(TimeSpan.Zero)));
         foreach (var key in keys)
         {
-            animation.KeyFrames.Add(new EasingThicknessKeyFrame(new Thickness(Math.Clamp(key.Value, 0, 100)), KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds))))
-            {
-                EasingFunction = Ease(key.Ease)
-            });
+            var time = KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds)));
+            var value = new Thickness(Math.Clamp(key.Value, 0, 100));
+            if (key.Ease == MotionEase.Step)
+                animation.KeyFrames.Add(new DiscreteThicknessKeyFrame(value, time));
+            else if (key.Ease == MotionEase.Linear)
+                animation.KeyFrames.Add(new LinearThicknessKeyFrame(value, time));
+            else
+                animation.KeyFrames.Add(new EasingThicknessKeyFrame(value, time) { EasingFunction = Ease(key.Ease) });
         }
         foreach (var border in ScopedDescendants(host, includeDescendants).OfType<Border>())
             border.BeginAnimation(Border.BorderThicknessProperty, animation);
@@ -500,14 +504,21 @@ internal static class MotionPlayback
         {
             var value = Limit(key.Value);
             if (ceiling != 1) value = Math.Clamp(value, 0, 1) * ceiling;
-            // A step key holds the previous value and jumps at its own time, exactly as the editor's
-            // scrub and the graph show it.
+            // A step key holds the previous value and jumps at its own time, and a linear key is
+            // a straight ramp. Both must play exactly as the editor's scrub shows them; giving a
+            // linear key a WPF easing curve made an eased preview play differently on air.
+            var time = KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds)));
             if (key.Ease == MotionEase.Step)
             {
-                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds)))));
+                animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(value, time));
                 continue;
             }
-            animation.KeyFrames.Add(new EasingDoubleKeyFrame(value, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(ScaledKeyTime(key.Time, keyScale, seconds))))
+            if (key.Ease == MotionEase.Linear)
+            {
+                animation.KeyFrames.Add(new LinearDoubleKeyFrame(value, time));
+                continue;
+            }
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(value, time)
             {
                 EasingFunction = Ease(key.Ease)
             });

@@ -19,6 +19,8 @@ namespace Scoreboard.Desktop;
 public sealed class RemoteControlServer : IDisposable
 {
     const int MaxRequestBytes = 32 * 1024;
+    // Touchline notes, drawings, playbooks and sync batches are larger than console actions.
+    const int MaxTouchlineRequestBytes = 4 * 1024 * 1024;
     static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(12);
 
     readonly GameEngine _engine;
@@ -209,45 +211,50 @@ public sealed class RemoteControlServer : IDisposable
 
     static async Task<RemoteRequest?> ReadRequest(NetworkStream stream, CancellationToken token)
     {
-        var buffer = new byte[4096];
-        var data = new List<byte>();
-        while (data.Count < MaxRequestBytes)
+        var buffer = new byte[8192];
+        var head = new List<byte>();
+        string text = string.Empty;
+        int headerEnd = -1;
+        while (head.Count < MaxRequestBytes)
         {
             var read = await stream.ReadAsync(buffer, token);
             if (read <= 0) return null;
-            data.AddRange(buffer.AsSpan(0, read).ToArray());
-            var text = Encoding.UTF8.GetString(data.ToArray());
-            var headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (headerEnd < 0) continue;
-            var lines = text[..headerEnd].Split("\r\n");
-            var start = lines[0].Split(' ');
-            if (start.Length < 2) return null;
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var line in lines.Skip(1))
-            {
-                var colon = line.IndexOf(':');
-                if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
-            }
-            var length = headers.TryGetValue("Content-Length", out var sizeText) && int.TryParse(sizeText, out var size) ? Math.Clamp(size, 0, MaxRequestBytes) : 0;
-            var bodyStart = headerEnd + 4;
-            var bytes = data.ToArray();
-            while (length > 0 && bytes.Length < bodyStart + length)
-            {
-                var more = await stream.ReadAsync(buffer, token);
-                if (more <= 0) break;
-                var merged = new byte[bytes.Length + more];
-                bytes.CopyTo(merged, 0);
-                buffer.AsSpan(0, more).CopyTo(merged.AsSpan(bytes.Length));
-                bytes = merged;
-            }
-            var body = bytes.Length > bodyStart ? Encoding.UTF8.GetString(bytes, bodyStart, Math.Min(length, bytes.Length - bodyStart)) : string.Empty;
-            var path = start[1];
-            var query = string.Empty;
-            var q = path.IndexOf('?');
-            if (q >= 0) { query = path[(q + 1)..]; path = path[..q]; }
-            return new RemoteRequest(start[0].ToUpperInvariant(), path, headers, body, query);
+            for (var index = 0; index < read; index++) head.Add(buffer[index]);
+            text = Encoding.UTF8.GetString(head.ToArray());
+            headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (headerEnd >= 0) break;
         }
-        return null;
+        if (headerEnd < 0) return null;
+        var lines = text[..headerEnd].Split("\r\n");
+        var startLine = lines[0].Split(' ');
+        if (startLine.Length < 2) return null;
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines.Skip(1))
+        {
+            var colon = line.IndexOf(':');
+            if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+        var rawPath = startLine[1];
+        var query = string.Empty;
+        var q = rawPath.IndexOf('?');
+        if (q >= 0) { query = rawPath[(q + 1)..]; rawPath = rawPath[..q]; }
+        var limit = rawPath.StartsWith("/api/touchline", StringComparison.OrdinalIgnoreCase) ? MaxTouchlineRequestBytes : MaxRequestBytes;
+        var length = headers.TryGetValue("Content-Length", out var sizeText) && int.TryParse(sizeText, out var size)
+            ? Math.Clamp(size, 0, limit) : 0;
+        var already = head.ToArray();
+        var bodyStart = Encoding.UTF8.GetByteCount(text[..(headerEnd + 4)]);
+        var body = new byte[length];
+        var copied = bodyStart < already.Length ? Math.Min(length, already.Length - bodyStart) : 0;
+        if (copied > 0) Buffer.BlockCopy(already, bodyStart, body, 0, copied);
+        var totalRead = copied;
+        while (totalRead < length)
+        {
+            var read = await stream.ReadAsync(body.AsMemory(totalRead, length - totalRead), token);
+            if (read <= 0) break;
+            totalRead += read;
+        }
+        var bodyText = totalRead > 0 ? Encoding.UTF8.GetString(body, 0, totalRead) : string.Empty;
+        return new RemoteRequest(startLine[0].ToUpperInvariant(), rawPath, headers, bodyText, query);
     }
 
     /// <summary>
@@ -363,6 +370,16 @@ public sealed class RemoteControlServer : IDisposable
             lock (_gate) _sessions.Clear();
             await Write(stream, 303, "text/html; charset=utf-8", "", "sp_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
             return;
+        }
+        if (request.Path.StartsWith("/api/touchline", StringComparison.OrdinalIgnoreCase)
+            || request.Path.Equals("/touchline", StringComparison.OrdinalIgnoreCase)
+            || request.Path.Equals("/touchline-sw.js", StringComparison.OrdinalIgnoreCase)
+            || request.Path.StartsWith("/touchline.", StringComparison.OrdinalIgnoreCase)
+            || request.Path.StartsWith("/share/", StringComparison.OrdinalIgnoreCase))
+        {
+            var range = request.Headers.TryGetValue("Range", out var requestedRange) ? requestedRange : null;
+            if (await TouchlineRemote.HandleAsync(stream, request.Method, request.Path, request.Query, request.Body,
+                range, authorized, LockState?.Invoke() == true, _engine)) return;
         }
         if (!authorized) { await Write(stream, 401, "text/plain; charset=utf-8", "Sign in first."); return; }
 

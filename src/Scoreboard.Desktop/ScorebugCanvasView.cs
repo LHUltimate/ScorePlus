@@ -447,7 +447,9 @@ public sealed class ScorebugCanvasView : Grid
         if(TryPlayVideoSwap(outgoing,incoming))return;
         // A hand-over built in the transition maker replaces the seven presets for this layout:
         // its exit keys run on the outgoing still and its enter keys (and color keys) on the new one.
-        if(incoming.TransitionClip is { Kind:MotionKind.Transition } clip && !clip.IsEmpty)
+        // A saved animation named by a state pair is also a hand-over; it has no exit leg, so its
+        // phase plays as the arrival instead of the layout falling back to its default transition.
+        if(incoming.TransitionClip is { IsEmpty: false } clip)
         {
             PlayClipSwap(outgoing,outgoingLayout,incoming,clip);
             return;

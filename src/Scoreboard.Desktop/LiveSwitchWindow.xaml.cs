@@ -955,17 +955,27 @@ public partial class LiveSwitchWindow : Window
             });
         // Saved states are whole looks, made in Display Studio: Main is the designed look, then one
         // chip for every saved state. Taking one dissolves/animates to its layers and positions.
+        var mainPair = layout.StateTransitionRuleFor(layout.ActiveStateId, ScorebugLayout.MainStateId)?.Clip;
         AddStateChip(layout, ScorebugLayout.MainStateId, "Main",
-            layout.MainState is { } main
-                ? $"Take the designed look with a {main.Transition} hand-over over {main.Seconds:0.##}s"
-                : "Take the layout as designed", layout.MainState?.Transition.ToString() ?? layout.Transition.ToString(),
-            layout.MainState?.Seconds ?? layout.TransitionSeconds);
+            mainPair is { } mainClip
+                ? $"Take the designed look with the selected transition “{mainClip.Name}” over {mainClip.TotalSeconds:0.##}s"
+                : layout.MainState is { } main
+                    ? $"Take the designed look with its own {main.Transition} hand-over over {main.Seconds:0.##}s"
+                    : "Take the layout as designed",
+            mainPair?.Name ?? layout.MainState?.TransitionClip?.Name ?? layout.MainState?.Transition.ToString() ?? layout.Transition.ToString(),
+            mainPair?.TotalSeconds ?? layout.MainState?.Seconds ?? layout.TransitionSeconds);
         foreach (var state in layout.States.Take(11))
+        {
+            var pair = layout.StateTransitionRuleFor(layout.ActiveStateId, state.Id)?.Clip;
             AddStateChip(layout, state.Id, state.Name,
-                state.TransitionClip is { } custom
-                    ? $"Take {state.Name} with the custom animation “{custom.Name}” over {state.Seconds:0.##}s"
-                    : $"Take {state.Name} with a {state.Transition} hand-over over {state.Seconds:0.##}s",
-                state.TransitionClip?.Name ?? state.Transition.ToString(), state.Seconds);
+                pair is { } pairClip
+                    ? $"Take {state.Name} with the selected transition “{pairClip.Name}” over {pairClip.TotalSeconds:0.##}s"
+                    : state.TransitionClip is { } custom
+                        ? $"Take {state.Name} with its own custom animation “{custom.Name}” over {state.Seconds:0.##}s"
+                        : $"Take {state.Name} with its own {state.Transition} hand-over over {state.Seconds:0.##}s",
+                pair?.Name ?? state.TransitionClip?.Name ?? state.Transition.ToString(),
+                pair?.TotalSeconds ?? state.Seconds);
+        }
         if (layout.States.Count == 0 && layout.MainState is null)
             StatePanel.Children.Add(new TextBlock
             {

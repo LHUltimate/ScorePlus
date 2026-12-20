@@ -439,26 +439,42 @@ public sealed class MultiviewWindow : Window
 
     void UpdateWallColumns()
     {
-        // A wall fixed to two or four columns shows one source per cell when every tile is small,
-        // and a large tile still gets its 2 × 2 block. Rows are left to fit the tiles and their
-        // spans, so a large tile adds a row instead of being squashed back to one cell.
-        if (!_maximized && _preferences.MultiviewColumns is 2 or 4)
+        if (_maximized)
         {
-            var columns = _preferences.MultiviewColumns;
-            _wallTiles.Columns = columns;
-            // A quarter wall is exactly 2 × 2 and a quarter of a quarter is 4 × 4, so the preset keeps
-            // its square shape. Only when the tiles and their spans need more room does a row get
-            // added, which lets a large 2 × 2 tile sit beside small ones instead of being squashed.
-            var cells = 0;
-            foreach (var tile in _tiles)
-            {
-                var span = Math.Min(tile.Size, columns);
-                cells += span * span;
-            }
-            _wallTiles.Rows = Math.Max(columns, (int)Math.Ceiling(cells / (double)columns));
+            _wallTiles.Columns = 1;
+            _wallTiles.Rows = 1;
+            ApplyTileSpans();
             return;
         }
-        var count = Math.Max(1, _maximized ? 1 : _tiles.Count);
+        // A wall fixed to two or four columns shows one source per cell when every tile is small,
+        // and a large tile gets a 2 × 2 block in a wall of four or more columns. Rows are left to
+        // fit the tiles and their spans, so a large tile adds a row instead of being squashed back
+        // to one cell.
+        if (_preferences.MultiviewColumns is 2 or 4)
+        {
+            var columns = _preferences.MultiviewColumns;
+            var spans = _tiles.Select(tile => AllowedSpanFor(tile, columns)).ToList();
+            // Keep the square wall shape for the presets. Packing is computed from the real spans
+            // and grows a row when the tiles need it; it never falls back to overlapping cells.
+            var rows = Math.Max(columns, SpanningUniformGrid.RequiredRows(columns, spans, columns));
+            _wallTiles.Columns = columns;
+            _wallTiles.Rows = rows;
+            ApplyTileSpans();
+            return;
+        }
+        var hasLarge = _tiles.Any(tile => tile.Size >= 2);
+        if (hasLarge)
+        {
+            // Automatic mode with a large tile uses a 4 × 4 base grid so the 2 × 2 large tile is
+            // exactly one quarter of the wall (half width × half height). Extra tiles grow rows.
+            const int columns = 4;
+            var spans = _tiles.Select(tile => AllowedSpanFor(tile, columns)).ToList();
+            _wallTiles.Columns = columns;
+            _wallTiles.Rows = Math.Max(4, SpanningUniformGrid.RequiredRows(columns, spans, 4));
+            ApplyTileSpans();
+            return;
+        }
+        var count = Math.Max(1, _tiles.Count);
         var width = Math.Max(1, _wall.ActualWidth);
         var height = Math.Max(1, _wall.ActualHeight);
         // Pick the grid with the largest usable cell, preferring the screen's shape. This is what
@@ -478,6 +494,7 @@ public sealed class MultiviewWindow : Window
         }
         _wallTiles.Columns = bestColumns;
         _wallTiles.Rows = 0;
+        ApplyTileSpans();
     }
 
     void ApplyPalette(string theme)
@@ -828,13 +845,31 @@ public sealed class MultiviewWindow : Window
     }
 
     /// <summary>A tile spans as many cells as it asks for, capped by the wall's width. A 2 × 2
-    /// tile is therefore four times the area of a 1 × 1 tile, which is the point of the size
-    /// picker. The wall makes room by growing rows instead of shrinking the tile back to one
-    /// cell, which is why the large tile used to come out the same size as a small one.</summary>
-    int AllowedSpan(TileConfig tile)
+    /// tile on a four-or-more-column wall is one quarter of the wall (half width × half height).
+    /// On a two-column wall one cell is already a quarter of the screen, so a large tile stays one
+    /// cell instead of swallowing the whole wall. The wall makes room by growing rows instead of
+    /// shrinking the tile or overlapping its neighbours.</summary>
+    int AllowedSpan(TileConfig tile) => AllowedSpanFor(tile, Math.Max(1, _wallTiles.Columns));
+
+    static int AllowedSpanFor(TileConfig tile, int columns)
     {
         if (tile.Size <= 1) return 1;
-        return Math.Min(tile.Size, Math.Max(1, _wallTiles.Columns));
+        columns = Math.Max(1, columns);
+        if (columns <= 2) return 1;
+        return Math.Min(tile.Size, columns);
+    }
+
+    /// <summary>Re-applies each tile's span after the wall changes its column count, so a large
+    /// tile is laid out as a quarter-screen block in every wall mode and never as a stale size.</summary>
+    void ApplyTileSpans()
+    {
+        if (_wallTiles is null) return;
+        foreach (var border in _wallTiles.Children.OfType<Border>())
+        {
+            if (border.Tag is not TileConfig tile) continue;
+            SpanningUniformGrid.SetSpan(border, AllowedSpan(tile));
+            Panel.SetZIndex(border, tile.Size >= 2 ? 2 : 1);
+        }
     }
 
     static string SourceName(MultiviewSourceKind kind) => kind switch
@@ -944,6 +979,9 @@ public sealed class MultiviewWindow : Window
             {
                 if (_tiles.Count == 0) _tiles.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
                 _focusedIndex = Math.Clamp(_focusedIndex, 0, _tiles.Count - 1);
+                // Choose the wall's columns and spans before building, so a large tile is created
+                // with the quarter-screen span for this wall and not the previous one.
+                UpdateWallColumns();
                 IEnumerable<TileConfig> visible = _maximized ? [_tiles[_focusedIndex]] : _tiles;
                 foreach (var tile in visible.ToList()) _wallTiles.Children.Add(BuildTile(tile, editing: false));
                 UpdateWallColumns();
@@ -1048,10 +1086,10 @@ public sealed class MultiviewWindow : Window
                 {
                     new TileSizeChoice(0, "Wall default"),
                     new TileSizeChoice(1, "Small · one cell"),
-                    new TileSizeChoice(2, "Large · 2 × 2 cells")
+                    new TileSizeChoice(2, "Large · 1/4 screen")
                 },
                 SelectedIndex = Math.Clamp(tile.Size, 0, 2),
-                ToolTip = "How much of the wall this one tile uses. Other tiles keep their own size."
+                ToolTip = "How much of the wall this one tile uses. Large is one quarter of the wall; other tiles keep their own size."
             };
             sizePicker.SelectionChanged += (_, _) =>
             {
@@ -1091,6 +1129,8 @@ public sealed class MultiviewWindow : Window
         };
         // A large tile spans two cells each way; the wall has already made room in its rows.
         SpanningUniformGrid.SetSpan(border, AllowedSpan(tile));
+        // Keep a large tile above its neighbours even if a future layout pass changes the wall.
+        Panel.SetZIndex(border, tile.Size >= 2 ? 2 : 1);
         if (!editing)
         {
             border.MouseLeftButtonDown += (_, _) => SelectTile(tile, maximize: false);

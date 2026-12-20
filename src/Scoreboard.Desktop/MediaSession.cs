@@ -21,6 +21,7 @@ public sealed class MediaSession
 {
     readonly UserPreferences _preferences;
     readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
+    static readonly JsonSerializerOptions PlaybackJsonOptions = new() { PropertyNameCaseInsensitive = true };
     // ScrubbingEnabled is what makes Position stick while the clip is paused; without it the
     // transport can only be watched from the beginning.
     readonly MediaPlayer _player = new() { ScrubbingEnabled = true };
@@ -79,6 +80,11 @@ public sealed class MediaSession
 
     bool _playing;
     bool _scrubbing;
+    string _deferredSharedPlayback = "";
+    bool _applyingSharedPlayback;
+    // A peer's original media path for a file that landed in this machine's media folder. It keeps
+    // the shared on-air cue and file manifest stable across machines with different user folders.
+    readonly Dictionary<string, string> _sharedPathAliases = new(StringComparer.OrdinalIgnoreCase);
     string _annotationClipKey = "";
     double _annotationFrameRate = 60;
     double _duration;
@@ -635,6 +641,7 @@ public sealed class MediaSession
 
     public void Import(IEnumerable<string> paths, string tag, string? folder = null)
     {
+        if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         var normalized = MediaLibrary.NormalizeTag(tag);
         var folderName = MediaLibrary.NormalizeFolder(folder);
         var added = 0;
@@ -2168,6 +2175,7 @@ public sealed class MediaSession
     /// <summary>Drops both replay decoders and every replay-only field. The decoders stay reusable.</summary>
     void ResetReplaySessions()
     {
+        if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         var preview = _previewReplay;
         _previewReplay = null;
         IsReplaying = false;
@@ -2600,6 +2608,7 @@ public sealed class MediaSession
     /// <summary>Stops the transport file but leaves every live camera and microphone alone.</summary>
     void StopFileOnly(string? status = null)
     {
+        if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         try { _player.Stop(); _player.Close(); } catch { }
         _seekApply.Stop();
         _seekTarget = 0;
@@ -2636,6 +2645,7 @@ public sealed class MediaSession
 
     void PlayClip(MediaEntry entry, MediaPlaylist? playlist, int index, string? outputTag = null, double startSeconds = 0)
     {
+        if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         startSeconds = Math.Clamp(double.IsFinite(startSeconds) ? startSeconds : 0, 0, 3600);
         // Any explicit cue replaces the item that was waiting for Update Output.
         _pendingQuickMedia = null;
@@ -3072,6 +3082,7 @@ public sealed class MediaSession
 
     public    void Stop(bool keepStatus = false)
     {
+        if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         _pendingQuickMedia = null;
         try { _player.Stop(); _player.Close(); } catch { }
         StopBackgroundAudio(silent: true);
@@ -3101,11 +3112,25 @@ public sealed class MediaSession
         try { PreferencesStore.Save(_preferences); } catch { }
     }
 
-    /// <summary>The media library, playlists and camera routing, as one JSON part for Work Together.</summary>
+    /// <summary>The media library, playlists and camera routing, as one JSON part for Work Together.
+    /// File paths are written back to the peer's original path when this machine stored the file in
+    /// its own media folder, so the shared section is identical on both machines and does not
+    /// flip-flop between their local paths.</summary>
     public string ProductionSnapshot() => JsonSerializer.Serialize(new MediaProductionState
     {
-        Library = Library.Where(entry => !entry.IsPlayerMedia).ToList(),
-        Playlists = Playlists.Select(p => new MediaPlaylist { Name = p.Name, Loop = p.Loop, Paths = p.Paths.ToList() }).ToList(),
+        Library = Library.Where(entry => !entry.IsPlayerMedia).Select(entry =>
+        {
+            var shared = entry with { Path = SharedPath(entry.Path) };
+            if (!string.IsNullOrWhiteSpace(shared.SwitchVideoPath))
+                shared = shared with { SwitchVideoPath = SharedPath(shared.SwitchVideoPath) };
+            if (!string.IsNullOrWhiteSpace(shared.MicrophoneLink))
+                shared = shared with { MicrophoneLink = SharedPath(shared.MicrophoneLink) };
+            return shared;
+        }).ToList(),
+        Playlists = Playlists.Select(p => new MediaPlaylist
+        {
+            Name = p.Name, Loop = p.Loop, Paths = p.Paths.Select(SharedPath).ToList()
+        }).ToList(),
         Folders = _folders.ToList(),
         MediaTags = new Dictionary<string, string>(_preferences.MediaTags ?? [], StringComparer.OrdinalIgnoreCase),
         CameraSlots = [.. (_preferences.CameraSlots ?? [])],
@@ -3117,7 +3142,7 @@ public sealed class MediaSession
         }).ToList(),
         QuickMedia = (_preferences.QuickMedia ?? []).Select(binding => new QuickMediaBinding
         {
-            Label = binding.Label, Path = binding.Path
+            Label = binding.Label, Path = SharedPath(binding.Path)
         }).ToList()
     });
 
@@ -3138,14 +3163,33 @@ public sealed class MediaSession
         incoming.ProgrammeRoute ??= new();
         incoming.QuickLayouts ??= [];
         incoming.QuickMedia ??= [];
+        string MapPath(string? path)
+        {
+            var clean = (path ?? "").Trim();
+            if (clean.Length == 0) return clean;
+            var local = CollabFiles.LocalMediaPath(clean);
+            if (!string.Equals(local, clean, StringComparison.OrdinalIgnoreCase))
+                _sharedPathAliases[local] = clean;
+            return local;
+        }
         Library.Clear();
         foreach (var entry in incoming.Library.Where(entry => entry is not null && !entry.IsPlayerMedia
             && !string.IsNullOrWhiteSpace(entry.Path)))
-            Library.Add(entry);
+        {
+            var mapped = entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen
+                ? entry : entry with { Path = MapPath(entry.Path) };
+            if (!string.IsNullOrWhiteSpace(mapped.MicrophoneLink)) mapped = mapped with { MicrophoneLink = MapPath(mapped.MicrophoneLink) };
+            if (!string.IsNullOrWhiteSpace(mapped.SwitchVideoPath)) mapped = mapped with { SwitchVideoPath = MapPath(mapped.SwitchVideoPath) };
+            Library.Add(mapped);
+        }
         Playlists.Clear();
         foreach (var playlist in incoming.Playlists.Where(playlist => playlist is not null
             && !string.IsNullOrWhiteSpace(playlist.Name)))
-            Playlists.Add(new MediaPlaylist { Name = playlist.Name, Loop = playlist.Loop, Paths = playlist.Paths?.ToList() ?? [] });
+            Playlists.Add(new MediaPlaylist
+            {
+                Name = playlist.Name, Loop = playlist.Loop,
+                Paths = (playlist.Paths ?? []).Select(MapPath).Where(path => path.Length > 0).ToList()
+            });
         _folders.Clear();
         _folders.AddRange(incoming.Folders.Where(folder => !string.IsNullOrWhiteSpace(folder)));
         _preferences.Media = Library.ToList();
@@ -3161,13 +3205,121 @@ public sealed class MediaSession
         }).ToList();
         _preferences.QuickMedia = incoming.QuickMedia.Select(binding => new QuickMediaBinding
         {
-            Label = binding.Label, Path = binding.Path
+            Label = binding.Label, Path = MapPath(binding.Path)
         }).ToList();
         try { PreferencesStore.Save(_preferences); } catch { }
         RefreshPlayerMedia(notify: false, save: false);
         _preferences.Media = Library.Where(entry => !entry.IsPlayerMedia).ToList();
         StateChanged?.Invoke();
+        if (_deferredSharedPlayback is { Length: > 0 } pending) ApplySharedPlayback(pending);
         return true;
+    }
+
+    /// <summary>The machine-independent path for a media file, so shared cues and manifests stay
+    /// stable when a peer stored the file in this machine's own media folder.</summary>
+    public string SharedPath(string? localPath)
+    {
+        var clean = (localPath ?? "").Trim();
+        if (clean.Length == 0) return clean;
+        return _sharedPathAliases.TryGetValue(clean, out var original) ? original : clean;
+    }
+
+    /// <summary>The media cue currently on air, as one small shared state. Live camera, microphone,
+    /// screen and live replay cues stay with their own camera/replay sections; saved replay clips
+    /// and ordinary library files play the same on every machine.</summary>
+    public string PlaybackSnapshot()
+    {
+        if (_deferredSharedPlayback.Length > 0) return _deferredSharedPlayback;
+        var current = Current;
+        var fileCue = current is not null && !IsReplaying && !_replayOnAir
+            && !current.IsCamera && !current.IsMicrophone && !current.IsSpeaker && !current.IsScreen;
+        return JsonSerializer.Serialize(new MediaPlaybackShare
+        {
+            CuePath = fileCue ? SharedPath(current!.Path) : "",
+            CueTag = fileCue ? MediaLibrary.NormalizeTag(current!.Tag) : "",
+            Playing = fileCue && _playing
+        });
+    }
+
+    /// <summary>Applies another machine's media cue. Missing files are held until their transfer finishes.</summary>
+    public bool ApplySharedPlayback(string? json)
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(new Action(() => ApplySharedPlayback(json))); return false; }
+        MediaPlaybackShare? incoming;
+        try { incoming = JsonSerializer.Deserialize<MediaPlaybackShare>(json ?? "", PlaybackJsonOptions); }
+        catch { return false; }
+        if (incoming is null) return false;
+        var desiredPath = (incoming.CuePath ?? "").Trim();
+        if (desiredPath.Length == 0)
+        {
+            _deferredSharedPlayback = "";
+            var live = Current;
+            var fileCue = live is not null && !IsReplaying && !live.IsCamera && !live.IsMicrophone && !live.IsSpeaker && !live.IsScreen;
+            if (!fileCue) return false;
+            _applyingSharedPlayback = true;
+            try { StopFileOnly("MEDIA OFF AIR · cleared from another machine"); }
+            finally { _applyingSharedPlayback = false; }
+            _deferredSharedPlayback = "";
+            return true;
+        }
+        var desiredTag = MediaLibrary.NormalizeTag(string.IsNullOrWhiteSpace(incoming.CueTag)
+            ? MediaLibrary.DefaultTag : incoming.CueTag);
+        var mapped = CollabFiles.LocalMediaPath(desiredPath);
+        MediaEntry? entry = Library.FirstOrDefault(item => !item.IsCamera && !item.IsMicrophone && !item.IsSpeaker && !item.IsScreen
+            && (string.Equals(item.Path, desiredPath, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Path, mapped, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(SharedPath(item.Path), desiredPath, StringComparison.OrdinalIgnoreCase)));
+        MediaPlaybackShare Held() => new() { CuePath = desiredPath, CueTag = desiredTag, Playing = incoming.Playing };
+        if (entry is null || !File.Exists(entry.Path))
+        {
+            // Keep reporting the peer's cue while the library entry or file finishes arriving.
+            _deferredSharedPlayback = JsonSerializer.Serialize(Held());
+            return false;
+        }
+        var current = Current;
+        var same = current is not null && !IsReplaying && !_replayOnAir
+            && !current.IsCamera && !current.IsMicrophone && !current.IsSpeaker && !current.IsScreen
+            && string.Equals(SharedPath(current.Path), desiredPath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(MediaLibrary.NormalizeTag(current.Tag), desiredTag, StringComparison.OrdinalIgnoreCase);
+        _applyingSharedPlayback = true;
+        try
+        {
+            if (!same)
+            {
+                _deferredSharedPlayback = "";
+                Play(entry, desiredTag);
+                current = Current;
+                if (current is null || current.IsCamera || current.IsMicrophone || current.IsSpeaker || current.IsScreen
+                    || !string.Equals(SharedPath(current.Path), desiredPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _deferredSharedPlayback = JsonSerializer.Serialize(Held());
+                    return false;
+                }
+            }
+            if (incoming.Playing && !_playing) ResumeVideoBoxes();
+            else if (!incoming.Playing && _playing) PauseVideoBoxes();
+            _deferredSharedPlayback = "";
+            return true;
+        }
+        finally { _applyingSharedPlayback = false; }
+    }
+
+    /// <summary>Another machine changed replay preferences; refresh local listeners that read them.</summary>
+    public void NotifySharedSettingsChanged()
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(new Action(NotifySharedSettingsChanged)); return; }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>Files arrived from a Work Together peer: reload the drawing beside the current clip and
+    /// retry any media cue that was waiting for its file.</summary>
+    public void ExternalFilesChanged()
+    {
+        if (!_ui.CheckAccess()) { _ui.BeginInvoke(new Action(ExternalFilesChanged)); return; }
+        _annotationClipKey = "";
+        SyncClipAnnotations();
+        StateChanged?.Invoke();
+        if (_deferredSharedPlayback is { Length: > 0 } pending) ApplySharedPlayback(pending);
     }
 
     // ---------- thumbnails ----------
@@ -3303,6 +3455,14 @@ public sealed class MediaSession
         try { _player.Close(); } catch { }
         try { _background.Close(); } catch { }
     }
+}
+
+/// <summary>The media cue on air, shared by Work Together so a play or stop reaches every machine.</summary>
+public sealed class MediaPlaybackShare
+{
+    public string CuePath { get; set; } = "";
+    public string CueTag { get; set; } = "";
+    public bool Playing { get; set; }
 }
 
 /// <summary>The shared media and camera routing part of a Work Together show.</summary>

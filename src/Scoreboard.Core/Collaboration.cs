@@ -15,7 +15,11 @@ public static class CollaborationSections
     public const string Media = "media";
     public const string Camera = "camera";
     public const string Preview = "preview";
-    public static readonly string[] All = [Game, Design, Venue, Media, Camera, Preview];
+    public const string Review = "review";
+    public const string Replay = "replay";
+    public const string Playback = "playback";
+    public const string Files = "files";
+    public static readonly string[] All = [Game, Design, Venue, Media, Camera, Preview, Review, Replay, Playback, Files];
 
     public static string Label(string? name) => (name ?? "").ToLowerInvariant() switch
     {
@@ -25,6 +29,10 @@ public static class CollaborationSections
         Media => "media and camera routes",
         Camera => "live camera switch",
         Preview => "shared previews",
+        Review => "review library",
+        Replay => "replay desks",
+        Playback => "media on air",
+        Files => "media files",
         _ => name ?? ""
     };
 }
@@ -101,6 +109,8 @@ public sealed class CollaborationExchange
 {
     public string MachineId { get; set; } = "";
     public string MachineName { get; set; } = "";
+    /// <summary>The sender's listen port, so a peer can fetch files from the socket's remote address.</summary>
+    public int Port { get; set; }
     public long Clock { get; set; }
     public List<CollaborationSection> Sections { get; set; } = [];
 
@@ -108,6 +118,7 @@ public sealed class CollaborationExchange
     {
         MachineId = (MachineId ?? "").Trim();
         MachineName = (MachineName ?? "").Trim();
+        if (Port < 0 || Port > 65535) Port = 0;
         if (Clock < 0) Clock = 0;
         Sections ??= [];
         Sections = Sections.Where(section => section is not null)
@@ -149,6 +160,11 @@ public static class CollaborationRules
 
     public static string Digest(string? data) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data ?? ""))).ToLowerInvariant();
+
+    /// <summary>Signature for a Work Together file download: binds the file key to the shared token.</summary>
+    public static string FileSignature(string? token, string? key) =>
+        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(token ?? ""),
+            Encoding.UTF8.GetBytes("file:" + (key ?? "")))).ToLowerInvariant();
 
     static readonly JsonSerializerOptions GameJson = new() { Converters = { new JsonStringEnumConverter() } };
 

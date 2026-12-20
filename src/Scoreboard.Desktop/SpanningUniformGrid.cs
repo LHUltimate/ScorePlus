@@ -24,38 +24,65 @@ public sealed class SpanningUniformGrid : UniformGrid
 
     static int SpanOf(UIElement child) => Math.Clamp(GetSpan(child), 1, 4);
 
-    List<(UIElement Child, int Row, int Column, int Span)> Place(int columns, int rowLimit)
+    /// <summary>
+    /// Places every child in the first free rectangular block of cells. Rows are unbounded here:
+    /// the wall can always grow a row instead of stacking a tile over its neighbours. The result
+    /// is the exact block (row, column, span) each child occupies.
+    /// </summary>
+    List<(UIElement Child, int Row, int Column, int Span)> Place(int columns)
     {
         var placed = new List<(UIElement, int, int, int)>();
         var occupied = new HashSet<(int Row, int Column)>();
+        columns = Math.Max(1, columns);
         foreach (UIElement child in InternalChildren)
         {
-            var span = Math.Min(SpanOf(child), Math.Max(1, columns));
-            (int Row, int Column)? found = null;
-            for (var row = 0; found is null && row < rowLimit; row++)
+            var span = Math.Min(SpanOf(child), columns);
+            var found = false;
+            for (var row = 0; !found; row++)
             {
-                // Shrink a 2×2 block at the very bottom of a fixed wall so it still lands on the wall.
-                var useSpan = Math.Min(span, Math.Max(1, rowLimit - row));
-                for (var column = 0; column + useSpan <= columns; column++)
+                for (var column = 0; column + span <= columns; column++)
                 {
-                    var cells = (from r in Enumerable.Range(row, useSpan)
-                                 from c in Enumerable.Range(column, useSpan)
+                    var cells = (from r in Enumerable.Range(row, span)
+                                 from c in Enumerable.Range(column, span)
                                  select (r, c)).ToArray();
                     if (cells.Any(cell => occupied.Contains(cell))) continue;
                     foreach (var cell in cells) occupied.Add(cell);
-                    found = (row, column);
-                    span = useSpan;
+                    placed.Add((child, row, column, span));
+                    found = true;
                     break;
                 }
             }
-            if (found is null)
-            {
-                // The wall is completely full. Keep the last tile visible instead of looping.
-                found = (Math.Max(0, rowLimit - 1), Math.Max(0, columns - span));
-            }
-            placed.Add((child, found.Value.Row, found.Value.Column, span));
         }
         return placed;
+    }
+
+    /// <summary>The number of rows needed to place these spans in the given number of columns.</summary>
+    public static int RequiredRows(int columns, IEnumerable<int> spans, int minimumRows = 0)
+    {
+        columns = Math.Max(1, columns);
+        var occupied = new HashSet<(int Row, int Column)>();
+        var rows = Math.Max(0, minimumRows);
+        foreach (var raw in spans ?? [])
+        {
+            var span = Math.Min(Math.Clamp(raw, 1, 4), columns);
+            for (var row = 0; ; row++)
+            {
+                var placed = false;
+                for (var column = 0; column + span <= columns; column++)
+                {
+                    var cells = (from r in Enumerable.Range(row, span)
+                                 from c in Enumerable.Range(column, span)
+                                 select (r, c)).ToArray();
+                    if (cells.Any(cell => occupied.Contains(cell))) continue;
+                    foreach (var cell in cells) occupied.Add(cell);
+                    rows = Math.Max(rows, row + span);
+                    placed = true;
+                    break;
+                }
+                if (placed) break;
+            }
+        }
+        return rows;
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -63,16 +90,15 @@ public sealed class SpanningUniformGrid : UniformGrid
         var count = InternalChildren.Count;
         if (count == 0) return default;
         var columns = Math.Max(1, Columns > 0 ? Columns : (int)Math.Ceiling(Math.Sqrt(count)));
-        var rows = Rows > 0 ? Rows : Math.Max(1, (int)Math.Ceiling(count / (double)columns));
+        var placement = Place(columns);
+        var neededRows = placement.Count == 0 ? 1 : placement.Max(item => item.Row + item.Span);
+        var rows = Math.Max(1, Math.Max(Rows > 0 ? Rows : 0, neededRows));
         var width = double.IsInfinity(availableSize.Width) ? 640 : availableSize.Width;
         var height = double.IsInfinity(availableSize.Height) ? width * rows / columns : availableSize.Height;
         var cellWidth = width / columns;
-        var cellHeight = height / Math.Max(1, rows);
-        foreach (UIElement child in InternalChildren)
-        {
-            var span = Math.Min(SpanOf(child), columns);
+        var cellHeight = height / rows;
+        foreach (var (child, _, _, span) in placement)
             child.Measure(new Size(cellWidth * span, cellHeight * span));
-        }
         return new Size(width, height);
     }
 
@@ -81,11 +107,13 @@ public sealed class SpanningUniformGrid : UniformGrid
         var count = InternalChildren.Count;
         if (count == 0) return finalSize;
         var columns = Math.Max(1, Columns > 0 ? Columns : (int)Math.Ceiling(Math.Sqrt(count)));
-        var placement = Place(columns, Rows > 0 ? Rows : 1000);
-        var rows = Rows > 0 ? Rows
-            : Math.Max(1, placement.Count == 0 ? 1 : placement.Max(item => item.Row + item.Span));
+        var placement = Place(columns);
+        var neededRows = placement.Count == 0 ? 1 : placement.Max(item => item.Row + item.Span);
+        // A fixed Rows value is a minimum shape for the wall. If the tiles do not fit, grow rows
+        // inside the same window instead of arranging over another tile.
+        var rows = Math.Max(1, Math.Max(Rows > 0 ? Rows : 0, neededRows));
         var cellWidth = finalSize.Width / columns;
-        var cellHeight = finalSize.Height / Math.Max(1, rows);
+        var cellHeight = finalSize.Height / rows;
         foreach (var (child, row, column, span) in placement)
         {
             var rect = new Rect(column * cellWidth, row * cellHeight, cellWidth * span, cellHeight * span);

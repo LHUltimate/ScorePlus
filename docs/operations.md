@@ -70,30 +70,39 @@ run any part of the show and every operator sees the same preview.
 Every exchange is sealed and signed with the shared token. Higher logical versions win; equal
 versions use the machine id as a stable tie-break, so machines settle on the same show after a
 network drop or a machine rejoining. A network drop never clears a machine's local show. The
-link listens on all interfaces, so it works on a LAN, Tailscale or any other VPN. Library entries,
-playlists, camera slots, routes and tags are shared, but the media files themselves are still a
-per-machine file store: copy added files to the other control machines, or add them as output
-nodes when you only need them to render.
+link listens on all interfaces, so it works on a LAN, Tailscale or any other VPN.
 
-Work Together does not sync these local parts:
+Shared parts are `game`, `design`, `venue`, `media`, `camera`, `preview`, `review`, `replay`,
+`playback` and `files`. Opening or importing a `.spg`, starting or saving a game, taking a layout,
+state or layer to air, switching a camera, cueing media or a saved replay, logging or editing a play,
+and saving a replay desk file all notify the link at once. The current media/replay cue and its
+play/pause state ride in `playback`, so taking media to air on one machine takes it to air on the
+peers; a cue whose file is still arriving waits for the transfer and then starts.
 
-- Review library data: logged plays, cutups, saved filter views, analyst reports, publish history,
-  review packs and published clips (`review/<game>.json` and cutup outputs).
-- Drawing sidecars (`annotations/*.annotations.json`) and the presenters, active selection and
-  drawing state of open review windows.
-- Replay desk files: Replay Booth wall/camera layout and offsets, frame rate and sequences
-  (`replay-booth.json`, `replay-sequences.json`), and Replay Switch pages (`replay-switch.json`).
+**Media and replay files transfer over the link.** Each machine publishes a manifest of the
+files its library, saved replays, replay switch videos, annotation sidecars, review outputs,
+artwork and sound cues need. Peers fetch only missing files over the authenticated, HMAC-signed
+`/collab/file` stream in the background, verify the length and SHA-256 digest, and move the file
+into place atomically. Files are never accepted by arbitrary path: the sender serves only paths
+in its manifest, and incoming library, playlist and quick-media paths are mapped to the local
+media folder (or `%LOCALAPPDATA%\ScorePlus\media`) so two machines with different user folders do
+not flip-flop paths. Camera, screen, microphone and speaker entries are virtual and are not
+transferred. Annotation sidecars reload the open clip drawing when they arrive. Review library
+data (`review/<game>.json`: plays, cutups, saved views, publishes and cutup outputs) syncs in the
+`review` section and through file transfer. Replay Booth layout/offsets/sequences and Replay
+Switch pages sync from `replay-booth.json`, `replay-sequences.json` and `replay-switch.json`; an
+already open Replay Booth or Replay Switch picks the new file up on its next open or activation.
+
+Work Together still does not sync these local parts:
+
 - Preferences and keybinds (`preferences.json`, `keybinds.json`): theme, interface colors, hints,
-  remote password and port, operator lock, update feed, recording intervals, annotation shadow and
-  replay switch animation/video settings.
+  remote password and port, operator lock, update feed, recording intervals and annotation shadow.
 - Operations state (`operations.json`): failover, rehearsal, audits, backups/rollouts, Work
   Together settings and `collab-state.json`; autosaves, logs and local backups.
 - Talkback pages and peer list (`talkback.json`, `talkback-peers.json`), Stream Studio/provider
   settings (`streams.json`), and the Multiview wall layout (`multiview-wall.json`).
 - Hardware and capture-device bindings, local output windows and headend state, the phone remote
   and HTTP API state, data-feed and League Cloud settings, and open-window/layout state.
-- The media and recorded replay files themselves: only library entries and paths sync, so copy the
-  files to the other machines or use output nodes when they only need to render.
 
 ## Review library (Stage 3)
 
@@ -133,6 +142,42 @@ page's **PLAY LOG** card. The record captures the live score,
 The library is saved per game at `%LOCALAPPDATA%\ScorePlus\review\<game>.json`, with a last-good
 `.bak` copy beside it. b1.3 marked replays migrate into the play log once and keep their tags,
 rating, clock, period, score and clip path.
+
+## Touchline (Stage 4): tablet review and coach client
+
+Open `http://<desk-address>:<port>/touchline` and sign in with the same remote password. The header
+switches between **Live control** (`/`, the existing production remote), **Review** (library,
+cutups, plays, drawings, notes, playbooks, practice scripts, players, packs) and **Coach** (large
+targets with only play/pause, step, angle, draw, note, next play and mark for review). The remote
+page is a supported surface and no longer carries an experimental banner.
+
+1. **Install and offline.** `/touchline.webmanifest` and `/touchline-sw.js` make the page
+   installable to a home screen and keep the app shell cached after the first visit. Each player
+   name is saved on the device and sent as the note/drawing author.
+2. **Offline packs.** Pick plays, a cutup or a filtered set, choose quality (Original, 1080p, 720p
+   or 480p), name and expiry, and see the estimated size and download time before starting. The
+   desktop builds one zip with `manifest.json`, play data, notes, drawing sidecars, thumbnails and
+   video under `%LOCALAPPDATA%\ScorePlus\review\packs`. The download streams in the background and
+   resumes with HTTP `Range` after a drop. The tablet verifies every file's SHA-256 against the
+   manifest before opening; a bad pack refuses to open and names the bad file. Packs show their
+   size, quality, expiry and pinned state; pin, refresh (picks up re-tagged clips), remove with a
+   warning and clear expired are available. Expired packs refuse to open.
+3. **Offline playback and sync.** Offline playback keeps frame stepping, angle switching, drawing
+   visibility and notes. Notes, drawings, read marks and review requests made offline queue in the
+   browser and upload through `/api/touchline/sync` when the connection returns; the page keeps its
+   place and drafts when the network drops.
+4. **Notes, session and playbooks.** Notes are threaded on a play and frame with `@name` mentions,
+   read state and a **Notes on me** filter. Two edits keep the later edit and store the older body
+   as a revision. A shared session carries the playhead, play/frame and pointer so several people
+   watch together. Playbooks hold diagram marks (the telestration shapes), assignments per position
+   and linked plays, and import/export as one `.spbook` file. Practice scripts order segments with
+   next/previous and a countdown timer. A player page gathers plays, notes, drawings and tendencies;
+   a read-only link (`/share/<token>`) expires and can be revoked from the Players tab.
+5. **Permissions and data.** Every pack, note, drawing, playbook, script, link and sync route checks
+   the login on the server; read-only and expired links cannot upload or edit. Data is saved per game
+   at `%LOCALAPPDATA%\ScorePlus\review\touchline-<game>.json` with a `.bak` copy, drawings stay in
+   `*.annotations.json` beside the clip, packs in `review\packs`. Remote review requests and notes
+   show in the desktop status bar and land in the same stores the desk uses.
 
 ## Backups
 

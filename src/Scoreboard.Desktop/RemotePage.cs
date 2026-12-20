@@ -21,6 +21,7 @@ public static class RemotePage
         header h1{font-size:12px;letter-spacing:1.6px;margin:0;font-weight:800;color:#8fa0b5}
         header .sport{font-size:11px;color:#8fa0b5;margin-left:auto;text-align:right}
         header a{color:#8fa0b5;font-size:11px;text-decoration:none;border:1px solid #263241;border-radius:6px;padding:5px 8px;white-space:nowrap}
+        header a.modeon{color:#38d7a3;border-color:#14a67c;background:#0f2b24}
         .card{background:#131a24;border:1px solid #1f2a37;border-radius:12px;padding:10px;margin-bottom:9px}
         .title{font-size:10px;letter-spacing:1.4px;color:#8fa0b5;font-weight:800;margin:0 0 8px;display:flex;align-items:center;gap:6px}
         .title:before{content:"";width:3px;height:11px;border-radius:2px;background:#38d7a3}
@@ -68,7 +69,6 @@ public static class RemotePage
         .flag.on{border-color:#1d6b56;background:#0f2b24}
         .flag.on .state{color:#38d7a3}
         .muted{color:#5c6b7e;font-size:11px;padding:2px}
-        .warn{background:#2c2410;border:1px solid #6b5620;color:#ffd166;font-size:10px;line-height:1.45;border-radius:8px;padding:7px 9px;margin:0 0 8px}
         .groupHead{grid-column:1/-1;color:#38d7a3;font-size:10px;font-weight:700;letter-spacing:.05em;padding:5px 2px 1px;border-bottom:1px solid #1d2632}
         .poss{display:grid;grid-template-columns:1fr 1fr;gap:6px}
         .poss button{min-height:44px}
@@ -1051,6 +1051,9 @@ public static class RemotePage
           <img class="mark" src="/logo.png" alt="ScorePlus"/>
           <h1>REMOTE</h1>
           <span class="sport" id="sport">—</span>
+          <a href="/" class="modeon" title="Live production controls">Live control</a>
+          <a href="/touchline?mode=review" title="Review library, notes and drawings">Review</a>
+          <a href="/touchline?mode=coach" title="Simplified coach view">Coach</a>
           <a href="/replay" title="Open the camera replay booth">Replay Booth</a>
           <a href="/multiview" title="Open the camera wall">Multiview</a>
           <a href="/logout">Sign out</a>
@@ -1333,7 +1336,6 @@ public static class RemotePage
 
         <div class="card" id="mediaCard" hidden>
           <div class="title">MEDIA <span class="right" id="mediaNow">—</span></div>
-          <div class="warn">Experimental: remote media controls are still being refined. Paused clips and speaker buses are shown separately from playing media; check the desktop before going live.</div>
           <div class="muted" id="speakerNow"></div>
           <div class="row">
             <button class="small" id="mediaToggle">Play / Pause</button>

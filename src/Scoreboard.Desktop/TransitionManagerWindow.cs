@@ -649,16 +649,16 @@ public sealed class TransitionManagerWindow : Window
                     string label;
                     if (string.Equals(state.Id, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase))
                         label = layout.TransitionClip is { Kind: MotionKind.Transition, IsEmpty: false } mainClip
-                            ? $"Main arrives with {mainClip.Name}"
+                            ? $"Main's own arrival (when no pair transition is selected): {mainClip.Name}"
                             : !string.IsNullOrWhiteSpace(layout.TransitionVideoPath)
-                                ? $"Main arrives with video {Path.GetFileName(layout.TransitionVideoPath)}"
-                                : $"Main arrives with {LayoutMotion.PresetLabel(layout.Transition)} · {layout.TransitionSeconds:0.##}s";
+                                ? $"Main's own arrival (when no pair transition is selected): video {Path.GetFileName(layout.TransitionVideoPath)}"
+                                : $"Main's own arrival (when no pair transition is selected): {LayoutMotion.PresetLabel(layout.Transition)} · {layout.TransitionSeconds:0.##}s";
                     else
                     {
                         var look = layout.StateFor(state.Id);
                         label = look?.TransitionClip is { Kind: MotionKind.Transition, IsEmpty: false } stateClip
-                            ? $"{state.Name} arrives with {stateClip.Name}"
-                            : $"{state.Name} arrives with {LayoutMotion.PresetLabel(look?.Transition ?? LayoutTransition.Fade)} · {(look?.Seconds ?? 0.35):0.##}s";
+                            ? $"{state.Name}'s own arrival (when no pair transition is selected): {stateClip.Name}"
+                            : $"{state.Name}'s own arrival (when no pair transition is selected): {LayoutMotion.PresetLabel(look?.Transition ?? LayoutTransition.Fade)} · {(look?.Seconds ?? 0.35):0.##}s";
                     }
                     _stateLookRows.Children.Add(PlainLine($"{display.Name} · {layout.Name}  ·  {label}"));
                 }
