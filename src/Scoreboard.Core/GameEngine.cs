@@ -640,17 +640,22 @@ public sealed class GameEngine
     /// </summary>
     public static int TieAllowedAtPeriod { get; set; }
 
-    /// <summary>When on, a final after the scheduled periods reads FINAL/OT instead of FINAL.</summary>
-    public static bool OvertimeFinalLabelEnabled { get; set; }
-
     /// <summary>
-    /// The final clock label, including overtime when the game went past its last period. The word
-    /// is always capitalised; <paramref name="caps"/> follows an element's all-caps setting, so a
-    /// graphic that prints lower-case words can still read "Final" instead of "FINAL".
+    /// The final clock label used on one element. The word is always capitalised; <paramref name="caps"/> follows
+    /// the element's all-caps setting, so a graphic that prints lower-case words can still read "Final" instead of
+    /// "FINAL". The overtime suffix belongs to the element, not to the machine's preferences.
     /// </summary>
-    public static string FinalClockText(GameState state, bool caps = false)
+    public static string FinalClockText(GameState state, bool caps = false,
+        GameClockFinalStyle style = GameClockFinalStyle.Final)
     {
-        var label = OvertimeFinalLabelEnabled && state.Period > state.TotalPeriods ? "Final/OT" : "Final";
+        var overtime = state.Period - state.TotalPeriods;
+        var label = style == GameClockFinalStyle.Final
+            ? "Final"
+            : overtime <= 0
+                ? "Final"
+                : style == GameClockFinalStyle.FinalOT
+                    ? "Final/OT"
+                    : overtime == 1 ? "Final/OT" : $"Final/{overtime}OT";
         return caps ? label.ToUpperInvariant() : label;
     }
 
@@ -1494,7 +1499,7 @@ public sealed class GameEngine
 
     /// <summary>Clears the hold after a full publish.</summary>
     public void ClearMacroOutputHold() => MacroOutputHold = false;
-    public void SetPeriodFormat(string format) { if(format is not ("Full" or "Short" or "Number" or "Ordinal"))return; if(State.QuarterDisplayFormat==format)return; SaveUndo("Period format"); State.QuarterDisplayFormat=format; Log("Period", $"Period display: {PeriodDisplay.Format(State)}"); Changed?.Invoke(); }
+    public void SetPeriodFormat(string format) { if(format is not ("Full" or "Short" or "BeforeQ" or "Number" or "Ordinal"))return; if(State.QuarterDisplayFormat==format)return; SaveUndo("Period format"); State.QuarterDisplayFormat=format; Log("Period", $"Period display: {PeriodDisplay.Format(State)}"); Changed?.Invoke(); }
     /// <summary>Yard line is 0–50: a ball spot never goes past midfield, whichever team has it.</summary>
     public void SetFootballDistance(int yardsToGo,int? yardsToGoal=null) { if (State.SportId != "football") return; SaveUndo("Football distance"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; State.YardsToGo=Math.Clamp(yardsToGo,1,99); if(yardsToGoal is not null)State.YardsToGoal=Math.Clamp(yardsToGoal.Value,0,50); Log("Yards", $"{State.YardsToGo} to go, ball at {State.YardsToGoal}"); Changed?.Invoke(); }
 

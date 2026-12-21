@@ -207,13 +207,16 @@
               <ComboBox x:Name="DefaultScoreAnimationTargetBox" Width="170" FontSize="10" MinHeight="26"
                         SelectionChanged="DefaultScoreAnimationTarget_Changed"
                         ToolTip="The layer the default score motion moves. Whole frame lets the view choose."/>
-              <TextBlock Text="JUMP" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
-                         VerticalAlignment="Center" Margin="10,0,4,0"/>
-              <TextBox x:Name="DefaultScoreJumpHeightInput" Width="48" FontSize="10" MinHeight="26"
-                       TextAlignment="Center" VerticalContentAlignment="Center"
-                       LostKeyboardFocus="DefaultScoreJumpHeight_Commit" KeyDown="DefaultScoreJumpHeight_KeyDown"
-                       ToolTip="How high Spin flip jumps, in design pixels (0–300)"/>
-              <TextBlock Text="px" FontSize="10" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="3,0,0,0"/>
+              <StackPanel x:Name="DefaultScoreJumpPanel" Orientation="Horizontal" VerticalAlignment="Center"
+                          ToolTip="Jump height is only used by the Spin flip score animation">
+                <TextBlock Text="JUMP" FontSize="10" FontWeight="Bold" Foreground="#5C6B7E"
+                           VerticalAlignment="Center" Margin="10,0,4,0"/>
+                <TextBox x:Name="DefaultScoreJumpHeightInput" Width="48" FontSize="10" MinHeight="26"
+                         TextAlignment="Center" VerticalContentAlignment="Center"
+                         LostKeyboardFocus="DefaultScoreJumpHeight_Commit" KeyDown="DefaultScoreJumpHeight_KeyDown"
+                         ToolTip="How high Spin flip jumps, in design pixels (0–300)"/>
+                <TextBlock Text="px" FontSize="10" Foreground="#5C6B7E" VerticalAlignment="Center" Margin="3,0,0,0"/>
+              </StackPanel>
               <TextBlock x:Name="DefaultScoreAnimationHintText" Text="Any score change with no row of its own plays this."
                          Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </WrapPanel>
@@ -369,7 +372,7 @@
             <TextBox x:Name="StateTransitionSecondsInput" Width="52" FontSize="10" TextChanged="StateTransitionSeconds_Changed"
                      ToolTip="Seconds this state's hand-over takes"/>
             <TextBlock Text=" s" FontSize="9" Foreground="#5C6B7E" VerticalAlignment="Center"/>
-            <TextBlock x:Name="StateHintText" Text="Main is the design; a state is another look."
+            <TextBlock x:Name="StateHintText" Text="Main is the design; a state is another look. Hold Shift while editing to update all states."
                        Foreground="#5C6B7E" FontSize="9" TextWrapping="Wrap" VerticalAlignment="Center" Margin="6,0,0,0"/>
           </DockPanel>
           </StackPanel>
@@ -670,7 +673,7 @@
           <StackPanel x:Name="PeriodSection">
             <TextBlock Text="Quarter style for this element" Style="{StaticResource FieldLabel}"/>
             <ComboBox x:Name="PeriodFormatInput" Margin="10,0,10,4" SelectionChanged="Property_Changed"
-                      ToolTip="How {{PERIOD}} prints on this element — Quarter 1, Q1, 1 or 1st"/>
+                      ToolTip="How {{PERIOD}} prints on this element — Quarter 1, Q1, 1Q, 1 or 1st"/>
             <CheckBox x:Name="PeriodLowercaseInput" Content="Lowercase the letters (1st)" FontSize="11"
                       Margin="10,2,10,4" Checked="Property_Changed" Unchecked="Property_Changed"
                       ToolTip="Off prints 1ST, OT. On prints 1st, ot, preserving the quarter format's own casing."/>
@@ -706,6 +709,9 @@
             <CheckBox x:Name="GameClockLeadingZeroInput" Content="Print the game clock with a leading zero (09:59)" FontSize="11" Margin="10,2,10,2"
                       Checked="Property_Changed" Unchecked="Property_Changed"
                       ToolTip="This element only. Off prints 9:59 and :59 under a minute. The setting travels with the element."/>
+            <TextBlock Text="When the game clock shows Final" Style="{StaticResource FieldLabel}"/>
+            <ComboBox x:Name="GameClockFinalInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
+                      ToolTip="This element only: Always Final ignores overtime, Final/OT prints one OT suffix, and Final OT count prints Final/2OT after multiple overtimes."/>
             <TextBlock Text="Clock decimals on this element" Style="{StaticResource FieldLabel}"/>
             <ComboBox x:Name="ClockDecimalsInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
                       ToolTip="This element only: prints 0:59, 0:59.9 or 0:59.99 after every clock token it carries. A conditional can switch it on for the last minute.">

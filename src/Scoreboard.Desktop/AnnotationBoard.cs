@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Ink;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace Scoreboard.Desktop;
 
@@ -81,6 +82,24 @@ public sealed class AnnotationBoard
     public event Action? StrokeStarted;
     public event Action? StrokeFinished;
 
+    /// <summary>How long a Clear button, hold expiry or shared clear takes to fade out.</summary>
+    public const double ClearFadeMilliseconds = 180;
+
+    /// <summary>Raised on every audience/operator window so all of them fade the shared ink together.</summary>
+    public event Action? ClearRequested;
+
+    /// <summary>Raised when a pending clear is cancelled by a new stroke, so windows restore opacity.</summary>
+    public event Action? ClearCancelled;
+
+    /// <summary>Raised once after the fade, when the shared strokes and zones have been cleared.</summary>
+    public event Action? Cleared;
+
+    bool _clearing;
+    DispatcherTimer? _clearTimer;
+
+    /// <summary>True while the shared marks are fading out before they are cleared.</summary>
+    public bool IsClearing => _clearing;
+
     public AnnotationBoard(TimeSpan? hold = null) => Hold = Normalize(hold ?? TimeSpan.FromSeconds(1));
 
     public static TimeSpan Normalize(TimeSpan hold) => hold <= TimeSpan.Zero
@@ -101,6 +120,8 @@ public sealed class AnnotationBoard
     public void BeginStroke()
     {
         if (IsDrawing) return;
+        // A new mark during the short clear fade cancels the clear, as the old local fade did.
+        CancelClear();
         IsDrawing = true;
         StrokeStarted?.Invoke();
     }
@@ -112,9 +133,54 @@ public sealed class AnnotationBoard
         StrokeFinished?.Invoke();
     }
 
+    /// <summary>
+    /// Fades the shared ink on every window, then clears strokes and zones once after the fade.
+    /// Repeated requests while a clear is running are ignored.
+    /// </summary>
+    public void RequestClear()
+    {
+        if (_clearing || !HasMarks) return;
+        if (IsDrawing) EndStroke();
+        _clearing = true;
+        ClearRequested?.Invoke();
+        _clearTimer?.Stop();
+        var timer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(ClearFadeMilliseconds)
+        };
+        _clearTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!ReferenceEquals(_clearTimer, timer)) return;
+            _clearTimer = null;
+            CompleteClear();
+        };
+        timer.Start();
+    }
+
+    /// <summary>Cancels a pending clear and lets every window restore its ink opacity.</summary>
+    public void CancelClear()
+    {
+        if (!_clearing) return;
+        _clearTimer?.Stop();
+        _clearTimer = null;
+        _clearing = false;
+        ClearCancelled?.Invoke();
+    }
+
+    void CompleteClear()
+    {
+        if (Strokes.Count > 0) Strokes.Clear();
+        if (Zones.Count > 0) Zones.Clear();
+        _clearing = false;
+        Cleared?.Invoke();
+    }
+
     public void Dismiss()
     {
         if (IsDrawing) EndStroke();
+        CancelClear();
         if (!IsOpen && !HasMarks) return;
         IsOpen = false;
         Dismissed?.Invoke();

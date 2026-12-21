@@ -304,11 +304,14 @@ engine.NewGame("football");engine.AdvanceDown();Check(engine.State.Down==2&&engi
 engine.SetDown(1);engine.SetFootballDistance(6);engine.SetFootballDownMode(FootballDownMode.Goal);Check(engine.State.DownDistanceDisplay=="1st & Goal","first and goal prints 1st & Goal");engine.SetFootballDownMode(FootballDownMode.Pat);Check(engine.State.DownDisplay=="PAT"&&engine.State.ToGoDisplay==""&&engine.State.DownDistanceDisplay=="PAT","the down line can become PAT after a touchdown");engine.SetFootballDownMode(FootballDownMode.TwoPoint);Check(engine.State.DownDistanceDisplay=="2 PT ATT","the down line can become 2 PT ATT after a touchdown");engine.SetFootballDownMode(FootballDownMode.None);Check(engine.State.DownDisplay==""&&engine.State.ToGoDisplay==""&&engine.State.DownDistanceDisplay==""&&ScoreboardTemplates.Bind("{{DOWNS}}",engine.State)=="","the down and distance can be blank");engine.SetFootballDownMode(FootballDownMode.Normal);Check(engine.State.DownDistanceDisplay=="1st & 6","normal down display comes back after a special mode");
 engine.NewGame("football");engine.SetClockMessage(GameClockMessage.Final);Check(engine.State.GameClockText=="Final"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="Final"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State,downCaps:true)=="FINAL","the game clock reads Final, and FINAL when the element's all-caps setting is on");engine.SetClockMessage(GameClockMessage.EndOfRegulation);Check(engine.State.GameClockText=="END OF REG."&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",engine.State)=="END OF REG.","the game clock can read End of Reg.");engine.SetClockMessage(GameClockMessage.Clock);Check(engine.State.GameClockText==GameEngine.FormatClock(engine.State.ClockSeconds),"the game clock returns to the running time");
 var overtimeLabel=new GameEngine();overtimeLabel.NewGame("football");overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+1;overtimeLabel.SetClockMessage(GameClockMessage.Final);
-Check(overtimeLabel.State.GameClockText=="Final","a final after overtime still reads Final when the label option is off");
-GameEngine.OvertimeFinalLabelEnabled=true;
-Check(overtimeLabel.State.GameClockText=="Final/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State)=="Final/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,downCaps:true)=="FINAL/OT","the final clock can print Final/OT or FINAL/OT after overtime");
-GameEngine.OvertimeFinalLabelEnabled=false;
+Check(overtimeLabel.State.GameClockText=="Final"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State)=="Final","a final after overtime reads Final with the Always Final element style");
+Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,gameClockFinalStyle:GameClockFinalStyle.FinalOT)=="Final/OT"&&ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,downCaps:true,gameClockFinalStyle:GameClockFinalStyle.FinalOT)=="FINAL/OT","the Final/OT element style prints Final/OT after overtime");
+Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,gameClockFinalStyle:GameClockFinalStyle.FinalOTCount)=="Final/OT","the counted overtime style prints Final/OT after one overtime");
+overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+2;overtimeLabel.State.ClockSeconds=0;
+Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,gameClockFinalStyle:GameClockFinalStyle.FinalOTCount)=="Final/2OT","the counted overtime style prints Final/2OT after two overtimes");
+overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+1;overtimeLabel.State.ClockSeconds=0;
 engine.NewGame("football");engine.SetPeriod(5);Check(PeriodDisplay.Format(engine.State)=="OT","a fifth football period prints OT");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2OT","a sixth football period prints 2OT");
+engine.SetPeriodFormat("BeforeQ");engine.SetPeriod(1);Check(PeriodDisplay.Format(engine.State)=="1Q"&&PeriodDisplay.Format(engine.State,"BeforeQ")=="1Q","the BeforeQ quarter format prints 1Q");engine.SetPeriod(2);Check(PeriodDisplay.Format(engine.State)=="2Q","the BeforeQ quarter format prints 2Q");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2OT","the BeforeQ quarter format keeps overtime labels");
 engine.NewGame("soccer");engine.AddCard(true);engine.AddCard(false,true);Check(engine.State.HomeYellowCards==1&&engine.State.AwayRedCards==1,"soccer yellow and red cards track per side");Check(engine.Undo()&&engine.State.AwayRedCards==0,"soccer card can be undone");
 engine.NewGame("football");engine.SetFootballDownMode(FootballDownMode.Goal);
 Check(engine.State.DownDistanceDisplay=="1st & Goal"&&engine.State.ToGoDisplay=="Goal",
@@ -1534,7 +1537,7 @@ try
     Check(tieAtFour.State.GameEnded&&tieAtFour.State.RecordSettled
         &&tieAtFour.State.HomeRecord=="5-2-1"&&tieAtFour.State.AwayRecord=="5-2-1",
         "choosing regulation as the tie period records a 5-2-1 tie");
-    GameEngine.AutoUpdateRecordEnabled=false;GameEngine.TieAllowedAtPeriod=0;GameEngine.OvertimeFinalLabelEnabled=false;
+    GameEngine.AutoUpdateRecordEnabled=false;GameEngine.TieAllowedAtPeriod=0;
     var endedGame=new GameEngine();endedGame.NewGame("baseball");
     endedGame.State.HomeRecord="4-0";endedGame.State.AwayRecord="";endedGame.Score(true,1);
     Check(endedGame.EndGame()&&endedGame.State.GameEnded&&endedGame.State.RecordSettled
@@ -3406,6 +3409,32 @@ Check(migratedAnnotations.SchemaVersion == AnnotationDocument.CurrentSchemaVersi
     && migratedAnnotations.Sets[0].Marks.All(mark => mark.Frame == 0)
     && Math.Abs(migratedAnnotations.Sets[0].Marks[0].Points[1].Y - 0.6) < 0.0001,
     "b1.3 live strokes and zones migrate into one shared frame-anchored set");
+
+var adLogPath = Path.Combine(Path.GetTempPath(), $"scoreplus-adlog-{Guid.NewGuid():N}.json");
+var adExportPath = Path.Combine(Path.GetTempPath(), $"scoreplus-adlog-{Guid.NewGuid():N}.spal");
+try
+{
+    AdLogStore.UsePath(adLogPath);
+    AdLogStore.Reset();
+    var cutRun = AdLogStore.BeginRun(@"C:\ads\spot.mp4", "Spot", 30);
+    AdLogStore.FinishRun(@"C:\ads\spot.mp4", cutRun!.Value, 12, completed: false);
+    var fullRun = AdLogStore.BeginRun(@"C:\ads\spot.mp4", "Spot", 30);
+    AdLogStore.FinishRun(@"C:\ads\spot.mp4", fullRun!.Value, 30, completed: true);
+    var spot = AdLogStore.All().Single(clip => clip.Name == "Spot");
+    Check(spot.Plays == 2 && spot.Runs.Count == 2 && spot.CutShortRuns == 1 && spot.FullRuns == 1,
+        "the advertisement log records every play run as full or cut short");
+    Check(AdLogStore.ExportSpal(adExportPath, out var adExportError) && File.Exists(adExportPath)
+        && File.ReadAllText(adExportPath).Contains("ScorePlus Advertisement Log")
+        && File.ReadAllText(adExportPath).Contains("Cut short") == false
+        && File.ReadAllText(adExportPath).Contains("spot.mp4"),
+        "the advertisement log exports its clips and runs as a .spal file");
+}
+finally
+{
+    AdLogStore.UsePath(null);
+    try { File.Delete(adLogPath); } catch { }
+    try { File.Delete(adExportPath); } catch { }
+}
 
 Stage8Tests.Run();
 Stage3Tests.Run();

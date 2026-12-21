@@ -248,6 +248,17 @@ public sealed class ScoreAnimationRule
     }
 }
 
+/// <summary>How a game clock prints Final once the game has gone to overtime.</summary>
+public enum GameClockFinalStyle
+{
+    /// <summary>Always Final, even after overtime.</summary>
+    Final,
+    /// <summary>Final/OT after any overtime.</summary>
+    FinalOT,
+    /// <summary>Final/OT after one overtime, Final/2OT after two, and so on.</summary>
+    FinalOTCount
+}
+
 public enum ScorebugShape { Rectangle, Circle, Triangle, Parallelogram, Line }
 
 /// <summary>Where an element's color comes from: a fixed color, or one of the team palette slots.</summary>
@@ -640,7 +651,7 @@ public sealed class ScorebugElement
     /// <summary>Which team logo a logo element draws. Configured in the control panel.</summary>
     public ScorebugLogoSide LogoSide { get; set; } = ScorebugLogoSide.None;
 
-    /// <summary>How this element prints a quarter: "Full", "Short", "Number", "Ordinal", or null for the game default.</summary>
+    /// <summary>How this element prints a quarter: "Full", "Short", "BeforeQ" (1Q, 2Q), "Number", "Ordinal", or null for the game default.</summary>
     public string? PeriodFormat { get; set; }
 
     /// <summary>Print the quarter's letters in lower case: 1st instead of 1ST, ot instead of OT.</summary>
@@ -666,6 +677,13 @@ public sealed class ScorebugElement
 
     /// <summary>Print {{GAME_CLOCK}} as 09:59. Off prints 9:59 and :59 under a minute on this element.</summary>
     public bool GameClockLeadingZero { get; set; } = true;
+
+    /// <summary>
+    /// How this element prints the game clock when the clock shows Final. Always Final never adds
+    /// overtime, Final/OT adds one suffix after any overtime, and Final OT count prints Final/2OT
+    /// (Final/3OT...) when the game went to multiple overtimes.
+    /// </summary>
+    public GameClockFinalStyle GameClockFinalStyle { get; set; } = GameClockFinalStyle.Final;
 
     /// <summary>
     /// The decimal column this element prints after every clock token it carries: 0 is MM:SS,
@@ -2466,7 +2484,8 @@ public sealed class ScorebugCatalog
                     if (!IsColor(item.Foreground)) item.Foreground = "#FFFFFFFF";
                     if (!IsColor(item.BackgroundColor2)) item.BackgroundColor2 = "#CC101820";
                     if (string.IsNullOrWhiteSpace(item.BackgroundColor2)) item.BackgroundColor2 = "#CC101820";
-                    if (item.PeriodFormat is not ("Full" or "Short" or "Number" or "Ordinal")) item.PeriodFormat = null;
+                    if (item.PeriodFormat is not ("Full" or "Short" or "BeforeQ" or "Number" or "Ordinal")) item.PeriodFormat = null;
+                    if (!Enum.IsDefined(item.GameClockFinalStyle)) item.GameClockFinalStyle = GameClockFinalStyle.Final;
                     // Only the three clock lengths are known; anything else falls back to the full one.
                     if (item.TimecodeFormat is not ("Full" or "Seconds" or "Minutes")) item.TimecodeFormat = null;
                     if (string.IsNullOrWhiteSpace(item.FontFamily)) item.FontFamily = "Segoe UI";
@@ -3833,6 +3852,29 @@ public sealed class ScorebugCatalog
 
     /// <summary>The old save entry point; a state added here is a new state, never an update.</summary>
     public bool SaveLayoutState(string? layoutId, string? name) => AddLayoutState(layoutId, name, out _);
+
+    /// <summary>
+    /// Copies the layout's current look into every saved state and Main, so a Shift edit made in
+    /// one state makes all of that layout's states follow the new look while keeping each state's
+    /// own hand-over and sound.
+    /// </summary>
+    public bool UpdateAllLayoutStates(string? layoutId)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        var elementIds = layout.Elements.Select(element => element.Id).ToList();
+        var look = CaptureLook(layout, "Main", MainStateId);
+        look.Normalize(elementIds);
+        layout.MainState = look;
+        foreach (var state in layout.States)
+        {
+            var captured = CaptureLook(layout, state.Name, state.Id);
+            captured.Normalize(elementIds);
+            state.Look = captured.Look;
+            state.Layers = captured.Layers;
+        }
+        return Dirty();
+    }
 
     /// <summary>Recaptures the current look into an existing state (or into Main).</summary>
     public bool UpdateLayoutState(string? layoutId, string? stateId, string? name = null)

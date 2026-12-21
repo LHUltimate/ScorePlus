@@ -5,6 +5,22 @@ working tree for the version below.
 
 ## b1.3
 
+### Studio editing, output layering, macros, console and ad log
+
+- **Display Studio copy/paste and undo/redo.** Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y (and Ctrl+Shift+Z) now work directly in the studio alongside the toolbar buttons, without stealing text-field clipboard shortcuts. Layout history now stays in step with state auto-saves so Undo/Redo restores the exact previous layout.
+- **Shift multi-state editing.** Hold Shift while editing a layout in Display Studio and the edited look copies to Main and every saved state of that layout. Each state keeps its own hand-over and sound; normal edits without Shift still touch only the selected state.
+- **Game clock final label per element.** The game clock element now has its own Final style: Always Final even with overtime, Final/OT, or Final/OT with overtime count (Final/2OT, Final/3OT and so on). The old preferences checkbox and `GameEngine.OvertimeFinalLabelEnabled` are removed.
+- **Quarter format 1Q.** A new quarter format prints 1Q, 2Q, 3Q and 4Q (overtime stays OT/2OT) in the element's period format picker.
+- **Jump height for Spin flip only.** Layout Settings now shows the Jump height label, box and px only when the score animation uses the Spin flip/Jump flip preset, in both a rule row and the default score motion.
+- **Working Other size preview.** The downscale preview now renders the artwork to a real bitmap at the chosen resolution and scales its preview frame to the target, so 4K, QHD, 1080p, 720p, 480p and custom sizes look different instead of identical.
+- **MASTER A/B behind artwork.** Master video layers now sit behind all scorebug artwork while keeping MASTER A and MASTER B order and cover scaling, so everything on screen stays visible.
+- **Telestrator clear fades everywhere.** Clear and hold-timer clears now fade on every audience OutputWindow through one shared AnnotationBoard clear timer, then clear the shared ink and zones once instead of fading only the operator window and hard-cutting the outputs.
+- **Macro thumbnails and tile sizes.** Macros that run a clip now show its thumbnail for clip/media steps, including single-cell cards. The tile size picker applies immediately and media macros respect 1×1, 2×1, 1×2 and 2×2 sizes instead of forcing two rows.
+- **Console clock resets and room for custom values.** The game clock and play clock Set buttons are now reset icon buttons that return to the sport's starting time (for example 15:00 and 40). The Timeout Clock card is removed from the console, and Custom Values uses the freed room with three columns and nine values per page.
+- **Installer and Stream Studio disclaimer.** The setup folder box no longer takes focus on launch, visible setup text uses title case, and the green dot is replaced by the embedded ScorePlus logo. Stream Studio Disclaimer is capitalized in the notice window title/name, Live Book window title and banner.
+- **Separate Camera Switch fill tags.** Camera Switch now has independent Fill A and Fill B output tag pickers, saved in preferences and used when taking each fill (Default falls back to the camera's own or route tag).
+- **Detailed advertisement log and .spal export.** Every advertisement/video play now records its own run with start time, played duration, clip length and FULL or CUT SHORT status. The Advertisement Log window lists every run under each clip and exports the whole log as a ScorePlus Advertisement Log (`.spal`) file.
+
 ### Stage 5 House, live replay sync, animation fixes and studio controls
 
 - **Work Together live replay reload.** Already-open Replay Booth and Replay Switch windows now load new replay desk, sequence and switch files the moment Work Together applies them (or the files change on disk), without closing and reopening. A rolling replay still waits for CLEAR or RETURN TO LIVE before the new desk is swapped in.

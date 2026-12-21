@@ -633,7 +633,7 @@ public partial class LiveSwitchWindow : Window
         // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
         // stream.
         if (_liveBookWindow is { } kept) { kept.Show(); kept.Activate(); return; }
-        NoticeWindow.Tell(this, "Stream Studio disclaimer",
+        NoticeWindow.Tell(this, "Stream Studio Disclaimer",
             "Stream Studio is very broken and should only be used for testing.", warning: true);
         _liveBookWindow = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue, "Dark", OpenGraphicsWindow) { Owner = this };
         _liveBookWindow.Closed += (_, _) => _liveBookWindow = null;

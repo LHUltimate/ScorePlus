@@ -46,8 +46,6 @@
           <TextBox x:Name="TiePeriodInput" Width="82" MinHeight="30" Padding="8,4" TextChanged="TiePeriod_Changed" ToolTip="For example 4 for regulation or 5 for the first overtime"/>
         </DockPanel>
         <TextBlock Text="With automatic records on, a tie at the end of regulation shows END OF REG. instead of FINAL and waits for overtime. Choose a period here to count a tie there; leave the rule on play-until-winner to allow overtime indefinitely. Ending the game yourself records a tie." TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,4,6,8"/>
-        <CheckBox x:Name="OvertimeFinalInput" Content="Show FINAL/OT when the game ends after overtime" Checked="OvertimeFinal_Changed" Unchecked="OvertimeFinal_Changed"/>
-        <TextBlock Text="Off by default: the clock reads FINAL after any final period. On, a game that went past its scheduled periods reads FINAL/OT." TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,2,6,8"/>
         <CheckBox x:Name="QuickPublishInput" Content="Quick layout buttons also update output" Checked="QuickLayout_Changed" Unchecked="QuickLayout_Changed"/>
         <TextBlock Text="Off by default: the twelve quick-layout buttons above the sound meter only stage a layout, and Update Output sends it as usual. On, the same press puts the layout on air — faster, but it changes the audience picture without a second confirmation." TextWrapping="Wrap" Foreground="#93A0B2" FontSize="11" Margin="6,2,6,8"/>
         <CheckBox x:Name="QuickMediaPublishInput" Content="Quick media buttons also update output" Checked="QuickMedia_Changed" Unchecked="QuickMedia_Changed"/>

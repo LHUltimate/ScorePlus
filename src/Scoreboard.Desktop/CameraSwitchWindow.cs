@@ -53,7 +53,10 @@ public sealed class CameraSwitchWindow : Window
     MediaEntry? _entryB;
     int _target;
     int _onAirFill = -1;
-    readonly ComboBox _tagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
+    // Each fill carries its own output tag, independent of the camera loaded into it: Fill A
+    // can feed one scorebug video box and Fill B another, and either choice survives a new camera.
+    readonly ComboBox _fillATagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
+    readonly ComboBox _fillBTagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
     bool _tagLoading;
     string _cameraSignature = "\u0000";
     // The hand-over a take plays over the camera cut. It offers the same clips as the layout live
@@ -162,7 +165,9 @@ public sealed class CameraSwitchWindow : Window
         SelectTarget(0);
     }
 
-    public ComboBox OutputTagBox => _tagBox;
+    public ComboBox OutputTagBox => _target == 0 ? _fillATagBox : _fillBTagBox;
+    public ComboBox FillATagBox => _fillATagBox;
+    public ComboBox FillBTagBox => _fillBTagBox;
     public ComboBox TransitionBox => _transitionBox;
     public int CameraTileCount => _cameraPanel.Children.Count;
     public int MultiviewTileCount => _multiview.Children.Count;
@@ -247,16 +252,10 @@ public sealed class CameraSwitchWindow : Window
         targetButtons.Children.Add(a);
         targetButtons.Children.Add(b);
         stack.Children.Add(targetButtons);
-        // The camera can take to its own tag or any other tag, so one camera can fill a named
-        // scorebug video box without retagging the capture device in the media dock.
-        stack.Children.Add(new TextBlock
-        {
-            Text = "OUTPUT TAG · TARGET FILL", FontSize = 9, FontWeight = FontWeights.Bold,
-            Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
-        });
-        _tagBox.Tag = "output-tag";
-        _tagBox.SelectionChanged += (_, _) => OutputTagChanged();
-        stack.Children.Add(_tagBox);
+        // Each fill owns its output tag, so Fill A and Fill B can feed different scorebug video
+        // boxes without retagging the capture device or coupling the choice to one camera.
+        AddFillTagPicker(stack, "OUTPUT TAG · FILL A", _fillATagBox, 0);
+        AddFillTagPicker(stack, "OUTPUT TAG · FILL B", _fillBTagBox, 1);
         stack.Children.Add(new TextBlock
         {
             Text = "TRANSITION", FontSize = 9, FontWeight = FontWeights.Bold,
@@ -321,6 +320,18 @@ public sealed class CameraSwitchWindow : Window
         });
         card.Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         return card;
+    }
+
+    void AddFillTagPicker(StackPanel stack, string label, ComboBox box, int fill)
+    {
+        stack.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
+        });
+        box.Tag = "output-tag";
+        box.SelectionChanged += (_, _) => FillTagChanged(fill, box);
+        stack.Children.Add(box);
     }
 
     (Border Card, Border Target, Button Take) BuildFillCard(string title, int fill, Image image, TextBlock state)
@@ -421,44 +432,72 @@ public sealed class CameraSwitchWindow : Window
         _fillACard.BorderBrush = _onAirFill == 0 ? Solid("#FF9B9B") : _target == 0 ? Solid("#8DEBCB") : Solid("#2A2A2A");
         _fillBCard.BorderBrush = _onAirFill == 1 ? Solid("#FF9B9B") : _target == 1 ? Solid("#8DEBCB") : Solid("#2A2A2A");
         RefreshRouteSummary();
-        RefreshOutputTag();
+        RefreshOutputTags();
         _status.Text = $"Loading cameras into FILL {(_target == 0 ? "A" : "B")}. Click a camera, or double-click to take it straight to programme.";
     }
 
-    /// <summary>Keeps the tag picker on the camera loaded in the target fill.</summary>
-    void RefreshOutputTag()
+    /// <summary>Keeps both fill tag pickers current: each shows its own remembered tag, or Default.</summary>
+    void RefreshOutputTags()
     {
-        var entry = _target == 0 ? _entryA : _entryB;
-        var routeTag = entry is null ? null : MediaTagPicker.RouteTag(_preferences, entry.CameraIndex);
         _tagLoading = true;
         try
         {
-            MediaTagPicker.Fill(_tagBox, _session, MediaTagPicker.DefaultLabel(entry, routeTag),
-                MediaTagPicker.Saved(_preferences, entry));
-            _tagBox.IsEnabled = entry is not null;
-            _tagBox.ToolTip = entry is null
-                ? "Load a camera into the target fill to choose the tag it takes to"
-                : $"Which scorebug video box this camera lands in. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
+            FillFillTagBox(_fillATagBox, _entryA, 0);
+            FillFillTagBox(_fillBTagBox, _entryB, 1);
         }
         finally { _tagLoading = false; }
     }
 
-    void OutputTagChanged()
+    void FillFillTagBox(ComboBox box, MediaEntry? entry, int fill)
     {
-        if (_tagLoading) return;
-        var entry = _target == 0 ? _entryA : _entryB;
-        if (entry is null || _tagBox.SelectedItem is not MediaTagChoice choice) return;
-        MediaTagPicker.Remember(_preferences, entry, choice.Tag);
+        var routeTag = entry is null ? null : MediaTagPicker.RouteTag(_preferences, entry.CameraIndex);
+        var defaultLabel = entry is null
+            ? "Default · camera's own tag"
+            : MediaTagPicker.DefaultLabel(entry, routeTag);
+        MediaTagPicker.Fill(box, _session, defaultLabel, FillTag(fill));
+        box.IsEnabled = true;
+        box.ToolTip = entry is null
+            ? $"Which scorebug video box Fill {(fill == 0 ? "A" : "B")} takes to. Default uses the loaded camera's own tag."
+            : $"Which scorebug video box Fill {(fill == 0 ? "A" : "B")} takes to. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
+    }
+
+    /// <summary>The tag stored for a fill, or null when that fill follows the camera's own/route tag.</summary>
+    string? FillTag(int fill)
+    {
+        var raw = (fill == 0 ? _preferences.CameraFillATag : _preferences.CameraFillBTag) ?? "";
+        return string.IsNullOrWhiteSpace(raw) ? null : MediaLibrary.NormalizeTag(raw);
+    }
+
+    void FillTagChanged(int fill, ComboBox box)
+    {
+        if (_tagLoading || box.SelectedItem is not MediaTagChoice choice) return;
+        var saved = choice.Tag is null ? "" : MediaLibrary.NormalizeTag(choice.Tag);
+        if (fill == 0) _preferences.CameraFillATag = saved;
+        else _preferences.CameraFillBTag = saved;
         try { PreferencesStore.Save(_preferences); } catch { }
-        var tag = MediaLibrary.NormalizeTag(Tagged(entry).Tag);
-        _status.Text = $"{entry.Label} will take to tag {tag}.";
+        var entry = fill == 0 ? _entryA : _entryB;
+        if (entry is null)
+        {
+            var shown = choice.Tag is null ? "Default (the camera's own tag)" : saved;
+            _status.Text = $"FILL {(fill == 0 ? "A" : "B")} output tag set to {shown}. Load a camera to take this fill to that tag.";
+        }
+        else
+        {
+            var tag = MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag);
+            _status.Text = $"{entry.Label} in FILL {(fill == 0 ? "A" : "B")} will take to tag {tag}.";
+        }
         RefreshRouteSummary();
     }
 
-    /// <summary>The camera as it should go to air: its route tag, its own tag, or the chosen output tag.</summary>
-    MediaEntry Tagged(MediaEntry entry)
+    /// <summary>
+    /// The camera as it goes to air in a fill: the fill's own tag first, then the camera's route
+    /// tag, then its library tag when the fill is on Default.
+    /// </summary>
+    MediaEntry Tagged(MediaEntry entry, int fill)
     {
-        var tag = MediaTagPicker.Resolve(_preferences, entry, MediaTagPicker.RouteTag(_preferences, entry.CameraIndex));
+        var fillTag = FillTag(fill);
+        var routeTag = MediaTagPicker.RouteTag(_preferences, entry.CameraIndex);
+        var tag = fillTag ?? (string.IsNullOrWhiteSpace(routeTag) ? null : MediaLibrary.NormalizeTag(routeTag));
         return tag is null ? entry : entry with { Tag = tag };
     }
 
@@ -792,8 +831,8 @@ public sealed class CameraSwitchWindow : Window
         }
         RefreshTileBadges();
         RefreshRouteSummary();
-        if (fill == _target) RefreshOutputTag();
-        _status.Text = $"FILL {(fill == 0 ? "A" : "B")} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE or double-click the camera.";
+        RefreshOutputTags();
+        _status.Text = $"FILL {(fill == 0 ? "A" : "B")} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
     }
 
     (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(Image image, CameraFeed feed)
@@ -823,7 +862,7 @@ public sealed class CameraSwitchWindow : Window
             return;
         }
         var route = RouteFor(entry);
-        var routed = Tagged(entry);
+        var routed = Tagged(entry, fill);
         // A camera take wins over a replay, on air or waiting in the preview: the replay is cleared
         // before the camera is cued, so the programme is the live camera at the live edge again.
         _session?.LeaveReplay();
@@ -841,7 +880,7 @@ public sealed class CameraSwitchWindow : Window
             + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
         RefreshRouteSummary();
-        RefreshOutputTag();
+        RefreshOutputTags();
     }
 
     /// <summary>
@@ -884,7 +923,7 @@ public sealed class CameraSwitchWindow : Window
         RefreshCameraTransitions();
         RefreshCameras();
         RefreshRouteSummary();
-        RefreshOutputTag();
+        RefreshOutputTags();
     }
 
     void VenueChanged()
@@ -899,7 +938,7 @@ public sealed class CameraSwitchWindow : Window
         if (PreviewSync.LastChange == PreviewChange.Live) return;
         RefreshCameras();
         RefreshRouteSummary();
-        RefreshOutputTag();
+        RefreshOutputTags();
         if (CameraRouting.HasAny)
         {
             var camera = CameraRouting.Active.Values.FirstOrDefault();
@@ -1092,7 +1131,7 @@ public sealed class CameraSwitchWindow : Window
         RefreshTileBadges();
         RefreshFillChrome();
         RefreshRouteSummary();
-        if (fill == _target) RefreshOutputTag();
+        RefreshOutputTags();
         _status.Text = $"FILL {(fill == 0 ? "A" : "B")} cleared.";
     }
 
@@ -1130,7 +1169,7 @@ public sealed class CameraSwitchWindow : Window
         _routeLabel.Text = entry is null ? "No camera in this fill" : $"{entry.Label} · CAM {entry.CameraIndex + 1}";
         _routeSummary.Text = entry is null
             ? "Load a camera, then route it to displays, channels and tags."
-            : $"{RouteSummaryText(entry)} · take tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)}";
+            : $"{RouteSummaryText(entry)} · take tag {MediaLibrary.NormalizeTag(Tagged(entry, _target).Tag)}";
     }
 
     void EditRouteForTarget()
@@ -1154,7 +1193,7 @@ public sealed class CameraSwitchWindow : Window
         if (saved.IsConfigured) _preferences.CameraRoutes.Add(saved);
         try { PreferencesStore.Save(_preferences); } catch { }
         RefreshRouteSummary();
-        RefreshOutputTag();
+        RefreshOutputTags();
         foreach (var tile in _tileStates)
             tile.RouteButton.ToolTip = $"Routing · {RouteSummaryText(tile.Entry)}";
         _status.Text = saved.IsConfigured

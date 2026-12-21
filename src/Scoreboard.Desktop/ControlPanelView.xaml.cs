@@ -76,7 +76,7 @@ public partial class ControlPanelView : UserControl
     string _statsSignature = "";
     string _statsPageRendered = "";
     int _statPage;
-    const int StatPageSize = 6;
+    const int StatPageSize = 9;
     bool _syncingLive;
     bool _clockMessageSync;
     bool _loadingNames;
@@ -297,11 +297,9 @@ public partial class ControlPanelView : UserControl
         StoppageToggle.Content = s.StoppageRunning ? "Stop" : "Start";
         if (!PlayClockValue.IsKeyboardFocused) PlayClockValue.Text = s.PlayClockPlain;
         if (!ShotClockValue.IsKeyboardFocused) ShotClockValue.Text = s.ShotClockSeconds.ToString();
-        if (!TimeoutClockValue.IsKeyboardFocused) TimeoutClockValue.Text = GameEngine.FormatClock(s.TimeoutClockSeconds);
         ClockToggle.Content = s.ClockRunning ? "Stop" : "Start";
         PlayClockToggle.Content = s.PlayClockRunning ? "Stop" : "Start";
         ShotClockToggle.Content = s.ShotClockRunning ? "Stop" : "Start";
-        TimeoutClockToggle.Content = s.TimeoutClockRunning ? "Stop" : "Start";
 
         // The penalty box sits on the console itself, so the flag is read and set in place.
         SyncPenalty(s);
@@ -493,30 +491,6 @@ public partial class ControlPanelView : UserControl
     {
         if (int.TryParse(ShotClockValue.Text.Trim(), out var seconds)) _engine.SetShotClock(seconds);
         else ShotClockValue.Text = _engine.State.ShotClockSeconds.ToString();
-    }
-
-    void TimeoutClock_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            CommitTimeoutClock();
-            Keyboard.ClearFocus();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Escape)
-        {
-            TimeoutClockValue.Text = GameEngine.FormatClock(_engine.State.TimeoutClockSeconds);
-            Keyboard.ClearFocus();
-            e.Handled = true;
-        }
-    }
-
-    void TimeoutClock_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => CommitTimeoutClock();
-
-    void CommitTimeoutClock()
-    {
-        if (ClockFormat.TryParse(TimeoutClockValue.Text, out var seconds)) _engine.SetTimeoutClock(seconds);
-        else TimeoutClockValue.Text = GameEngine.FormatClock(_engine.State.TimeoutClockSeconds);
     }
 
     void RebuildScoreButtons(GameState state)
@@ -977,6 +951,18 @@ public partial class ControlPanelView : UserControl
     void PlayClock40_Click(object sender, RoutedEventArgs e) => _engine.ResetPlayClock(40);
     void PlayClock25_Click(object sender, RoutedEventArgs e) => _engine.ResetPlayClock(25);
 
+    /// <summary>Returns the game clock to the sport's starting period time (football: 15:00).</summary>
+    void ResetGameClock()
+    {
+        var target = _engine.State.ClockCountsUp ? 0 : _engine.State.PeriodSeconds;
+        _engine.SetClock(target);
+        // A reset clock shows the running time again rather than FINAL or Halftime.
+        if (_engine.State.ClockMessage != GameClockMessage.Clock) _engine.SetClockMessage(GameClockMessage.Clock);
+    }
+
+    /// <summary>Returns the play clock to its starting value (football: 40 seconds).</summary>
+    void ResetPlayClock() => _engine.ResetPlayClock(40);
+
     void AddStat_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new AddStatDialog(_engine.State.Stats.Select(s => s.Name).ToArray()) { Owner = Window.GetWindow(this) };
@@ -1095,6 +1081,7 @@ public partial class ControlPanelView : UserControl
             case "clock.minus1": _engine.AdjustClock(-1); break;
             case "clock.plus1": _engine.AdjustClock(1); break;
             case "clock.set": SetClockDialog(); break;
+            case "clock.reset": ResetGameClock(); break;
             case "period.next": _engine.NextPeriod(); break;
             case "period.previous": _engine.PreviousPeriod(); break;
             case "football.playclock.toggle": _engine.TogglePlayClock(); break;
@@ -1103,6 +1090,7 @@ public partial class ControlPanelView : UserControl
             case "football.playclock.minus": _engine.SetPlayClock(_engine.State.PlayClockSeconds - 1); break;
             case "football.playclock.plus": _engine.SetPlayClock(_engine.State.PlayClockSeconds + 1); break;
             case "football.playclock.set": SetPlayClockDialog(); break;
+            case "football.playclock.reset": ResetPlayClock(); break;
             case "timeoutclock.toggle": _engine.ToggleTimeoutClock(); break;
             case "timeoutclock.reset": _engine.ResetTimeoutClock(60); break;
             case "timeoutclock.minus10": _engine.SetTimeoutClock(_engine.State.TimeoutClockSeconds - 10); break;
@@ -1259,6 +1247,8 @@ public partial class ControlPanelView : UserControl
         {
             var id = (string)button.Tag;
             var label = ControlActions.LabelFor(id);
+            // Newer buttons without a keybind entry keep their own descriptive tooltip.
+            if (label == id) continue;
             button.ToolTip = hints.TryGetValue(id, out var gesture) ? $"{label}  ·  {gesture}" : label;
         }
     }

@@ -199,7 +199,7 @@ public sealed class LiveBookWindow : Window
         _venue = venue;
         _theme = theme;
         _openGraphics = openGraphics;
-        Title = "ScorePlus — Stream Studio";
+        Title = "ScorePlus — Stream Studio Disclaimer";
         Width = 1220;
         Height = 820;
         MinWidth = 940;
@@ -290,7 +290,7 @@ public sealed class LiveBookWindow : Window
             CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 4, 7, 4), Margin = new Thickness(0, 0, 9, 0),
             Child = new TextBlock { Text = "LIVE", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Brushes.Black }
         });
-        title.Children.Add(new TextBlock { Text = "STREAM STUDIO · DISPLAY OUTPUT", FontSize = 17, FontWeight = FontWeights.Bold });
+        title.Children.Add(new TextBlock { Text = "STREAM STUDIO DISCLAIMER · DISPLAY OUTPUT", FontSize = 17, FontWeight = FontWeights.Bold });
         title.Children.Add(new TextBlock
         {
             Text = "   configured display, channel and provider output", Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)),
@@ -316,7 +316,7 @@ public sealed class LiveBookWindow : Window
         disclaimerRow.Children.Add(warningBar);
         var disclaimerText = new TextBlock
         {
-            Text = "DISCLAIMER · Stream Studio is very broken and should only be used for testing.",
+            Text = "STREAM STUDIO DISCLAIMER · Stream Studio is very broken and should only be used for testing.",
             FontSize = 12, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center
         };

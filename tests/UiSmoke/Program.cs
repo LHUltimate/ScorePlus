@@ -1314,10 +1314,9 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(60));
                 var posterCard = FindAll<Border>(macroDock).FirstOrDefault(border =>
                     border.Tag is SavedMacro macro && macro.Label == "Poster macro");
-                if (posterCard is null || Grid.GetRowSpan(posterCard) != 2
-                    || FindAll<Image>(posterCard).All(image => image.Source is null))
-                    throw new Exception("FAIL: a media macro did not grow a poster above its name");
-                Console.WriteLine("PASS: a media macro carries a two-row poster above its name");
+                if (posterCard is null || FindAll<Image>(posterCard).All(image => image.Source is null))
+                    throw new Exception("FAIL: a media macro did not show its clip thumbnail");
+                Console.WriteLine("PASS: a media macro shows its clip thumbnail");
             }
             finally { try { if (File.Exists(posterPath)) File.Delete(posterPath); } catch { } }
             showWindow.Close();
@@ -2904,8 +2903,8 @@ internal static class Program
                 throw new Exception("FAIL: preferences theme selector missing");
             if (preferencesWindow.FindName("TieRuleInput") is not ComboBox || preferencesWindow.FindName("TiePeriodInput") is not TextBox)
                 throw new Exception("FAIL: preferences is missing the tie-rule controls");
-            if (preferencesWindow.FindName("OvertimeFinalInput") is not CheckBox)
-                throw new Exception("FAIL: preferences is missing the overtime final label option");
+            if (preferencesWindow.FindName("OvertimeFinalInput") is not null)
+                throw new Exception("FAIL: the game clock final label option is still in preferences instead of element properties");
             preferencesWindow.Close();
             var aboutWindow = new AboutWindow("Dark");
             ShowForSmoke(aboutWindow);
@@ -3570,11 +3569,8 @@ internal static class Program
                 throw new Exception("FAIL: the removed Home/Away turnover buttons are still on the console");
             if (((FrameworkElement)view.FindName("PlayClockRow")!).Visibility != Visibility.Visible)
                 throw new Exception("FAIL: play clock is hidden for football");
-            // Everything in Timing is typed over, not just nudged with buttons.
-            var timeoutClockBox = view.FindName("TimeoutClockValue") as TextBox
-                ?? throw new Exception("FAIL: the timeout clock is not an editable text box");
-            if (timeoutClockBox.Text.Length == 0)
-                throw new Exception("FAIL: timeout clock is missing");
+            if (view.FindName("ClockResetButton") is not Button || view.FindName("PlayClockResetButton") is not Button)
+                throw new Exception("FAIL: the game and play clocks are missing their reset icon buttons");
             if (view.FindName("ShotClockValue") is not TextBox)
                 throw new Exception("FAIL: the shot clock is not an editable text box");
             // A long stat list must not push the page: it pages inside its own card.
@@ -3590,9 +3586,9 @@ internal static class Program
                 throw new Exception($"FAIL: custom values still scroll ({statsScroller.ScrollableHeight:0.#}px)");
             var pageLabel = (TextBlock)view.FindName("StatsPageLabel")!;
             var nextPage = (Button)view.FindName("StatsNextButton")!;
-            if (pageLabel.Text != "1 / 3" || !nextPage.IsEnabled)
+            if (pageLabel.Text != "1 / 2" || !nextPage.IsEnabled)
                 throw new Exception($"FAIL: custom values did not page ({pageLabel.Text})");
-            // A full page is six values in three rows; none may be clipped by the card background.
+            // A full page is nine values in three rows; none may be clipped by the card background.
             var consoleStatsHost = (Panel)view.FindName("StatsHost")!;
             var statsViewportBottom = Bounds(statsScroller).Bottom;
             foreach (FrameworkElement statRow in consoleStatsHost.Children)
@@ -3601,7 +3597,7 @@ internal static class Program
                         $"({Bounds(statRow).Bottom:0.#} below {statsViewportBottom:0.#})");
             nextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             view.UpdateLayout();
-            if (pageLabel.Text != "2 / 3")
+            if (pageLabel.Text != "2 / 2")
                 throw new Exception($"FAIL: the next page did not open ({pageLabel.Text})");
             var firstStat = engine.State.Stats.First();
             engine.SetStatPinned(firstStat.Id, true);
@@ -5517,7 +5513,7 @@ internal static class Program
                 contextEditor.UpdateLayout();
                 var quarterCombo = (ComboBox)contextEditor.FindName("PeriodFormatInput")!;
                 if (quarterCombo.IsVisible == false) throw new Exception("FAIL: the quarter style is not offered for a period element");
-                quarterCombo.SelectedIndex = 3; // "1"
+                quarterCombo.SelectedIndex = 4; // "1"
                 Pump(TimeSpan.FromMilliseconds(400));
                 var chip = contextCatalog.Layout.Elements.Last();
                 if (chip.PeriodFormat != "Number")
@@ -6933,8 +6929,9 @@ internal static class Program
                 ?? throw new Exception("FAIL: the game clock has no minute buttons");
             if (minusMinute.ActualHeight < 32 || minusMinute.ActualWidth < 32)
                 throw new Exception($"FAIL: a clock button is still small ({minusMinute.ActualWidth:0}x{minusMinute.ActualHeight:0})");
-            if (!FindAll<Button>(clockPanel.Panel).Any(b => (b.Tag as string) == "timeoutclock.plus10"))
-                throw new Exception("FAIL: the timeout clock has no step buttons");
+            if (!FindAll<Button>(clockPanel.Panel).Any(b => (b.Tag as string) == "clock.reset")
+                || !FindAll<Button>(clockPanel.Panel).Any(b => (b.Tag as string) == "football.playclock.reset"))
+                throw new Exception("FAIL: the detached panel is missing clock reset buttons");
             if (clockPanel.Panel.FindName("LayoutNextButton") is not Button || string.IsNullOrWhiteSpace(((TextBlock)clockPanel.Panel.FindName("LayoutLabel")!).Text))
                 throw new Exception("FAIL: a detached control panel cannot switch layouts");
             clockPanel.Close();
@@ -8313,6 +8310,9 @@ internal static class Program
             if (cameraSwitch.OutputTagBox is not ComboBox cameraTagBox
                 || !cameraTagBox.Items.Cast<object>().Any(item => (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Camera Switch does not offer a Default output tag");
+            if (cameraSwitch.FillATagBox is not ComboBox || cameraSwitch.FillBTagBox is not ComboBox
+                || ReferenceEquals(cameraSwitch.FillATagBox, cameraSwitch.FillBTagBox))
+                throw new Exception("FAIL: Camera Switch does not have separate Fill A and Fill B tag pickers");
             // A camera take can play a hand-over, so the same transition library is offered live.
             if (!cameraSwitch.TransitionBox.Items.Cast<object>().Any(item => (item.ToString() ?? "") == "Cut"))
                 throw new Exception("FAIL: Camera Switch does not offer a transition for its takes");

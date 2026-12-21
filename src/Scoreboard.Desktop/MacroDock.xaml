@@ -370,6 +370,7 @@
                      Text="Optional color coding for the macro button. Leave it empty for the theme accent."/>
           <TextBlock Text="TILE SIZE" Style="{StaticResource MacroLabel}" Margin="0,8,0,3"/>
           <ComboBox x:Name="TileSizeBox" Style="{StaticResource MacroCombo}"
+                    SelectionChanged="TileSize_Changed"
                     ToolTip="Resize the tile: a wide tile spans two columns, a tall one two rows">
             <ComboBoxItem Content="1 × 1"/>
             <ComboBoxItem Content="2 × 1 wide"/>

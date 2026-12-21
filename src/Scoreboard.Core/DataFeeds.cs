@@ -514,9 +514,9 @@ public static class DataFeedApplier
                     if (LeagueCloudImport.TryParseClock(raw, out var timeoutClock)) { engine.SetTimeoutClock(timeoutClock); applied++; }
                     break;
                 case DataFeedTarget.PeriodLabel:
-                    // Only the four styles the engine knows can be applied; a feed that sends its
+                    // Only the styles the engine knows can be applied; a feed that sends its
                     // own words leaves the setting alone rather than blanking it.
-                    if (raw is "Full" or "Short" or "Number" or "Ordinal") { engine.SetPeriodFormat(raw); applied++; }
+                    if (raw is "Full" or "Short" or "BeforeQ" or "Number" or "Ordinal") { engine.SetPeriodFormat(raw); applied++; }
                     break;
                 case DataFeedTarget.CustomValue:
                     var name = string.IsNullOrWhiteSpace(mapping.CustomName) ? mapping.Key : mapping.CustomName.Trim();

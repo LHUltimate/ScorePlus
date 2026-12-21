@@ -2,18 +2,19 @@ namespace Scoreboard.Core;
 
 public static class PeriodDisplay
 {
-    /// <summary>The four ways a quarter can be printed, as offered in the studio.</summary>
+    /// <summary>The ways a quarter can be printed, as offered in the studio.</summary>
     public static readonly (string Key, string Label)[] Formats =
     [
         ("Full", "Quarter 1"),
         ("Short", "Q1"),
+        ("BeforeQ", "1Q (2Q, 3Q…)"),
         ("Number", "1"),
         ("Ordinal", "1st")
     ];
 
     public static string Format(GameState state) => Format(state, null);
 
-    /// <param name="formatOverride">A studio element's own format ("Full", "Short", "Number", "Ordinal"),
+    /// <param name="formatOverride">A studio element's own format ("Full", "Short", "BeforeQ", "Number", "Ordinal"),
     /// or null to use the game-wide choice in <see cref="GameState.QuarterDisplayFormat"/>.</param>
     public static string Format(GameState state, string? formatOverride = null)
     {
@@ -23,8 +24,10 @@ public static class PeriodDisplay
             var overtime = state.Period - state.TotalPeriods;
             return overtime == 1 ? "OT" : $"{overtime}OT";
         }
-        var format = formatOverride is "Full" or "Short" or "Number" or "Ordinal" ? formatOverride : state.QuarterDisplayFormat;
+        var format = formatOverride is "Full" or "Short" or "BeforeQ" or "Number" or "Ordinal" ? formatOverride : state.QuarterDisplayFormat;
         if (!state.PeriodLabel.Equals("Quarter", StringComparison.OrdinalIgnoreCase)) format = "Full";
+        // 1Q, 2Q, 3Q puts the number before the Q: the same style some scoreboards use.
+        if (format == "BeforeQ") return $"{state.Period}Q";
         var label = format switch
         {
             "Short" => state.PeriodLabel.Equals("Quarter", StringComparison.OrdinalIgnoreCase) ? "Q" : state.PeriodLabel,

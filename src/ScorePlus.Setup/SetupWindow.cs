@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace ScorePlus.Setup;
@@ -49,14 +51,14 @@ public sealed class SetupWindow : Window
         var root = new StackPanel { Margin = new Thickness(26, 22, 26, 20) };
 
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
-        brand.Children.Add(new TextBlock { Text = "●", Foreground = Accent, FontSize = 18, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
-        brand.Children.Add(new TextBlock { Text = "SCOREPLUS", FontSize = 18, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
-        brand.Children.Add(new TextBlock { Text = "  ·  SETUP", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        brand.Children.Add(BrandMark());
+        brand.Children.Add(new TextBlock { Text = "ScorePlus", FontSize = 18, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+        brand.Children.Add(new TextBlock { Text = "  ·  Setup", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
         root.Children.Add(brand);
 
         root.Children.Add(new TextBlock
         {
-            Text = uninstall ? "Remove ScorePlus from this computer" : "Install the live production console",
+            Text = uninstall ? "Remove ScorePlus from This Computer" : "Install the Live Production Console",
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 4)
@@ -64,8 +66,8 @@ public sealed class SetupWindow : Window
         root.Children.Add(new TextBlock
         {
             Text = uninstall
-                ? $"Version {Installer.DisplayVersion} · removes the app, its shortcuts and its installer entry. Saved games, media and preferences stay in your profile."
-                : $"Version {Installer.DisplayVersion} · installs for this user only, so no administrator password is needed. Saved games, media and preferences stay in your profile.",
+                ? $"Version {Installer.DisplayVersion} · Removes the app, its shortcuts and its installer entry. Saved games, media and preferences stay in your profile."
+                : $"Version {Installer.DisplayVersion} · Installs for this user only, so no administrator password is needed. Saved games, media and preferences stay in your profile.",
             Foreground = Muted,
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap,
@@ -73,14 +75,14 @@ public sealed class SetupWindow : Window
         });
 
         _folderRow = new StackPanel();
-        _folderRow.Children.Add(new TextBlock { Text = "INSTALL FOLDER", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Muted, Margin = new Thickness(2, 0, 0, 5) });
+        _folderRow.Children.Add(new TextBlock { Text = "Install Folder", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Muted, Margin = new Thickness(2, 0, 0, 5) });
         var folderLine = new DockPanel();
         var browse = MakeButton("Browse…", primary: false);
         browse.Margin = new Thickness(8, 0, 0, 0);
         browse.MinHeight = 36;
         browse.Click += (_, _) =>
         {
-            var picker = new OpenFolderDialog { Title = "Where should ScorePlus go?" };
+            var picker = new OpenFolderDialog { Title = "Where Should ScorePlus Go?" };
             if (Directory.Exists(_folder.Text)) picker.InitialDirectory = _folder.Text;
             if (picker.ShowDialog() == true) _folder.Text = picker.FolderName;
         };
@@ -111,7 +113,7 @@ public sealed class SetupWindow : Window
         _folder.TextChanged += (_, _) => ValidateFolder();
         root.Children.Add(_folderRow);
 
-        _desktop.Content = "Create a shortcut on the desktop";
+        _desktop.Content = "Create a Shortcut on the Desktop";
         _desktop.Foreground = Ink;
         _desktop.Margin = new Thickness(2, 10, 0, 0);
         root.Children.Add(_desktop);
@@ -123,7 +125,7 @@ public sealed class SetupWindow : Window
         _progress.Visibility = Visibility.Hidden;
         root.Children.Add(_progress);
 
-        _status.Text = uninstall ? "Ready to remove." : "Ready to install.";
+        _status.Text = uninstall ? "Ready to Remove." : "Ready to Install.";
         _status.Foreground = Muted;
         _status.FontSize = 11.5;
         _status.TextWrapping = TextWrapping.Wrap;
@@ -156,7 +158,9 @@ public sealed class SetupWindow : Window
 
         if (uninstall) _folderRow.Visibility = Visibility.Collapsed;
         else ValidateFolder();
-        Loaded += (_, _) => { if (!uninstall) _folder.Focus(); };
+        // Start with the focus on the primary button, never inside the folder field: the caret
+        // used to sit in the path box the moment setup opened and look like a text prompt.
+        Loaded += (_, _) => { if (!uninstall) _primary.Focus(); };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
     }
 
@@ -172,7 +176,7 @@ public sealed class SetupWindow : Window
         {
             _primary.IsEnabled = true;
             _status.Foreground = Muted;
-            _status.Text = $"ScorePlus will be installed in {_folder.Text.Trim()}.";
+            _status.Text = $"ScorePlus Will Be Installed in {_folder.Text.Trim()}.";
         }
         else
         {
@@ -217,7 +221,7 @@ public sealed class SetupWindow : Window
         if (!result.Ok)
         {
             _done = false;
-            _primary.Content = _uninstall ? "Try again" : "Try again";
+            _primary.Content = "Try Again";
             return;
         }
         _done = true;
@@ -226,6 +230,38 @@ public sealed class SetupWindow : Window
         _primary.Content = _uninstall ? "Close" : "Launch ScorePlus";
         _primary.Background = _uninstall ? Frozen(Color.FromRgb(0x1B, 0x25, 0x31)) : AccentFill;
         _primary.BorderBrush = _uninstall ? Edge : AccentEdge;
+    }
+
+    /// <summary>
+    /// The real ScorePlus artwork, embedded in setup so the installer carries it in one file.
+    /// If the resource is missing, the small SP wordmark keeps the brand row intact.
+    /// </summary>
+    static FrameworkElement BrandMark()
+    {
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ScorePlusLogo.png");
+            if (stream is not null)
+            {
+                var bitmap = new BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.StreamSource = stream;
+                bitmap.EndInit();
+                bitmap.Freeze();
+                return new Image
+                {
+                    Source = bitmap, Height = 26, Stretch = Stretch.Uniform,
+                    Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center
+                };
+            }
+        }
+        catch { }
+        return new TextBlock
+        {
+            Text = "SP", Foreground = Accent, FontSize = 15, FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center
+        };
     }
 
     /// <summary>

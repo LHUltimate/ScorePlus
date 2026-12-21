@@ -48,7 +48,6 @@ public partial class SettingsWindow : Window
         TieRuleInput.SelectedIndex = string.Equals(_draft.TieRule, "AllowTie", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         TiePeriodInput.Text = _draft.TieAllowPeriod.ToString(CultureInfo.InvariantCulture);
         TiePeriodInput.IsEnabled = TieRuleInput.SelectedIndex == 1;
-        OvertimeFinalInput.IsChecked = _draft.ShowOvertimeFinal;
         AccentInput.Text = _draft.AccentColor;
         Accent2Input.Text = _draft.AccentColor2;
         PaintSwatches();
@@ -354,12 +353,6 @@ public partial class SettingsWindow : Window
             _draft.TieAllowPeriod = Math.Clamp(period, 1, 99);
     }
 
-    void OvertimeFinal_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_loading || OvertimeFinalInput is null) return;
-        _draft.ShowOvertimeFinal = OvertimeFinalInput.IsChecked == true;
-    }
-
     void ReplaySeconds_Changed(object sender, TextChangedEventArgs e)
     {
         if (_loading || ReplaySecondsInput is null) return;
@@ -472,7 +465,6 @@ public partial class SettingsWindow : Window
         _original.AutoUpdateRecord = _draft.AutoUpdateRecord;
         _original.TieRule = _draft.TieRule;
         _original.TieAllowPeriod = Math.Clamp(_draft.TieAllowPeriod, 1, 99);
-        _original.ShowOvertimeFinal = _draft.ShowOvertimeFinal;
         _original.AccentColor = _draft.AccentColor;
         _original.AccentColor2 = _draft.AccentColor2;
         var remoteBefore = (_original.RemoteEnabled, _original.RemotePassword, _original.RemotePort);

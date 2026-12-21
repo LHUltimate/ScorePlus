@@ -34,6 +34,19 @@ public sealed class MediaSession
         && _clipRouters.TryGetValue(ClipKey(bed), out var routed) && routed.Router.IsPlaying;
     double _backgroundDuration;
     double? _backgroundPendingSeek;
+    // Advertisement-log run state for the transport player and the background audio bed.
+    ActiveAdRun? _mainAdRun;
+    ActiveAdRun? _backgroundAdRun;
+
+    sealed class ActiveAdRun
+    {
+        public Guid Id { get; set; }
+        public string Path { get; set; } = "";
+        public double ClipSeconds { get; set; }
+        public double BasePlayed { get; set; }
+        public double SegmentStart { get; set; }
+        public double PlayedAt(double playerPosition) => BasePlayed + Math.Max(0, playerPosition - SegmentStart);
+    }
     readonly DispatcherTimer _transport = new() { Interval = TimeSpan.FromMilliseconds(200) };
     // Scrub bursts are coalesced into a single seek: pause/seek/play on every pixel of a drag is
     // what made seeking feel laggy.
@@ -137,6 +150,11 @@ public sealed class MediaSession
             // can show how long a spot runs without counting an extra impression for opening it.
             if (Current is { IsCamera: false, IsMicrophone: false, IsSpeaker: false } logged)
                 Scoreboard.Core.AdLogStore.RememberLength(logged.Path, logged.Label, _duration);
+            if (_mainAdRun is { } run && _duration > 0)
+            {
+                run.ClipSeconds = _duration;
+                Scoreboard.Core.AdLogStore.SetRunLength(run.Path, run.Id, _duration);
+            }
             if (_pendingSeek is double pending)
             {
                 _pendingSeek = null;
@@ -148,6 +166,7 @@ public sealed class MediaSession
         _player.MediaEnded += (_, _) => HandleClipEnded();
         _player.MediaFailed += (_, e) =>
         {
+            FinishMainAdRun(completed: false);
             SetTransportPlaying(false);
             Status?.Invoke($"MEDIA ERROR · {e.ErrorException?.Message ?? "this machine cannot decode that file"}");
         };
@@ -155,6 +174,15 @@ public sealed class MediaSession
         {
             _backgroundDuration = _background.NaturalDuration.HasTimeSpan
                 ? Math.Max(0, _background.NaturalDuration.TimeSpan.TotalSeconds) : 0;
+            if (_backgroundAudio is { IsCamera: false, IsMicrophone: false, IsSpeaker: false, IsScreen: false } logged && _backgroundDuration > 0)
+            {
+                Scoreboard.Core.AdLogStore.RememberLength(logged.Path, logged.Label, _backgroundDuration);
+                if (_backgroundAdRun is { } run)
+                {
+                    run.ClipSeconds = _backgroundDuration;
+                    Scoreboard.Core.AdLogStore.SetRunLength(run.Path, run.Id, _backgroundDuration);
+                }
+            }
             if (_backgroundPendingSeek is double pending)
             {
                 _backgroundPendingSeek = null;
@@ -164,9 +192,17 @@ public sealed class MediaSession
         };
         _background.MediaEnded += (_, _) =>
         {
-            if (_backgroundAudio is { Loop: true })
+            FinishBackgroundAdRun(completed: true);
+            if (_backgroundAudio is { Loop: true } looping)
             {
-                try { _background.Position = TimeSpan.Zero; _background.Play(); return; } catch { }
+                try
+                {
+                    _background.Position = TimeSpan.Zero;
+                    _background.Play();
+                    BeginBackgroundAdRun(looping, 0);
+                    return;
+                }
+                catch { }
             }
             StopBackgroundAudio(silent: true);
         };
@@ -1733,6 +1769,7 @@ public sealed class MediaSession
     void PlayScreen(MediaEntry entry, MediaPlaylist? playlist, int index)
     {
         PreserveCurrentAudio();
+        FinishMainAdRun(completed: false);
         try { _player.Stop(); _player.Close(); } catch { }
         _seekApply.Stop();
         _seekTarget = 0;
@@ -1785,6 +1822,7 @@ public sealed class MediaSession
         // Other live sources stay on air. A camera cue adds this feed rather than replacing the
         // others, so several cameras and microphones can run together.
         PreserveCurrentAudio();
+        FinishMainAdRun(completed: false);
         try { _player.Stop(); _player.Close(); } catch { }
         _seekApply.Stop();
         _seekTarget = 0;
@@ -2444,6 +2482,7 @@ public sealed class MediaSession
     {
         _pendingQuickMedia = null;
         PreserveCurrentAudio();
+        FinishMainAdRun(completed: false);
         try { _player.Stop(); _player.Close(); } catch { }
         _seekApply.Stop();
         _seekTarget = 0;
@@ -2627,16 +2666,92 @@ public sealed class MediaSession
         {
             // Its sound is already coming out of a speaker bus. The stream simply keeps playing
             // while the picture moves on, so only the bed's label has to move over.
+            if (_mainAdRun is { } carried)
+            {
+                _mainAdRun = null;
+                var at = MainPlayerPosition();
+                carried.BasePlayed = carried.PlayedAt(at);
+                carried.SegmentStart = at;
+                FinishBackgroundAdRun(completed: false);
+                _backgroundAdRun = carried;
+            }
             _backgroundAudio = audio;
             _backgroundPlaying = true;
             _backgroundDuration = 0;
             return true;
         }
-        StartBackgroundAudio(audio, Position);
+        var resumeAt = Position;
+        var run = _mainAdRun;
+        if (run is not null)
+        {
+            _mainAdRun = null;
+            run.BasePlayed = run.PlayedAt(resumeAt);
+        }
+        StartBackgroundAudio(audio, resumeAt, run);
         return false;
     }
 
-    void StartBackgroundAudio(MediaEntry entry, double startSeconds = 0)
+    double MainPlayerPosition()
+    {
+        try { return Math.Max(0, _player.Position.TotalSeconds); } catch { return 0; }
+    }
+
+    double BackgroundPlayerPosition()
+    {
+        if (_backgroundAudio is { } bed && RoutedRouterFor(bed) is { } routed)
+            return Math.Max(0, routed.Position);
+        try { return Math.Max(0, _background.Position.TotalSeconds); } catch { return 0; }
+    }
+
+    void BeginMainAdRun(MediaEntry entry, double startSeconds)
+    {
+        if (entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen || entry.IsImage) return;
+        var runId = AdLogStore.BeginRun(entry.Path, entry.Label, _duration);
+        if (runId is not Guid id) return;
+        _mainAdRun = new ActiveAdRun
+        {
+            Id = id, Path = entry.Path, ClipSeconds = _duration, SegmentStart = Math.Max(0, startSeconds)
+        };
+    }
+
+    void BeginBackgroundAdRun(MediaEntry entry, double startSeconds)
+    {
+        if (entry.IsCamera || entry.IsMicrophone || entry.IsSpeaker || entry.IsScreen || entry.IsImage) return;
+        var runId = AdLogStore.BeginRun(entry.Path, entry.Label, _backgroundDuration);
+        if (runId is not Guid id) return;
+        _backgroundAdRun = new ActiveAdRun
+        {
+            Id = id, Path = entry.Path, ClipSeconds = _backgroundDuration, SegmentStart = Math.Max(0, startSeconds)
+        };
+    }
+
+    void FinishMainAdRun(bool completed, double? clipOverride = null)
+    {
+        var run = _mainAdRun;
+        _mainAdRun = null;
+        if (run is null) return;
+        var clip = clipOverride ?? (run.ClipSeconds > 0 ? run.ClipSeconds : _duration);
+        var position = MainPlayerPosition();
+        if (completed && position <= run.SegmentStart + 0.001 && clip > run.SegmentStart + 0.001) position = clip;
+        var played = run.PlayedAt(position);
+        if (completed && played <= 0 && clip > 0) played = Math.Max(0, clip - run.SegmentStart);
+        AdLogStore.FinishRun(run.Path, run.Id, played, completed, clip);
+    }
+
+    void FinishBackgroundAdRun(bool completed)
+    {
+        var run = _backgroundAdRun;
+        _backgroundAdRun = null;
+        if (run is null) return;
+        var clip = run.ClipSeconds > 0 ? run.ClipSeconds : _backgroundDuration;
+        var position = BackgroundPlayerPosition();
+        if (completed && position <= run.SegmentStart + 0.001 && clip > run.SegmentStart + 0.001) position = clip;
+        var played = run.PlayedAt(position);
+        if (completed && played <= 0 && clip > 0) played = Math.Max(0, clip - run.SegmentStart);
+        AdLogStore.FinishRun(run.Path, run.Id, played, completed, clip);
+    }
+
+    void StartBackgroundAudio(MediaEntry entry, double startSeconds = 0, ActiveAdRun? carried = null)
     {
         StopBackgroundAudio(silent: true);
         entry = Resolve(entry);
@@ -2645,16 +2760,29 @@ public sealed class MediaSession
         _backgroundDuration = 0;
         _backgroundPendingSeek = startSeconds > 0.05 ? startSeconds : null;
         _background.Volume = (float)Math.Clamp(entry.Volume, 0, 1);
+        var opened = false;
         try
         {
             _background.Open(new Uri(entry.Path));
             _background.Play();
+            opened = true;
         }
         catch (Exception ex)
         {
             _backgroundAudio = null;
             _backgroundPlaying = false;
+            if (carried is not null)
+                AdLogStore.FinishRun(carried.Path, carried.Id, carried.BasePlayed, completed: false, carried.ClipSeconds);
             Status?.Invoke($"AUDIO ERROR · {ex.Message}");
+        }
+        if (opened)
+        {
+            if (carried is not null)
+            {
+                carried.SegmentStart = Math.Max(0, startSeconds);
+                _backgroundAdRun = carried;
+            }
+            else BeginBackgroundAdRun(entry, startSeconds);
         }
         // The bed follows the same speaker rules as anything else, including a stream of its own
         // on a bus that already carries the picture's sound.
@@ -2665,6 +2793,7 @@ public sealed class MediaSession
     void StopBackgroundAudio(bool silent = false)
     {
         var label = _backgroundAudio?.Label;
+        FinishBackgroundAdRun(completed: false);
         if (_backgroundAudio is { } bed)
         {
             StopClipRouter(bed);
@@ -2684,6 +2813,7 @@ public sealed class MediaSession
     void StopFileOnly(string? status = null)
     {
         if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
+        FinishMainAdRun(completed: false);
         try { _player.Stop(); _player.Close(); } catch { }
         _seekApply.Stop();
         _seekTarget = 0;
@@ -2773,7 +2903,6 @@ public sealed class MediaSession
         if (!entry.IsVideo && liveSourceOnAir)
         {
             Selected = libraryEntry;
-            Scoreboard.Core.AdLogStore.Count(entry.Path, entry.Label);
             StartBackgroundAudio(entry);
             Status?.Invoke($"PLAYING · AUDIO · {entry.Label} · alongside {Current!.Label}");
             return;
@@ -2786,19 +2915,20 @@ public sealed class MediaSession
         ResetReplaySessions();
         _playlist = playlist;
         _playlistIndex = index;
+        FinishMainAdRun(completed: false);
         try { _player.Close(); } catch { }
         // A seek queued for the previous clip must not land on this one.
         _seekApply.Stop();
         _seekTarget = 0;
         Selected = libraryEntry;
         Current = entry;
-        // One impression: this clip has now gone to air. Cued by hand, from a playlist or from a
-        // quick-media button, it is the same play as far as the advertisement log is concerned.
-        Scoreboard.Core.AdLogStore.Count(entry.Path, entry.Label);
         _duration = 0;
         // A mark in from the fill's scrubber is applied the moment the decoder reports its length,
         // so the first frame on air is the chosen one and not a flash of the file's head.
         _pendingSeek = startSeconds > 0 ? startSeconds : null;
+        // One impression and one run: this clip has now gone to air. Cued by hand, from a
+        // playlist or from a quick-media button, it is the same play in the advertisement log.
+        BeginMainAdRun(entry, startSeconds);
         // Video sound lives on the audience output; muting here avoids hearing it twice. A clip
         // carried by a speaker bus plays on that bus's device through the audio router instead.
         var (output, gain) = OutputFor(entry);
@@ -2987,6 +3117,7 @@ public sealed class MediaSession
         // A playlist owns the order: clips run one after another whether or not they loop alone.
         if (_playlist is not null)
         {
+            FinishMainAdRun(completed: true);
             var next = _playlistIndex + 1;
             if (next < _playlist.Count) { PlayPlaylistIndex(next); return; }
             if (_playlist.Loop) { PlayPlaylistIndex(0); return; }
@@ -2996,20 +3127,24 @@ public sealed class MediaSession
         }
         if (Current.Loop)
         {
+            var looping = Current;
+            FinishMainAdRun(completed: true);
             try
             {
                 _player.Position = TimeSpan.Zero;
                 _player.Play();
                 // A routed clip loops its speaker output as well as its picture.
-                StopClipRouter(Current);
-                SyncCueAudio(Current, 0);
+                StopClipRouter(looping);
+                SyncCueAudio(looping, 0);
             }
             catch { SetTransportPlaying(false); return; }
             Playback.Seek(0);
             SetTransportPlaying(true);
+            BeginMainAdRun(looping, 0);
             return;
         }
         var label = Current.Label;
+        FinishMainAdRun(completed: true);
         StopFileOnly($"CLIP ENDED · {label}");
     }
 
@@ -3159,6 +3294,7 @@ public sealed class MediaSession
     {
         if (!_applyingSharedPlayback) _deferredSharedPlayback = "";
         _pendingQuickMedia = null;
+        FinishMainAdRun(completed: false);
         try { _player.Stop(); _player.Close(); } catch { }
         StopBackgroundAudio(silent: true);
         StopLiveSources();
@@ -3526,6 +3662,7 @@ public sealed class MediaSession
         StopCamera();
         StopMicrophone();
         StopLiveSources();
+        FinishMainAdRun(completed: false);
         StopBackgroundAudio(silent: true);
         foreach (var routed in _clipRouters.Values) routed.Router.Dispose();
         _clipRouters.Clear();

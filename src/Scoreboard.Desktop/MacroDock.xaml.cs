@@ -781,18 +781,70 @@ public partial class MacroDock : UserControl
     // its own content box, so the tall and large size choices looked identical to 1 x 1.
     double MacroCellHeight => _compact ? 52 : 84;
 
-    /// <summary>A media macro carries a 16:9 poster above its name, so it owns two cell rows.</summary>
-    int EffectiveRowSpan(SavedMacro macro) => MediaFor(macro) is null ? Math.Clamp(macro.RowSpan, 1, 2) : 2;
+    /// <summary>The tile span the operator chose. Media macros use the same size choices as every
+    /// other macro; a poster adapts to a one-row card instead of forcing it to be tall.</summary>
+    int EffectiveRowSpan(SavedMacro macro) => Math.Clamp(macro.RowSpan, 1, 2);
+
+    // Any step that plays, queues, stops or sets the level of a clip carries that clip's path.
+    static bool IsMediaAction(MacroAction action) => action.Kind is MacroActionKind.PlayVideo
+        or MacroActionKind.PutOnAir or MacroActionKind.TakeOffAir or MacroActionKind.MediaVolume;
+
+    static string MediaKey(string? path)
+    {
+        var clean = (path ?? "").Trim();
+        if (clean.Length == 0) return "";
+        try { return Path.GetFullPath(clean).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+        catch { return clean; }
+    }
+
+    static bool SameMediaPath(string? left, string? right)
+    {
+        var a = MediaKey(left);
+        var b = MediaKey(right);
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        // Older shows and library entries sometimes store only the file name, so accept a
+        // filename match when the full path is not written down.
+        return string.Equals(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase)
+            && (a.IndexOfAny(['\\', '/', ':']) < 0 || b.IndexOfAny(['\\', '/', ':']) < 0);
+    }
+
+    MediaEntry? FindLibraryMedia(string? path)
+    {
+        var wanted = MediaKey(path);
+        if (wanted.Length == 0) return null;
+        var library = _session.Library;
+        var exact = library.FirstOrDefault(item =>
+            string.Equals(MediaKey(item.Path), wanted, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+        var fileName = Path.GetFileName(wanted);
+        if (fileName.Length == 0) return null;
+        var named = library.Where(item =>
+            string.Equals(Path.GetFileName((item.Path ?? "").Trim()), fileName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (named.Count != 0) return named[0];
+        // A show copied to another machine can keep an old absolute path beside a library
+        // entry stored relative to the media folder. Match the longest tail while still
+        // requiring more than one path segment so two short names never collide.
+        var tailMatch = library.FirstOrDefault(item =>
+        {
+            var candidate = MediaKey(item.Path);
+            if (candidate.Length == 0) return false;
+            var a = wanted.Replace('\\', '/');
+            var b = candidate.Replace('\\', '/');
+            return (a.EndsWith(b, StringComparison.OrdinalIgnoreCase) || b.EndsWith(a, StringComparison.OrdinalIgnoreCase))
+                && Math.Min(a.Length, b.Length) > fileName.Length + 1;
+        });
+        return tailMatch;
+    }
 
     MediaEntry? MediaFor(SavedMacro macro)
     {
         foreach (var action in macro.Actions)
         {
-            if (action.Kind is not (MacroActionKind.PlayVideo or MacroActionKind.PutOnAir)) continue;
+            if (!IsMediaAction(action)) continue;
             var path = (action.Path ?? "").Trim();
             if (path.Length == 0) continue;
-            var entry = _session.Library.FirstOrDefault(item =>
-                string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
+            var entry = FindLibraryMedia(path);
             if (entry is not null) return entry;
             if (File.Exists(path)) return new MediaEntry(path, Name: action.Label);
         }
@@ -829,7 +881,19 @@ public partial class MacroDock : UserControl
     {
         var width = CardWidth();
         foreach (var card in MacroButtons.Children.OfType<Border>())
-            card.Width = card.Tag is SavedMacro { ColumnSpan: > 1 } ? double.NaN : width;
+        {
+            if (card.Tag is not SavedMacro macro) continue;
+            if (macro.ColumnSpan > 1)
+            {
+                card.Width = double.NaN;
+                card.HorizontalAlignment = HorizontalAlignment.Stretch;
+            }
+            else
+            {
+                card.Width = width;
+                card.HorizontalAlignment = HorizontalAlignment.Left;
+            }
+        }
     }
 
     IEnumerable<SavedMacro> MacrosOnPage => _outputSlot is null
@@ -954,7 +1018,7 @@ public partial class MacroDock : UserControl
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => MacroThumbnailReady(path)); return; }
         if (_macros.Any(macro => macro.Actions.Any(action =>
-                string.Equals((action.Path ?? "").Trim(), path, StringComparison.OrdinalIgnoreCase))))
+                IsMediaAction(action) && SameMediaPath(action.Path, path))))
             RenderMacros();
     }
 
@@ -1081,7 +1145,7 @@ public partial class MacroDock : UserControl
             var rowSpan = EffectiveRowSpan(placement.Macro);
             // A spanning card stretches across its cells; an explicit width would overflow them.
             card.Width = columnSpan > 1 ? double.NaN : CardWidth();
-            if (columnSpan > 1) card.HorizontalAlignment = HorizontalAlignment.Stretch;
+            card.HorizontalAlignment = columnSpan > 1 ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             Grid.SetRow(card, placement.Row);
             Grid.SetColumn(card, placement.Column);
             Grid.SetColumnSpan(card, columnSpan);
@@ -1153,37 +1217,110 @@ public partial class MacroDock : UserControl
         stack.Children.Add(header);
         var content = new StackPanel();
         var media = MediaFor(macro);
-        if (media is not null)
+        var singleRow = EffectiveRowSpan(macro) == 1;
+        UIElement runContent;
+        if (media is not null && singleRow)
         {
-            // A poster above the label makes a media macro recognisable at a glance. The card is
-            // already two rows tall, so the picture never squeezes the name out of the green button.
-            var picture = new Border
+            // A one-row card has no room for a poster above the label, so the clip picture fills
+            // the button behind the name. Every tile size still shows a thumbnail.
+            var picture = new Grid { ClipToBounds = true };
+            picture.Children.Add(new Border
             {
-                Height = _compact ? 40 : 76,
-                CornerRadius = new CornerRadius(4),
-                ClipToBounds = true,
                 Background = (Brush)Resources["MacroInputBrush"],
-                Margin = new Thickness(0, 0, 0, 3)
-            };
-            var image = new Image { Source = MediaThumbnail(media), Stretch = Stretch.UniformToFill };
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-            picture.Child = image;
-            // The poster keeps its height; the label button takes whatever the cell has left.
-            DockPanel.SetDock(picture, Dock.Top);
-            stack.Children.Add(picture);
+                CornerRadius = new CornerRadius(3)
+            });
+            var thumb = MediaThumbnail(media);
+            if (thumb is not null)
+            {
+                var image = new Image { Source = thumb, Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
+                RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                picture.Children.Add(image);
+            }
+            else
+            {
+                picture.Children.Add(new TextBlock
+                {
+                    Text = "▶",
+                    FontSize = _compact ? 10 : 13,
+                    Foreground = (Brush)Resources["MacroMutedBrush"],
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Opacity = 0.7,
+                    IsHitTestVisible = false
+                });
+            }
+            picture.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x99, 0, 0, 0)),
+                CornerRadius = new CornerRadius(3),
+                IsHitTestVisible = false
+            });
+            picture.Children.Add(new TextBlock
+            {
+                Text = macro.Label,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = _compact ? 9 : 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(_compact ? 2 : 4, _compact ? 1 : 2, _compact ? 2 : 4, _compact ? 1 : 2),
+                IsHitTestVisible = false
+            });
+            runContent = picture;
         }
-        content.Children.Add(new TextBlock
+        else
         {
-            Text = macro.Label,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = _compact ? TextAlignment.Center : TextAlignment.Left
-        });
+            if (media is not null)
+            {
+                // A multi-row media card carries a poster above its name; the label button takes
+                // whatever height the remaining cells give it.
+                var picture = new Border
+                {
+                    Height = _compact ? 40 : 78,
+                    CornerRadius = new CornerRadius(4),
+                    ClipToBounds = true,
+                    Background = (Brush)Resources["MacroInputBrush"],
+                    Margin = new Thickness(0, 0, 0, 3)
+                };
+                var thumb = MediaThumbnail(media);
+                if (thumb is not null)
+                {
+                    var image = new Image { Source = thumb, Stretch = Stretch.UniformToFill };
+                    RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                    picture.Child = image;
+                }
+                else
+                {
+                    picture.Child = new TextBlock
+                    {
+                        Text = "▶",
+                        FontSize = _compact ? 12 : 18,
+                        Foreground = (Brush)Resources["MacroMutedBrush"],
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Opacity = 0.7
+                    };
+                }
+                DockPanel.SetDock(picture, Dock.Top);
+                stack.Children.Add(picture);
+            }
+            content.Children.Add(new TextBlock
+            {
+                Text = macro.Label,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = _compact ? TextAlignment.Center : TextAlignment.Left
+            });
+            runContent = content;
+        }
         var run = new Button
         {
             Style = (Style)Resources["MacroAccent"],
-            Content = content,
+            Content = runContent,
             Tag = macro,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
             ToolTip = string.Join(Environment.NewLine, macro.Actions.Select(action => action.Summary))
         };
         if (_compact)
@@ -1192,6 +1329,11 @@ public partial class MacroDock : UserControl
             run.Padding = new Thickness(4, 3, 4, 4);
             run.MinHeight = 20;
             run.Margin = new Thickness(0);
+        }
+        else if (media is not null && singleRow)
+        {
+            run.Padding = new Thickness(4, 2, 4, 2);
+            run.MinHeight = 0;
         }
         if (customColor is Color fill)
         {
@@ -2203,6 +2345,21 @@ public partial class MacroDock : UserControl
         _draft.Label = NameBox.Text;
         _dirty = true;
         EditStatus.Text = "UNSAVED";
+    }
+
+    /// <summary>Choosing a tile size resizes the card at once and saves it, without waiting for
+    /// the Save macro button. The Save button still commits the same value.</summary>
+    void TileSize_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing || _draft is null) return;
+        (_draft.ColumnSpan, _draft.RowSpan) = TileSizeBox.SelectedIndex switch
+        {
+            1 => (2, 1),
+            2 => (1, 2),
+            3 => (2, 2),
+            _ => (1, 1)
+        };
+        SaveDraft(false, history: true);
     }
 
     void BuildColorChoices()

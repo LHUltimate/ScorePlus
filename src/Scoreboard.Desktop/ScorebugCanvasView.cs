@@ -95,8 +95,9 @@ public sealed class ScorebugCanvasView : Grid
     public static bool SuppressTransitions { get; set; }
     readonly Viewbox _viewbox;
     readonly Dictionary<string, (FrameworkElement Host, FrameworkElement Content)> _visuals = [];
-    // Full-display video layers for the MASTER A and MASTER B tags. They sit above the artwork and
-    // follow MediaPlayback exactly like a tagged video box, so no layout box is needed.
+    // Full-display video layers for the MASTER A and MASTER B tags. They sit behind the artwork
+    // (above only the layout backdrop) and follow MediaPlayback like a tagged video box, so no
+    // layout box is needed and every scorebug layer stays visible over the video.
     readonly Dictionary<string, (Border Host, VideoSurface Surface)> _masterLayers = new(StringComparer.OrdinalIgnoreCase);
     // Hosts whose transform or opacity is owned by a running hand-over; the value painter must not
     // snap them back to the design pose during the take.
@@ -320,8 +321,10 @@ public sealed class ScorebugCanvasView : Grid
             layer.Host.Height = height;
             Canvas.SetLeft(layer.Host, 0);
             Canvas.SetTop(layer.Host, 0);
-            // Newer master cues sit above older ones when both MASTER A and MASTER B are on air.
-            Panel.SetZIndex(layer.Host, 8000 + index + Math.Clamp(order, 0, 99) * 2);
+            // Master video sits behind every layout element (artwork uses z-index 0 and up), but
+            // above the canvas backdrop. Newer master cues sit above older ones when both channels
+            // are on air, while all values stay negative so no artwork can be covered.
+            Panel.SetZIndex(layer.Host, -1000 + index + Math.Clamp(order, 0, 99) * 2);
             RenderOptions.SetBitmapScalingMode(layer.Host, BitmapScalingMode.HighQuality);
             if (!live.Contains(layer.Host)) live.Add(layer.Host);
         }
@@ -1705,7 +1708,7 @@ public sealed class ScorebugCanvasView : Grid
                 &&!item.Content.Contains("{{TIMECODE}}",StringComparison.OrdinalIgnoreCase))continue;
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,
-                item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+                item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat,item.GameClockFinalStyle);
             // A 1 ms tick is cheap only because nothing is written when the words did not change;
             // a timecode changes at 25 frames a second, so the other 39 ticks do no work.
             if(_wallText.TryGetValue(item.Id,out var written)&&string.Equals(written,text,StringComparison.Ordinal))continue;
@@ -1784,7 +1787,7 @@ public sealed class ScorebugCanvasView : Grid
             if(!PrintsAClock(item.Content))continue;
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             if(visual.Content is not ScorebugTextBlock block)continue;
-            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat,item.GameClockFinalStyle);
             block.UpdateClockText(text);
             _shownText[item.Id]=text;
         }
@@ -2089,7 +2092,7 @@ public sealed class ScorebugCanvasView : Grid
             if(!PrintsAClock(item.Content))continue;
             if(!_visuals.TryGetValue(item.Id,out var visual))continue;
             if(visual.Content is not ScorebugTextBlock block)continue;
-            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+            var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat,item.GameClockFinalStyle);
             block.ApplyStyle(item,state);
             if(string.Equals(text,_shownText.GetValueOrDefault(item.Id,""),StringComparison.Ordinal))continue;
             ShowValue(item,block,text,false);
@@ -2160,7 +2163,7 @@ public sealed class ScorebugCanvasView : Grid
             }
             if(visual.Content is ScorebugTextBlock block)
             {
-                var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat);
+                var text=ScoreboardTemplates.Bind(item.Content,state,item.PeriodFormat,item.DownCaps,item.PlayClockColon,item.GameClockLeadingZero,item.ClockDecimals,item.RecordIncludesDivision,item.PlayClockLeadingZero,item.PeriodLowercase,item.TimecodeFormat,item.GameClockFinalStyle);
                 block.ApplyStyle(item,state);
                 if(replayPulse&&PrintsDownLine(item.Content))
                 {

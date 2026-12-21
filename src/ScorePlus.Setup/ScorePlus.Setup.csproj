@@ -21,6 +21,7 @@
   <ItemGroup>
     <!-- The published app, zipped by scripts/build-release.sh before this project is built. -->
     <EmbeddedResource Include="payload.zip" Condition="Exists('payload.zip')" LogicalName="payload.zip" />
+    <EmbeddedResource Include="../Scoreboard.Desktop/Assets/logo.png" Condition="Exists('../Scoreboard.Desktop/Assets/logo.png')" LogicalName="ScorePlusLogo.png" />
   </ItemGroup>
 
 </Project>

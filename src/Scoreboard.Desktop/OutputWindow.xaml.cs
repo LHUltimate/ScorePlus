@@ -82,7 +82,7 @@ public partial class OutputWindow : Window
     Stroke? _activeStroke;
     Point _shapeStart;
     Point _lastAnnotationPoint;
-    const double AnnotationFadeMilliseconds = 180;
+    const double AnnotationFadeMilliseconds = AnnotationBoard.ClearFadeMilliseconds;
 
     enum AnnotationToolMode { Freehand, Line, Arrow, Rectangle, Ellipse, Diamond, Wedge, Spot }
 
@@ -424,6 +424,9 @@ public partial class OutputWindow : Window
         _annotationBoard.Dismissed += HideAnnotationLayer;
         _annotationBoard.StrokeStarted += CancelAnnotationFade;
         _annotationBoard.StrokeFinished += RestartAnnotationHold;
+        _annotationBoard.ClearRequested += AnnotationBoard_ClearRequested;
+        _annotationBoard.ClearCancelled += AnnotationBoard_ClearCancelled;
+        _annotationBoard.Cleared += AnnotationBoard_Cleared;
 
         _annotationFadeTimer = new DispatcherTimer { Interval = _annotationBoard.Hold };
         _annotationFadeTimer.Tick += (_, _) => BeginAnnotationFade();
@@ -1267,16 +1270,17 @@ public partial class OutputWindow : Window
         finally { _settingAnnotationWidth = false; }
     }
 
-    /// <summary>The Clear button fades the ink out just like the end of the hold timer.</summary>
+    /// <summary>The Clear button fades the ink out on every output, just like the end of the hold timer.</summary>
     void ClearAnnotations()
     {
         if (_ink is null || !_annotationBoard.HasMarks) return;
-        BeginAnnotationFade();
+        _annotationBoard.RequestClear();
     }
 
     /// <summary>Used when the drawing layer is closing: there is nothing left to watch fade.</summary>
     void ClearAnnotationsImmediately()
     {
+        _annotationBoard.CancelClear();
         _annotationFadeTimer?.Stop();
         _annotationFading = true;
         try
@@ -1329,29 +1333,47 @@ public partial class OutputWindow : Window
     {
         _annotationFadeTimer?.Stop();
         if (_ink is null || !_annotationBoard.HasMarks) return;
+        // One shared request fades every window together; the board clears the marks once.
+        _annotationBoard.RequestClear();
+    }
+
+    /// <summary>Runs the same fade on this window whenever any window clears the display.</summary>
+    void AnnotationBoard_ClearRequested()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AnnotationBoard_ClearRequested)); return; }
+        if (_ink is null || InkSurface is not { } surface) return;
+        _annotationFadeTimer?.Stop();
         _annotationFading = true;
         var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(AnnotationFadeMilliseconds))
         {
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
             FillBehavior = FillBehavior.HoldEnd
         };
-        fade.Completed += (_, _) =>
+        surface.BeginAnimation(OpacityProperty, fade);
+    }
+
+    void AnnotationBoard_ClearCancelled()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AnnotationBoard_ClearCancelled)); return; }
+        ResetAnnotationFadeVisual();
+    }
+
+    void AnnotationBoard_Cleared()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(AnnotationBoard_Cleared)); return; }
+        ResetAnnotationFadeVisual();
+    }
+
+    void ResetAnnotationFadeVisual()
+    {
+        _annotationFading = false;
+        _annotationFadeTimer?.Stop();
+        if (InkSurface is { } surface)
         {
-            if (_ink is null) { _annotationFading = false; return; }
-            _annotationFading = true;
-            try
-            {
-                _ink.Strokes.Clear();
-                _annotationBoard.ClearZones();
-            }
-            finally { _annotationFading = false; }
-            if (InkSurface is { } surface)
-            {
-                surface.BeginAnimation(OpacityProperty, null);
-                surface.Opacity = 1;
-            }
-        };
-        InkSurface?.BeginAnimation(OpacityProperty, fade);
+            surface.BeginAnimation(OpacityProperty, null);
+            surface.Opacity = 1;
+        }
+        SyncAnnotationEffects();
     }
 
     void UndoAnnotation()
@@ -1595,6 +1617,9 @@ public partial class OutputWindow : Window
         _annotationBoard.Dismissed -= HideAnnotationLayer;
         _annotationBoard.StrokeStarted -= CancelAnnotationFade;
         _annotationBoard.StrokeFinished -= RestartAnnotationHold;
+        _annotationBoard.ClearRequested -= AnnotationBoard_ClearRequested;
+        _annotationBoard.ClearCancelled -= AnnotationBoard_ClearCancelled;
+        _annotationBoard.Cleared -= AnnotationBoard_Cleared;
         _annotationBoard.ZonesChanged -= RenderZones;
         InkSurface?.BeginAnimation(OpacityProperty,null);
         _engine.Changed-=Update;

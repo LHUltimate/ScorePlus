@@ -97,8 +97,11 @@ public sealed class UserPreferences
     /// <summary>The last period that may end level and still be recorded as a tie.</summary>
     public int TieAllowPeriod { get; set; } = 4;
 
-    /// <summary>Off by default: after the scheduled periods, FINAL reads FINAL/OT.</summary>
-    public bool ShowOvertimeFinal { get; set; }
+    /// <summary>The output tag Camera Switch Fill A sends to (empty follows the camera's own tag).</summary>
+    public string CameraFillATag { get; set; } = "";
+
+    /// <summary>The output tag Camera Switch Fill B sends to (empty follows the camera's own tag).</summary>
+    public string CameraFillBTag { get; set; } = "";
 
     /// <summary>Off until a league cloud endpoint is configured.</summary>
     public bool LeagueCloudEnabled { get; set; }
@@ -299,7 +302,8 @@ public sealed class UserPreferences
         AutoUpdateRecord = AutoUpdateRecord,
         TieRule = TieRule,
         TieAllowPeriod = TieAllowPeriod,
-        ShowOvertimeFinal = ShowOvertimeFinal,
+        CameraFillATag = CameraFillATag,
+        CameraFillBTag = CameraFillBTag,
         LeagueCloudEnabled = LeagueCloudEnabled,
         LeagueCloudUploadUrl = LeagueCloudUploadUrl,
         LeagueCloudFeedUrl = LeagueCloudFeedUrl,
@@ -474,6 +478,8 @@ public static class PreferencesStore
         preferences.ProgrammeRoute.Normalize();
         preferences.CameraSlots ??= [];
         while (preferences.CameraSlots.Count < 8) preferences.CameraSlots.Add(string.Empty);
+        preferences.CameraFillATag = string.IsNullOrWhiteSpace(preferences.CameraFillATag) ? "" : MediaLibrary.NormalizeTag(preferences.CameraFillATag);
+        preferences.CameraFillBTag = string.IsNullOrWhiteSpace(preferences.CameraFillBTag) ? "" : MediaLibrary.NormalizeTag(preferences.CameraFillBTag);
         // A tag map points library paths at an output tag. Hand-edited duplicates or blanks are
         // normalised here so the pickers always open on a valid row.
         preferences.MediaTags ??= [];
@@ -549,7 +555,6 @@ public static class PreferencesStore
         GameEngine.TieAllowedAtPeriod = string.Equals(preferences.TieRule, "AllowTie", StringComparison.OrdinalIgnoreCase)
             ? Math.Clamp(preferences.TieAllowPeriod, 1, 99)
             : 0;
-        GameEngine.OvertimeFinalLabelEnabled = preferences.ShowOvertimeFinal;
     }
 
     public static void Save(UserPreferences preferences)
