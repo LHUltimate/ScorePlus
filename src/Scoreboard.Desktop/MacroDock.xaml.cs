@@ -45,6 +45,17 @@ public partial class MacroDock : UserControl
         QueueShowMonitors();
     }
 
+    /// <summary>Lets the Show window hand in its staged layout for any display, so the preview
+    /// monitor shows the look Update Output would send rather than only the published one.</summary>
+    public void SetPreviewLayoutProvider(Func<string, ScorebugLayout?>? provider)
+    {
+        _previewLayout = provider;
+        QueueShowMonitors();
+    }
+
+    /// <summary>Repaints the show page monitors after a shared preview or staged look changed.</summary>
+    public void RefreshMonitors() => QueueShowMonitors();
+
     ScorebugDisplay? ViewDisplay() => _catalog is null ? null
         : (_viewDisplayId is null ? null : _catalog.FindDisplay(_viewDisplayId)) ?? _catalog.ActiveDisplay;
     readonly MacroRunner _runner;
@@ -85,6 +96,9 @@ public partial class MacroDock : UserControl
     readonly PracticeTimer _practice = new();
     bool _pageNameSync;
     string? _previewMacroId;
+    // The preview monitor follows the layout this window has staged for the display, so a preview
+    // of a layout change looks the same here as it does in the multiview and the main preview.
+    Func<string, ScorebugLayout?>? _previewLayout;
     readonly List<(string Slot, Image Image, TextBlock Caption)> _showMonitors = [];
     bool _monitorHooked;
 
@@ -982,6 +996,7 @@ public partial class MacroDock : UserControl
         if (_monitorHooked || !_compact) return;
         _monitorHooked = true;
         LiveClipsBus.Shared.Changed += QueueShowMonitors;
+        LiveClipsBus.Shared.PictureChanged += RefreshFeedMonitors;
         if (_catalog is not null) _catalog.Changed += QueueShowMonitors;
         _engine.Changed += QueueShowMonitors;
         RefreshShowMonitors();
@@ -992,6 +1007,7 @@ public partial class MacroDock : UserControl
         if (!_monitorHooked) return;
         _monitorHooked = false;
         LiveClipsBus.Shared.Changed -= QueueShowMonitors;
+        LiveClipsBus.Shared.PictureChanged -= RefreshFeedMonitors;
         if (_catalog is not null) _catalog.Changed -= QueueShowMonitors;
         _engine.Changed -= QueueShowMonitors;
     }
@@ -1045,17 +1061,36 @@ public partial class MacroDock : UserControl
         if (!Dispatcher.CheckAccess()) { QueueShowMonitors(); return; }
         if (!_compact || _showMonitors.Count == 0 || !IsLoaded) return;
         var bus = LiveClipsBus.Shared;
-        var live = LiveThumbnail();
         var viewed = ViewDisplay();
-        var liveLayout = viewed is null ? "Layout" : _catalog!.PublishedLayoutOf(viewed.Id).Name;
+        var displayId = (viewed ?? _catalog!.ActiveDisplay).Id;
+        var published = _catalog!.PublishedCompositeOf(displayId);
+        // Both pictures read the working game, so a macro that changes a score or a clock shows
+        // here at once even while MacroRunner holds the audience output on the published state.
+        var live = LiveThumbnail(published);
+        var staged = _previewLayout?.Invoke(displayId) ?? published;
+        var previewPicture = string.Equals(staged.Id, published.Id, StringComparison.OrdinalIgnoreCase)
+            ? live : LiveThumbnail(staged);
         var liveLabel = string.Equals(bus.LiveLabel, "Layout", StringComparison.OrdinalIgnoreCase)
-            ? liveLayout : bus.LiveLabel;
+            ? published.Name : bus.LiveLabel;
         var preview = _previewMacroId is null ? null
             : _macros.FirstOrDefault(macro => macro.Id == _previewMacroId)?.Label;
         SetMonitor("A", "CLIPS · FILL A", bus.FillAPicture, bus.FillALabel);
         SetMonitor("B", "CLIPS · FILL B", bus.FillBPicture, bus.FillBLabel);
         SetMonitor("LIVE", "LIVE · PROGRAMME", live ?? bus.LivePicture, liveLabel);
-        SetMonitor("PREVIEW", "PREVIEW · NEXT", preview is null ? null : live, preview ?? "Nothing staged");
+        // The preview monitor is never blank: it shows the working program picture, and names
+        // the macro that last changed it when there is one.
+        SetMonitor("PREVIEW", "PREVIEW · NEXT", previewPicture ?? live ?? bus.PreviewPicture, preview ?? "Working state");
+    }
+
+    /// <summary>A live fill frame arrived: only the two fill monitors change, so the programme and
+    /// preview composites are not re-rendered at video rate.</summary>
+    void RefreshFeedMonitors()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(RefreshFeedMonitors); return; }
+        if (!_compact || _showMonitors.Count == 0 || !IsLoaded) return;
+        var bus = LiveClipsBus.Shared;
+        SetMonitor("A", "CLIPS · FILL A", bus.FillAPicture, bus.FillALabel);
+        SetMonitor("B", "CLIPS · FILL B", bus.FillBPicture, bus.FillBLabel);
     }
 
     void SetMonitor(string slot, string heading, ImageSource? picture, string caption)
@@ -1066,13 +1101,13 @@ public partial class MacroDock : UserControl
         monitor.Caption.Text = $"{heading}  ·  {caption}";
     }
 
-    /// <summary>A snapshot of the display's published composite for the live and preview monitors.</summary>
-    ImageSource? LiveThumbnail()
+    /// <summary>A snapshot of one layout against the working game for the live and preview monitors.</summary>
+    ImageSource? LiveThumbnail(ScorebugLayout? layout = null)
     {
         if (_catalog is null) return null;
         try
         {
-            var layout = _catalog.PublishedCompositeOf((ViewDisplay() ?? _catalog.ActiveDisplay).Id);
+            layout ??= _catalog.PublishedCompositeOf((ViewDisplay() ?? _catalog.ActiveDisplay).Id);
             // Render at twice the monitor's size so the live and preview pictures stay sharp when
             // the strip is on a wide screen; a 320-wide snapshot was visibly soft.
             const int width = 640, height = 360;
@@ -1092,15 +1127,6 @@ public partial class MacroDock : UserControl
             return bitmap;
         }
         catch { return null; }
-    }
-
-    void StageMacro(SavedMacro macro)
-    {
-        _previewMacroId = macro.Id;
-        LiveClipsBus.Shared.SetPreview(macro.Label, null);
-        EditStatus.Text = "PREVIEW";
-        Status?.Invoke($"PREVIEW · {macro.Label} · press it again to send it live");
-        RefreshShowMonitors();
     }
 
     void RenderMacros()
@@ -1922,22 +1948,22 @@ public partial class MacroDock : UserControl
     async void RunMacro_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: SavedMacro macro }) return;
-        // The show page is a live book: the first press stages the macro in preview, the second
-        // press on the same button runs it, so the operator can see what is next before it airs.
-        if (_compact && !string.Equals(_previewMacroId, macro.Id, StringComparison.OrdinalIgnoreCase))
-        {
-            var staged = _macros.FirstOrDefault(item => item.Id == macro.Id) ?? macro;
-            StageMacro(staged);
-            return;
-        }
+        // One press on the Show page runs the macro against the working game. MacroRunner holds
+        // the non-direct steps for Update Output, so the program previews show the change at once
+        // while the audience output stays on the published state until the operator publishes.
         if (_draft is not null && _draft.Id == macro.Id && _dirty) SaveDraft(false);
         var current = _macros.FirstOrDefault(item => item.Id == macro.Id);
         if (current is null) return;
-        _previewMacroId = null;
         EditStatus.Text = "RUNNING";
         var message = await _runner.RunAsync(current);
         EditStatus.Text = "RAN";
-        LiveClipsBus.Shared.SetLive(current.Label, LiveThumbnail());
+        _previewMacroId = current.Id;
+        var displayId = (ViewDisplay() ?? _catalog!.ActiveDisplay).Id;
+        var live = LiveThumbnail();
+        var staged = _previewLayout?.Invoke(displayId);
+        var preview = staged is null ? live : LiveThumbnail(staged);
+        LiveClipsBus.Shared.SetLive(current.Label, live ?? preview);
+        LiveClipsBus.Shared.SetPreview(current.Label, preview ?? live);
         Status?.Invoke(message);
         RefreshShowMonitors();
     }

@@ -976,6 +976,10 @@ public sealed class AutomationWindow : Window
                 // The previous kind may have stored a color or path in Value; an unreadable value
                 // means "show the time", so switching to this action starts from a clean word.
                 action.Value = AutomationRules.ClockMessageLabel(AutomationRules.ParseClockMessage(action.Value));
+            if (choice.Kind == AutomationActionKind.SetQuarterStyle)
+                // An old color or text in Value is not a quarter style, so start from Quarter 1.
+                action.Value = AutomationRules.IsQuarterStyle(action.Value)
+                    ? AutomationRules.NormalizeQuarterStyle(action.Value) : "Full";
             Persist();
             RefreshGraph();
         };
@@ -1510,12 +1514,56 @@ public sealed class AutomationWindow : Window
                 panel.Children.Add(FieldLabel(action.Kind == AutomationActionKind.SetBold ? "Bold" : "Italic"));
                 panel.Children.Add(style);
             }
+            else if (action.Kind == AutomationActionKind.SetQuarterStyle)
+            {
+                var styles = AutomationRules.QuarterStyles
+                    .Select(option => new QuarterStyleChoice(option.Key, option.Label)).ToArray();
+                var current = AutomationRules.NormalizeQuarterStyle(action.Value);
+                action.Value = current;
+                var picker = new ComboBox
+                {
+                    ItemsSource = styles,
+                    DisplayMemberPath = "Label",
+                    SelectedItem = styles.FirstOrDefault(option => option.Key == current) ?? styles[0],
+                    FontSize = 11, MinHeight = 28,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                picker.SelectionChanged += (_, _) =>
+                {
+                    if (_building || picker.SelectedItem is not QuarterStyleChoice option) return;
+                    action.Value = option.Key;
+                    Persist();
+                    RefreshGraph();
+                };
+                panel.Children.Add(FieldLabel("Quarter style"));
+                panel.Children.Add(picker);
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "Quarter 1 prints Quarter 1, Quarter 2 and so on, and shows Overtime on overtime (OVERTIME unless the element's lowercase setting is on). The element's own style returns when the rule stops matching.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+                });
+            }
             else if (action.Kind == AutomationActionKind.Resize)
             {
-                panel.Children.Add(FieldLabel("Width"));
+                panel.Children.Add(FieldLabel("Width change (px)"));
                 panel.Children.Add(NumberBox(action.Number, value => { action.Number = value; Persist(); }));
-                panel.Children.Add(FieldLabel("Height"));
+                panel.Children.Add(FieldLabel("Height change (px)"));
                 panel.Children.Add(NumberBox(action.Number2, value => { action.Number2 = value; Persist(); }));
+                var linked = new CheckBox
+                {
+                    Content = "Linked (keep proportions)", IsChecked = action.Linked,
+                    Foreground = TextBrush, FontSize = 10, Margin = new Thickness(0, 4, 0, 2),
+                    ToolTip = "Scale the other side with the change so the element keeps its shape instead of stretching."
+                };
+                linked.Checked += (_, _) => { action.Linked = true; Persist(); RefreshGraph(); };
+                linked.Unchecked += (_, _) => { action.Linked = false; Persist(); RefreshGraph(); };
+                panel.Children.Add(linked);
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "Adds or subtracts from the element's current width and height while the rule matches. Linked adjusts the other side too, so a height change of -5 shrinks the width by the same ratio.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
             }
             else
             {
@@ -1737,6 +1785,7 @@ public sealed class AutomationWindow : Window
     sealed record FieldChoice(AutomationField Field, string Label) { public override string ToString() => Label; }
     sealed record OperatorChoice(AutomationOperator Operator, string Label) { public override string ToString() => Label; }
     sealed record ActionChoice(AutomationActionKind Kind, string Label) { public override string ToString() => Label; }
+    sealed record QuarterStyleChoice(string Key, string Label) { public override string ToString() => Label; }
     sealed record ElementChoice(string LayoutId, string ElementId, string Label) { public override string ToString() => Label; }
     sealed record ObjectChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record LayoutChoice(string Id, string Label) { public override string ToString() => Label; }

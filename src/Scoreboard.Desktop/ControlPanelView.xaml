@@ -82,7 +82,7 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="*" MinHeight="219"/>
       <RowDefinition Height="*" MinHeight="229"/>
-      <!-- Wider card with three values per row: a whole page fits and the publish bar stays on the page. -->
+      <!-- Wider card with four values per row (three rows a page): a whole page fits and the publish bar stays on the page. -->
       <RowDefinition Height="218" MinHeight="218"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
@@ -486,7 +486,7 @@
                     Padding="0" FontSize="9" Click="StatsNext_Click" ToolTip="Next page of custom values"/>
           </Grid>
           <ScrollViewer x:Name="StatsScroller" Grid.Row="2" Margin="0,3,0,0" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled">
-            <UniformGrid x:Name="StatsHost" Columns="3" VerticalAlignment="Top"/>
+            <UniformGrid x:Name="StatsHost" Columns="4" VerticalAlignment="Top"/>
           </ScrollViewer>
         </Grid>
       </Border>

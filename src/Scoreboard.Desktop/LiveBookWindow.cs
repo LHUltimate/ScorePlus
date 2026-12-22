@@ -107,6 +107,11 @@ public sealed class LiveBookWindow : Window
     readonly Dictionary<string, string> _streamPins = LoadStreamPins();
     bool _running;
     bool _rendering;
+    // The raster a provider push was started at, so a display/canvas size change restarts the
+    // encoder at the new pixel size instead of keeping the old scale limit.
+    int _pushWidth, _pushHeight;
+    string _pushStreamId = "";
+    string _pushFfmpeg = "";
     long _frames;
     long _dropped;
     double _renderMs;
@@ -576,6 +581,8 @@ public sealed class LiveBookWindow : Window
         if (_push.IsRunning)
         {
             _push.Stop();
+            _pushStreamId = "";
+            _pushWidth = _pushHeight = 0;
             _pushButton.Content = "Push to provider";
             _pushState.Text = "Provider push stopped.";
             return;
@@ -601,14 +608,49 @@ public sealed class LiveBookWindow : Window
             }
         }
         _pushState.Text = $"ffmpeg ready · {ffmpeg}";
-        var (pushWidth, pushHeight) = StreamFrameSize(stream.DisplayId);
+        var pushLayout = CurrentLayout();
+        var pushDisplay = _catalog.FindDisplayOfLayout(pushLayout.Id)?.Id ?? CurrentDisplayId();
+        var (pushWidth, pushHeight) = StreamFrameSize(pushDisplay, pushLayout);
         if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, ffmpeg, pushWidth, pushHeight))
         {
+            _pushStreamId = stream.Id;
+            _pushWidth = pushWidth;
+            _pushHeight = pushHeight;
+            _pushFfmpeg = ffmpeg;
             _pushButton.Content = "Stop provider push";
-            _pushState.Text = "PUSHING · " + stream.Provider + " · programme audio";
+            _pushState.Text = $"PUSHING · {stream.Provider} · programme audio · {pushWidth}×{pushHeight}";
         }
         else
         {
+            _pushButton.Content = "Push to provider";
+            _pushState.Text = "PUSH ERROR · " + (_push.Error ?? "unknown error");
+        }
+    }
+
+    /// <summary>
+    /// Restarts a running provider push when the display or layout size changes, so the encoder
+    /// follows the new pixel dimensions and bitrate instead of keeping its first raster.
+    /// </summary>
+    void SyncPushRaster()
+    {
+        if (!_push.IsRunning || _pushStreamId.Length == 0 || _pushWidth <= 0) return;
+        var stream = _venue.State.Broadcast.Destinations.FirstOrDefault(item =>
+            string.Equals(item.Id, _pushStreamId, StringComparison.OrdinalIgnoreCase));
+        if (stream is null) return;
+        var layout = CurrentLayout();
+        var displayId = _catalog.FindDisplayOfLayout(layout.Id)?.Id ?? CurrentDisplayId();
+        var (width, height) = StreamFrameSize(displayId, layout);
+        if (width == _pushWidth && height == _pushHeight) return;
+        if (string.IsNullOrWhiteSpace(_pushFfmpeg)) return;
+        if (_push.Start(_headend.LocalStreamUrl(stream.Id), _headend.LocalAudioUrl(stream.Id), stream.ServerUrl, stream.StreamKey, _pushFfmpeg, width, height))
+        {
+            _pushWidth = width;
+            _pushHeight = height;
+            _pushState.Text = $"PUSHING · {stream.Provider} · programme audio · {width}×{height}";
+        }
+        else
+        {
+            _pushStreamId = "";
             _pushButton.Content = "Push to provider";
             _pushState.Text = "PUSH ERROR · " + (_push.Error ?? "unknown error");
         }
@@ -895,6 +937,8 @@ public sealed class LiveBookWindow : Window
         else
         {
             _push.Stop();
+            _pushStreamId = "";
+            _pushWidth = _pushHeight = 0;
             _pushButton.Content = "Push to provider";
             _runButton.Content = "Go live";
             _status.Text = "STREAM STUDIO STOPPED · the last delivered frame remains available until the next start";
@@ -941,7 +985,7 @@ public sealed class LiveBookWindow : Window
                 // instead of a hard-coded 1080p, so a QHD or 4K display keeps its detail and a
                 // 720p display is never blown up into a soft 1080p frame.
                 var mainDisplayId = _catalog.FindDisplayOfLayout(layout.Id)?.Id ?? CurrentDisplayId();
-                var (width, height) = StreamFrameSize(mainDisplayId);
+                var (width, height) = StreamFrameSize(mainDisplayId, layout);
                 // View size, bitmap size and frame size are one number here: the stage is measured and
                 // arranged at the raster, the bitmap is made at the raster, and it is that raster that
                 // is sent, so nothing can land in a corner of a larger canvas.
@@ -967,6 +1011,7 @@ public sealed class LiveBookWindow : Window
                 var streams = StreamDestinations().Where(item => item.Enabled).ToList();
                 if (streams.Count > 0) PublishFrame(streams[0].Id, bitmap, width, height);
                 RenderExtraStreams(streams.Skip(1).ToList());
+                SyncPushRaster();
                 _frames++;
                 var now = DateTime.UtcNow;
                 var interval = Math.Max(0.001, (now - _lastRender).TotalSeconds);
@@ -1186,9 +1231,9 @@ public sealed class LiveBookWindow : Window
             try
             {
                 var (layout, displayId) = ResolveStreamPicture(stream);
-                // Each stream carries the raster of the display it follows, so a stream of the 4K
-                // programme feed and a stream of a 720p ribbon do not share one size.
-                var (width, height) = StreamFrameSize(displayId);
+                // Each stream carries the pixel size of the layout it follows (or the display's
+                // own canvas), so a stream changes pixels when that display is resized.
+                var (width, height) = StreamFrameSize(displayId, layout);
                 var key = layout.Id + "|" + displayId + "|" + width + "x" + height;
                 if (!_extraFrames.TryGetValue(stream.Id, out var frame) || frame.Key != key)
                 {
@@ -1232,15 +1277,15 @@ public sealed class LiveBookWindow : Window
     }
 
     /// <summary>
-    /// The frame size one stream carries: the display's chosen raster, raised to the layout's own
-    /// size when the artwork is larger. A 4K display therefore streams at 3840 × 2160, and a 4K
-    /// layout is not reduced to 1080p. The shape is the display's or the artwork's own, and odd
-    /// sizes are made even for the encoder.
+    /// The frame size one stream carries: the layout's own canvas pixels when a layout is given,
+    /// so resizing the display to more or fewer pixels changes the real delivered stream size in
+    /// both directions. Only a missing layout falls back to the display's chosen raster. Odd sizes
+    /// are made even for the encoder.
     /// </summary>
-    (int Width, int Height) StreamFrameSize(string? displayId)
+    (int Width, int Height) StreamFrameSize(string? displayId, ScorebugLayout? layout = null)
     {
         var display = displayId is null ? _catalog.ActiveDisplay : _catalog.FindDisplay(displayId) ?? _catalog.ActiveDisplay;
-        var layout = display is null ? CurrentLayout() : _catalog.PublishedCompositeOf(display.Id);
+        layout ??= display is null ? CurrentLayout() : _catalog.PublishedCompositeOf(display.Id);
         return BroadcastStandards.FrameSize(display?.Broadcast, layout);
     }
 

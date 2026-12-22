@@ -37,7 +37,7 @@ public static class BroadcastRenderer
         if (!Application.Current.Dispatcher.CheckAccess())
             throw new InvalidOperationException("Broadcast rendering must run on the UI thread.");
         width = Math.Clamp(width, 320, 3840);
-        height = Math.Clamp(height, 240, 2160);
+        height = Math.Clamp(height, 180, 2160);
         var clock = Stopwatch.StartNew();
 
         BitmapSource? overlayBitmap = null;
@@ -96,8 +96,10 @@ public static class BroadcastRenderer
     {
         var display = catalog.FindDisplayOfLayout(layout.Id);
         var profile = display?.Broadcast ?? new BroadcastProfile();
-        var standard = profile.Raster;
-        return Render(catalog, engine, playback, layout, standard.Width, standard.Height, background, includeScorebug);
+        // Follow the layout's actual canvas size so changing the display size changes the real
+        // rendered pixels for graphics output too, both larger and smaller.
+        var (width, height) = BroadcastStandards.FrameSize(profile, layout);
+        return Render(catalog, engine, playback, layout, width, height, background, includeScorebug);
     }
 
     static BitmapSource Snapshot(FrameworkElement element, int width, int height)

@@ -18,14 +18,19 @@ public static class PeriodDisplay
     /// or null to use the game-wide choice in <see cref="GameState.QuarterDisplayFormat"/>.</param>
     public static string Format(GameState state, string? formatOverride = null)
     {
-        // Overtime is its own label: the fifth quarter is OT, the sixth 2OT, and so on.
+        var format = formatOverride is "Full" or "Short" or "BeforeQ" or "Number" or "Ordinal" ? formatOverride : state.QuarterDisplayFormat;
+        var quarter = state.PeriodLabel.Equals("Quarter", StringComparison.OrdinalIgnoreCase);
+        if (!quarter) format = "Full";
+        // Overtime is its own label: the fifth quarter is OT, the sixth 2OT, and so on. The Full
+        // quarter style (Quarter 1, Quarter 2) spells overtime out as Overtime; the all-caps or
+        // lowercase choice belongs to the element in ScoreboardTemplates.Bind.
         if (state.TotalPeriods > 0 && state.Period > state.TotalPeriods)
         {
             var overtime = state.Period - state.TotalPeriods;
+            if (quarter && format == "Full")
+                return overtime == 1 ? "Overtime" : $"{overtime}Overtime";
             return overtime == 1 ? "OT" : $"{overtime}OT";
         }
-        var format = formatOverride is "Full" or "Short" or "BeforeQ" or "Number" or "Ordinal" ? formatOverride : state.QuarterDisplayFormat;
-        if (!state.PeriodLabel.Equals("Quarter", StringComparison.OrdinalIgnoreCase)) format = "Full";
         // 1Q, 2Q, 3Q puts the number before the Q: the same style some scoreboards use.
         if (format == "BeforeQ") return $"{state.Period}Q";
         var label = format switch

@@ -36,6 +36,7 @@ public partial class ShowWindow : Window
         // repaints the designed dark panels to the generic window surface and makes the page look
         // like a different application.
         showBoard.SetCuePanelVisible(false);
+        showBoard.SetPreviewLayoutProvider(id => _program?.LayoutFor(id));
         showBoard.Background = Frozen(Color.FromRgb(0x00, 0x00, 0x00));
         ShowHost.Content = showBoard;
         Loaded += (_, _) =>
@@ -91,6 +92,7 @@ public partial class ShowWindow : Window
         MacroBadge.Text = $"{_engine.State.Macros.Count} MACROS";
         StatusText.Text = $"SHOW READY · {_catalog.ActiveDisplay.Name} · {_engine.State.Macros.Count} macros";
         SyncDisplayPickers();
+        ShowBoard.RefreshMonitors();
     }
 
     /// <summary>

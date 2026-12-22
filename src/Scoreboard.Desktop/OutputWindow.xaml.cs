@@ -62,6 +62,9 @@ public partial class OutputWindow : Window
     // Layout dimensions only change when the catalog or published layout changes. Reading the
     // published composite on every clock tick allocated a new composite layout once a second.
     bool _layoutDirty = true;
+    // The pixel size the window was last fitted to. A canvas or display size change while the
+    // audience window is open refits it to the new pixel size, more or fewer pixels.
+    int _rasterWidth, _rasterHeight;
     string _backgroundKey = "";
     bool _annotationEffectsAttached;
     bool _highlighter;
@@ -1398,7 +1401,22 @@ public partial class OutputWindow : Window
         : $"ScorePlus — {DisplayName} Audience Output";
     public void Publish(){_displayState=_engine.CloneState();Update();_scorebugView.Refresh();}
     /// <summary>A design or layer publish already rebuilt the view; only the operator labels need a repaint.</summary>
-    void CatalogChanged(){_layoutDirty=true;Update();}
+    void CatalogChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(CatalogChanged)); return; }
+        _layoutDirty=true;
+        // Resizing the canvas/display while the audience or telestrator window is open must change
+        // its real pixel size to match, in both directions.
+        if (IsLoaded && RasterSizeChanged()) FitToDisplayRaster(force:true);
+        Update();
+    }
+    bool RasterSizeChanged()
+    {
+        var display=_catalog.FindDisplay(_displayId);
+        var layout=_catalog.PublishedCompositeOf(_displayId);
+        var (pixelWidth,pixelHeight)=BroadcastStandards.FrameSize(display?.Broadcast,layout);
+        return pixelWidth!=_rasterWidth||pixelHeight!=_rasterHeight;
+    }
     /// <summary>Opens a staged layout's hand-over video before the layout is sent to air.</summary>
     public void PrepareTransition(ScorebugLayout layout)=>_scorebugView.PrepareTransition(layout);
     /// <summary>Re-creates the on-air visuals; used when a new game replaces everything.</summary>
@@ -1501,20 +1519,26 @@ public partial class OutputWindow : Window
     }
 
     /// <summary>
-    /// Opens the audience window at the display's own raster, up to 4K, instead of a fixed
-    /// 1280 × 720 box. The window is fitted to the monitor's work area so it still fits on screen;
-    /// the artwork itself is vector-scaled by the canvas, so a 4K display gets the full detail.
+    /// Opens the audience or telestrator window at the layout's own pixel size, up to 4K, instead
+    /// of a fixed 1280 × 720 box. The window is fitted to the monitor's work area so it still fits
+    /// on screen; the artwork itself is vector-scaled by the canvas, so a 4K display gets the full
+    /// detail and a smaller canvas gets fewer pixels. When the size changes while open, the window
+    /// refits to the new pixel size.
     /// </summary>
-    void FitToDisplayRaster()
+    void FitToDisplayRaster(bool force=false)
     {
-        if (WindowState != WindowState.Normal) return;
-        // An operator or a caller that already chose a size keeps it; only the default 1280 × 720
-        // window is grown to the display's raster.
-        if (!double.IsFinite(Width) || !double.IsFinite(Height)
-            || Math.Abs(Width - 1280) > 1 || Math.Abs(Height - 720) > 1) return;
         var display = _catalog.FindDisplay(_displayId);
         var layout = _catalog.PublishedCompositeOf(_displayId);
         var (pixelWidth, pixelHeight) = BroadcastStandards.FrameSize(display?.Broadcast, layout);
+        var changed = pixelWidth != _rasterWidth || pixelHeight != _rasterHeight;
+        _rasterWidth = pixelWidth;
+        _rasterHeight = pixelHeight;
+        if (WindowState != WindowState.Normal) return;
+        // An operator or a caller that already chose a size keeps it; only the default 1280 × 720
+        // window is grown to the display's raster, unless the display size itself changed.
+        if (!force && (!double.IsFinite(Width) || !double.IsFinite(Height)
+            || Math.Abs(Width - 1280) > 1 || Math.Abs(Height - 720) > 1)) return;
+        if (force && !changed) return;
         var dpi = VisualTreeHelper.GetDpi(this);
         var work = SystemParameters.WorkArea;
         var naturalWidth = pixelWidth / Math.Max(0.1, dpi.DpiScaleX);

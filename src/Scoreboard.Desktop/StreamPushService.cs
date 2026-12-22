@@ -160,9 +160,9 @@ public sealed class StreamPushService : IDisposable
 
     /// <summary>
     /// The ffmpeg command for one provider push. The scale filter never upscales and never exceeds
-    /// the frame the console rendered, so a 4K display is sent as 4K and a 720p display stays 720p.
-    /// The bitrate follows the pixel count: 4K gets 24 Mbps, QHD/1440p gets 14 Mbps, and 1080p or
-    /// smaller keeps 6 Mbps.
+    /// the frame the console rendered, so the encoder follows the display/layout size, including
+    /// fewer pixels after a downscale. The bitrate follows the pixel count: 4K gets 24 Mbps,
+    /// QHD/1440p gets 14 Mbps, and 1080p or smaller keeps 6 Mbps.
     /// </summary>
     internal static string BuildArguments(string localStreamUrl, string localAudioUrl, string target,
         int frameWidth = 0, int frameHeight = 0)

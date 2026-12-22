@@ -76,7 +76,7 @@ public partial class ControlPanelView : UserControl
     string _statsSignature = "";
     string _statsPageRendered = "";
     int _statPage;
-    const int StatPageSize = 9;
+    const int StatPageSize = 12;
     bool _syncingLive;
     bool _clockMessageSync;
     bool _loadingNames;
@@ -752,13 +752,14 @@ public partial class ControlPanelView : UserControl
     }
 
     /// <summary>
-    /// Custom values use a compact one-line stepper, two per row. The full score-style stack was
-    /// too tall to show a useful starter set without turning the card into a scroll box.
+    /// Custom values use a compact one-line stepper, four per row and three rows a page. The full
+    /// score-style stack was too tall to show a useful starter set without turning the card into a
+    /// scroll box.
     /// </summary>
     FrameworkElement BuildStatRow(GameStat stat)
     {
         // The row grows to its content. Paging, not scrolling, keeps the list inside the card.
-        var host = new Grid { MinHeight = 37, Margin = new Thickness(0, 0, 3, 2), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, ClipToBounds = true, ToolTip = stat.Name };
+        var host = new Grid { MinHeight = 34, Margin = new Thickness(0, 0, 2, 2), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, ClipToBounds = true, ToolTip = stat.Name };
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -766,7 +767,7 @@ public partial class ControlPanelView : UserControl
 
         var caption = new TextBlock
         {
-            Text = stat.Name.ToUpperInvariant(), FontSize = 9, FontWeight = FontWeights.SemiBold,
+            Text = stat.Name.ToUpperInvariant(), FontSize = 8.5, FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(1, 0, 0, 0), ToolTip = stat.Name
@@ -776,9 +777,9 @@ public partial class ControlPanelView : UserControl
         var rowActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var pin = new Button
         {
-            Content = stat.Pinned ? "★" : "☆", Width = 16, Height = 14, MinWidth = 0, MinHeight = 0,
+            Content = stat.Pinned ? "★" : "☆", Width = 14, Height = 12, MinWidth = 0, MinHeight = 0,
             Padding = new Thickness(0), Margin = new Thickness(0),
-            FontSize = 10, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            FontSize = 9, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             Foreground = stat.Pinned ? new SolidColorBrush(Color.FromRgb(0xFF, 0xD1, 0x66)) : new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
             ToolTip = stat.Pinned ? $"Unpin {stat.Name} from the first page" : $"Pin {stat.Name} to the first page"
         };
@@ -790,9 +791,9 @@ public partial class ControlPanelView : UserControl
         rowActions.Children.Add(pin);
         var remove = new Button
         {
-            Content = "×", Width = 14, Height = 14, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
+            Content = "×", Width = 12, Height = 12, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
             Margin = new Thickness(0),
-            FontSize = 9, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            FontSize = 8, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), ToolTip = $"Remove {stat.Name}"
         };
         remove.Click += (_, _) => _engine.RemoveStat(stat.Id);
@@ -800,7 +801,7 @@ public partial class ControlPanelView : UserControl
         Grid.SetColumn(rowActions, 1);
         host.Children.Add(rowActions);
 
-        var controls = new Grid { Margin = new Thickness(0, 1, 0, 0) };
+        var controls = new Grid { Margin = new Thickness(0, 0.5, 0, 0) };
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -812,9 +813,9 @@ public partial class ControlPanelView : UserControl
         {
             var button = new Button
             {
-                Content = text, Width = 20, Height = 22, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
+                Content = text, Width = 18, Height = 22, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
                 Margin = new Thickness(0),
-                FontSize = 12, FontWeight = FontWeights.Bold, ToolTip = tip
+                FontSize = 10, FontWeight = FontWeights.Bold, ToolTip = tip
             };
             button.Click += (_, _) =>
             {
@@ -844,9 +845,9 @@ public partial class ControlPanelView : UserControl
         }
         var box = new TextBox
         {
-            Text = stat.Display, Height = 22, MinHeight = 22, FontSize = 12, FontWeight = FontWeights.SemiBold,
+            Text = stat.Display, Height = 22, MinHeight = 22, FontSize = 11, FontWeight = FontWeights.SemiBold,
             TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(0), Margin = new Thickness(2, 0, 2, 0),
+            Padding = new Thickness(0), Margin = new Thickness(1, 0, 1, 0),
             ToolTip = stat.IsClock
                 ? $"{stat.Name}: type MM:SS or seconds, then press Enter" +
                   (stat.HasClockTarget ? $" · counts to {ClockFormat.FormatTimeOfDay(stat.ClockTargetSeconds)}" : "") +

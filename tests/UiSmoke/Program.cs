@@ -1068,7 +1068,7 @@ internal static class Program
             if (macroEditor.Visibility != Visibility.Collapsed || macroDock.FindName("MacroEditorSplitter") is not GridSplitter { Visibility: Visibility.Collapsed })
                 throw new Exception("FAIL: the macro editor could not be hidden to make room for more buttons");
             // The show page opens on four monitors: both clip fills, the live programme and the
-            // staged preview. The first press stages a macro; the second sends it live.
+            // working preview. One press runs the macro; the preview monitor follows it at once.
             var showMonitors = macroDock.FindName("ShowMonitors") as UniformGrid;
             if (showMonitors is null || showMonitors.Visibility != Visibility.Visible || showMonitors.Children.Count != 4)
                 throw new Exception($"FAIL: the show page does not show its four monitors ({showMonitors?.Children.Count ?? 0})");
@@ -3588,7 +3588,7 @@ internal static class Program
             var nextPage = (Button)view.FindName("StatsNextButton")!;
             if (pageLabel.Text != "1 / 2" || !nextPage.IsEnabled)
                 throw new Exception($"FAIL: custom values did not page ({pageLabel.Text})");
-            // A full page is nine values in three rows; none may be clipped by the card background.
+            // A full page is twelve values in three rows (four per row); none may be clipped by the card background.
             var consoleStatsHost = (Panel)view.FindName("StatsHost")!;
             var statsViewportBottom = Bounds(statsScroller).Bottom;
             foreach (FrameworkElement statRow in consoleStatsHost.Children)

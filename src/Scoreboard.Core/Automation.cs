@@ -122,7 +122,13 @@ public enum AutomationActionKind
     /// </summary>
     PlayMedia,
     /// <summary>Changes what the audience clock shows: the time, Final, End of Reg. or Halftime.</summary>
-    ClockMessage
+    ClockMessage,
+    /// <summary>
+    /// Changes the quarter style one element prints — Quarter 1, Q1, 1Q, 1 or 1st — while the rule
+    /// matches, and puts the element's own style back when it stops. <see cref="AutomationAction.Value"/>
+    /// stores the <see cref="PeriodDisplay"/> format key, or empty for the game's own choice.
+    /// </summary>
+    SetQuarterStyle
 }
 
 /// <summary>When an action runs in a rule whose conditions include a wait-until step.</summary>
@@ -223,6 +229,12 @@ public sealed class AutomationAction
     /// <summary>How far a pixel may be from the key color and still disappear, 0–1.</summary>
     public double MediaChromaTolerance { get; set; } = 0.16;
 
+    /// <summary>
+    /// For Resize: scale width and height together so the element keeps its proportions instead of
+    /// being stretched. A height change drives the scale when one is given, otherwise the width change.
+    /// </summary>
+    public bool Linked { get; set; }
+
     public AutomationAction Copy() => new()
     {
         Kind = Kind,
@@ -236,7 +248,8 @@ public sealed class AutomationAction
         MediaStartSeconds = MediaStartSeconds,
         MediaTag = MediaTag,
         MediaChromaColor = MediaChromaColor,
-        MediaChromaTolerance = MediaChromaTolerance
+        MediaChromaTolerance = MediaChromaTolerance,
+        Linked = Linked
     };
 }
 
@@ -421,8 +434,38 @@ public static class AutomationRules
         (AutomationActionKind.SetBold, "Bold"),
         (AutomationActionKind.SetItalic, "Italic"),
         (AutomationActionKind.PlayMedia, "Play Media · mark in · chroma"),
-        (AutomationActionKind.ClockMessage, "Clock Shows")
+        (AutomationActionKind.ClockMessage, "Clock Shows"),
+        (AutomationActionKind.SetQuarterStyle, "Quarter Style")
     ];
+
+    /// <summary>Quarter styles a SetQuarterStyle action can choose. Empty is the game's own choice.</summary>
+    public static readonly (string Key, string Label)[] QuarterStyles =
+        new[] { ("", "Game default") }.Concat(PeriodDisplay.Formats).ToArray();
+
+    /// <summary>True for a value a SetQuarterStyle action can store: a format key or the game-default blank.</summary>
+    public static bool IsQuarterStyle(string? value)
+    {
+        var text = (value ?? "").Trim();
+        return text.Length == 0 || text is "Full" or "Short" or "BeforeQ" or "Number" or "Ordinal";
+    }
+
+    /// <summary>Maps a typed, saved or legacy quarter-style value to a PeriodDisplay format key (blank = game default).</summary>
+    public static string NormalizeQuarterStyle(string? value)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return "";
+        foreach (var option in PeriodDisplay.Formats)
+            if (string.Equals(option.Key, text, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(option.Label, text, StringComparison.OrdinalIgnoreCase))
+                return option.Key;
+        return "Full";
+    }
+
+    public static string QuarterStyleLabel(string? value)
+    {
+        var key = NormalizeQuarterStyle(value);
+        return QuarterStyles.FirstOrDefault(option => option.Key == key).Label ?? "Quarter 1";
+    }
 
     /// <summary>Actions that change nothing but dynamic text styling on the target element.</summary>
     public static bool IsStyleAction(AutomationActionKind kind) => kind is
@@ -754,6 +797,8 @@ public static class AutomationRules
                 // hand-edited value cannot make the audience clock fall back to the time.
                 if (action.Kind == AutomationActionKind.ClockMessage)
                     action.Value = ClockMessageLabel(ParseClockMessage(action.Value));
+                if (action.Kind == AutomationActionKind.SetQuarterStyle)
+                    action.Value = NormalizeQuarterStyle(action.Value);
             }
             normalized.Add(rule);
         }
@@ -789,7 +834,8 @@ public static class AutomationRules
             AutomationActionKind.SetOpacity => $"{target} opacity → {action.Number:0.##}",
             AutomationActionKind.MoveBy => $"{target} move → {action.Number:0.#}, {action.Number2:0.#}",
             AutomationActionKind.MoveTo => $"{target} move to {action.Number:0.#}, {action.Number2:0.#}",
-            AutomationActionKind.Resize => $"{target} resize → {action.Number:0.#} × {action.Number2:0.#}",
+            AutomationActionKind.Resize =>
+                $"{target} resize → {Signed(action.Number)} × {Signed(action.Number2)}" + (action.Linked ? " · linked" : ""),
             AutomationActionKind.Show => $"{target} show",
             AutomationActionKind.Hide => $"{target} hide",
             AutomationActionKind.SetText => $"{target} text → “{action.Value}”",
@@ -804,7 +850,10 @@ public static class AutomationRules
             AutomationActionKind.SetBold => $"{target} bold → {(action.Number >= 0.5 ? "on" : "off")}",
             AutomationActionKind.SetItalic => $"{target} italic → {(action.Number >= 0.5 ? "on" : "off")}",
             AutomationActionKind.ClockMessage => $"clock shows → {ClockMessageLabel(ParseClockMessage(action.Value))}",
+            AutomationActionKind.SetQuarterStyle => $"{target} quarter style → {QuarterStyleLabel(action.Value)}",
             _ => action.Kind.ToString()
         };
     }
+
+    static string Signed(double value) => $"{(value >= 0 ? "+" : "")}{value:0.#}";
 }

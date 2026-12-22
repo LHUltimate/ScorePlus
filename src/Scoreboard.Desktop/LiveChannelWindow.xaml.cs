@@ -675,10 +675,9 @@ public partial class LiveChannelWindow : Window
     }
 
     /// <summary>
-    /// The size a stream frame is drawn at: the display's chosen raster, raised to the layout's own
-    /// size when the artwork is larger. A 4K display therefore streams at 4K, and a 720p display
-    /// stays 720p instead of being blown up. A channel with no display profile uses the layout's
-    /// shape at the default 1080p raster.
+    /// The size a stream frame is drawn at: the layout's own canvas pixels, so resizing a display
+    /// to more or fewer pixels changes the real delivered stream size in both directions. A
+    /// missing layout falls back to the display's chosen raster; odd sizes are made even.
     /// </summary>
     static (int Width, int Height) StreamSize(ScorebugLayout layout, BroadcastProfile? profile = null) =>
         BroadcastStandards.FrameSize(profile, layout);

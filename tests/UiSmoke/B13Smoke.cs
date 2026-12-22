@@ -818,6 +818,73 @@ internal static class B13Smoke
             }
             finally { try { if (File.Exists(previewRulePath)) File.Delete(previewRulePath); } catch { } }
 
+            // ---------- conditional quarter style and linked additive resize ----------
+            var styleRulePath = Path.Combine(Path.GetTempPath(), $"smoke-b13-style-{Guid.NewGuid():N}.json");
+            try
+            {
+                var styleCatalog = new ScorebugCatalog(styleRulePath);
+                var styleEngine = new GameEngine();
+                styleEngine.NewGame("football");
+                styleEngine.SetPeriod(4);
+                var quarterElement = new ScorebugElement
+                {
+                    Name = "Quarter label", Content = "{{PERIOD}}", X = 100, Y = 100, Width = 200, Height = 80, PeriodFormat = "Short"
+                };
+                var scoreElement = new ScorebugElement
+                {
+                    Name = "Score label", Content = "{{HOME_SCORE}}", X = 100, Y = 200, Width = 200, Height = 80
+                };
+                styleCatalog.Update(layout => { layout.Elements.Add(quarterElement); layout.Elements.Add(scoreElement); });
+                var styleLayout = styleCatalog.Layout;
+                var quarterTarget = styleLayout.Elements.First(element => element.Name == "Quarter label");
+                var scoreTarget = styleLayout.Elements.First(element => element.Name == "Score label");
+                var styleRule = new AutomationRule { Name = "Overtime style", LayoutId = styleLayout.Id };
+                styleRule.Conditions.Add(new AutomationCondition
+                {
+                    Field = AutomationField.Period, Operator = AutomationOperator.GreaterOrEqual, Value = 5
+                });
+                styleRule.Actions.Add(new AutomationAction
+                {
+                    Kind = AutomationActionKind.SetQuarterStyle, LayoutId = styleLayout.Id,
+                    ElementId = quarterTarget.Id, Value = "Full"
+                });
+                styleRule.Actions.Add(new AutomationAction
+                {
+                    Kind = AutomationActionKind.Resize, LayoutId = styleLayout.Id,
+                    ElementId = scoreTarget.Id, Number = -5, Number2 = -5, Linked = true
+                });
+                styleCatalog.UpdateAutomations(styleCatalog.ActiveDisplay.Id, [styleRule]);
+                using (var styleRuntime = new AutomationRuntime(styleCatalog, styleEngine))
+                {
+                    var before = styleRuntime.Effective(styleCatalog.ActiveDisplay.Id, styleLayout);
+                    if (before.Elements.First(element => element.Id == scoreTarget.Id).Width != 200
+                        || before.Elements.First(element => element.Id == quarterTarget.Id).PeriodFormat != "Short")
+                        Fail("a quarter-style or resize conditional applied before its condition matched");
+                    styleEngine.SetPeriod(5);
+                    var after = styleRuntime.Effective(styleCatalog.ActiveDisplay.Id, styleLayout);
+                    var patchedQuarter = after.Elements.First(element => element.Id == quarterTarget.Id);
+                    var patchedScore = after.Elements.First(element => element.Id == scoreTarget.Id);
+                    if (patchedQuarter.PeriodFormat != "Full")
+                        Fail($"the quarter-style conditional did not switch the element to Full ({patchedQuarter.PeriodFormat})");
+                    if (Math.Abs(patchedScore.Height - 75) > 0.001 || Math.Abs(patchedScore.Width - 187.5) > 0.001)
+                        Fail($"the linked resize did not subtract 5 from both sides in proportion ({patchedScore.Width:0.##}×{patchedScore.Height:0.##})");
+                    var upper = ScoreboardTemplates.Bind(patchedQuarter.Content, styleEngine.State, patchedQuarter.PeriodFormat, periodLowercase: false);
+                    var lower = ScoreboardTemplates.Bind(patchedQuarter.Content, styleEngine.State, patchedQuarter.PeriodFormat, periodLowercase: true);
+                    if (upper != "OVERTIME" || lower != "Overtime")
+                        Fail($"the Full quarter style in overtime printed {upper} and {lower}, not OVERTIME and Overtime");
+                    if (styleLayout.Elements.First(element => element.Id == quarterTarget.Id).PeriodFormat != "Short"
+                        || styleLayout.Elements.First(element => element.Id == scoreTarget.Id).Width != 200)
+                        Fail("a conditional changed the saved layout instead of only the live preview copy");
+                    styleEngine.SetPeriod(4);
+                    var restored = styleRuntime.Effective(styleCatalog.ActiveDisplay.Id, styleLayout);
+                    if (restored.Elements.First(element => element.Id == scoreTarget.Id).Width != 200
+                        || restored.Elements.First(element => element.Id == quarterTarget.Id).PeriodFormat != "Short")
+                        Fail("the element did not return to its own size and quarter style after the condition cleared");
+                }
+                Console.WriteLine("PASS: conditionals can switch an element to the Overtime quarter style and resize it additively with linked proportions");
+            }
+            finally { try { if (File.Exists(styleRulePath)) File.Delete(styleRulePath); } catch { } }
+
             // ---------- preview sharing ignores layer edits and layer takes ----------
             var selectionPath = Path.Combine(Path.GetTempPath(), $"smoke-b13-selection-{Guid.NewGuid():N}.json");
             try

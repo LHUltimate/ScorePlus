@@ -453,8 +453,10 @@ public sealed class AutomationRuntime : IDisposable
         public double? Y { get; set; }
         public double? DeltaX { get; set; }
         public double? DeltaY { get; set; }
-        public double? Width { get; set; }
-        public double? Height { get; set; }
+        public double? DeltaWidth { get; set; }
+        public double? DeltaHeight { get; set; }
+        public bool ResizeLinked { get; set; }
+        public string? QuarterStyle { get; set; }
         public bool? Visible { get; set; }
         public bool? Bold { get; set; }
         public bool? Italic { get; set; }
@@ -465,7 +467,8 @@ public sealed class AutomationRuntime : IDisposable
             text.Append(TextColor).Append('|').Append(BackgroundColor).Append('|').Append(BorderColor)
                 .Append('|').Append(Content).Append('|').Append(Opacity).Append('|').Append(X)
                 .Append('|').Append(Y).Append('|').Append(DeltaX).Append('|').Append(DeltaY)
-                .Append('|').Append(Width).Append('|').Append(Height).Append('|').Append(Visible)
+                .Append('|').Append(DeltaWidth).Append('|').Append(DeltaHeight).Append('|').Append(ResizeLinked)
+                .Append('|').Append(QuarterStyle is null ? "\u0001" : "\u0002" + QuarterStyle).Append('|').Append(Visible)
                 .Append('|').Append(Bold).Append('|').Append(Italic).Append('|').Append(ClockDecimals);
         }
 
@@ -500,8 +503,14 @@ public sealed class AutomationRuntime : IDisposable
                     Y = number2;
                     break;
                 case AutomationActionKind.Resize:
-                    Width = Math.Max(1, number);
-                    Height = Math.Max(1, number2);
+                    // Resize adds or subtracts from the element's own size; it never sets an
+                    // absolute width and height. Linked scales both sides together.
+                    DeltaWidth = (DeltaWidth ?? 0) + number;
+                    DeltaHeight = (DeltaHeight ?? 0) + number2;
+                    if (action.Linked) ResizeLinked = true;
+                    break;
+                case AutomationActionKind.SetQuarterStyle:
+                    QuarterStyle = AutomationRules.NormalizeQuarterStyle(action.Value);
                     break;
                 case AutomationActionKind.Show:
                     Visible = true;
@@ -553,8 +562,29 @@ public sealed class AutomationRuntime : IDisposable
             if (Y is { } y) element.Y = y;
             if (DeltaX is { } deltaX) element.X += deltaX;
             if (DeltaY is { } deltaY) element.Y += deltaY;
-            if (Width is { } width) element.Width = width;
-            if (Height is { } height) element.Height = height;
+            if (DeltaWidth is { } deltaWidth || DeltaHeight is { } deltaHeight)
+            {
+                var dx = DeltaWidth ?? 0;
+                var dy = DeltaHeight ?? 0;
+                var width = Math.Max(1, element.Width);
+                var height = Math.Max(1, element.Height);
+                if (ResizeLinked)
+                {
+                    // A height change drives the uniform scale, otherwise a width change does, so
+                    // the element keeps its shape instead of being stretched.
+                    var factor = 1.0;
+                    if (Math.Abs(dy) > 0.0001) factor = (height + dy) / height;
+                    else if (Math.Abs(dx) > 0.0001) factor = (width + dx) / width;
+                    element.Width = Math.Max(1, width * factor);
+                    element.Height = Math.Max(1, height * factor);
+                }
+                else
+                {
+                    element.Width = Math.Max(1, width + dx);
+                    element.Height = Math.Max(1, height + dy);
+                }
+            }
+            if (QuarterStyle is not null) element.PeriodFormat = QuarterStyle.Length == 0 ? null : QuarterStyle;
             if (Visible is { } visible) element.Visible = visible;
             if (Bold is { } bold) element.Bold = bold;
             if (Italic is { } italic) element.Italic = italic;

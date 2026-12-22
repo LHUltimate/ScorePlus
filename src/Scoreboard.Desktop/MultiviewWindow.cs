@@ -13,7 +13,7 @@ using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
-public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Blank }
+public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Blank, ClipFillA, ClipFillB, ReplayPreviewA, ReplayPreviewB }
 
 /// <summary>A flattened tile for the browser multiview. It carries the saved source, not the
 /// desktop window's live controls, so a browser page can render the same wall without one open.</summary>
@@ -158,6 +158,13 @@ public sealed class MultiviewWindow : Window
     readonly DispatcherTimer _idle = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly List<TileConfig> _tiles = [];
     readonly List<ScorebugCanvasView> _canvasViews = [];
+    // Program preview tiles draw the working (preview) game and staged layout, so they refresh
+    // when the working engine or an automation rule changes instead of waiting for a program take.
+    readonly List<ScorebugCanvasView> _programPreviewViews = [];
+    // Updaters for the shared feed tiles (Live Clips fills and Replay Switch previews). They stay
+    // subscribed to the buses through the buses' Changed events and are rebuilt with the wall.
+    readonly List<Action> _feedUpdaters = [];
+    bool _programRefreshQueued;
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _cameraHandlers = [];
     string _signature = "";
     bool _rendering;
@@ -240,6 +247,11 @@ public sealed class MultiviewWindow : Window
 
         SyncReplayFeed();
         _program.Changed += ProgramChanged;
+        _engine.Changed += WorkingEngineChanged;
+        _automation.Changed += WorkingEngineChanged;
+        LiveClipsBus.Shared.Changed += FeedsChanged;
+        LiveClipsBus.Shared.PictureChanged += FeedsChanged;
+        ReplaySwitchBus.Shared.Changed += FeedsChanged;
         RenderTiles();
         _tick.Tick += (_, _) => Refresh();
         _tick.Start();
@@ -701,6 +713,10 @@ public sealed class MultiviewWindow : Window
                 MultiviewSourceKind.AudienceOutput => $"AUDIENCE · {display?.Name ?? "output"}",
                 MultiviewSourceKind.Camera => camera?.Label ?? CameraFeed.CameraName(binding.CameraIndex),
                 MultiviewSourceKind.Replay => "REPLAY · live / recorded preview",
+                MultiviewSourceKind.ClipFillA => "CLIPS · FILL A",
+                MultiviewSourceKind.ClipFillB => "CLIPS · FILL B",
+                MultiviewSourceKind.ReplayPreviewA => "REPLAY PREVIEW · FILL A",
+                MultiviewSourceKind.ReplayPreviewB => "REPLAY PREVIEW · FILL B",
                 _ => ""
             };
             tiles.Add(new MultiviewBrowserTile(SourceName(kind), label,
@@ -936,6 +952,10 @@ public sealed class MultiviewWindow : Window
         MultiviewSourceKind.AudienceOutput => "audience",
         MultiviewSourceKind.Camera => "camera",
         MultiviewSourceKind.Replay => "replay",
+        MultiviewSourceKind.ClipFillA => "clips-a",
+        MultiviewSourceKind.ClipFillB => "clips-b",
+        MultiviewSourceKind.ReplayPreviewA => "replay-a",
+        MultiviewSourceKind.ReplayPreviewB => "replay-b",
         _ => "blank"
     };
 
@@ -945,6 +965,10 @@ public sealed class MultiviewWindow : Window
         "audience" or "output" => MultiviewSourceKind.AudienceOutput,
         "camera" => MultiviewSourceKind.Camera,
         "replay" => MultiviewSourceKind.Replay,
+        "clips-a" or "clip-fill-a" or "clipsfill-a" => MultiviewSourceKind.ClipFillA,
+        "clips-b" or "clip-fill-b" or "clipsfill-b" => MultiviewSourceKind.ClipFillB,
+        "replay-a" or "replay-preview-a" => MultiviewSourceKind.ReplayPreviewA,
+        "replay-b" or "replay-preview-b" => MultiviewSourceKind.ReplayPreviewB,
         _ => MultiviewSourceKind.Blank
     };
 
@@ -1009,6 +1033,31 @@ public sealed class MultiviewWindow : Window
         foreach (var view in _canvasViews) view.Rebuild();
     }
 
+    /// <summary>
+    /// The working game or an automation rule moved: repaint the program preview tiles at once so
+    /// a staged macro change (for example +4 on the Visitors score) shows on the wall even while
+    /// the audience output still holds the published game. Coalesced on the background dispatcher
+    /// because a burst of score and clock edits raises several events in one turn.
+    /// </summary>
+    void WorkingEngineChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(WorkingEngineChanged); return; }
+        if (_programRefreshQueued) return;
+        _programRefreshQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _programRefreshQueued = false;
+            foreach (var view in _programPreviewViews) view.Refresh();
+        }));
+    }
+
+    /// <summary>A clip or replay fill preview changed on its shared bus: repaint the feed tiles.</summary>
+    void FeedsChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(FeedsChanged); return; }
+        foreach (var update in _feedUpdaters.ToArray()) update();
+    }
+
     /// <summary>Rebuilds the wall's chrome. Canvas views are disposed, camera listeners removed first.</summary>
     void RenderTiles()
     {
@@ -1020,6 +1069,8 @@ public sealed class MultiviewWindow : Window
             _cameraHandlers.Clear();
             foreach (var view in _canvasViews) view.Dispose();
             _canvasViews.Clear();
+            _programPreviewViews.Clear();
+            _feedUpdaters.Clear();
             // The replay view is moved from one tile to the next. Clear its old parent before the
             // tile is rebuilt or WPF refuses to add it to the new one.
             DetachFromParent(_replayBody);
@@ -1283,6 +1334,14 @@ public sealed class MultiviewWindow : Window
                     ?? CameraFeed.CameraName(tile.CameraIndex);
             case MultiviewSourceKind.Replay:
                 return "REPLAY · live / recorded preview";
+            case MultiviewSourceKind.ClipFillA:
+                return "CLIPS · FILL A";
+            case MultiviewSourceKind.ClipFillB:
+                return "CLIPS · FILL B";
+            case MultiviewSourceKind.ReplayPreviewA:
+                return "REPLAY PREVIEW · FILL A";
+            case MultiviewSourceKind.ReplayPreviewB:
+                return "REPLAY PREVIEW · FILL B";
             default:
                 return "";
         }
@@ -1458,6 +1517,12 @@ public sealed class MultiviewWindow : Window
             choices.Add(new SourceChoice(MultiviewSourceKind.AudienceOutput, display.Id, -1, $"AUDIENCE OUTPUT · {display.Name}"));
         if (tile.Kind == MultiviewSourceKind.Replay || !_tiles.Any(other => other.Kind == MultiviewSourceKind.Replay))
             choices.Add(new SourceChoice(MultiviewSourceKind.Replay, "", -1, "REPLAY · live / recorded preview"));
+        // The two clip-server fills and the two Replay Switch preview fills are always available,
+        // so a director can watch them on the wall beside the programme and the cameras.
+        choices.Add(new SourceChoice(MultiviewSourceKind.ClipFillA, "", -1, "CLIPS · FILL A"));
+        choices.Add(new SourceChoice(MultiviewSourceKind.ClipFillB, "", -1, "CLIPS · FILL B"));
+        choices.Add(new SourceChoice(MultiviewSourceKind.ReplayPreviewA, "", -1, "REPLAY PREVIEW · FILL A"));
+        choices.Add(new SourceChoice(MultiviewSourceKind.ReplayPreviewB, "", -1, "REPLAY PREVIEW · FILL B"));
         // Every capture device, whether or not it was added to the media library first. A camera
         // plugged in mid-show can be put on the wall immediately.
         foreach (var device in _session.CameraDevices().OrderBy(device => device.Index))
@@ -1488,6 +1553,14 @@ public sealed class MultiviewWindow : Window
                 return CameraTile(tile.CameraIndex);
             case MultiviewSourceKind.Replay:
                 return _replayBody;
+            case MultiviewSourceKind.ClipFillA:
+                return FeedTile(() => LiveClipsBus.Shared.FillAPicture, "No clip loaded · Live Clips Fill A");
+            case MultiviewSourceKind.ClipFillB:
+                return FeedTile(() => LiveClipsBus.Shared.FillBPicture, "No clip loaded · Live Clips Fill B");
+            case MultiviewSourceKind.ReplayPreviewA:
+                return FeedTile(() => ReplaySwitchBus.Shared.FillAPicture, "No replay loaded · Replay Switch Fill A");
+            case MultiviewSourceKind.ReplayPreviewB:
+                return FeedTile(() => ReplaySwitchBus.Shared.FillBPicture, "No replay loaded · Replay Switch Fill B");
             default:
                 // A spacer is a deliberate black hole in the wall, not a card with instructions.
                 return new Border { Background = Brushes.Black };
@@ -1506,7 +1579,33 @@ public sealed class MultiviewWindow : Window
             displayId: id,
             automation: _automation);
         _canvasViews.Add(view);
+        _programPreviewViews.Add(view);
         return view;
+    }
+
+    /// <summary>A live feed tile fed by a shared picture source (clips fill or replay preview).</summary>
+    UIElement FeedTile(Func<ImageSource?> picture, string emptyText)
+    {
+        var image = new Image { Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        var hint = new TextBlock
+        {
+            Text = emptyText, FontSize = 11, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12)
+        };
+        var host = new Grid { Background = Brushes.Black, ClipToBounds = true };
+        host.Children.Add(image);
+        host.Children.Add(hint);
+        void Update()
+        {
+            var source = picture();
+            if (!ReferenceEquals(image.Source, source)) image.Source = source;
+            hint.Visibility = source is null ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Update();
+        _feedUpdaters.Add(Update);
+        return host;
     }
 
     UIElement AudienceOutput(string displayId)
@@ -1776,11 +1875,18 @@ public sealed class MultiviewWindow : Window
         _meterTick.Stop();
         _idle.Stop();
         _program.Changed -= ProgramChanged;
+        _engine.Changed -= WorkingEngineChanged;
+        _automation.Changed -= WorkingEngineChanged;
+        LiveClipsBus.Shared.Changed -= FeedsChanged;
+        LiveClipsBus.Shared.PictureChanged -= FeedsChanged;
+        ReplaySwitchBus.Shared.Changed -= FeedsChanged;
         foreach (var (feed, handler) in _cameraHandlers) feed.FrameReady -= handler;
         _cameraHandlers.Clear();
         StopMirror();
         foreach (var view in _canvasViews) view.Dispose();
         _canvasViews.Clear();
+        _programPreviewViews.Clear();
+        _feedUpdaters.Clear();
         if (_replayFeed is not null) _replayFeed.FrameReady -= OnReplayFrame;
     }
 }

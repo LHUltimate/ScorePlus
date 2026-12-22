@@ -270,6 +270,7 @@ public sealed class ReplaySwitchWindow : Window
             FlushMarkJournal();
             DetachWall();
             foreach (var fill in _fills) ClosePreview(fill);
+            ReplaySwitchBus.Shared.Clear();
             _rewindPreview.Stop();
             _markJournal.Stop();
             _live.Stop();
@@ -862,6 +863,7 @@ public sealed class ReplaySwitchWindow : Window
         // The fill's picture is painted by its own decoder, so it shows the replay at the moment
         // being taken rather than only the live camera behind it.
         if (CameraFeed.Get(camera.Index).LastFrame is { } latest) fill.Preview.Source = latest;
+        PublishFill(fill);
         _booth?.SelectCamera(camera.Index);
         var depth = Math.Max(1, Depth(camera.Index));
         fill.Rewind.Maximum = depth;
@@ -869,6 +871,7 @@ public sealed class ReplaySwitchWindow : Window
         RefreshFills();
         _status.Text = $"FILL {fill.Name} · {camera.Label} · rewind up to {depth:0}s · TAKE to go to air.";
         ShowRewound(fill);
+        PublishFill(fill);
     }
 
     /// <summary>
@@ -879,10 +882,15 @@ public sealed class ReplaySwitchWindow : Window
     void ShowRewound(Fill? fill)
     {
         if (fill is null || !fill.Ready) return;
-        if (OpenPreview(fill, fill.RewindSeconds, fill.Playing)) return;
+        if (OpenPreview(fill, fill.RewindSeconds, fill.Playing))
+        {
+            PublishFill(fill);
+            return;
+        }
         // Without a finished recording there is no tape to watch, so the live camera is the honest
         // picture.
         if (CameraFeed.Get(fill.CameraIndex).LastFrame is { } live) fill.Preview.Source = live;
+        PublishFill(fill);
     }
 
     /// <summary>
@@ -906,7 +914,9 @@ public sealed class ReplaySwitchWindow : Window
         var feed = new ReplayFeed(Dispatcher);
         feed.FrameReady += picture =>
         {
-            if (!_disposed) fill.Preview.Source = picture;
+            if (_disposed) return;
+            fill.Preview.Source = picture;
+            PublishFill(fill);
         };
         // The preview loops: it reaches the live edge of its angle and starts again from the fill's
         // own moment, so the operator always sees the action rolling while they decide. A clip that
@@ -1007,7 +1017,22 @@ public sealed class ReplaySwitchWindow : Window
             {
                 fill.Preview.Source = live;
             }
+            // Keep Multiview's replay preview tiles on the same picture this desk is preparing.
+            PublishFill(fill);
         }
+    }
+
+    /// <summary>
+    /// Publishes one fill's prepared picture and label for Multiview's replay preview tiles. The
+    /// bus ignores a call that changes nothing, so the live tick can call this freely.
+    /// </summary>
+    void PublishFill(Fill fill)
+    {
+        if (_disposed) return;
+        var label = !fill.Ready ? "No replay camera"
+            : _onAirFill == fill.Index ? $"{fill.CameraLabel} · ON AIR"
+            : $"{fill.CameraLabel} · {fill.RewindSeconds:0.0}s back";
+        ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source);
     }
 
     /// <summary>
@@ -1097,6 +1122,7 @@ public sealed class ReplaySwitchWindow : Window
             fill.RewindText.Text = RewindLabel(fill);
             fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
             RefreshTagBox(fill);
+            PublishFill(fill);
         }
     }
 

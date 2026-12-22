@@ -12,6 +12,9 @@ public sealed class LiveClipsBus
     public static LiveClipsBus Shared { get; } = new();
 
     public event Action? Changed;
+    /// <summary>Raised when only a fill's picture changes, so live video does not repaint every
+    /// monitor on the show page. Multiview and the fill monitors listen here.</summary>
+    public event Action? PictureChanged;
 
     public string FillALabel { get; private set; } = "No clip loaded";
     public string FillBLabel { get; private set; } = "No clip loaded";
@@ -35,6 +38,23 @@ public sealed class LiveClipsBus
             FillBPicture = picture;
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>Updates a fill's live picture without changing its label. Called at preview frame
+    /// rate by Live Clips so the wall and the show page see the moving fill.</summary>
+    public void SetChannelPicture(int channel, ImageSource? picture)
+    {
+        if (channel == 0)
+        {
+            if (ReferenceEquals(FillAPicture, picture)) return;
+            FillAPicture = picture;
+        }
+        else
+        {
+            if (ReferenceEquals(FillBPicture, picture)) return;
+            FillBPicture = picture;
+        }
+        PictureChanged?.Invoke();
     }
 
     public void SetLive(string label, ImageSource? picture)

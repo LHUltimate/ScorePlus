@@ -2017,7 +2017,6 @@ public partial class ScorebugEditorWindow : Window
         // the canvas edge is unmistakable at the top and the bottom.
         DesignCanvas.Background=backdrop;
         RefreshCanvasGrid();
-        RefreshDownscalePreview();
         if(!_canvasLoading)
         {
             _canvasLoading=true;
@@ -2578,6 +2577,9 @@ public partial class ScorebugEditorWindow : Window
         // longer rebuilds the canvas and therefore no longer reloads the panel.
         RefreshColorSwatches();
         UpdateGroupSelectionAdorners();
+        // Any edit, canvas resize or state change repaints the other-size preview only after the
+        // artwork visuals above have their new values and positions.
+        RefreshDownscalePreview();
     }
 
     static bool MentionsClock(string? content) =>
@@ -6216,17 +6218,21 @@ public partial class ScorebugEditorWindow : Window
         }
         targetWidth=Math.Max(32,targetWidth); targetHeight=Math.Max(32,targetHeight);
         var percent=100.0*targetWidth/sourceWidth;
-        DownscalePreviewLabel.Text=$"PREVIEW · {targetWidth} × {targetHeight} · {label} · {percent:0}% of {sourceWidth} × {sourceHeight}";
-        // Draw the preview smaller for smaller targets, measured against a 4K reference frame, so
-        // changing from 4K to 1080p to 480p visibly changes the preview instead of looking identical.
-        var previewScale=Math.Min(1.0,Math.Min(288.0/Math.Max(3840,targetWidth),200.0/Math.Max(2160,targetHeight)));
+        var direction=targetWidth>sourceWidth||targetHeight>sourceHeight?"UPSCALE":"DOWNSCALE";
+        DownscalePreviewLabel.Text=$"PREVIEW · {targetWidth} × {targetHeight} · {label} · {direction} · {percent:0}% of {sourceWidth} × {sourceHeight}";
+        // The preview frame stays readable at every target size but still visibly scales with the
+        // target resolution (4K largest through 480p smallest) and keeps the target's own shape.
+        var relative=Math.Clamp(Math.Sqrt(Math.Max(1,Math.Max(targetWidth,targetHeight))/3840.0),0.4,1.0);
+        var previewScale=Math.Min(288.0*relative/targetWidth,200.0*relative/targetHeight);
         DownscalePreviewFrame.Width=Math.Max(16,targetWidth*previewScale);
         DownscalePreviewFrame.Height=Math.Max(16,targetHeight*previewScale);
-        // Render at the real target raster (up to 4K) with black bars when the aspect differs, then
-        // show that bitmap. Pixels from a low-resolution target are visibly coarser than 4K.
+        // Render the current artwork at the target raster (capped at 4K for memory) with black bars
+        // when the aspect differs. This works in both directions: larger targets upscale the vector
+        // artwork, smaller targets really render fewer pixels.
         try
         {
-            var renderScale=Math.Min(1.0,3840.0/Math.Max(targetWidth,targetHeight));
+            DesignCanvas.UpdateLayout();
+            var renderScale=Math.Min(1.0,Math.Min(3840.0/Math.Max(1,targetWidth),2160.0/Math.Max(1,targetHeight)));
             var renderWidth=Math.Max(1,(int)Math.Round(targetWidth*renderScale));
             var renderHeight=Math.Max(1,(int)Math.Round(targetHeight*renderScale));
             var visual=new DrawingVisual();
@@ -6248,7 +6254,7 @@ public partial class ScorebugEditorWindow : Window
             var bitmap=new RenderTargetBitmap(renderWidth,renderHeight,96,96,PixelFormats.Pbgra32);
             bitmap.Render(visual);
             bitmap.Freeze();
-            RenderOptions.SetBitmapScalingMode(DownscalePreviewImage,BitmapScalingMode.NearestNeighbor);
+            RenderOptions.SetBitmapScalingMode(DownscalePreviewImage,BitmapScalingMode.HighQuality);
             DownscalePreviewImage.Fill=new ImageBrush(bitmap){Stretch=Stretch.Fill};
         }
         catch

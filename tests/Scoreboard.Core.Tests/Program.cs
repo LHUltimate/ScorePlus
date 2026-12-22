@@ -310,7 +310,8 @@ Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,gameClockFin
 overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+2;overtimeLabel.State.ClockSeconds=0;
 Check(ScoreboardTemplates.Bind("{{GAME_CLOCK}}",overtimeLabel.State,gameClockFinalStyle:GameClockFinalStyle.FinalOTCount)=="Final/2OT","the counted overtime style prints Final/2OT after two overtimes");
 overtimeLabel.State.Period=overtimeLabel.State.TotalPeriods+1;overtimeLabel.State.ClockSeconds=0;
-engine.NewGame("football");engine.SetPeriod(5);Check(PeriodDisplay.Format(engine.State)=="OT","a fifth football period prints OT");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2OT","a sixth football period prints 2OT");
+engine.NewGame("football");engine.SetPeriod(5);Check(PeriodDisplay.Format(engine.State)=="Overtime"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State)=="OVERTIME"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State,periodLowercase:true)=="Overtime","a fifth football period in the Full quarter style reads OVERTIME, or Overtime when lowercase is enabled");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2Overtime"&&ScoreboardTemplates.Bind("{{PERIOD}}",engine.State)=="2OVERTIME","a sixth football period in the Full quarter style reads 2Overtime");
+engine.SetPeriodFormat("Short");engine.SetPeriod(5);Check(PeriodDisplay.Format(engine.State)=="OT","the Short quarter style keeps the OT overtime label");
 engine.SetPeriodFormat("BeforeQ");engine.SetPeriod(1);Check(PeriodDisplay.Format(engine.State)=="1Q"&&PeriodDisplay.Format(engine.State,"BeforeQ")=="1Q","the BeforeQ quarter format prints 1Q");engine.SetPeriod(2);Check(PeriodDisplay.Format(engine.State)=="2Q","the BeforeQ quarter format prints 2Q");engine.SetPeriod(6);Check(PeriodDisplay.Format(engine.State)=="2OT","the BeforeQ quarter format keeps overtime labels");
 engine.NewGame("soccer");engine.AddCard(true);engine.AddCard(false,true);Check(engine.State.HomeYellowCards==1&&engine.State.AwayRedCards==1,"soccer yellow and red cards track per side");Check(engine.Undo()&&engine.State.AwayRedCards==0,"soccer card can be undone");
 engine.NewGame("football");engine.SetFootballDownMode(FootballDownMode.Goal);
@@ -2065,9 +2066,10 @@ finally
     var fourKProfile=new BroadcastProfile{Standard="2160p60"};
     Check(BroadcastStandards.FrameSize(fourKProfile,fourKLayout)==(3840,2160)
         &&BroadcastStandards.FrameSize(new BroadcastProfile{Standard="1080p60"},fourKLayout)==(3840,2160)
-        &&BroadcastStandards.FrameSize(fourKProfile,new ScorebugLayout{Width=1280,Height=720})==(3840,2160)
-        &&BroadcastStandards.FrameSize(new BroadcastProfile{Standard="720p60"},new ScorebugLayout{Width=1280,Height=720})==(1280,720),
-        "a 4K display or a 4K layout streams at 4K, and a smaller display keeps its own raster");
+        &&BroadcastStandards.FrameSize(fourKProfile,new ScorebugLayout{Width=1280,Height=720})==(1280,720)
+        &&BroadcastStandards.FrameSize(new BroadcastProfile{Standard="720p60"},new ScorebugLayout{Width=1280,Height=720})==(1280,720)
+        &&BroadcastStandards.FrameSize(fourKProfile,null)==(3840,2160),
+        "a layout sets the live raster up and down, and a display raster is only the fallback");
     Check(profile.SafeActionPercent==100&&profile.SafeTitlePercent==40,
         $"safe areas are clamped and the title box cannot exceed the action box ({profile.SafeActionPercent}/{profile.SafeTitlePercent})");
     Check(profile.KeyColor=="#FF00B140","an invalid chroma key color falls back to the default green");
@@ -3037,6 +3039,19 @@ Check(AutomationRules.IsStyleAction(AutomationActionKind.SetBold)
         && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetBold)
         && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetItalic),
     "rules can turn text bold and italic and back again");
+Check(AutomationRules.QuarterStyles.Any(option => option.Key == "Full" && option.Label == "Quarter 1")
+        && AutomationRules.IsQuarterStyle("") && AutomationRules.IsQuarterStyle("Full") && !AutomationRules.IsQuarterStyle("nope")
+        && AutomationRules.NormalizeQuarterStyle("Quarter 1") == "Full"
+        && AutomationRules.Describe(new AutomationAction { Kind = AutomationActionKind.SetQuarterStyle, Value = "Full" }, "Quarter")
+            == "Quarter quarter style → Quarter 1"
+        && AutomationRules.Normalize([new AutomationRule { Actions = [new AutomationAction { Kind = AutomationActionKind.SetQuarterStyle, Value = "Quarter 1" }] }])
+            .Single().Actions[0].Value == "Full",
+    "a conditional can switch an element's quarter style between Quarter 1, Q1, 1Q, the number and 1st");
+Check(AutomationRules.Normalize([new AutomationRule { Actions = [new AutomationAction { Kind = AutomationActionKind.Resize, Number = -5, Number2 = -5, Linked = true }] }])
+        .Single().Actions[0].Copy().Linked
+    && AutomationRules.Describe(new AutomationAction { Kind = AutomationActionKind.Resize, Number = -5, Number2 = -5, Linked = true }, "Score")
+        == "Score resize → -5 × -5 · linked",
+    "a resize action adds or subtracts from the size and can keep its proportions linked");
 
 // A score motion and the default motion remember which layer they affect, and a state pair
 // remembers which animation was chosen for it.

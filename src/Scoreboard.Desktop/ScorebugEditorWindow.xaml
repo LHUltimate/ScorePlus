@@ -559,7 +559,9 @@
               </StackPanel>
               <Border x:Name="DownscalePreviewFrame" Width="288" Height="162" Background="Black"
                       BorderBrush="{DynamicResource OperatorBorderBrush}" BorderThickness="1" ClipToBounds="True">
-                <Rectangle x:Name="DownscalePreviewImage" Stretch="Uniform"/>
+                <!-- Fill, not Uniform: a Rectangle with Stretch=Uniform becomes a square inside its
+                     slot, which squeezed the 16:9 preview picture horizontally. -->
+                <Rectangle x:Name="DownscalePreviewImage" Stretch="Fill"/>
               </Border>
             </StackPanel>
           </Border>

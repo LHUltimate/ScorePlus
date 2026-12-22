@@ -65,6 +65,11 @@ public sealed class LiveClipsWindow : Window
     (CameraFeed? Feed, Action<BitmapSource>? Handler) _channelCameraA;
     (CameraFeed? Feed, Action<BitmapSource>? Handler) _channelCameraB;
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromSeconds(1) };
+    // A light preview tick that copies each fill's picture to the shared bus so Multiview and the
+    // Show page see the moving clip or camera, not only the still published when it was loaded.
+    readonly DispatcherTimer _fillWatch = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    Grid? _pictureA;
+    Grid? _pictureB;
     readonly ContentControl _previewHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     readonly ContentControl _audienceHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     readonly TextBlock _previewLabel = new() { FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
@@ -187,6 +192,8 @@ public sealed class LiveClipsWindow : Window
         _drawWatch.Start();
         _watch.Tick += (_, _) => RefreshProduction();
         _watch.Start();
+        _fillWatch.Tick += (_, _) => PublishFillPreviews();
+        _fillWatch.Start();
         Loaded += (_, _) => { RefreshChoices(); SelectTarget(0); UpdateOutputSection(); UpdateDrawSurface(); };
         Closed += (_, _) => Shutdown();
         RefreshChoices();
@@ -865,6 +872,7 @@ public sealed class LiveClipsWindow : Window
         stack.Children.Add(head);
         // A 16:9 fill monitor; the old fixed 144-high picture in a 270-wide card was a squashed strip.
         var picture = new Grid { Background = Brushes.Black, ClipToBounds = true, Height = 152 };
+        if (channel == 0) _pictureA = picture; else _pictureB = picture;
         picture.Children.Add(player.Visual);
         picture.Children.Add(camera);
         stack.Children.Add(new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = picture });
@@ -1515,6 +1523,45 @@ public sealed class LiveClipsWindow : Window
         SyncTransport(1);
     }
 
+    void PublishFillPreviews()
+    {
+        if (!IsVisible || !IsLoaded) return;
+        PublishFillPicture(0);
+        PublishFillPicture(1);
+    }
+
+    void PublishFillPicture(int channel)
+    {
+        var host = channel == 0 ? _pictureA : _pictureB;
+        var player = channel == 0 ? _channelA : _channelB;
+        var entry = channel == 0 ? _entryA : _entryB;
+        if (host is null || host.ActualWidth <= 0 || host.ActualHeight <= 0) return;
+        if (entry is null && player.Entry is null) return;
+        try
+        {
+            const int width = 320, height = 180;
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, width, height));
+                var brush = new VisualBrush(host)
+                {
+                    Stretch = Stretch.UniformToFill,
+                    AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Center
+                };
+                dc.DrawRectangle(brush, null, new Rect(0, 0, width, height));
+            }
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            bitmap.Freeze();
+            LiveClipsBus.Shared.SetChannelPicture(channel, bitmap);
+        }
+        catch
+        {
+            // A fill without a decoded frame yet keeps the last shared picture.
+        }
+    }
+
     void RefreshProduction()
     {
         if (!IsVisible) return;
@@ -1683,6 +1730,7 @@ public sealed class LiveClipsWindow : Window
         OpenWindows.Remove(this);
         WriteSharedState(CaptureSharedWindowJson());
         _watch.Stop();
+        _fillWatch.Stop();
         _drawWatch.Stop();
         SaveDrawDocument();
         if (_drawPublishedRemote) { AnnotationRemote.Clear(); _drawPublishedRemote = false; }
