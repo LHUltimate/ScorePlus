@@ -112,6 +112,12 @@
               <TextBlock x:Name="DisplayHintText" Text="  Each display gets its own audience window." Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </StackPanel>
           </DockPanel>
+          <!-- Per-display choice: MASTER A/B either cover the whole screen behind the artwork, or
+               only show inside layout video boxes tagged MASTER A or MASTER B. -->
+          <CheckBox x:Name="MasterFullFrameInput" Content="MASTER A/B fills this display's whole screen"
+                    FontSize="10" Foreground="{DynamicResource OperatorTextBrush}" HorizontalAlignment="Left"
+                    Margin="10,6,0,0" Checked="MasterFullFrame_Changed" Unchecked="MasterFullFrame_Changed"
+                    ToolTip="On: videos tagged MASTER A or MASTER B cover this display's whole screen behind the artwork. Off: put a video box tagged MASTER A or MASTER B in the layout instead."/>
           <!-- One thumbnail per display, the way a production switcher shows its outputs: what is
                on air, which display is being edited, and a click to move the studio there. -->
           <ScrollViewer Margin="0,7,0,0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"

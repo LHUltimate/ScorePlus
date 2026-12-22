@@ -2202,6 +2202,7 @@ public partial class ScorebugEditorWindow : Window
             if(DisplayBox.ItemsSource is not IEnumerable<DisplayOption> existing||!existing.Select(x=>x.Label).SequenceEqual(options.Select(x=>x.Label)))
                 DisplayBox.ItemsSource=options;
             DisplayBox.SelectedIndex=_catalog.ActiveDisplayIndex;
+            if(MasterFullFrameInput is not null)MasterFullFrameInput.IsChecked=_catalog.ActiveDisplay.MasterFullFrame;
             // The hand-over belongs to the layout being designed, so every layout can arrive
             // differently; the pickers follow both the display and the layout selection.
             var layout=_catalog.Layout;
@@ -4050,6 +4051,14 @@ public partial class ScorebugEditorWindow : Window
         if(index<0||index==_catalog.ActiveDisplayIndex)return;
         ClearSelection();
         _catalog.SelectDisplay(index);
+    }
+
+    /// <summary>Chooses whether MASTER A/B cover this display's whole screen or need a tagged video box.</summary>
+    void MasterFullFrame_Changed(object sender,RoutedEventArgs e)
+    {
+        if(_displayLoading||_catalog is null)return;
+        var want=MasterFullFrameInput?.IsChecked==true;
+        _catalog.SetMasterFullFrame(_catalog.ActiveDisplay.Id,want);
     }
 
     void DisplayNew_Click(object sender,RoutedEventArgs e)

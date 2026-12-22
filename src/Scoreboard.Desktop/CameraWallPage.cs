@@ -37,6 +37,8 @@ public static class CameraWallPage
         .tile{position:relative;min-height:130px;background:#000;border:2px solid var(--line);border-radius:7px;overflow:hidden;cursor:pointer}
         .tile.selected{border-color:var(--accent);box-shadow:0 0 0 1px #0b5a45 inset}
         .tile.blank{background:#0b1118;border-style:dashed}
+        .tile.text{display:flex;align-items:center;justify-content:center;padding:10px;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;background:#000000}
+        .tile.text .texttile{white-space:pre-wrap;line-height:1.1;max-width:100%;max-height:100%;overflow:hidden}
         .tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
         .name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 8px;border-radius:5px;background:rgba(0,0,0,.8);font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);text-align:center;padding:30px}
@@ -90,6 +92,7 @@ public static class CameraWallPage
             return Math.max(1,tracks.length);
           }
           function visualVersion(){return state.tilesVersion||0;}
+          function textLuminance(hex){var h=String(hex||'').replace('#','');if(h.length===8)h=h.substring(2);if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];if(h.length!==6)return 256;var r=parseInt(h.substring(0,2),16),g=parseInt(h.substring(2,4),16),b=parseInt(h.substring(4,6),16);if(isNaN(r)||isNaN(g)||isNaN(b))return 256;return 0.299*r+0.587*g+0.114*b;}
           function imageFor(item,live){
             if(!item)return '';
             if(item.kind==='camera')return frame(item.camera,false,cameraVersion(item.camera));
@@ -107,15 +110,25 @@ public static class CameraWallPage
           }
           function renderWall(){
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
-            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'');}).join('~');
+            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0');}).join('~');
             if(sig!==signature||wall.children.length!==items.length){signature=sig;wall.innerHTML='';imageNodes={};
               if(!items.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
               items.forEach(function(item,index){
                 var tile=document.createElement('div');tile.className='tile'+(item.kind==='blank'?' blank':'');tile.dataset.index=String(index);
-                var img=document.createElement('img');img.alt=item.label||'';
-                var incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';
-                if(item.kind!=='blank'){tile.appendChild(img);tile.appendChild(incoming);}
-                var name=document.createElement('div');name.className='name';name.textContent=item.label||'';tile.appendChild(name);
+                var isText=item.kind==='text', img=null, incoming=null;
+                if(isText){
+                  tile.classList.add('text');
+                  var textDiv=document.createElement('div');textDiv.className='texttile';
+                  textDiv.textContent=item.text||item.label||'';
+                  var tc=item.textColor||'#f4f7fb';
+                  textDiv.style.color=tc;
+                  textDiv.style.fontWeight=item.textBold?'800':'600';
+                  textDiv.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':'clamp(16px,6vmin,64px)';
+                  tile.style.background='#000000';
+                  tile.appendChild(textDiv);
+                }
+                if(!isText&&item.kind!=='blank'){img=document.createElement('img');img.alt=item.label||'';incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';tile.appendChild(img);tile.appendChild(incoming);}
+                var name=document.createElement('div');name.className='name';name.textContent=item.kind==='text'?'':(item.label||'');tile.appendChild(name);
                 tile.addEventListener('click',function(){
                   if(useTiles()){tileIndex=index;renderWall();}
                   else act({a:'select',index:item.camera});
@@ -124,14 +137,14 @@ public static class CameraWallPage
                   if(useTiles()){tileIndex=index;expanded=true;showBig();}
                   else {act({a:'select',index:item.camera});expanded=true;showBig();}
                 });
-                wall.appendChild(tile);imageNodes[index]={tile:tile,imgs:[img,incoming],active:0,src:'',name:name,item:item};
+                wall.appendChild(tile);imageNodes[index]={tile:tile,imgs:isText?[]:[img,incoming],active:0,src:'',name:name,item:item};
               });
             }
             items.forEach(function(item,index){
               var node=imageNodes[index];if(!node)return;
               node.tile.classList.toggle('selected',useTiles()?index===tileIndex:item.camera===state.selected);
-              node.name.style.display=labelVisible()&&item.label?'block':'none';
-              if(node.imgs&&item.kind!=='blank'){
+              node.name.style.display=labelVisible()&&item.label&&item.kind!=='text'?'block':'none';
+              if(node.imgs&&node.imgs.length&&item.kind!=='blank'){
                 var next=imageFor(item);
                 if(node.src!==next){
                   node.src=next;
@@ -155,7 +168,12 @@ public static class CameraWallPage
             var camera=state.cameras.find(function(x){return x.index===state.selected;})||null;
             bigname.textContent=item?item.label:(camera?camera.label:'No camera');bigname.style.display=labelVisible()?'block':'none';
             var src=item?imageFor(item,true):(camera?frame(camera.index,supportsReplay,cameraVersion(camera.index)):'');
-            if(src){if(bigimg.getAttribute('src')!==src)bigimg.src=src;bigimg.style.display='block';bigempty.style.display='none';}else{bigimg.style.display='none';bigempty.style.display='block';}
+            if(item&&item.kind==='text'){
+              bigimg.style.display='none';
+              bigempty.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;white-space:pre-wrap;line-height:1.1;color:'+(item.textColor||'#f4f7fb')+';background:#000000;font-weight:'+(item.textBold?'800':'600')+';font-size:'+(Number(item.textSize)>0?Number(item.textSize)+'px':'clamp(20px,7vmin,84px)')+';';
+              bigempty.textContent=item.text||item.label||'';
+            }else if(src){bigimg.getAttribute('src')!==src&&(bigimg.src=src);bigimg.style.display='block';bigempty.style.display='none';}
+            else{bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent='Select a tile, then press Enter.';bigempty.style.display='block';}
             if(!supportsReplay)return;
             var game=state.gameClock||'--:--',playClock=state.playClock||':--',stoppage=state.stoppage||'0:00';
             meta.textContent='GAME '+game+'   ·   PLAY '+playClock+(state.hasStoppage?'   ·   STOPPAGE '+stoppage:'')+'   ·   '+(state.period||'');

@@ -113,6 +113,15 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     bool _autoHornReady;
     GameControlWindow.ConsoleTab _tab = GameControlWindow.ConsoleTab.Control;
     MacroDock? _macroDock;
+    // Production switcher console: buttons and faders on hardware panels or the on-screen console.
+    SwitcherConsoleService? _switcherConsole;
+    SwitcherConsoleWindow? _switcherWindow;
+    MediaEntry? _switcherPreviewCamera;
+    LayoutTransition _switcherTransition = LayoutTransition.Fade;
+    MotionClip? _switcherTransitionClip;
+    VideoTransition? _switcherTransitionVideo;
+    double _switcherTransitionSeconds = 0.5;
+    bool _switcherDirectMode;
 
     /// <summary>
     /// The exit prompt is on for operators. The UI checks turn it off because they create and close
@@ -361,6 +370,19 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             venueControl: _venueControl);
         _macroDock.SetHintVisibility(_preferences.ShowHeadingHints);
         _macroDock.Status += message => StatusText.Text = message;
+        _switcherConsole = new SwitcherConsoleService(BuildSwitcherActions());
+        _switcherConsole.StatusChanged += message =>
+        {
+            if (Dispatcher.CheckAccess()) StatusText.Text = message;
+            else Dispatcher.BeginInvoke(() => StatusText.Text = message);
+        };
+        _switcherConsole.Start();
+        Closed += (_, _) =>
+        {
+            _switcherConsole?.Dispose();
+            _switcherConsole = null;
+            _switcherWindow = null;
+        };
         MediaControl.Attach(_session);
         MediaControl.Nodes = _nodes;
         MediaControl.Catalog = _scorebug;
@@ -401,7 +423,11 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             label = tile.Label,
                             display = tile.DisplayId,
                             layout = tile.LayoutId,
-                            camera = tile.CameraIndex
+                            camera = tile.CameraIndex,
+                            text = tile.Text,
+                            textColor = tile.TextColor,
+                            textSize = tile.TextSize,
+                            textBold = tile.TextBold
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 node["tilesVersion"] = _watchVersion;
@@ -1176,6 +1202,429 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// <summary>The compact live-book board, shared with the Show window and phone remote.</summary>
     public MacroDock? ShowBoard => _macroDock;
 
+    /// <summary>Opens the production switcher console beside the other operator windows.</summary>
+    void OpenSwitcherConsoleWindow()
+    {
+        if (_switcherConsole is null) return;
+        if (_switcherWindow is { IsVisible: true })
+        {
+            if (_switcherWindow.WindowState == WindowState.Minimized) _switcherWindow.WindowState = WindowState.Normal;
+            App.ActivateQuiet(_switcherWindow);
+            return;
+        }
+        _switcherWindow = new SwitcherConsoleWindow(_switcherConsole, _switcherConsole.Actions, _preferences.Theme) { Owner = this };
+        _switcherWindow.Closed += (_, _) => _switcherWindow = null;
+        App.ShowQuiet(_switcherWindow);
+    }
+
+    /// <summary>Every console action ends here: cameras, layouts, transitions, macros and output.</summary>
+    SwitcherConsoleActions BuildSwitcherActions() => new()
+    {
+        PreviewCamera = SwitcherPreviewCamera,
+        TakeCamera = bypass => SwitcherTakeCamera(_switcherPreviewCamera, bypass || _switcherDirectMode),
+        CutCamera = target =>
+        {
+            var entry = target.Trim().Length == 0 ? _switcherPreviewCamera ?? NextSwitcherCamera() : FindSwitcherCamera(target);
+            if (entry is not null) SwitcherTakeCamera(entry, direct: true);
+            else StatusText.Text = "SWITCHER · no camera found for '" + target + "'";
+        },
+        PreviewLayout = SwitcherPreviewLayout,
+        SelectLayoutPreview = SwitcherPreviewLayout,
+        TakeLayout = bypass => SwitcherPublishLayout(null, bypass || _switcherDirectMode),
+        CutLayout = target =>
+        {
+            var index = target.Trim().Length == 0 ? (int?)null : FindSwitcherLayout(target);
+            SwitcherPublishLayout(index, direct: true);
+        },
+        StepLayoutPreview = delta => ShiftLayout(delta == 0 ? 1 : delta),
+        SetTransition = SwitcherSetTransition,
+        SetTransitionSeconds = seconds =>
+        {
+            _switcherTransitionSeconds = Math.Clamp(seconds, 0, 30);
+            StatusText.Text = $"SWITCHER · transition {_switcherTransitionSeconds:0.##} s";
+        },
+        RunMacro = SwitcherRunMacro,
+        PublishOutput = PublishOutput,
+        ClearPreview = () =>
+        {
+            _switcherPreviewCamera = null;
+            _playback?.SetPreview(null);
+            StatusText.Text = "SWITCHER · preview cleared";
+        },
+        ReturnToLive = () =>
+        {
+            CameraRouting.Clear();
+            _session.LeaveReplay();
+            StatusText.Text = "SWITCHER · returned to the layout";
+        },
+        TogglePreviewMode = () =>
+        {
+            _switcherDirectMode = !_switcherDirectMode;
+            StatusText.Text = _switcherDirectMode ? "SWITCHER · direct mode on: takes bypass preview" : "SWITCHER · preview mode on: stage then take";
+        },
+        Summary = SwitcherSummary,
+        Cameras = () => _session.Library.Where(entry => entry.IsCamera)
+            .OrderBy(entry => entry.CameraIndex)
+            .Select((entry, index) => $"{index + 1} · {entry.Label} · CAM {entry.CameraIndex + 1}").ToArray(),
+        Layouts = () =>
+        {
+            var display = _program.Display;
+            return display.Layouts.Select((layout, index) => $"{index + 1} · {layout.Name}").ToArray();
+        },
+        Macros = () => _engine.State.Macros.Select((macro, index) => $"{index + 1} · {macro.Label}").ToArray(),
+        Transitions = () => SwitcherTransitionNames(),
+        TalkbackToggle = target => TalkbackWindow.ToggleLine(SwitcherTalkbackLine(target)),
+        TalkbackStart = target => TalkbackWindow.StartLine(SwitcherTalkbackLine(target)),
+        TalkbackStop = _ => TalkbackWindow.StopLine(),
+        FireLightCue = SwitcherFireLightCue,
+        LightingBlackout = () => _venueControl.BlackoutFixtures(),
+        SetDeviceLevel = SwitcherSetDeviceLevel,
+        VenueTakeover = SwitcherVenueTakeover,
+        VenueReleaseTakeover = () => _venueControl.ReleaseTakeover(),
+        FireMoment = SwitcherFireMoment,
+        PlayPlaylist = SwitcherPlayPlaylist,
+        StopPlaylist = () => _venue.StopPlaylist(),
+        OpenWindow = SwitcherOpenWindow,
+        PlayClip = SwitcherPlayClip,
+        StopMedia = () => _session.Stop(),
+        TalkbackLines = () => ["1 · Line 1", "2 · Line 2", "3 · Line 3"],
+        Lights = () => _venueControl.State.LightingCues.Select((cue, index) => $"{index + 1} · {cue.Name}").ToArray(),
+        Moments = () => _venueControl.State.Moments.Select((moment, index) => $"{index + 1} · {moment.Name}").ToArray(),
+        Playlists = () => _venue.Store.State.Playlists.Select((playlist, index) => $"{index + 1} · {playlist.Name}").ToArray(),
+        Devices = () => _venueControl.State.Devices.Select((device, index) => $"{index + 1} · {device.Name}").ToArray(),
+        Clips = () => _session.Library.Where(entry => !entry.IsCamera).Select((entry, index) => $"{index + 1} · {entry.Label}").ToArray(),
+        Windows = () => ["display-studio", "content-studio", "show", "live-switch", "live-clips", "live-channel", "replay-booth", "replay-switch", "camera-switch", "multiview", "talkback", "venue", "venue-control", "graphics-output", "animation-maker", "transition-maker", "switcher", "control-room"],
+        Status = message => StatusText.Text = "SWITCHER · " + message
+    };
+
+    static int SwitcherTalkbackLine(string? target)
+    {
+        var clean = (target ?? "").Trim();
+        if (int.TryParse(clean, out var number)) return Math.Clamp(number - 1, 0, 2);
+        if (clean.Contains("3", StringComparison.Ordinal)) return 2;
+        if (clean.Contains("2", StringComparison.Ordinal)) return 1;
+        return 0;
+    }
+
+    void SwitcherFireLightCue(string target)
+    {
+        var cues = _venueControl.State.LightingCues;
+        var clean = (target ?? "").Trim();
+        LightingCue? cue = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= cues.Count) cue = cues[number - 1];
+        cue ??= cues.FirstOrDefault(item => string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase));
+        cue ??= cues.FirstOrDefault(item => item.Name.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        if (cue is null) { StatusText.Text = $"SWITCHER · light cue '{target}' not found"; return; }
+        if (!_venueControl.StartLighting(cue.Id)) StatusText.Text = $"SWITCHER · light cue '{cue.Name}' did not start";
+        else StatusText.Text = $"SWITCHER · LIGHT · {cue.Name}";
+    }
+
+    void SwitcherSetDeviceLevel(string target, double value)
+    {
+        var devices = _venueControl.State.Devices;
+        var clean = (target ?? "").Trim();
+        VenueDevice? device = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= devices.Count) device = devices[number - 1];
+        device ??= devices.FirstOrDefault(item => string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (device is null) { StatusText.Text = $"SWITCHER · device '{target}' not found"; return; }
+        _venueControl.SendDevice(device.Id, Math.Clamp(value, 0, 1));
+        StatusText.Text = $"SWITCHER · DEVICE · {device.Name} · {Math.Clamp(value, 0, 1):0.##}";
+    }
+
+    void SwitcherVenueTakeover(string target)
+    {
+        var clean = (target ?? "").Trim();
+        string? layoutId = null;
+        if (clean.Length > 0)
+        {
+            var layout = _scorebug.FindLayout(clean)
+                ?? _scorebug.Displays.SelectMany(display => display.Layouts)
+                    .FirstOrDefault(item => item.Name.Contains(clean, StringComparison.OrdinalIgnoreCase));
+            layoutId = layout?.Id;
+        }
+        _venueControl.Takeover(null, layoutId, clean.Length > 0 ? clean : null);
+        StatusText.Text = "SWITCHER · VENUE TAKEOVER" + (clean.Length > 0 ? $" · {clean}" : "");
+    }
+
+    void SwitcherFireMoment(string target)
+    {
+        var moments = _venueControl.State.Moments;
+        var clean = (target ?? "").Trim();
+        VenueMoment? moment = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= moments.Count) moment = moments[number - 1];
+        if (moment is null && clean.Length > 0)
+            moment = moments.FirstOrDefault(item => string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase))
+                ?? moments.FirstOrDefault(item => item.Name.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        moment ??= moments.FirstOrDefault(item => item.Enabled);
+        if (moment is null) { StatusText.Text = $"SWITCHER · moment '{target}' not found"; return; }
+        if (!_venueControl.FireMoment(moment.Id)) StatusText.Text = $"SWITCHER · moment '{moment.Name}' did not fire";
+        else StatusText.Text = $"SWITCHER · MOMENT · {moment.Name}";
+    }
+
+    void SwitcherPlayPlaylist(string target)
+    {
+        var playlists = _venue.Store.State.Playlists;
+        var clean = (target ?? "").Trim();
+        VenuePlaylist? playlist = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= playlists.Count) playlist = playlists[number - 1];
+        if (playlist is null && clean.Length > 0)
+            playlist = playlists.FirstOrDefault(item => string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase))
+                ?? playlists.FirstOrDefault(item => item.Name.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        playlist ??= playlists.FirstOrDefault(item => item.Enabled);
+        if (playlist is null) { StatusText.Text = $"SWITCHER · playlist '{target}' not found"; return; }
+        if (_venue.BeginPlaylist(playlist.Id, DateTimeOffset.Now, "switcher"))
+            StatusText.Text = $"SWITCHER · PLAYLIST · {playlist.Name}";
+        else StatusText.Text = $"SWITCHER · playlist '{playlist.Name}' did not start";
+    }
+
+    void SwitcherPlayClip(string target)
+    {
+        var entries = _session.Library.Where(entry => !entry.IsCamera).ToList();
+        var clean = (target ?? "").Trim();
+        MediaEntry? entry = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= entries.Count) entry = entries[number - 1];
+        entry ??= _session.Library.FirstOrDefault(item => string.Equals(item.Label, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.Path, clean, StringComparison.OrdinalIgnoreCase)
+            || item.Label.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        if (entry is null) { StatusText.Text = $"SWITCHER · clip '{target}' not found"; return; }
+        _session.Play(entry);
+        StatusText.Text = $"SWITCHER · CLIP · {entry.Label}";
+    }
+
+    void SwitcherOpenWindow(string target)
+    {
+        var key = (target ?? "").Trim().ToLowerInvariant().Replace(" ", "-").Replace("_", "-");
+        var fresh = false;
+        Window? window = null;
+        switch (key)
+        {
+            case "display-studio" or "studio" or "display":
+                window = new ScorebugEditorWindow(_scorebug, _engine, _playback, _preferences.Theme, _automation, _nodes); fresh = true; break;
+            case "content-studio" or "content":
+                window = new ContentStudioWindow(_scorebug, _engine, _preferences.Theme, _nodes); fresh = true; break;
+            case "show" or "macros": OpenShowWindow(); return;
+            case "live-switch" or "switch":
+                window = new LiveSwitchWindow(_scorebug, _engine, _preferences.Theme, _venue.Store, _session, _booth, _automation); fresh = true; break;
+            case "live-clips" or "clips":
+                window = new LiveClipsWindow(_session, _playback, _venue.Store, _scorebug, _engine); fresh = true; break;
+            case "live-channel" or "channel":
+                window = new LiveChannelWindow(_scorebug, _engine, _playback, _automation, _preferences.Theme, _venue.Store); fresh = true; break;
+            case "replay-booth" or "replay":
+                if (_booth is not null) { window = new ReplayBoothWindow(_booth, PreferencesStore.Load()); fresh = true; }
+                break;
+            case "replay-switch":
+                window = new ReplaySwitchWindow(_session, _playback, _booth, _scorebug); fresh = true; break;
+            case "camera-switch" or "camera":
+                window = new CameraSwitchWindow(_session, _playback, _scorebug, _venue.Store); fresh = true; break;
+            case "multiview": OpenMultiviewWindow(); return;
+            case "talkback":
+                var talk = TalkbackWindow.Open();
+                StatusText.Text = "SWITCHER · window talkback";
+                return;
+            case "venue": OpenVenueWindow(); return;
+            case "venue-control": OpenVenueControlWindow(); return;
+            case "graphics-output" or "graphics":
+                window = new GraphicsOutputWindow(_scorebug, _engine, _playback, _venue.Store, _preferences.Theme); fresh = true; break;
+            case "animation-maker" or "animation":
+                window = new MotionMakerWindow(MotionKind.Animation, _scorebug, _engine, _preferences.Theme, layoutId: _scorebug.Layout.Id); fresh = true; break;
+            case "transition-maker" or "transition":
+                window = new MotionMakerWindow(MotionKind.Transition, _scorebug, _engine, _preferences.Theme, layoutId: _scorebug.Layout.Id); fresh = true; break;
+            case "switcher": OpenSwitcherConsoleWindow(); return;
+            case "control-room" or "control room":
+                OpenControlRoom(); StatusText.Text = "SWITCHER · window control-room"; return;
+            default:
+                StatusText.Text = $"SWITCHER · window '{target}' not found";
+                return;
+        }
+        if (window is null) { StatusText.Text = $"SWITCHER · window '{target}' is not available now"; return; }
+        if (fresh)
+        {
+            window.Owner = this;
+            App.ShowQuiet(window);
+        }
+        StatusText.Text = $"SWITCHER · window {key}";
+    }
+
+    string SwitcherSummary()
+    {
+        var display = _program.Display;
+        var onAir = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, display.Layouts.Count - 1))?.Name ?? "none";
+        var previewCam = _switcherPreviewCamera is { } staged ? $"CAM {staged.CameraIndex + 1} {staged.Label}" : "none";
+        var onAirCam = CameraRouting.HasAny ? $"CAM {CameraRouting.Active.Values.First() + 1}" : onAir;
+        return $"ON AIR: {display.Name} · {onAirCam}   |   PREVIEW: {display.Name} · {_program.LabelFor(display.Id)}   |   CAMERA: {previewCam}   |   TRANSITION: {_switcherTransition}{( _switcherTransition == LayoutTransition.Cut ? "" : $" {_switcherTransitionSeconds:0.##}s")}";
+    }
+
+    IReadOnlyList<string> SwitcherTransitionNames()
+    {
+        var names = new List<string> { "Cut", "Dissolve", "Slide left", "Slide right", "Slide up", "Slide down", "Zoom", "Move items" };
+        names.AddRange(_scorebug.Transitions.Where(clip => clip is not null && !clip.IsEmpty).Select(clip => $"Custom · {clip.Name}"));
+        return names;
+    }
+
+    MediaEntry? FindSwitcherCamera(string target)
+    {
+        var cameras = _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex).ToList();
+        if (cameras.Count == 0) return null;
+        var clean = (target ?? "").Trim();
+        if (clean.Length == 0) return null;
+        if (int.TryParse(clean, out var number))
+        {
+            if (number >= 1 && number <= cameras.Count) return cameras[number - 1];
+            var byIndex = cameras.FirstOrDefault(entry => entry.CameraIndex == Math.Max(0, number - 1));
+            if (byIndex is not null) return byIndex;
+        }
+        return cameras.FirstOrDefault(entry => string.Equals(entry.Label, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Path, clean, StringComparison.OrdinalIgnoreCase)
+                || entry.Label.Contains(clean, StringComparison.OrdinalIgnoreCase))
+            ?? cameras.FirstOrDefault();
+    }
+
+    MediaEntry? NextSwitcherCamera()
+    {
+        var cameras = _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex).ToList();
+        if (cameras.Count == 0) return null;
+        var activeCamera = CameraRouting.HasAny ? CameraRouting.Active.Values.First() : -1;
+        var current = _switcherPreviewCamera?.CameraIndex ?? activeCamera;
+        var index = cameras.FindIndex(entry => entry.CameraIndex == current);
+        return cameras[(index + 1 + cameras.Count) % cameras.Count];
+    }
+
+    void SwitcherPreviewCamera(string target)
+    {
+        var entry = string.IsNullOrWhiteSpace(target) ? NextSwitcherCamera() : FindSwitcherCamera(target);
+        if (entry is null) { StatusText.Text = "SWITCHER · no camera found for '" + target + "'"; return; }
+        var feed = CameraFeed.Get(entry.CameraIndex);
+        try { feed.Start(); } catch { }
+        _playback?.SetPreview(entry);
+        _switcherPreviewCamera = entry;
+        StatusText.Text = $"SWITCHER · PREVIEW CAMERA {entry.CameraIndex + 1} · {entry.Label}";
+    }
+
+    void SwitcherTakeCamera(MediaEntry? entry, bool direct)
+    {
+        if (entry is null)
+        {
+            StatusText.Text = "SWITCHER · no camera in preview to take";
+            return;
+        }
+        var route = _preferences.CameraRoutes.FirstOrDefault(item => item.CameraIndex == entry.CameraIndex);
+        var tag = MediaLibrary.NormalizeTag(route?.TagOverride ?? entry.Tag);
+        var feed = CameraFeed.Get(entry.CameraIndex);
+        try { feed.Start(); } catch { }
+        _session.LeaveReplay();
+        _session.Play(entry, tag, 0);
+        var programme = _preferences.ProgrammeRoute;
+        var displays = _scorebug.Displays.Where(display =>
+            (route ?? new CameraRoute { CameraIndex = entry.CameraIndex }).RoutesDisplay(programme, display.Id))
+            .Select(display => display.Id).ToArray();
+        CameraRouting.Set(displays, entry.CameraIndex);
+        LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", feed.LastFrame);
+        _playback?.SetPreview(null);
+        StatusText.Text = $"SWITCHER · {(direct ? "CUT" : "TAKE")} CAMERA {entry.CameraIndex + 1} · {entry.Label} · tag {tag}";
+    }
+
+    int? FindSwitcherLayout(string target)
+    {
+        var layouts = _program.Display.Layouts;
+        var clean = (target ?? "").Trim();
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= layouts.Count) return number - 1;
+        var index = layouts.FindIndex(layout => string.Equals(layout.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(layout.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) return index;
+        return layouts.FindIndex(layout => layout.Name.Contains(clean, StringComparison.OrdinalIgnoreCase));
+    }
+
+    void SwitcherPreviewLayout(string target)
+    {
+        var layouts = _program.Display.Layouts;
+        if (layouts.Count == 0) return;
+        int index;
+        if (string.IsNullOrWhiteSpace(target)) index = (_program.LayoutIndex + 1) % layouts.Count;
+        else index = FindSwitcherLayout(target) ?? _program.LayoutIndex;
+        _program.SelectLayout(index);
+        StatusText.Text = $"SWITCHER · PREVIEW LAYOUT {_program.LabelFor(_program.DisplayId)}";
+    }
+
+    void SwitcherPublishLayout(int? directIndex, bool direct)
+    {
+        var display = _program.Display;
+        if (display.Layouts.Count == 0) return;
+        var index = directIndex ?? _program.LayoutIndex;
+        index = Math.Clamp(index, 0, display.Layouts.Count - 1);
+        if (!direct && _program.LayoutIndex != index) _program.SelectLayout(index);
+        var cut = direct || _switcherTransition == LayoutTransition.Cut;
+        var scene = new StoryboardScene
+        {
+            Name = display.Layouts[index].Name,
+            LayoutId = display.Layouts[index].Id,
+            Transition = cut ? LayoutTransition.Cut : _switcherTransition,
+            TransitionSeconds = cut ? 0 : _switcherTransitionSeconds,
+            TransitionClip = cut ? null : _switcherTransitionClip,
+            TransitionVideo = cut ? null : _switcherTransitionVideo,
+            ClearTransitionVideo = true
+        };
+        if (!_scorebug.PublishStoryboardScene(scene))
+        {
+            PublishOutput();
+        }
+        else
+        {
+            PublishGameState();
+        }
+        CueSounds.Play(display.Layouts[index].SwitchSoundPath);
+        StatusText.Text = $"SWITCHER · {(direct ? "CUT" : "TAKE")} TO {display.Name} · {display.Layouts[index].Name}";
+    }
+
+    void SwitcherSetTransition(string target)
+    {
+        var clean = (target ?? "").Trim();
+        _switcherTransitionClip = null;
+        _switcherTransitionVideo = null;
+        var custom = _scorebug.Transitions.FirstOrDefault(clip => clip is not null && !clip.IsEmpty
+            && (string.Equals(clip.Name, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals("custom · " + clip.Name, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(clip.Id, clean, StringComparison.OrdinalIgnoreCase)));
+        if (custom is not null)
+        {
+            _switcherTransition = LayoutTransition.Fade;
+            _switcherTransitionClip = custom;
+            _switcherTransitionSeconds = custom.TotalSeconds > 0 ? custom.TotalSeconds : _switcherTransitionSeconds;
+            StatusText.Text = $"SWITCHER · transition {custom.Name}";
+            return;
+        }
+        _switcherTransition = clean.ToLowerInvariant() switch
+        {
+            "cut" or "cut 0" => LayoutTransition.Cut,
+            "slide left" or "slideleft" => LayoutTransition.SlideLeft,
+            "slide right" or "slideright" => LayoutTransition.SlideRight,
+            "slide up" or "slideup" => LayoutTransition.SlideUp,
+            "slide down" or "slidedown" => LayoutTransition.SlideDown,
+            "zoom" => LayoutTransition.Zoom,
+            "move items" or "move" => LayoutTransition.Move,
+            _ => LayoutTransition.Fade
+        };
+        StatusText.Text = $"SWITCHER · transition {_switcherTransition}";
+    }
+
+    void SwitcherRunMacro(string target)
+    {
+        var macros = _engine.State.Macros;
+        var clean = (target ?? "").Trim();
+        SavedMacro? macro = null;
+        if (int.TryParse(clean, out var number) && number >= 1 && number <= macros.Count) macro = macros[number - 1];
+        macro ??= macros.FirstOrDefault(item => string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.Label, clean, StringComparison.OrdinalIgnoreCase));
+        macro ??= macros.FirstOrDefault(item => item.Label.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        if (macro is null) { StatusText.Text = $"SWITCHER · macro '{target}' not found"; return; }
+        var runner = new MacroRunner(_engine, _session, _panel.Execute, _scorebug, PublishGameState);
+        _ = runner.RunAsync(macro.Copy());
+        StatusText.Text = $"SWITCHER · macro {macro.Label}";
+    }
+
     /// <summary>One map for every surface. Show and Venue open from it as their own windows.</summary>
     void OpenControlRoom()
     {
@@ -1189,7 +1638,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow,
             OpenVenueControlWindow, _operations,
             () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath), _collab,
-            openReviewLibrary: () => OpenCutupsWindow(0)) { Owner = this };
+            openReviewLibrary: () => OpenCutupsWindow(0), openSwitcherConsole: OpenSwitcherConsoleWindow) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
         App.ShowQuiet(_controlRoom);
     }

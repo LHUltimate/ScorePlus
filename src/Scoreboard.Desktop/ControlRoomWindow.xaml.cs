@@ -30,6 +30,7 @@ public partial class ControlRoomWindow : Window
     readonly Func<IReadOnlyList<string>>? _showFiles;
     readonly CollabLink? _collaboration;
     readonly Action? _openReviewLibrary;
+    readonly Action? _openSwitcherConsole;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     ScorebugEditorWindow? _displayStudio;
     ContentStudioWindow? _contentStudio;
@@ -52,7 +53,7 @@ public partial class ControlRoomWindow : Window
         MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null,
         Action? openVenueControl = null, OperationsStore? operations = null,
         Func<IReadOnlyList<string>>? showFiles = null, CollabLink? collaboration = null,
-        Action? openReviewLibrary = null)
+        Action? openReviewLibrary = null, Action? openSwitcherConsole = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -72,6 +73,7 @@ public partial class ControlRoomWindow : Window
         _showFiles = showFiles;
         _collaboration = collaboration;
         _openReviewLibrary = openReviewLibrary;
+        _openSwitcherConsole = openSwitcherConsole;
 
         Loaded += (_, _) =>
         {
@@ -165,6 +167,11 @@ public partial class ControlRoomWindow : Window
                 : $"{review.Plays.Count} play{(review.Plays.Count == 1 ? "" : "s")} · "
                   + $"{review.Cutups.Count} cutup{(review.Cutups.Count == 1 ? "" : "s")} · "
                   + $"{review.Publishes.Count} publish{(review.Publishes.Count == 1 ? "" : "es")}";
+        }
+        if (FindName("SwitcherStatus") is TextBlock switcherStatus)
+        {
+            var switcher = SwitcherConsoleStore.Load();
+            switcherStatus.Text = $"{SwitcherProfiles.Find(switcher.ActiveProfileId)?.Name ?? switcher.ActiveProfileId} · {switcher.Bindings.Count} bindings";
         }
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
     }
@@ -284,6 +291,13 @@ public partial class ControlRoomWindow : Window
         if (_openMultiview is null) { StatusText.Text = "Open MULTIVIEW from the main console."; return; }
         _openMultiview(this);
         StatusText.Text = "MULTIVIEW opened · every source on one wall";
+    }
+
+    void SwitcherConsole_Click(object sender, RoutedEventArgs e)
+    {
+        if (_openSwitcherConsole is null) { StatusText.Text = "Open PRODUCTION SWITCHER from the main console."; return; }
+        _openSwitcherConsole();
+        StatusText.Text = "PRODUCTION SWITCHER opened · buttons, faders and bindings";
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();

@@ -17,6 +17,13 @@ public sealed class MultiviewLayoutTile
     /// <summary>How many base cells this tile spans: 1 for the small cell, 2 for a quarter of the
     /// wall. Zero follows the wall's default size.</summary>
     public int Size { get; set; }
+    /// <summary>Custom text for a Text tile. Empty for every other source.</summary>
+    public string Text { get; set; } = "";
+    /// <summary>Text colour as #RRGGBB or #AARRGGBB; empty uses the default light text.</summary>
+    public string TextColor { get; set; } = "";
+    /// <summary>Text size in pixels; 0 scales the text to fill the tile.</summary>
+    public double TextSize { get; set; }
+    public bool TextBold { get; set; }
 }
 
 /// <summary>A portable wall of preview, audience, camera, replay and blank tiles.</summary>

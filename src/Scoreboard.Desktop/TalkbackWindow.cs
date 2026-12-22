@@ -138,6 +138,20 @@ public sealed class TalkbackWindow : Window
         return _open;
     }
 
+    /// <summary>A production switcher binding can hold or toggle any line without the window focused.</summary>
+    public static void StartLine(int line) => Open().StartTalk(Math.Clamp(line, 0, LineCount - 1));
+
+    public static void StopLine() => _open?.EndTalk();
+
+    /// <summary>Press once to open a line, press again to close it (a latching talk key on a panel).</summary>
+    public static void ToggleLine(int line)
+    {
+        line = Math.Clamp(line, 0, LineCount - 1);
+        var window = Open();
+        if (window._activeLine == line) window.EndTalk();
+        else window.StartTalk(line);
+    }
+
     /// <summary>Used by the main window's top-row button while the mouse is held on it. Line 1.</summary>
     public static void Push(bool down)
     {

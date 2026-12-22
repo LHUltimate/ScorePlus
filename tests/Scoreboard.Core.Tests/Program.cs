@@ -3451,6 +3451,82 @@ finally
     try { File.Delete(adExportPath); } catch { }
 }
 
+{
+    var profiles = SwitcherProfiles.All;
+    Check(profiles.Any(profile => profile.Vendor == SwitcherVendor.BlackmagicDesign && profile.Controls.Any(control => control.Kind == SwitcherControlKind.Fader))
+        && profiles.Any(profile => profile.Vendor == SwitcherVendor.GrassValley && profile.Controls.Any(control => control.Kind == SwitcherControlKind.Button) && profile.Controls.Any(control => control.Kind == SwitcherControlKind.Fader)),
+        "production switcher profiles include Blackmagic Design and Grass Valley with buttons and faders");
+    var switcherDoc = SwitcherConsoleStore.Default();
+    var switcherRouter = new SwitcherConsoleRouter();
+    var pad = switcherDoc.Bindings.First(binding => binding.Command == SwitcherCommandKind.PreviewCamera);
+    var padPress = switcherRouter.Process(switcherDoc, pad.ControlId, 1);
+    var padHold = switcherRouter.Process(switcherDoc, pad.ControlId, 1);
+    Check(padPress.Count == 1 && padPress[0].Command == SwitcherCommandKind.PreviewCamera && padHold.Count == 0,
+        "a switcher button fires once on the press edge");
+    var padRelease = switcherRouter.Process(switcherDoc, pad.ControlId, 0);
+    var padAgain = switcherRouter.Process(switcherDoc, pad.ControlId, 1);
+    Check(padRelease.Count == 0 && padAgain.Count == 1, "a switcher button re-arms after release");
+    var bypassDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = "midi:note:60", Command = SwitcherCommandKind.PreviewCamera, Target = "2", BypassPreview = true } ]
+    };
+    bypassDoc.Normalize();
+    var cut = new SwitcherConsoleRouter().Process(bypassDoc, "midi:note:60", 1);
+    Check(cut.Count == 1 && cut[0].Command == SwitcherCommandKind.CutCamera && cut[0].BypassPreview && cut[0].Target == "2",
+        "bypass preview turns a preview binding into a direct cut");
+    var faderControl = SwitcherProfiles.Default.Controls.First(control => control.Kind == SwitcherControlKind.Fader);
+    var faderDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = faderControl.Id, Command = SwitcherCommandKind.TakeLayout } ]
+    };
+    faderDoc.Normalize();
+    var faderRouter = new SwitcherConsoleRouter();
+    var faderLow = faderRouter.Process(faderDoc, faderControl.Id, 0.2);
+    var faderHigh = faderRouter.Process(faderDoc, faderControl.Id, 0.6);
+    var faderMore = faderRouter.Process(faderDoc, faderControl.Id, 1.0);
+    var faderBack = faderRouter.Process(faderDoc, faderControl.Id, 0.1);
+    var faderAgain = faderRouter.Process(faderDoc, faderControl.Id, 0.7);
+    Check(faderLow.Count == 0 && faderHigh.Count == 1 && faderMore.Count == 0 && faderBack.Count == 0 && faderAgain.Count == 1,
+        "a T-bar fader fires once per pass across halfway");
+    Check(SwitcherMidi.TryMap(0x90, 60, 100, out var midiId, out var midiValue) && midiId == "midi:note:60" && midiValue > 0.5
+        && SwitcherMidi.TryMap(0xB0, 7, 0, out var ccId, out var ccValue) && ccId == "midi:cc:7" && ccValue == 0
+        && !SwitcherMidi.TryMap(0xF8, 0, 0, out _, out _),
+        "MIDI notes and controllers map to switcher control ids");
+    Check(SwitcherLineProtocol.TryParse("BUTTON cam1 1", out var lineId, out var lineValue) && lineId == "cam1" && lineValue == 1
+        && SwitcherLineProtocol.TryParse("FADER tbar 0.5", out var faderId, out var faderValue) && faderId == "tbar" && Math.Abs(faderValue - 0.5) < 0.001
+        && !SwitcherLineProtocol.TryParse("# comment", out _, out _),
+        "the switcher line protocol reads buttons and faders");
+    var roundDoc = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(switcherDoc));
+    Check(roundDoc is not null && roundDoc.ActiveProfileId == switcherDoc.ActiveProfileId && roundDoc.Bindings.Count == switcherDoc.Bindings.Count,
+        "a switcher document round-trips through JSON");
+    Check(SwitcherProfiles.All.Any(profile => profile.Name.Contains("ATEM Mini Extreme", StringComparison.OrdinalIgnoreCase))
+        && SwitcherProfiles.All.Any(profile => profile.Name.Contains("Stream Deck", StringComparison.OrdinalIgnoreCase))
+        && SwitcherProfiles.All.Any(profile => profile.Name.Contains("X-Touch", StringComparison.OrdinalIgnoreCase))
+        && SwitcherProfiles.All.Any(profile => profile.Name.Contains("Korg", StringComparison.OrdinalIgnoreCase)),
+        "switcher profiles include more Blackmagic, Stream Deck, X-Touch and Korg panels");
+    Check(Enum.TryParse<SwitcherCommandKind>("TalkbackToggle", out _) && Enum.TryParse<SwitcherCommandKind>("FireLightCue", out _)
+        && Enum.TryParse<SwitcherCommandKind>("VenueTakeover", out _) && Enum.TryParse<SwitcherCommandKind>("FireMoment", out _)
+        && Enum.TryParse<SwitcherCommandKind>("OpenWindow", out _) && Enum.TryParse<SwitcherCommandKind>("PlayClip", out _),
+        "switcher commands cover talkback, lighting, venue takeover, moments, windows and clips");
+    var led = new SwitcherBinding { ControlId = "pad1", Command = SwitcherCommandKind.RunMacro, Target = "TD", LedLabel = "   TOUCHDOWN   123456789012345678901234567890  " };
+    led.Normalize();
+    Check(led.LedLabel.Length == 24 && led.LedLabel.StartsWith("TOUCHDOWN", StringComparison.Ordinal),
+        "a switcher binding keeps a trimmed, short LED label");
+    var ledDoc = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id, Bindings = [led]
+    }));
+    Check(ledDoc is not null && ledDoc.Bindings.Single().LedLabel == led.LedLabel,
+        "the LED label saves and reloads with the switcher document");
+    Check(new ScorebugDisplay().MasterFullFrame && !new ScorebugDisplay { MasterFullFrame = false }.MasterFullFrame,
+        "a display turns full-screen MASTER A/B on by default and can turn it off");
+    var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true };
+    Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold,
+        "a Multiview layout tile carries custom text settings");
+}
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

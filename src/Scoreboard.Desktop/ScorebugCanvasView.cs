@@ -270,6 +270,20 @@ public sealed class ScorebugCanvasView : Grid
     void SyncMasterLayers(ScorebugLayout layout, List<UIElement> live)
     {
         if (_playback is null) return;
+        // Each display chooses whether MASTER A / MASTER B cover its whole screen. With the toggle
+        // off, those clips only show inside layout video boxes tagged MASTER A or MASTER B.
+        var masterDisplay = _displayId is not null ? _catalog.FindDisplay(_displayId) : null;
+        masterDisplay ??= _catalog.FindDisplayOfLayout(layout.Id);
+        if (masterDisplay is not null && !masterDisplay.MasterFullFrame)
+        {
+            foreach (var (_, stale) in _masterLayers.ToArray())
+            {
+                _canvas.Children.Remove(stale.Host);
+                stale.Surface.Dispose();
+            }
+            _masterLayers.Clear();
+            return;
+        }
         var width = Math.Max(1, layout.Width);
         var height = Math.Max(1, layout.Height);
         for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)

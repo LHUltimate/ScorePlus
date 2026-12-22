@@ -13,7 +13,7 @@ using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
-public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Blank, ClipFillA, ClipFillB, ReplayPreviewA, ReplayPreviewB }
+public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Text, Blank, ClipFillA, ClipFillB, ReplayPreviewA, ReplayPreviewB }
 
 /// <summary>A flattened tile for the browser multiview. It carries the saved source, not the
 /// desktop window's live controls, so a browser page can render the same wall without one open.</summary>
@@ -25,7 +25,8 @@ public sealed class MultiviewWallMessage
 }
 
 public sealed record MultiviewBrowserTile(
-    string Kind, string Label, string DisplayId, string LayoutId, int CameraIndex);
+    string Kind, string Label, string DisplayId, string LayoutId, int CameraIndex,
+    string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false);
 
 /// <summary>One saved multiview tile. The source name is a string so old preference files stay readable.</summary>
 public sealed class MultiviewTileBinding
@@ -38,6 +39,13 @@ public sealed class MultiviewTileBinding
     /// <summary>How many base cells this one tile spans: 0 follows the wall's size, 1 is one cell,
     /// 2 makes this tile a 2×2 block. Tile size belongs to the tile, not only to the wall.</summary>
     public int Size { get; set; }
+    /// <summary>Custom text shown by a Text tile.</summary>
+    public string Text { get; set; } = "";
+    /// <summary>Text colour as #RRGGBB or #AARRGGBB; empty uses the default light text.</summary>
+    public string TextColor { get; set; } = "";
+    /// <summary>Text size in pixels; 0 scales the text to fill the tile.</summary>
+    public double TextSize { get; set; }
+    public bool TextBold { get; set; }
 }
 
 /// <summary>
@@ -75,6 +83,10 @@ public sealed class MultiviewWindow : Window
         public int CameraIndex { get; set; } = -1;
         public string LayoutId { get; set; } = "";
         public int Size { get; set; }
+        public string Text { get; set; } = "";
+        public string TextColor { get; set; } = "";
+        public double TextSize { get; set; }
+        public bool TextBold { get; set; }
     }
 
     sealed record TileSizeChoice(int Span, string Label)
@@ -167,7 +179,8 @@ public sealed class MultiviewWindow : Window
     bool _programRefreshQueued;
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _cameraHandlers = [];
     string _signature = "";
-    bool _rendering;
+        bool _rendering;
+    const string TileDragFormat = "ScorePlus.Multiview.TileIndex";
     bool _showLabels;
     int _focusedIndex;
     bool _maximized;
@@ -205,6 +218,7 @@ public sealed class MultiviewWindow : Window
     Brush _windowBrush = Brushes.Black;
     Brush _surfaceBrush = new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x14));
     Brush _borderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0x38, 0x38));
+    static readonly Brush _accentBrush = Solid("#38D7A3");
     Brush _textBrush = Brushes.White;
     Brush _mutedBrush = new SolidColorBrush(Color.FromRgb(0xB0, 0xB0, 0xB0));
 
@@ -298,8 +312,17 @@ public sealed class MultiviewWindow : Window
             ToolTip = "Restore the default preview, audience, replay and camera tiles"
         };
         reset.Click += (_, _) => ResetTiles();
+        var addText = new Button
+        {
+            Content = "+ Text tile",
+            Padding = new Thickness(12, 6, 12, 6),
+            Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Add a tile that shows custom text"
+        };
+        addText.Click += (_, _) => AddTextTile();
         actions.Children.Add(done);
         actions.Children.Add(add);
+        actions.Children.Add(addText);
         actions.Children.Add(reset);
         actions.Children.Add(_labelsToggle);
         actions.Children.Add(_soundToggle);
@@ -634,7 +657,12 @@ public sealed class MultiviewWindow : Window
                     : "",
                 CameraIndex = kind == MultiviewSourceKind.Camera ? camera!.Value : -1,
                 LayoutId = kind == MultiviewSourceKind.ProgramPreview ? binding.LayoutId ?? "" : "",
-                Size = Math.Clamp(binding.Size, 0, 2)
+                Size = Math.Clamp(binding.Size, 0, 2),
+                Text = kind == MultiviewSourceKind.Text ? binding.Text ?? "" : "",
+                TextColor = kind == MultiviewSourceKind.Text ? binding.TextColor ?? "" : "",
+                TextSize = kind == MultiviewSourceKind.Text && double.IsFinite(binding.TextSize)
+                    ? Math.Clamp(binding.TextSize, 0, 400) : 0,
+                TextBold = kind == MultiviewSourceKind.Text && binding.TextBold
             });
         }
         if (_tiles.Count == 0) DefaultTiles();
@@ -669,6 +697,13 @@ public sealed class MultiviewWindow : Window
             Kind = display is null ? MultiviewSourceKind.Blank : MultiviewSourceKind.ProgramPreview,
             DisplayId = display?.Id ?? ""
         });
+        SaveTiles();
+        RenderTiles();
+    }
+
+    void AddTextTile()
+    {
+        _tiles.Add(new TileConfig { Kind = MultiviewSourceKind.Text, Text = "TEXT" });
         SaveTiles();
         RenderTiles();
     }
@@ -717,11 +752,17 @@ public sealed class MultiviewWindow : Window
                 MultiviewSourceKind.ClipFillB => "CLIPS · FILL B",
                 MultiviewSourceKind.ReplayPreviewA => "REPLAY PREVIEW · FILL A",
                 MultiviewSourceKind.ReplayPreviewB => "REPLAY PREVIEW · FILL B",
+                MultiviewSourceKind.Text => FirstLine(binding.Text),
                 _ => ""
             };
             tiles.Add(new MultiviewBrowserTile(SourceName(kind), label,
                 kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput ? display?.Id ?? "" : "",
-                layoutId, kind == MultiviewSourceKind.Camera ? binding.CameraIndex : -1));
+                layoutId, kind == MultiviewSourceKind.Camera ? binding.CameraIndex : -1,
+                kind == MultiviewSourceKind.Text ? binding.Text ?? "" : "",
+                kind == MultiviewSourceKind.Text ? binding.TextColor ?? "" : "",
+                kind == MultiviewSourceKind.Text && double.IsFinite(binding.TextSize)
+                    ? Math.Clamp(binding.TextSize, 0, 400) : 0,
+                kind == MultiviewSourceKind.Text && binding.TextBold));
         }
         if (tiles.Count == 0)
         {
@@ -776,7 +817,11 @@ public sealed class MultiviewWindow : Window
                         LayoutName = layout?.Name ?? "",
                         CameraIndex = camera?.CameraIndex ?? -1,
                         CameraName = camera?.Label ?? (tile.Kind == MultiviewSourceKind.Camera ? CameraFeed.CameraName(tile.CameraIndex) : ""),
-                        Size = tile.Size
+                        Size = tile.Size,
+                        Text = tile.Kind == MultiviewSourceKind.Text ? tile.Text : "",
+                        TextColor = tile.Kind == MultiviewSourceKind.Text ? tile.TextColor : "",
+                        TextSize = tile.Kind == MultiviewSourceKind.Text ? tile.TextSize : 0,
+                        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold
                     };
                 }).ToList()
             };
@@ -830,7 +875,12 @@ public sealed class MultiviewWindow : Window
                 LayoutId = kind == MultiviewSourceKind.ProgramPreview
                     ? ResolveLayoutId(display, source.LayoutId, source.LayoutName)
                     : "",
-                Size = Math.Clamp(source.Size, 0, 2)
+                Size = Math.Clamp(source.Size, 0, 2),
+                Text = kind == MultiviewSourceKind.Text ? source.Text ?? "" : "",
+                TextColor = kind == MultiviewSourceKind.Text ? source.TextColor ?? "" : "",
+                TextSize = kind == MultiviewSourceKind.Text && double.IsFinite(source.TextSize)
+                    ? Math.Clamp(source.TextSize, 0, 400) : 0,
+                TextBold = kind == MultiviewSourceKind.Text && source.TextBold
             });
         }
         if (imported.Count == 0) imported.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
@@ -848,6 +898,20 @@ public sealed class MultiviewWindow : Window
             return id;
         return display.Layouts.FirstOrDefault(layout =>
             string.Equals(layout.Name, name, StringComparison.OrdinalIgnoreCase))?.Id ?? "";
+    }
+
+    /// <summary>Moves one tile to a new place in the wall order and saves the new order.</summary>
+    void MoveTile(int from, int to)
+    {
+        if (from < 0 || from >= _tiles.Count) return;
+        to = Math.Clamp(to, 0, _tiles.Count - 1);
+        if (to == from) return;
+        var tile = _tiles[from];
+        _tiles.RemoveAt(from);
+        _tiles.Insert(to, tile);
+        SaveTiles();
+        RenderTiles();
+        _status.Text = $"TILE REORDERED · position {to + 1} of {_tiles.Count}";
     }
 
     void CloseTile(TileConfig tile)
@@ -877,7 +941,11 @@ public sealed class MultiviewWindow : Window
         DisplayId = tile.DisplayId,
         CameraIndex = tile.CameraIndex,
         LayoutId = tile.LayoutId,
-        Size = tile.Size
+        Size = tile.Size,
+        Text = tile.Kind == MultiviewSourceKind.Text ? tile.Text ?? "" : "",
+        TextColor = tile.Kind == MultiviewSourceKind.Text ? tile.TextColor ?? "" : "",
+        TextSize = tile.Kind == MultiviewSourceKind.Text && double.IsFinite(tile.TextSize) ? tile.TextSize : 0,
+        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold
     }).ToList();
 
     /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
@@ -956,6 +1024,7 @@ public sealed class MultiviewWindow : Window
         MultiviewSourceKind.ClipFillB => "clips-b",
         MultiviewSourceKind.ReplayPreviewA => "replay-a",
         MultiviewSourceKind.ReplayPreviewB => "replay-b",
+        MultiviewSourceKind.Text => "text",
         _ => "blank"
     };
 
@@ -969,6 +1038,7 @@ public sealed class MultiviewWindow : Window
         "clips-b" or "clip-fill-b" or "clipsfill-b" => MultiviewSourceKind.ClipFillB,
         "replay-a" or "replay-preview-a" => MultiviewSourceKind.ReplayPreviewA,
         "replay-b" or "replay-preview-b" => MultiviewSourceKind.ReplayPreviewB,
+        "text" or "title" or "caption" => MultiviewSourceKind.Text,
         _ => MultiviewSourceKind.Blank
     };
 
@@ -1080,7 +1150,8 @@ public sealed class MultiviewWindow : Window
 
             if (_editing)
             {
-                foreach (var tile in _tiles.ToList()) _panel.Children.Add(BuildTile(tile, editing: true));
+                for (var index = 0; index < _tiles.Count; index++)
+                    _panel.Children.Add(BuildTile(_tiles[index], editing: true, editorIndex: index));
                 _status.Text = $"{_tiles.Count} tile{(_tiles.Count == 1 ? "" : "s")} · "
                     + "choose a source in each tile, or remove it with ×.";
             }
@@ -1103,7 +1174,7 @@ public sealed class MultiviewWindow : Window
         SyncReplay();
     }
 
-    Border BuildTile(TileConfig tile, bool editing)
+    Border BuildTile(TileConfig tile, bool editing, int editorIndex = -1)
     {
         var source = new ComboBox
         {
@@ -1140,6 +1211,58 @@ public sealed class MultiviewWindow : Window
 
         var head = new DockPanel { Margin = new Thickness(7, 5, 5, 3) };
         head.Children.Add(close);
+        if (editing && editorIndex >= 0)
+        {
+            var up = new Button
+            {
+                Content = "↑", Width = 24, Height = 26, MinHeight = 26, Padding = new Thickness(0),
+                FontSize = 12, Margin = new Thickness(0, 0, 3, 0), ToolTip = "Move this tile earlier"
+            };
+            DockPanel.SetDock(up, Dock.Right);
+            up.Click += (_, _) => MoveTile(editorIndex, editorIndex - 1);
+            head.Children.Add(up);
+            var down = new Button
+            {
+                Content = "↓", Width = 24, Height = 26, MinHeight = 26, Padding = new Thickness(0),
+                FontSize = 12, Margin = new Thickness(0, 0, 3, 0), ToolTip = "Move this tile later"
+            };
+            DockPanel.SetDock(down, Dock.Right);
+            down.Click += (_, _) => MoveTile(editorIndex, editorIndex + 1);
+            head.Children.Add(down);
+            // Dedicated drag grip: inner text boxes and drop-downs keep their normal mouse behaviour.
+            var grip = new Border
+            {
+                Width = 26, Height = 26, Margin = new Thickness(0, 0, 3, 0), CornerRadius = new CornerRadius(4),
+                Background = _surfaceBrush, BorderBrush = _borderBrush, BorderThickness = new Thickness(1),
+                Cursor = Cursors.SizeAll, AllowDrop = false,
+                ToolTip = "Drag to reorder this tile",
+                Child = new TextBlock
+                {
+                    Text = "≡", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = _textBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            ThemeManager.SetSkipTheme(grip, true);
+            Point dragStart = default;
+            var pressed = false;
+            grip.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                dragStart = e.GetPosition(this);
+                pressed = true;
+            };
+            grip.PreviewMouseMove += (_, e) =>
+            {
+                if (!pressed || e.LeftButton != MouseButtonState.Pressed) return;
+                var now = e.GetPosition(this);
+                if (Math.Abs(now.X - dragStart.X) < 4 && Math.Abs(now.Y - dragStart.Y) < 4) return;
+                pressed = false;
+                e.Handled = true;
+                DragDrop.DoDragDrop(grip, new DataObject(TileDragFormat, editorIndex), DragDropEffects.Move);
+            };
+            grip.PreviewMouseLeftButtonUp += (_, _) => pressed = false;
+            DockPanel.SetDock(grip, Dock.Right);
+            head.Children.Add(grip);
+        }
         head.Children.Add(source);
 
         var body = BuildBody(tile);
@@ -1219,6 +1342,11 @@ public sealed class MultiviewWindow : Window
                 DockPanel.SetDock(microphoneRow, Dock.Top);
                 stack.Children.Add(microphoneRow);
             }
+            if (TextEditorRow(tile, bodyContent) is { } textRow)
+            {
+                DockPanel.SetDock(textRow, Dock.Top);
+                stack.Children.Add(textRow);
+            }
         }
         stack.Children.Add(bodyBorder);
         var border = new Border
@@ -1244,6 +1372,46 @@ public sealed class MultiviewWindow : Window
         {
             border.MouseLeftButtonDown += (_, _) => SelectTile(tile, maximize: false);
             border.MouseRightButtonDown += (_, _) => SelectTile(tile, maximize: true);
+        }
+        else if (editorIndex >= 0)
+        {
+            // Drop target for the drag grip: highlight the card while a tile hovers over it and
+            // insert the dragged tile before or after it, depending on which half was dropped on.
+            border.AllowDrop = true;
+            var normalBorder = _borderBrush;
+            border.DragEnter += (_, e) =>
+            {
+                if (!e.Data.GetDataPresent(TileDragFormat)) return;
+                border.BorderBrush = _accentBrush;
+                border.BorderThickness = new Thickness(2);
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
+            };
+            border.DragOver += (_, e) =>
+            {
+                if (!e.Data.GetDataPresent(TileDragFormat)) return;
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
+            };
+            border.DragLeave += (_, _) =>
+            {
+                border.BorderBrush = normalBorder;
+                border.BorderThickness = new Thickness(1);
+            };
+            border.Drop += (_, e) =>
+            {
+                border.BorderBrush = normalBorder;
+                border.BorderThickness = new Thickness(1);
+                if (e.Data.GetData(TileDragFormat) is not int from) return;
+                if (from < 0 || from >= _tiles.Count) return;
+                var position = e.GetPosition(border);
+                var before = position.X < border.ActualWidth / 2;
+                var insert = before ? editorIndex : editorIndex + 1;
+                if (from < insert) insert--;
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
+                MoveTile(from, insert);
+            };
         }
         return border;
     }
@@ -1291,6 +1459,208 @@ public sealed class MultiviewWindow : Window
         row.Children.Add(label);
         row.Children.Add(picker);
         return row;
+    }
+
+    /// <summary>Short single-line label for a text tile's browser name plate.</summary>
+    static string FirstLine(string? text)
+    {
+        var line = (text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        if (line.Length == 0) return "TEXT";
+        return line.Length > 28 ? line[..28] : line;
+    }
+
+    static bool TrySolidColor(string? hex, out Color color)
+    {
+        color = Colors.White;
+        if (string.IsNullOrWhiteSpace(hex)) return false;
+        try
+        {
+            if (ColorConverter.ConvertFromString(hex.Trim()) is Color parsed)
+            {
+                color = parsed;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>A text tile sits on solid black so it blends with the wall instead of a navy panel.</summary>
+    static Brush TextBackdrop(string? textColor) => Solid("#000000");
+
+    /// <summary>A custom text tile: centred wrapped text on a readable panel. Size 0 scales the
+    /// lettering to fill the tile; a set size draws it at that pixel size.</summary>
+    UIElement TextTile(TileConfig tile)
+    {
+        var grid = new Grid
+        {
+            Background = TextBackdrop(tile.TextColor),
+            ClipToBounds = true
+        };
+        // The wall is its own surface, not theme chrome: keep the chosen lettering colour in both themes.
+        ThemeManager.SetSkipTheme(grid, true);
+        var text = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(tile.Text) ? "TEXT" : tile.Text,
+            Foreground = TrySolidColor(tile.TextColor, out var color) ? new SolidColorBrush(color) : Solid("#F4F7FB"),
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            FontFamily = new FontFamily("Segoe UI"),
+            FontWeight = tile.TextBold ? FontWeights.Bold : FontWeights.Normal,
+            Margin = new Thickness(10)
+        };
+        ThemeManager.SetSkipTheme(text, true);
+        if (tile.TextSize > 0)
+        {
+            text.FontSize = Math.Clamp(tile.TextSize, 4, 400);
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            text.VerticalAlignment = VerticalAlignment.Center;
+            grid.Children.Add(text);
+        }
+        else
+        {
+            // Lay the text out in a fixed 640-pixel block at a large size, then scale the block
+            // uniformly into the tile so long and short messages both fit without clipping.
+            text.FontSize = 64;
+            text.Width = 640;
+            grid.Children.Add(new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.Both,
+                Margin = new Thickness(8),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Child = text
+            });
+        }
+        return grid;
+    }
+
+    void RefreshTextBody(Grid bodyContent, TileConfig tile)
+    {
+        if (bodyContent is null) return;
+        bodyContent.Children.Clear();
+        bodyContent.Children.Add(TextTile(tile));
+    }
+
+    /// <summary>Editor fields for a text tile: the words, colour, size (0 fits the tile) and bold.</summary>
+    FrameworkElement? TextEditorRow(TileConfig tile, Grid bodyContent)
+    {
+        if (tile.Kind != MultiviewSourceKind.Text) return null;
+        var words = new TextBox
+        {
+            Text = tile.Text ?? "",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 52,
+            MaxHeight = 90,
+            FontSize = 11,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = new Thickness(7, 0, 5, 4),
+            ToolTip = "Text shown on this tile. Enter starts a new line."
+        };
+        words.TextChanged += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.Text = words.Text;
+            RefreshTextBody(bodyContent, tile);
+            SaveTiles();
+        };
+        var colorBox = new TextBox
+        {
+            Width = 76,
+            FontSize = 11,
+            MinHeight = 26,
+            Text = tile.TextColor ?? "",
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Text colour as #RRGGBB or #AARRGGBB. Empty uses light text."
+        };
+        colorBox.TextChanged += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.TextColor = colorBox.Text.Trim();
+            RefreshTextBody(bodyContent, tile);
+            SaveTiles();
+        };
+        var sizeBox = new TextBox
+        {
+            Width = 48,
+            FontSize = 11,
+            MinHeight = 26,
+            Text = tile.TextSize > 0 ? tile.TextSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "0",
+            TextAlignment = TextAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Text size in pixels. 0 fits the text to the tile."
+        };
+        sizeBox.TextChanged += (_, _) =>
+        {
+            if (_rendering) return;
+            if (double.TryParse(sizeBox.Text.Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var size) && size >= 0)
+                tile.TextSize = Math.Clamp(size, 0, 400);
+            else if (string.IsNullOrWhiteSpace(sizeBox.Text))
+                tile.TextSize = 0;
+            RefreshTextBody(bodyContent, tile);
+            SaveTiles();
+        };
+        var bold = new CheckBox
+        {
+            Content = "Bold",
+            IsChecked = tile.TextBold,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+        bold.Checked += (_, _) => { tile.TextBold = true; RefreshTextBody(bodyContent, tile); SaveTiles(); };
+        bold.Unchecked += (_, _) => { tile.TextBold = false; RefreshTextBody(bodyContent, tile); SaveTiles(); };
+        var swatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+        foreach (var swatch in new[] { "", "#FFFFFF", "#FFD166", "#38D7A3", "#FF6B6B", "#62A8FF", "#101820" })
+        {
+            var color = swatch;
+            var dot = new Button
+            {
+                Width = 20,
+                Height = 20,
+                MinHeight = 20,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, 3, 0),
+                Background = color.Length == 0 ? Solid("#808080") : Solid(color),
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                ToolTip = color.Length == 0 ? "Default light text" : color,
+                Content = color.Length == 0 ? "A" : ""
+            };
+            ThemeManager.SetSkipTheme(dot, true);
+            if (color.Length == 0) dot.Foreground = Brushes.White;
+            dot.Click += (_, _) => colorBox.Text = color;
+            swatches.Children.Add(dot);
+        }
+        var colorRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        colorRow.Children.Add(new TextBlock
+        {
+            Text = "COLOR", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        colorRow.Children.Add(colorBox);
+        colorRow.Children.Add(swatches);
+        colorRow.Children.Add(bold);
+        var sizeRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        sizeRow.Children.Add(new TextBlock
+        {
+            Text = "SIZE", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        sizeRow.Children.Add(sizeBox);
+        sizeRow.Children.Add(new TextBlock
+        {
+            Text = "px · 0 fits the tile", FontSize = 10, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
+        });
+        var panel = new StackPanel();
+        panel.Children.Add(words);
+        panel.Children.Add(colorRow);
+        panel.Children.Add(sizeRow);
+        return panel;
     }
 
     static Border LabelPlate(string text)
@@ -1342,6 +1712,8 @@ public sealed class MultiviewWindow : Window
                 return "REPLAY PREVIEW · FILL A";
             case MultiviewSourceKind.ReplayPreviewB:
                 return "REPLAY PREVIEW · FILL B";
+            case MultiviewSourceKind.Text:
+                return "";
             default:
                 return "";
         }
@@ -1492,6 +1864,7 @@ public sealed class MultiviewWindow : Window
             ? choice.DisplayId : "";
         tile.CameraIndex = choice.Kind == MultiviewSourceKind.Camera ? choice.CameraIndex : -1;
         tile.LayoutId = choice.Kind == MultiviewSourceKind.ProgramPreview ? choice.LayoutId : "";
+        if (choice.Kind == MultiviewSourceKind.Text && string.IsNullOrWhiteSpace(tile.Text)) tile.Text = "TEXT";
     }
 
     static bool Matches(SourceChoice choice, TileConfig tile) =>
@@ -1527,6 +1900,7 @@ public sealed class MultiviewWindow : Window
         // plugged in mid-show can be put on the wall immediately.
         foreach (var device in _session.CameraDevices().OrderBy(device => device.Index))
             choices.Add(new SourceChoice(MultiviewSourceKind.Camera, "", device.Index, $"CAMERA · {device.Label}"));
+        choices.Add(new SourceChoice(MultiviewSourceKind.Text, "", -1, "TEXT · custom text"));
         choices.Add(new SourceChoice(MultiviewSourceKind.Blank, "", -1, "BLANK · spacer"));
         return choices;
     }
@@ -1561,6 +1935,8 @@ public sealed class MultiviewWindow : Window
                 return FeedTile(() => ReplaySwitchBus.Shared.FillAPicture, "No replay loaded · Replay Switch Fill A");
             case MultiviewSourceKind.ReplayPreviewB:
                 return FeedTile(() => ReplaySwitchBus.Shared.FillBPicture, "No replay loaded · Replay Switch Fill B");
+            case MultiviewSourceKind.Text:
+                return TextTile(tile);
             default:
                 // A spacer is a deliberate black hole in the wall, not a card with instructions.
                 return new Border { Background = Brushes.Black };

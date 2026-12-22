@@ -1,0 +1,1052 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Scoreboard.Core;
+
+/// <summary>Who built the production switcher panel or console the operator attached.</summary>
+public enum SwitcherVendor
+{
+    BlackmagicDesign,
+    GrassValley,
+    GenericMidi,
+    Keyboard,
+    GenericSerial
+}
+
+/// <summary>What kind of physical control a panel offers.</summary>
+public enum SwitcherControlKind
+{
+    Button,
+    Fader,
+    Encoder
+}
+
+/// <summary>One physical button, fader or encoder on a switcher profile.</summary>
+public sealed class SwitcherControl
+{
+    /// <summary>The stable control id a binding and an incoming event both use.</summary>
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+    public SwitcherControlKind Kind { get; set; }
+    /// <summary>Zero-based row on the panel drawing. Buttons and faders may share a row.</summary>
+    public int Row { get; set; }
+    /// <summary>Zero-based column on the panel drawing.</summary>
+    public int Column { get; set; }
+    /// <summary>Lowest value reported by the control (usually 0).</summary>
+    public double Min { get; set; }
+    /// <summary>Highest value reported by the control (1 for buttons/faders, 127 for MIDI CC, 16383 for pitch bend).</summary>
+    public double Max { get; set; } = 1;
+    public string Hint { get; set; } = "";
+
+    /// <summary>Converts a raw panel value (for example a MIDI CC 0..127) into 0..1.</summary>
+    public double Normalize(double value)
+    {
+        var span = Max - Min;
+        if (Math.Abs(span) < 0.0000001) return value >= 0.5 ? 1 : 0;
+        return Math.Clamp((value - Min) / span, 0, 1);
+    }
+
+    public override string ToString() => Label.Length > 0 ? Label : Id;
+}
+
+/// <summary>One console/panel layout: every button and fader it carries plus ready-made bindings.</summary>
+public sealed class SwitcherProfile
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public SwitcherVendor Vendor { get; set; }
+    public string Description { get; set; } = "";
+    public List<SwitcherControl> Controls { get; set; } = [];
+    /// <summary>Bindings that make the panel useful the first time it is chosen.</summary>
+    public List<SwitcherBinding> DefaultBindings { get; set; } = [];
+
+    public SwitcherControl? Control(string? id) =>
+        Controls.FirstOrDefault(control => string.Equals(control.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    public override string ToString() => Name;
+}
+
+/// <summary>Everything a bound button, fader or encoder can do in the program.</summary>
+public enum SwitcherCommandKind
+{
+    None,
+    /// <summary>Stage a camera in the preview (fills / Live Switch preview). Target is a camera number, name or slot.</summary>
+    PreviewCamera,
+    /// <summary>Take the camera already staged in preview.</summary>
+    TakeCamera,
+    /// <summary>Cut straight to a camera. With an empty target, cuts the staged camera ignoring the transition; with a target, skips preview entirely.</summary>
+    CutCamera,
+    /// <summary>Stage a layout for the preview display. Target is a layout index, id or name (empty steps forward).</summary>
+    PreviewLayout,
+    /// <summary>Publish the staged layout (Update Output).</summary>
+    TakeLayout,
+    /// <summary>Cut straight to a layout. With no target publishes the staged layout instantly; with a target, skips preview.</summary>
+    CutLayout,
+    /// <summary>Move the staged layout forward/back. Target or Value is the signed step (+1, -1).</summary>
+    StepLayout,
+    /// <summary>Alias of PreviewLayout kept for readable panels: select one specific layout to preview.</summary>
+    SelectLayoutPreview,
+    /// <summary>Choose the transition the next take uses. Target is a transition name.</summary>
+    SetTransition,
+    /// <summary>Set the transition length in seconds. Value is the seconds (a fader can sweep it with ScaleMax).</summary>
+    SetTransitionSeconds,
+    /// <summary>Run a saved macro. Target is a macro id, label or 1-based number.</summary>
+    RunMacro,
+    /// <summary>Update Output: publish the staged game values and layout.</summary>
+    PublishOutput,
+    /// <summary>Clear the staged preview without changing program.</summary>
+    ClearPreview,
+    /// <summary>Return the camera switch fills to the live output.</summary>
+    ReturnToLive,
+    /// <summary>Toggle preview/publish mode on the host (direct switching on or off).</summary>
+    TogglePreviewMode,
+    /// <summary>Push-to-talk: start/stop or toggle a talkback line (target is line 1, 2, 3 or a label).</summary>
+    TalkbackToggle,
+    TalkbackStart,
+    TalkbackStop,
+    /// <summary>Venue control: fire a light cue, black out lights, or set a device level 0..1.</summary>
+    FireLightCue,
+    LightingBlackout,
+    SetDeviceLevel,
+    /// <summary>Venue wayfinding/takeover: start a takeover, release one, fire a moment, play or stop a playlist.</summary>
+    VenueTakeover,
+    VenueReleaseTakeover,
+    FireMoment,
+    PlayPlaylist,
+    StopPlaylist,
+    /// <summary>Open any Control Room window by name (display-studio, show, live-switch, multiview, talkback, venue, ...).</summary>
+    OpenWindow,
+    /// <summary>Media and stream: put a clip on air, stop media, start or stop the stream.</summary>
+    PlayClip,
+    StopMedia,
+    StreamStart,
+    StreamStop
+}
+
+/// <summary>One binding: what a single control does.</summary>
+public sealed class SwitcherBinding
+{
+    public string ControlId { get; set; } = "";
+    public SwitcherCommandKind Command { get; set; } = SwitcherCommandKind.None;
+    /// <summary>Usually a camera number/name, layout number/id/name, macro number/id/label or transition name.</summary>
+    public string Target { get; set; } = "";
+    public string Target2 { get; set; } = "";
+    /// <summary>The text on the small LED/LCD display above the button (source mnemonic). Empty shows the control label.</summary>
+    public string LedLabel { get; set; } = "";
+    /// <summary>Fixed value for the command (for example a transition time in seconds, or a layout step).</summary>
+    public double Value { get; set; }
+    /// <summary>
+    /// When true a Preview/Take command runs directly: PreviewCamera becomes CutCamera and PreviewLayout
+    /// becomes CutLayout (skip preview); Take commands carry the flag so the host cuts without waiting.
+    /// </summary>
+    public bool BypassPreview { get; set; }
+    /// <summary>Flips the control (fader 0 becomes 1, inverted buttons press on release).</summary>
+    public bool Invert { get; set; }
+    /// <summary>For a continuous fader command such as SetTransitionSeconds: fires on every movement.</summary>
+    public bool Continuous { get; set; }
+    /// <summary>Highest value a fader adds when the command uses a sweep (0 means the command ignores movement).</summary>
+    public double ScaleMax { get; set; }
+
+    public SwitcherBinding Copy() => new()
+    {
+        ControlId = ControlId, Command = Command, Target = Target, Target2 = Target2, LedLabel = LedLabel,
+        Value = Value, BypassPreview = BypassPreview, Invert = Invert,
+        Continuous = Continuous, ScaleMax = ScaleMax
+    };
+
+    public void Normalize()
+    {
+        ControlId = (ControlId ?? "").Trim();
+        Target = (Target ?? "").Trim();
+        Target2 = (Target2 ?? "").Trim();
+        LedLabel = (LedLabel ?? "").Trim();
+        if (LedLabel.Length > 24) LedLabel = LedLabel[..24];
+        if (!Enum.IsDefined(Command)) Command = SwitcherCommandKind.None;
+        if (!double.IsFinite(Value)) Value = 0;
+        if (!double.IsFinite(ScaleMax) || ScaleMax < 0) ScaleMax = 0;
+        if (Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel) Continuous = true;
+    }
+
+    public override string ToString() =>
+        Command == SwitcherCommandKind.None ? "Not bound" : SwitcherCommands.Describe(this);
+}
+
+/// <summary>Human wording and metadata for every switcher command, shared by the editor and the status line.</summary>
+public sealed record SwitcherCommandChoice(SwitcherCommandKind Kind, string Label, string TargetKind, string Hint)
+{
+    public override string ToString() => Label;
+}
+
+public static class SwitcherCommands
+{
+    public static IReadOnlyList<SwitcherCommandChoice> All { get; } =
+    [
+        new(SwitcherCommandKind.None, "Not bound", "", "This control does nothing"),
+        new(SwitcherCommandKind.PreviewCamera, "Preview camera", "cameras", "Load a camera into the preview; TAKE puts it on air. With Bypass preview on, it cuts to the camera directly."),
+        new(SwitcherCommandKind.TakeCamera, "Take previewed camera", "", "Take the camera staged in preview to program (plays the selected transition)"),
+        new(SwitcherCommandKind.CutCamera, "Cut camera", "cameras", "Cut to a camera immediately. Leave the target empty to cut the staged camera; set a target to skip preview and load+take that camera"),
+        new(SwitcherCommandKind.PreviewLayout, "Preview layout", "layouts", "Stage a layout for the preview display (or the next layout when the target is empty)"),
+        new(SwitcherCommandKind.SelectLayoutPreview, "Select layout for preview", "layouts", "Stage one specific layout in the preview display"),
+        new(SwitcherCommandKind.TakeLayout, "Take layout (Update Output)", "", "Publish the staged layout to air"),
+        new(SwitcherCommandKind.CutLayout, "Cut layout", "layouts", "Publish a layout immediately. Empty target publishes the staged layout; a target loads and publishes that layout, skipping preview"),
+        new(SwitcherCommandKind.StepLayout, "Step layout preview", "steps", "Move the staged layout forward (+1) or back (-1)"),
+        new(SwitcherCommandKind.SetTransition, "Set transition", "transitions", "Choose the transition the next take uses"),
+        new(SwitcherCommandKind.SetTransitionSeconds, "Set transition seconds", "seconds", "Set the transition length; a fader can sweep it continuously"),
+        new(SwitcherCommandKind.RunMacro, "Run macro", "macros", "Run a saved macro from the show board"),
+        new(SwitcherCommandKind.PublishOutput, "Update Output", "", "Publish the staged game values and layout"),
+        new(SwitcherCommandKind.ClearPreview, "Clear preview", "", "Clear the staged camera or layout preview without changing program"),
+        new(SwitcherCommandKind.ReturnToLive, "Return camera fills to live", "", "Clear the camera preview and return the fills to the live output"),
+        new(SwitcherCommandKind.TogglePreviewMode, "Toggle direct mode", "", "Ask the host to switch between staged preview and direct takes"),
+        new(SwitcherCommandKind.TalkbackToggle, "Talkback toggle", "talkback", "Toggle one talkback line (1, 2, 3 or a line name)"),
+        new(SwitcherCommandKind.TalkbackStart, "Talkback start", "talkback", "Hold or press to open a talkback line"),
+        new(SwitcherCommandKind.TalkbackStop, "Talkback stop", "talkback", "Close a talkback line"),
+        new(SwitcherCommandKind.FireLightCue, "Fire light cue", "lights", "Run a saved light cue or venue moment by id, name or number"),
+        new(SwitcherCommandKind.LightingBlackout, "Lighting blackout", "", "Turn every venue light off"),
+        new(SwitcherCommandKind.SetDeviceLevel, "Set device level", "devices", "Send a venue device (OSC, MIDI, DMX, HTTP, serial) a level; a fader sweeps it 0..1"),
+        new(SwitcherCommandKind.VenueTakeover, "Venue takeover", "takeovers", "Start a venue takeover by id or name (empty uses the default takeover)"),
+        new(SwitcherCommandKind.VenueReleaseTakeover, "Release takeover", "", "Release the active venue takeover"),
+        new(SwitcherCommandKind.FireMoment, "Fire venue moment", "moments", "Run a venue moment by id, name or number"),
+        new(SwitcherCommandKind.PlayPlaylist, "Play wayfinding playlist", "playlists", "Start a venue playlist on its target display"),
+        new(SwitcherCommandKind.StopPlaylist, "Stop playlist", "", "Stop the venue playlist"),
+        new(SwitcherCommandKind.OpenWindow, "Open window", "windows", "Open any Control Room window (display-studio, content-studio, show, live-switch, live-clips, live-channel, replay-booth, multiview, talkback, venue, venue-control, graphics-output, animation-maker, transition-maker, switcher)"),
+        new(SwitcherCommandKind.PlayClip, "Put clip on air", "clips", "Put a media library clip on air by name or id"),
+        new(SwitcherCommandKind.StopMedia, "Stop media", "", "Stop the clip or replay on air"),
+        new(SwitcherCommandKind.StreamStart, "Start stream", "", "Start the configured stream"),
+        new(SwitcherCommandKind.StreamStop, "Stop stream", "", "Stop the configured stream")
+    ];
+
+    public static SwitcherCommandChoice Info(SwitcherCommandKind kind) =>
+        All.FirstOrDefault(choice => choice.Kind == kind) ?? All[0];
+
+    public static string Label(SwitcherCommandKind kind) => Info(kind).Label;
+
+    public static string Describe(SwitcherBinding binding)
+    {
+        if (binding.Command == SwitcherCommandKind.None) return "Not bound";
+        var text = Label(binding.Command);
+        var target = binding.Target.Length > 0 ? binding.Target : "";
+        if (target.Length > 0) text += $" · {target}";
+        if (binding.LedLabel.Length > 0) text = $"[{binding.LedLabel}] " + text;
+        if (binding.Command == SwitcherCommandKind.SetTransitionSeconds && binding.ScaleMax > 0)
+            text += $" ({binding.ScaleMax:0.##} s sweep)";
+        if (binding.BypassPreview) text += " · direct (skip preview)";
+        if (binding.Invert) text += " · inverted";
+        return text;
+    }
+}
+
+/// <summary>One action produced by a control press, ready for the host to run.</summary>
+public sealed class SwitcherActionRequest
+{
+    public SwitcherCommandKind Command { get; set; }
+    public string Target { get; set; } = "";
+    public string Target2 { get; set; } = "";
+    public double Value { get; set; }
+    /// <summary>True when the host must bypass preview and publish/cut directly.</summary>
+    public bool BypassPreview { get; set; }
+    public string ControlId { get; set; } = "";
+    public string Source { get; set; } = "";
+    public SwitcherBinding? Binding { get; set; }
+
+    public override string ToString() => SwitcherCommands.Label(Command)
+        + (Target.Length > 0 ? $" · {Target}" : "")
+        + (BypassPreview ? " · direct" : "");
+}
+
+/// <summary>Everything the switcher console remembers between launches (production-switcher.json).</summary>
+public sealed class SwitcherConsoleDocument
+{
+    public string ActiveProfileId { get; set; } = "blackmagic-atem-mini";
+    public List<SwitcherBinding> Bindings { get; set; } = [];
+
+    /// <summary>Open MIDI input 0 through DeviceHub (works with MIDI pads, faders and Stream Deck MIDI).</summary>
+    public bool EnableMidi { get; set; } = true;
+    public string MidiDevice { get; set; } = "";
+
+    /// <summary>Listen on a TCP port for the simple line protocol (BUTTON / FADER / PAD / KEY).</summary>
+    public bool EnableNetwork { get; set; }
+    public int NetworkPort { get; set; } = 8795;
+
+    /// <summary>Read panel events from a serial port (USB-serial control panels and adapters).</summary>
+    public bool EnableSerial { get; set; }
+    public string SerialPort { get; set; } = "";
+    public int BaudRate { get; set; } = 9600;
+
+    public double TransitionSeconds { get; set; } = 0.5;
+
+    public SwitcherProfile Profile => SwitcherProfiles.Find(ActiveProfileId);
+
+    public void Normalize()
+    {
+        if (SwitcherProfiles.Find(string.IsNullOrWhiteSpace(ActiveProfileId) ? null : ActiveProfileId) is null
+            || string.IsNullOrWhiteSpace(ActiveProfileId))
+            ActiveProfileId = SwitcherProfiles.All[0].Id;
+        ActiveProfileId = SwitcherProfiles.Find(ActiveProfileId).Id;
+        Bindings ??= [];
+        var kept = new List<SwitcherBinding>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Later rows win so a hand-edited duplicate does not fire twice; blank control ids are dropped.
+        foreach (var binding in Bindings.Where(item => item is not null).Reverse())
+        {
+            if (binding is null) continue;
+            binding.Normalize();
+            if (binding.ControlId.Length == 0) continue;
+            if (!seen.Add(binding.ControlId)) continue;
+            kept.Add(binding);
+        }
+        kept.Reverse();
+        Bindings = kept;
+        NetworkPort = NetworkPort is > 0 and <= 65535 ? NetworkPort : 8795;
+        if (!double.IsFinite(TransitionSeconds)) TransitionSeconds = 0.5;
+        TransitionSeconds = Math.Clamp(TransitionSeconds, 0, 5);
+        BaudRate = BaudRate is >= 300 and <= 921600 ? BaudRate : 9600;
+        SerialPort = (SerialPort ?? "").Trim();
+        MidiDevice = (MidiDevice ?? "").Trim();
+    }
+
+    public SwitcherBinding? BindingFor(string? controlId) =>
+        Bindings.FirstOrDefault(binding => string.Equals(binding.ControlId, controlId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Adds or replaces the binding for one control, keeping the list order stable.</summary>
+    public SwitcherBinding Bind(string controlId)
+    {
+        var binding = BindingFor(controlId);
+        if (binding is not null) return binding;
+        binding = new SwitcherBinding { ControlId = controlId };
+        Bindings.Add(binding);
+        return binding;
+    }
+
+    public SwitcherConsoleDocument Copy()
+    {
+        var copy = new SwitcherConsoleDocument
+        {
+            ActiveProfileId = ActiveProfileId,
+            Bindings = Bindings.Select(binding => binding.Copy()).ToList(),
+            EnableMidi = EnableMidi, MidiDevice = MidiDevice,
+            EnableNetwork = EnableNetwork, NetworkPort = NetworkPort,
+            EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
+            TransitionSeconds = TransitionSeconds
+        };
+        return copy;
+    }
+}
+
+/// <summary>Built-in switcher panels and their factory bindings.</summary>
+public static class SwitcherProfiles
+{
+    static SwitcherControl Button(string id, string label, int row, int column, string hint = "") =>
+        new() { Id = id, Label = label, Kind = SwitcherControlKind.Button, Row = row, Column = column, Min = 0, Max = 1, Hint = hint };
+
+    static SwitcherControl Fader(string id, string label, int row, int column, string hint = "") =>
+        new() { Id = id, Label = label, Kind = SwitcherControlKind.Fader, Row = row, Column = column, Min = 0, Max = 1, Hint = hint };
+
+    static SwitcherControl Encoder(string id, string label, int row, int column, string hint = "") =>
+        new() { Id = id, Label = label, Kind = SwitcherControlKind.Encoder, Row = row, Column = column, Min = 0, Max = 1, Hint = hint };
+
+    static SwitcherBinding Bind(string controlId, SwitcherCommandKind command, string target = "",
+        bool bypass = false, double value = 0, double scaleMax = 0, string target2 = "") =>
+        new() { ControlId = controlId, Command = command, Target = target, Target2 = target2, BypassPreview = bypass, Value = value, ScaleMax = scaleMax };
+
+    static SwitcherProfile BlackmagicMini()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "blackmagic-atem-mini",
+            Name = "Blackmagic Design · ATEM Mini",
+            Vendor = SwitcherVendor.BlackmagicDesign,
+            Description = "Four HDMI inputs with CUT/AUTO, FTB, DSK and the T-bar fader, plus four macro keys. The panel layout matches the ATEM Mini front edge. Buttons and the T-bar can be bound to any ScorePlus action."
+        };
+        for (var input = 1; input <= 4; input++)
+        {
+            var id = $"input-{input}";
+            profile.Controls.Add(Button(id, $"INPUT {input}", 0, input - 1, $"ATEM Mini input {input} (preview camera {input})"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, input.ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Button("cut", "CUT", 1, 0, "Take the previewed camera with no transition"));
+        profile.Controls.Add(Button("auto", "AUTO", 1, 1, "Take the previewed camera with the selected transition"));
+        profile.Controls.Add(Button("ftb", "FTB", 1, 2, "Fade to black / clear the preview"));
+        profile.Controls.Add(Button("dsk", "DSK", 1, 3, "Publish the staged layout / graphic"));
+        profile.DefaultBindings.Add(Bind("cut", SwitcherCommandKind.CutCamera, "", bypass: true));
+        profile.DefaultBindings.Add(Bind("auto", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("ftb", SwitcherCommandKind.ClearPreview));
+        profile.DefaultBindings.Add(Bind("dsk", SwitcherCommandKind.TakeLayout));
+        profile.Controls.Add(Fader("tbar", "T-BAR", 2, 0, "Transition lever: push past half to take the previewed camera"));
+        profile.Controls.Add(Fader("audio-1", "TRANS SEC", 2, 1, "Sweeps the transition time 0–5 seconds"));
+        profile.Controls.Add(Fader("audio-2", "MACRO LEVEL", 2, 2, "Unbound by default"));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("audio-1", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 4; macro++)
+        {
+            var id = $"macro-{macro}";
+            profile.Controls.Add(Button(id, $"MACRO {macro}", 3, macro - 1, $"Run macro {macro}"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile BlackmagicExtreme()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "blackmagic-atem-extreme",
+            Name = "Blackmagic Design · ATEM Mini Extreme / Television Studio",
+            Vendor = SwitcherVendor.BlackmagicDesign,
+            Description = "Eight source inputs with CUT/AUTO, FTB, DSK, the T-bar fader, four audio faders and six macro keys. Use it for an ATEM Mini Extreme, ATEM Television Studio HD or any eight-input Blackmagic switcher panel."
+        };
+        for (var input = 1; input <= 8; input++)
+        {
+            var id = $"input-{input}";
+            profile.Controls.Add(Button(id, $"INPUT {input}", 0, input - 1, $"Source input {input} (preview camera {input})"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, input.ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Button("cut", "CUT", 1, 0));
+        profile.Controls.Add(Button("auto", "AUTO", 1, 1));
+        profile.Controls.Add(Button("ftb", "FTB", 1, 2));
+        profile.Controls.Add(Button("dsk", "DSK", 1, 3));
+        profile.Controls.Add(Button("next-layout", "LAYOUT +", 1, 4, "Preview the next layout"));
+        profile.Controls.Add(Button("prev-layout", "LAYOUT −", 1, 5, "Preview the previous layout"));
+        profile.DefaultBindings.Add(Bind("cut", SwitcherCommandKind.CutCamera, "", bypass: true));
+        profile.DefaultBindings.Add(Bind("auto", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("ftb", SwitcherCommandKind.ClearPreview));
+        profile.DefaultBindings.Add(Bind("dsk", SwitcherCommandKind.TakeLayout));
+        profile.DefaultBindings.Add(Bind("next-layout", SwitcherCommandKind.StepLayout, "+1"));
+        profile.DefaultBindings.Add(Bind("prev-layout", SwitcherCommandKind.StepLayout, "-1"));
+        profile.Controls.Add(Fader("tbar", "T-BAR", 2, 0));
+        profile.Controls.Add(Fader("audio-1", "TRANS SEC", 2, 1, "Sweeps the transition time 0–5 seconds"));
+        profile.Controls.Add(Fader("audio-2", "AUDIO 3", 2, 2));
+        profile.Controls.Add(Fader("audio-3", "AUDIO 4", 2, 3));
+        profile.Controls.Add(Fader("audio-4", "LAYOUT SWEEP", 2, 4, "Unbound by default"));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("audio-1", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 6; macro++)
+        {
+            var id = $"macro-{macro}";
+            profile.Controls.Add(Button(id, $"MACRO {macro}", 3, macro - 1));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile GrassValleyKarrera()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "grass-valley-karrera",
+            Name = "Grass Valley · Karrera / Kayenne",
+            Vendor = SwitcherVendor.GrassValley,
+            Description = "A Grass Valley control panel row: twelve source buttons, transition controls, a T-bar, and macro/GPU keys. Bind any button or fader to a ScorePlus camera, layout, transition or macro."
+        };
+        for (var source = 1; source <= 12; source++)
+        {
+            var id = $"src-{source}";
+            profile.Controls.Add(Button(id, $"{source}", 0, source - 1, $"Grass Valley source button {source} (preview camera {source})"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, source.ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Button("cut", "CUT", 1, 0));
+        profile.Controls.Add(Button("auto", "AUTO", 1, 1));
+        profile.Controls.Add(Button("ftb", "FTB", 1, 2));
+        profile.Controls.Add(Button("next-layout", "LAYOUT +", 1, 3));
+        profile.Controls.Add(Button("prev-layout", "LAYOUT −", 1, 4));
+        profile.Controls.Add(Button("take-layout", "ON AIR", 1, 5));
+        profile.DefaultBindings.Add(Bind("cut", SwitcherCommandKind.CutCamera, "", bypass: true));
+        profile.DefaultBindings.Add(Bind("auto", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("ftb", SwitcherCommandKind.ClearPreview));
+        profile.DefaultBindings.Add(Bind("next-layout", SwitcherCommandKind.StepLayout, "+1"));
+        profile.DefaultBindings.Add(Bind("prev-layout", SwitcherCommandKind.StepLayout, "-1"));
+        profile.DefaultBindings.Add(Bind("take-layout", SwitcherCommandKind.TakeLayout));
+        profile.Controls.Add(Fader("tbar", "T-BAR", 2, 0));
+        profile.Controls.Add(Fader("trans-dur", "TRANS SEC", 2, 1, "Sweeps the transition time 0–5 seconds"));
+        profile.Controls.Add(Fader("macro-fader", "MACRO SWEEP", 2, 2));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("trans-dur", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 6; macro++)
+        {
+            var id = $"macro-{macro}";
+            profile.Controls.Add(Button(id, $"PM {macro}", 3, macro - 1, $"Grass Valley macro key {macro}"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile GrassValleyLever()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "grass-valley-lever",
+            Name = "Grass Valley · Lever / compact panel",
+            Vendor = SwitcherVendor.GrassValley,
+            Description = "A compact lever-style control head: six source buttons, cut/auto, a T-bar and two macro keys. Typical of Grass Valley lever arms and small control heads wired over serial or network."
+        };
+        for (var source = 1; source <= 6; source++)
+        {
+            var id = $"src-{source}";
+            profile.Controls.Add(Button(id, $"{source}", 0, source - 1));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, source.ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Button("cut", "CUT", 1, 0));
+        profile.Controls.Add(Button("auto", "AUTO", 1, 1));
+        profile.DefaultBindings.Add(Bind("cut", SwitcherCommandKind.CutCamera, "", bypass: true));
+        profile.DefaultBindings.Add(Bind("auto", SwitcherCommandKind.TakeCamera));
+        profile.Controls.Add(Fader("tbar", "T-BAR", 2, 0));
+        profile.Controls.Add(Fader("trans-dur", "TRANS SEC", 2, 1, "Sweeps the transition time 0–5 seconds"));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("trans-dur", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        profile.Controls.Add(Button("macro-1", "MACRO 1", 3, 0));
+        profile.Controls.Add(Button("macro-2", "MACRO 2", 3, 1));
+        profile.DefaultBindings.Add(Bind("macro-1", SwitcherCommandKind.RunMacro, "1"));
+        profile.DefaultBindings.Add(Bind("macro-2", SwitcherCommandKind.RunMacro, "2"));
+        return profile;
+    }
+
+    static SwitcherProfile GenericMidi()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "generic-midi",
+            Name = "Generic MIDI panel · pads + two faders",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "Any MIDI control surface: eight pads on notes 36–43, a T-bar fader on CC 7 and a transition fader on CC 1. Also handles Stream Deck MIDI, X-Touch and similar USB controllers."
+        };
+        for (var pad = 1; pad <= 8; pad++)
+        {
+            var id = $"midi:note:{35 + pad}";
+            profile.Controls.Add(Button(id, $"PAD {pad}", 0, pad - 1, $"MIDI note {35 + pad} on channel 1"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, pad.ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Button("midi:note:46", "TAKE", 1, 0, "MIDI note 46"));
+        profile.Controls.Add(Button("midi:note:47", "CUT", 1, 1, "MIDI note 47"));
+        profile.Controls.Add(Button("midi:note:48", "CLEAR", 1, 2, "MIDI note 48"));
+        profile.Controls.Add(Button("midi:note:49", "OUTPUT", 1, 3, "MIDI note 49"));
+        profile.Controls.Add(Button("midi:note:50", "MACRO 1", 1, 4, "MIDI note 50"));
+        profile.Controls.Add(Button("midi:note:51", "MACRO 2", 1, 5, "MIDI note 51"));
+        profile.DefaultBindings.Add(Bind("midi:note:46", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("midi:note:47", SwitcherCommandKind.CutCamera, "", bypass: true));
+        profile.DefaultBindings.Add(Bind("midi:note:48", SwitcherCommandKind.ClearPreview));
+        profile.DefaultBindings.Add(Bind("midi:note:49", SwitcherCommandKind.PublishOutput));
+        profile.DefaultBindings.Add(Bind("midi:note:50", SwitcherCommandKind.RunMacro, "1"));
+        profile.DefaultBindings.Add(Bind("midi:note:51", SwitcherCommandKind.RunMacro, "2"));
+        profile.Controls.Add(Fader("midi:cc:7", "CC 7 · T-BAR", 2, 0, "MIDI controller 7 (0–127)"));
+        profile.Controls.Add(Fader("midi:cc:1", "CC 1 · TRANS SEC", 2, 1, "MIDI controller 1 sweeps the transition seconds"));
+        profile.DefaultBindings.Add(Bind("midi:cc:7", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("midi:cc:1", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        return profile;
+    }
+
+    static SwitcherProfile KeyboardProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "keyboard-console",
+            Name = "Keyboard + on-screen console",
+            Vendor = SwitcherVendor.Keyboard,
+            Description = "Operate the switcher from the keyboard and the on-screen buttons: F1–F4 preview cameras, Enter takes, Space cuts, Backspace clears, F5–F8 run macros, F9 Update Output, and the on-screen T-bar takes."
+        };
+        var keys = new (string Id, string Label, SwitcherCommandKind Command, string Target, bool Bypass)[]
+        {
+            ("key:F1", "F1 · CAM 1", SwitcherCommandKind.PreviewCamera, "1", false),
+            ("key:F2", "F2 · CAM 2", SwitcherCommandKind.PreviewCamera, "2", false),
+            ("key:F3", "F3 · CAM 3", SwitcherCommandKind.PreviewCamera, "3", false),
+            ("key:F4", "F4 · CAM 4", SwitcherCommandKind.PreviewCamera, "4", false),
+            ("key:Enter", "ENTER · TAKE", SwitcherCommandKind.TakeCamera, "", false),
+            ("key:Space", "SPACE · CUT", SwitcherCommandKind.CutCamera, "", true),
+            ("key:Back", "BACK · CLEAR", SwitcherCommandKind.ClearPreview, "", false),
+            ("key:F5", "F5 · MACRO 1", SwitcherCommandKind.RunMacro, "1", false),
+            ("key:F6", "F6 · MACRO 2", SwitcherCommandKind.RunMacro, "2", false),
+            ("key:F7", "F7 · MACRO 3", SwitcherCommandKind.RunMacro, "3", false),
+            ("key:F8", "F8 · MACRO 4", SwitcherCommandKind.RunMacro, "4", false),
+            ("key:F9", "F9 · OUTPUT", SwitcherCommandKind.PublishOutput, "", false),
+            ("key:O", "O · LAYOUT +", SwitcherCommandKind.StepLayout, "+1", false),
+            ("key:I", "I · LAYOUT −", SwitcherCommandKind.StepLayout, "-1", false)
+        };
+        var column = 0;
+        var row = 0;
+        foreach (var key in keys)
+        {
+            profile.Controls.Add(Button(key.Id, key.Label, row, column++));
+            profile.DefaultBindings.Add(Bind(key.Id, key.Command, key.Target, key.Bypass));
+            if (column < 4) continue;
+            column = 0;
+            row++;
+        }
+        profile.Controls.Add(Fader("onscreen:tbar", "T-BAR", row + 1, 0, "On-screen transition lever: push past half to take the previewed camera"));
+        profile.DefaultBindings.Add(Bind("onscreen:tbar", SwitcherCommandKind.TakeCamera));
+        return profile;
+    }
+
+    static SwitcherProfile BlackmagicAdvanced()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "blackmagic-atem-advanced",
+            Name = "Blackmagic Design · ATEM Advanced / Pro panel",
+            Vendor = SwitcherVendor.BlackmagicDesign,
+            Description = "Broadcast panel layout: sixteen sources, cut/auto/FTB/DSK, two layout keys, T-bar, two transition faders and eight macro keys."
+        };
+        for (var input = 1; input <= 16; input++)
+        {
+            var id = $"input-{input}";
+            profile.Controls.Add(Button(id, $"SRC {input}", input <= 8 ? 0 : 1, (input - 1) % 8));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, input.ToString(CultureInfo.InvariantCulture)));
+        }
+        var row = new (string Id, string Label, SwitcherCommandKind Command, string Target, bool Bypass)[]
+        {
+            ("cut", "CUT", SwitcherCommandKind.CutCamera, "", true),
+            ("auto", "AUTO", SwitcherCommandKind.TakeCamera, "", false),
+            ("ftb", "FTB", SwitcherCommandKind.ClearPreview, "", false),
+            ("dsk", "DSK", SwitcherCommandKind.TakeLayout, "", false),
+            ("layout-next", "LAYOUT +", SwitcherCommandKind.StepLayout, "+1", false),
+            ("layout-prev", "LAYOUT −", SwitcherCommandKind.StepLayout, "-1", false)
+        };
+        for (var index = 0; index < row.Length; index++)
+        {
+            profile.Controls.Add(Button(row[index].Id, row[index].Label, 2, index));
+            profile.DefaultBindings.Add(Bind(row[index].Id, row[index].Command, row[index].Target, row[index].Bypass));
+        }
+        profile.Controls.Add(Fader("tbar", "T-BAR", 3, 0));
+        profile.Controls.Add(Fader("trans", "TRANS SEC", 3, 1));
+        profile.Controls.Add(Fader("spare", "SPARE", 3, 2));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("trans", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 8; macro++)
+        {
+            var id = $"pgm-macro-{macro}";
+            profile.Controls.Add(Button(id, $"MACRO {macro}", 4, macro - 1));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile GrassValleyPanel()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "grass-valley-panel",
+            Name = "Grass Valley · generic control panel",
+            Vendor = SwitcherVendor.GrassValley,
+            Description = "Sixteen source buttons, transition buttons, T-bar, two transition faders and six macro keys for any Grass Valley-style panel over MIDI, serial or network."
+        };
+        for (var source = 1; source <= 16; source++)
+        {
+            var id = $"src-{source}";
+            profile.Controls.Add(Button(id, $"{source}", source <= 8 ? 0 : 1, (source - 1) % 8));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, source.ToString(CultureInfo.InvariantCulture)));
+        }
+        var row = new (string Id, string Label, SwitcherCommandKind Command, string Target, bool Bypass)[]
+        {
+            ("cut", "CUT", SwitcherCommandKind.CutCamera, "", true),
+            ("auto", "AUTO", SwitcherCommandKind.TakeCamera, "", false),
+            ("ftb", "FTB", SwitcherCommandKind.ClearPreview, "", false),
+            ("onair", "ON AIR", SwitcherCommandKind.TakeLayout, "", false),
+            ("layout-next", "LAYOUT +", SwitcherCommandKind.StepLayout, "+1", false),
+            ("layout-prev", "LAYOUT −", SwitcherCommandKind.StepLayout, "-1", false)
+        };
+        for (var index = 0; index < row.Length; index++)
+        {
+            profile.Controls.Add(Button(row[index].Id, row[index].Label, 2, index));
+            profile.DefaultBindings.Add(Bind(row[index].Id, row[index].Command, row[index].Target, row[index].Bypass));
+        }
+        profile.Controls.Add(Fader("tbar", "T-BAR", 3, 0));
+        profile.Controls.Add(Fader("trans-dur", "TRANS SEC", 3, 1));
+        profile.DefaultBindings.Add(Bind("tbar", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("trans-dur", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 6; macro++)
+        {
+            var id = $"pm-{macro}";
+            profile.Controls.Add(Button(id, $"PM {macro}", 4, macro - 1));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile MidiPadProfile(string id, string name, string description, int padCount,
+        int firstNote, int columns, int faderCount, int firstCc, bool keyboardKeys = false)
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = id, Name = name, Vendor = SwitcherVendor.GenericMidi, Description = description
+        };
+        for (var pad = 0; pad < padCount; pad++)
+        {
+            var controlId = keyboardKeys ? $"key:{KeyNameForPad(pad)}" : SwitcherMidi.NoteId(firstNote + pad);
+            profile.Controls.Add(Button(controlId, $"KEY {pad + 1}", pad / columns, pad % columns,
+                keyboardKeys ? $"Keyboard key {KeyNameForPad(pad)}" : $"MIDI note {firstNote + pad}"));
+            if (pad < 8) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.PreviewCamera, (pad + 1).ToString(CultureInfo.InvariantCulture)));
+            else if (pad == 8) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.CutCamera, "", true));
+            else if (pad == 9) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.TakeCamera));
+            else if (pad == 10) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.ClearPreview));
+            else if (pad == 11) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.StepLayout, "+1"));
+            else if (pad == 12) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.StepLayout, "-1"));
+            else profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.RunMacro, (pad - 12).ToString(CultureInfo.InvariantCulture)));
+        }
+        for (var fader = 0; fader < faderCount; fader++)
+        {
+            var controlId = SwitcherMidi.ControllerId(firstCc + fader);
+            var label = fader == 0 ? "T-BAR" : fader == 1 ? "TRANS SEC" : $"FADER {fader + 1}";
+            profile.Controls.Add(Fader(controlId, label, (padCount + columns - 1) / columns, fader, $"MIDI controller {firstCc + fader}"));
+            if (fader == 0) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.TakeCamera));
+            else if (fader == 1) profile.DefaultBindings.Add(Bind(controlId, SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        }
+        return profile;
+    }
+
+    static string KeyNameForPad(int index) => index switch
+    {
+        < 9 => "D" + (index + 1).ToString(CultureInfo.InvariantCulture),
+        9 => "D0",
+        _ => "F" + (index - 9).ToString(CultureInfo.InvariantCulture)
+    };
+
+    static SwitcherProfile StreamDeckProfile() => MidiPadProfile("stream-deck-midi", "Elgato Stream Deck · MIDI / hotkey",
+        "Fifteen keys on notes 36–50 (or keyboard keys in hotkey mode) running cameras, cut/auto, layouts and macros, plus two MIDI faders. Pair it with a Stream Deck MIDI plugin or hotkey profile.",
+        15, 36, 5, 2, 7, keyboardKeys: true);
+
+    static SwitcherProfile XTouchMiniProfile() => MidiPadProfile("behringer-x-touch-mini", "Behringer X-Touch Mini",
+        "Eight encoder buttons on notes 36–43 and eight more on 44–51, with faders on CC 1–8. The first fader is the T-bar and the second sweeps the transition time.",
+        16, 36, 8, 4, 1);
+
+    static SwitcherProfile LaunchpadProfile() => MidiPadProfile("novation-launchpad", "Novation Launchpad",
+        "An 8-wide pad grid starting on note 36: the first row previews cameras 1–8, the next row cuts, takes, clears, steps layouts and runs macros, with two faders on CC 7 and CC 1.",
+        16, 36, 8, 2, 7);
+
+    static SwitcherProfile NanoKontrolProfile() => MidiPadProfile("korg-nanokontrol", "Korg nanoKONTROL",
+        "Eight pads on notes 36–43 and faders on CC 0–3: fader 1 is the T-bar, fader 2 sweeps the transition time, and the rest are free for macros, talkback or lighting.",
+        8, 36, 8, 4, 0);
+
+    static SwitcherProfile ApcMiniProfile() => MidiPadProfile("akai-apc-mini", "Akai APC Mini",
+        "Eight rows of pads starting on note 36 for cameras and macros, with faders on CC 48–51. Fader 1 is the T-bar and fader 2 sweeps the transition time.",
+        16, 36, 8, 4, 48);
+
+    static SwitcherProfile GenericMidiMixerProfile() => MidiPadProfile("generic-midi-mixer", "Generic MIDI mixer · buttons + faders",
+        "Four buttons on notes 60–63 and eight faders on CC 1–8 for any generic MIDI mixer or controller: fader 1 is the T-bar, fader 2 sweeps transition seconds, and every other control is free to bind.",
+        4, 60, 4, 8, 1);
+
+    public static IReadOnlyList<SwitcherProfile> All { get; } =
+    [
+        BlackmagicMini(),
+        BlackmagicExtreme(),
+        BlackmagicAdvanced(),
+        GrassValleyKarrera(),
+        GrassValleyLever(),
+        GrassValleyPanel(),
+        GenericMidi(),
+        GenericMidiMixerProfile(),
+        StreamDeckProfile(),
+        XTouchMiniProfile(),
+        LaunchpadProfile(),
+        NanoKontrolProfile(),
+        ApcMiniProfile(),
+        KeyboardProfile()
+    ];
+
+    public static SwitcherProfile Find(string? id) =>
+        All.FirstOrDefault(profile => string.Equals(profile.Id, id, StringComparison.OrdinalIgnoreCase)) ?? All[0];
+
+    public static SwitcherProfile Default => All[0];
+
+    /// <summary>Fresh bindings for a profile, deep-copied so the caller can edit them.</summary>
+    public static List<SwitcherBinding> DefaultBindingsFor(string? profileId) =>
+        Find(profileId).DefaultBindings.Select(binding => binding.Copy()).ToList();
+}
+
+/// <summary>Reads and writes production-switcher.json atomically, with a .bak recovery copy.</summary>
+public static class SwitcherConsoleStore
+{
+    static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public static string FilePath => AppPaths.Combine("production-switcher.json");
+    public static string BackupPath => FilePath + ".bak";
+
+    public static SwitcherConsoleDocument Default()
+    {
+        var profile = SwitcherProfiles.Default;
+        var document = new SwitcherConsoleDocument
+        {
+            ActiveProfileId = profile.Id,
+            Bindings = SwitcherProfiles.DefaultBindingsFor(profile.Id)
+        };
+        document.Normalize();
+        return document;
+    }
+
+    public static SwitcherConsoleDocument Load()
+    {
+        foreach (var path in new[] { FilePath, BackupPath })
+        {
+            try
+            {
+                if (!File.Exists(path)) continue;
+                var document = JsonSerializer.Deserialize<SwitcherConsoleDocument>(File.ReadAllText(path), Options);
+                if (document is null) continue;
+                document.Bindings ??= [];
+                document.Normalize();
+                return document;
+            }
+            catch { }
+        }
+        return Default();
+    }
+
+    public static void Save(SwitcherConsoleDocument document)
+    {
+        document ??= Default();
+        document.Normalize();
+        var path = FilePath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var json = JsonSerializer.Serialize(document, Options);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, json);
+        try
+        {
+            if (File.Exists(path)) File.Copy(path, BackupPath, true);
+        }
+        catch { }
+        File.Move(temp, path, true);
+    }
+
+    public static void Reset() => Save(Default());
+
+    public static string Serialize(SwitcherConsoleDocument document) =>
+        JsonSerializer.Serialize(document, Options);
+
+    public static SwitcherConsoleDocument? Deserialize(string json)
+    {
+        try
+        {
+            var document = JsonSerializer.Deserialize<SwitcherConsoleDocument>(json, Options);
+            if (document is null) return null;
+            document.Bindings ??= [];
+            document.Normalize();
+            return document;
+        }
+        catch { return null; }
+    }
+}
+
+/// <summary>
+/// Turns raw control events into program actions using the document's bindings. Button presses
+/// fire once on the press edge; faders fire once when they cross the halfway point (re-armed
+/// below a quarter) unless the bound command is continuous, such as transition seconds.
+/// </summary>
+public sealed class SwitcherConsoleRouter
+{
+    readonly Dictionary<string, double> _last = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, double> _firedAt = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _armed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Forgets every edge so the next event is treated as the first one.</summary>
+    public void Reset()
+    {
+        _last.Clear();
+        _firedAt.Clear();
+        _armed.Clear();
+    }
+
+    public double LastValue(string controlId) =>
+        _last.TryGetValue(controlId, out var value) ? value : 0;
+
+    public IReadOnlyList<SwitcherActionRequest> Process(SwitcherConsoleDocument document, string? controlId,
+        double value, string source = "panel")
+    {
+        var results = new List<SwitcherActionRequest>();
+        if (document is null || string.IsNullOrWhiteSpace(controlId)) return results;
+        var key = controlId.Trim();
+        var bindings = document.Bindings
+            .Where(binding => string.Equals(binding.ControlId, key, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (bindings.Count == 0)
+        {
+            _last[key] = value;
+            return results;
+        }
+        var profileControl = document.Profile.Control(key);
+        var kind = profileControl?.Kind ?? SwitcherControlKind.Button;
+        var normalized = profileControl is not null ? profileControl.Normalize(value) : Math.Clamp(value, 0, 1);
+        // The numeric keypad and text boxes never use MIDI ranges; if a value arrives above 1 for a
+        // learned control with no profile entry, treat 0..127 and 0..16383 as common MIDI ranges.
+        if (profileControl is null)
+        {
+            if (value > 16383) normalized = Math.Clamp(value / 16383.0, 0, 1);
+            else if (value > 127) normalized = Math.Clamp(value / 16383.0, 0, 1);
+            else if (value > 1) normalized = Math.Clamp(value / 127.0, 0, 1);
+        }
+        var previous = _last.TryGetValue(key, out var last) ? last : 0;
+        _last[key] = normalized;
+
+        foreach (var binding in bindings)
+        {
+            if (binding.Command == SwitcherCommandKind.None) continue;
+            var effective = binding.Invert ? 1 - normalized : normalized;
+            var invertedPrevious = binding.Invert ? 1 - previous : previous;
+
+            // A fader-bound command fires continuously for continuous actions (transition sweep).
+            if (kind == SwitcherControlKind.Fader && binding.Continuous)
+            {
+                var swept = binding.Value + effective * (binding.ScaleMax > 0 ? binding.ScaleMax : 0);
+                results.Add(Build(binding, effective, swept, source, key));
+                continue;
+            }
+
+            bool fire;
+            if (kind == SwitcherControlKind.Fader)
+            {
+                var armed = !_firedAt.ContainsKey(key + "\u0001" + binding.Command);
+                if (!armed && effective < 0.25)
+                {
+                    _firedAt.Remove(key + "\u0001" + binding.Command);
+                    armed = true;
+                }
+                fire = armed && invertedPrevious < 0.5 && effective >= 0.5;
+                if (fire) _firedAt[key + "\u0001" + binding.Command] = effective;
+            }
+            else
+            {
+                // Buttons and encoders: press edge only, so holding a key does not repeat.
+                fire = invertedPrevious < 0.5 && effective >= 0.5;
+            }
+            if (fire) results.Add(Build(binding, effective, binding.Value, source, key));
+        }
+        return results;
+    }
+
+    static SwitcherActionRequest Build(SwitcherBinding binding, double normalized, double value, string source, string controlId)
+    {
+        var command = binding.Command;
+        var bypass = binding.BypassPreview;
+        var target = binding.Target;
+        if (bypass)
+        {
+            if (command == SwitcherCommandKind.PreviewCamera) command = SwitcherCommandKind.CutCamera;
+            else if (command == SwitcherCommandKind.PreviewLayout || command == SwitcherCommandKind.SelectLayoutPreview)
+                command = SwitcherCommandKind.CutLayout;
+        }
+        // A fader sweep that is not a continuous time command still passes its position through Value
+        // when the binding asks for a range, so a macro or step fader can use the lever position.
+        var finalValue = value;
+        if (binding.Command is SwitcherCommandKind.StepLayout or SwitcherCommandKind.SetTransitionSeconds)
+        {
+            var numeric = double.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed : double.NaN;
+            if (binding.Command == SwitcherCommandKind.StepLayout && double.IsNaN(numeric) == false) finalValue = numeric;
+        }
+        if (binding.Command == SwitcherCommandKind.SetDeviceLevel) finalValue = Math.Clamp(value, 0, 1);
+        return new SwitcherActionRequest
+        {
+            Command = command, Target = target ?? "", Target2 = binding.Target2 ?? "",
+            Value = finalValue, BypassPreview = bypass,
+            ControlId = controlId, Source = source, Binding = binding
+        };
+    }
+}
+
+/// <summary>Maps raw MIDI bytes into control ids and values that the switcher router understands.</summary>
+public static class SwitcherMidi
+{
+    public const string PitchBendId = "midi:pb";
+
+    /// <summary>
+    /// Maps a MIDI short message (status, data1, data2) into a control id such as
+    /// <c>midi:note:60</c> or <c>midi:cc:7</c> and its 0..1 value. Note-on, note-off, CC and pitch
+    /// bend are handled; clock, SysEx and aftertouch return false.
+    /// </summary>
+    public static bool TryMap(int status, int data1, int data2, out string controlId, out double value)
+    {
+        controlId = "";
+        value = 0;
+        var kind = status & 0xF0;
+        switch (kind)
+        {
+            case 0x90:
+            case 0x80:
+                controlId = "midi:note:" + Math.Clamp(data1, 0, 127);
+                value = kind == 0x80 || data2 == 0 ? 0 : Math.Clamp(data2, 0, 127) / 127.0;
+                return true;
+            case 0xB0:
+                controlId = "midi:cc:" + Math.Clamp(data1, 0, 127);
+                value = Math.Clamp(data2, 0, 127) / 127.0;
+                return true;
+            case 0xE0:
+                controlId = PitchBendId;
+                value = ((Math.Clamp(data2, 0, 127) << 7) | Math.Clamp(data1, 0, 127)) / 16383.0;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Builds a control id for a MIDI note or controller for bindings and presets.</summary>
+    public static string NoteId(int note) => "midi:note:" + Math.Clamp(note, 0, 127);
+    public static string ControllerId(int controller) => "midi:cc:" + Math.Clamp(controller, 0, 127);
+}
+
+/// <summary>
+/// A plain-text line protocol for serial, network or custom control panels. One event per line:
+/// <c>BUTTON &lt;id&gt; [0|1]</c>, <c>PAD &lt;id&gt;</c>, <c>FADER &lt;id&gt; &lt;0..1&gt;</c>,
+/// <c>KEY &lt;id&gt;</c>, <c>NOTE &lt;n&gt; [velocity]</c>, <c>CC &lt;n&gt; &lt;0..127&gt;</c>.
+/// Lines starting with # are comments.
+/// </summary>
+public static class SwitcherLineProtocol
+{
+    public static bool TryParse(string? line, out string controlId, out double value)
+    {
+        controlId = "";
+        value = 0;
+        if (string.IsNullOrWhiteSpace(line)) return false;
+        var text = line.Trim();
+        if (text.StartsWith('#')) return false;
+        var parts = text.Split([' ', '\t', ',', ';', '|'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return false;
+        var verb = parts[0].ToUpperInvariant();
+        switch (verb)
+        {
+            case "BUTTON":
+            case "BTN":
+                controlId = parts[1];
+                value = parts.Length >= 3 && IsOff(parts[2]) ? 0 : 1;
+                return controlId.Length > 0;
+            case "PAD":
+            case "KEY":
+                controlId = parts[1];
+                if (verb == "KEY" && !controlId.StartsWith("key:", StringComparison.OrdinalIgnoreCase)
+                    && !controlId.StartsWith("screen:", StringComparison.OrdinalIgnoreCase)
+                    && !controlId.StartsWith("onscreen:", StringComparison.OrdinalIgnoreCase))
+                    controlId = "key:" + controlId;
+                value = 1;
+                return true;
+            case "FADER":
+            case "CC":
+                controlId = parts[1];
+                if (verb == "CC" && !controlId.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase))
+                    controlId = SwitcherMidi.ControllerId(int.TryParse(controlId, out var cc) ? cc : 0);
+                if (parts.Length < 3 || !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var raw))
+                    return false;
+                // Accept a 0..1 lever position or a raw 0..127 controller value.
+                value = raw > 1 ? Math.Clamp(raw / 127.0, 0, 1) : Math.Clamp(raw, 0, 1);
+                return controlId.Length > 0;
+            case "NOTE":
+                if (parts.Length < 2 || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var note))
+                    return false;
+                controlId = SwitcherMidi.NoteId(note);
+                value = parts.Length >= 3 && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var vel)
+                    ? (vel > 1 ? Math.Clamp(vel / 127.0, 0, 1) : Math.Clamp(vel, 0, 1))
+                    : 1;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static bool IsOff(string text) =>
+        text.Equals("0", StringComparison.OrdinalIgnoreCase)
+        || text.Equals("off", StringComparison.OrdinalIgnoreCase)
+        || text.Equals("up", StringComparison.OrdinalIgnoreCase)
+        || text.Equals("release", StringComparison.OrdinalIgnoreCase)
+        || text.Equals("false", StringComparison.OrdinalIgnoreCase);
+}

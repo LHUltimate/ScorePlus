@@ -1,0 +1,545 @@
+using System.Globalization;
+using System.IO;
+using System.IO.Ports;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Windows;
+using System.Windows.Threading;
+using Scoreboard.Core;
+
+namespace Scoreboard.Desktop;
+
+/// <summary>
+/// The callbacks the main window gives the production switcher. Every switcher binding ends here,
+/// so a button or fader can drive cameras, layouts, transitions, macros and the output. Targets
+/// are the raw strings from the binding: a camera number/name/slot, a layout number/id/name, a
+/// macro number/id/label or a transition name. The host resolves them and may ignore a call it
+/// cannot perform (for example a camera when no camera session is open).
+/// </summary>
+public sealed class SwitcherConsoleActions
+{
+    /// <summary>Stage a camera in the preview. The target is the camera number/name/slot, or empty for the next camera.</summary>
+    public Action<string>? PreviewCamera { get; set; }
+    /// <summary>Take the camera staged in preview. bypassPreview is true when the binding asked for a direct cut.</summary>
+    public Action<bool>? TakeCamera { get; set; }
+    /// <summary>Cut to a camera. An empty target cuts the staged camera; a target skips preview and loads + takes that camera.</summary>
+    public Action<string>? CutCamera { get; set; }
+    /// <summary>Stage a layout for preview. The target is a layout index/id/name, or empty for the next layout.</summary>
+    public Action<string>? PreviewLayout { get; set; }
+    /// <summary>Publish the staged layout (Update Output). bypassPreview is true when the binding asked for a direct cut.</summary>
+    public Action<bool>? TakeLayout { get; set; }
+    /// <summary>Cut to a layout. An empty target publishes the staged layout; a target loads and publishes it directly.</summary>
+    public Action<string>? CutLayout { get; set; }
+    /// <summary>Move the staged layout by the signed step (+1 forward, -1 back).</summary>
+    public Action<int>? StepLayoutPreview { get; set; }
+    /// <summary>Select one layout for the preview display. Same as <see cref="PreviewLayout"/> with a target.</summary>
+    public Action<string>? SelectLayoutPreview { get; set; }
+    /// <summary>Choose the transition the next take uses, by transition name or id.</summary>
+    public Action<string>? SetTransition { get; set; }
+    /// <summary>Set the transition length in seconds.</summary>
+    public Action<double>? SetTransitionSeconds { get; set; }
+    /// <summary>Run a saved macro by 1-based number, id or label.</summary>
+    public Action<string>? RunMacro { get; set; }
+    /// <summary>Update Output: publish the staged game values and layout.</summary>
+    public Action? PublishOutput { get; set; }
+    /// <summary>Clear the staged camera/layout preview without changing program.</summary>
+    public Action? ClearPreview { get; set; }
+    /// <summary>Return the camera switch fills to the live output.</summary>
+    public Action? ReturnToLive { get; set; }
+    /// <summary>Toggle the host's direct/preview mode when it supports one.</summary>
+    public Action? TogglePreviewMode { get; set; }
+    /// <summary>Talkback: toggle, start or stop a line (target is "1", "2", "3" or a line name; empty uses line 1).</summary>
+    public Action<string>? TalkbackToggle { get; set; }
+    public Action<string>? TalkbackStart { get; set; }
+    public Action<string>? TalkbackStop { get; set; }
+    /// <summary>Lighting and venue devices: fire a light cue by id/name/number, black out, or set one device level 0..1.</summary>
+    public Action<string>? FireLightCue { get; set; }
+    public Action? LightingBlackout { get; set; }
+    public Action<string, double>? SetDeviceLevel { get; set; }
+    /// <summary>Venue wayfinding/takeover: take over screens, release a takeover, fire a moment, play or stop a playlist.</summary>
+    public Action<string>? VenueTakeover { get; set; }
+    public Action? VenueReleaseTakeover { get; set; }
+    public Action<string>? FireMoment { get; set; }
+    public Action<string>? PlayPlaylist { get; set; }
+    public Action? StopPlaylist { get; set; }
+    /// <summary>Open any Control Room window by name (display-studio, show, live-switch, multiview, talkback, venue, ...).</summary>
+    public Action<string>? OpenWindow { get; set; }
+    /// <summary>Media and stream: put a clip on air, stop media, start or stop the stream.</summary>
+    public Action<string>? PlayClip { get; set; }
+    public Action? StopMedia { get; set; }
+    public Action? StreamStart { get; set; }
+    public Action? StreamStop { get; set; }
+
+    /// <summary>One line describing what is currently on program and in preview, shown on the console.</summary>
+    public Func<string>? Summary { get; set; }
+    /// <summary>Selectable camera targets for the binding editor (for example "1 · Wide", "2 · Tight").</summary>
+    public Func<IReadOnlyList<string>>? Cameras { get; set; }
+    public Func<IReadOnlyList<string>>? Layouts { get; set; }
+    public Func<IReadOnlyList<string>>? Macros { get; set; }
+    public Func<IReadOnlyList<string>>? Transitions { get; set; }
+    public Func<IReadOnlyList<string>>? TalkbackLines { get; set; }
+    public Func<IReadOnlyList<string>>? Lights { get; set; }
+    public Func<IReadOnlyList<string>>? Moments { get; set; }
+    public Func<IReadOnlyList<string>>? Playlists { get; set; }
+    public Func<IReadOnlyList<string>>? Windows { get; set; }
+    public Func<IReadOnlyList<string>>? Devices { get; set; }
+    public Func<IReadOnlyList<string>>? Clips { get; set; }
+    public Func<IReadOnlyList<string>>? Takeovers { get; set; }
+    /// <summary>Receives every executed action's one-line result for the host status bar.</summary>
+    public Action<string>? Status { get; set; }
+
+    /// <summary>Runs one action request and returns a short description of what happened.</summary>
+    public string Execute(SwitcherActionRequest request)
+    {
+        if (request is null) return "";
+        var target = request.Target ?? "";
+        try
+        {
+            switch (request.Command)
+            {
+                case SwitcherCommandKind.PreviewCamera:
+                    PreviewCamera?.Invoke(target);
+                    break;
+                case SwitcherCommandKind.TakeCamera:
+                    TakeCamera?.Invoke(request.BypassPreview);
+                    break;
+                case SwitcherCommandKind.CutCamera:
+                    CutCamera?.Invoke(target);
+                    break;
+                case SwitcherCommandKind.PreviewLayout:
+                case SwitcherCommandKind.SelectLayoutPreview:
+                    if (SelectLayoutPreview is not null) SelectLayoutPreview(target);
+                    else PreviewLayout?.Invoke(target);
+                    break;
+                case SwitcherCommandKind.TakeLayout:
+                    TakeLayout?.Invoke(request.BypassPreview);
+                    break;
+                case SwitcherCommandKind.CutLayout:
+                    CutLayout?.Invoke(target);
+                    break;
+                case SwitcherCommandKind.StepLayout:
+                    StepLayoutPreview?.Invoke(ParseStep(request, target));
+                    break;
+                case SwitcherCommandKind.SetTransition:
+                    SetTransition?.Invoke(target);
+                    break;
+                case SwitcherCommandKind.SetTransitionSeconds:
+                    if (request.Binding?.Continuous == true && request.Value > 0)
+                        SetTransitionSeconds?.Invoke(ParseSeconds(request, target));
+                    else
+                        SetTransitionSeconds?.Invoke(ParseSeconds(request, target));
+                    break;
+                case SwitcherCommandKind.RunMacro:
+                    RunMacro?.Invoke(target.Length > 0 ? target
+                        : request.Value != 0 ? request.Value.ToString("0.###", CultureInfo.InvariantCulture) : "1");
+                    break;
+                case SwitcherCommandKind.PublishOutput:
+                    PublishOutput?.Invoke();
+                    break;
+                case SwitcherCommandKind.ClearPreview:
+                    ClearPreview?.Invoke();
+                    break;
+                case SwitcherCommandKind.ReturnToLive:
+                    ReturnToLive?.Invoke();
+                    break;
+                case SwitcherCommandKind.TogglePreviewMode:
+                    TogglePreviewMode?.Invoke();
+                    break;
+                case SwitcherCommandKind.TalkbackToggle:
+                    if (TalkbackToggle is null) return "Talkback not attached";
+                    TalkbackToggle(target);
+                    break;
+                case SwitcherCommandKind.TalkbackStart:
+                    if (TalkbackStart is null) return "Talkback not attached";
+                    TalkbackStart(target);
+                    break;
+                case SwitcherCommandKind.TalkbackStop:
+                    if (TalkbackStop is null) return "Talkback not attached";
+                    TalkbackStop(target);
+                    break;
+                case SwitcherCommandKind.FireLightCue:
+                    if (FireLightCue is null) return "Lighting not attached";
+                    FireLightCue(target);
+                    break;
+                case SwitcherCommandKind.LightingBlackout:
+                    if (LightingBlackout is null) return "Lighting not attached";
+                    LightingBlackout();
+                    break;
+                case SwitcherCommandKind.SetDeviceLevel:
+                    if (SetDeviceLevel is null) return "Devices not attached";
+                    SetDeviceLevel(target, Math.Clamp(request.Value, 0, 1));
+                    break;
+                case SwitcherCommandKind.VenueTakeover:
+                    if (VenueTakeover is null) return "Venue takeover not attached";
+                    VenueTakeover(target);
+                    break;
+                case SwitcherCommandKind.VenueReleaseTakeover:
+                    if (VenueReleaseTakeover is null) return "Venue takeover not attached";
+                    VenueReleaseTakeover();
+                    break;
+                case SwitcherCommandKind.FireMoment:
+                    if (FireMoment is null) return "Venue moments not attached";
+                    FireMoment(target);
+                    break;
+                case SwitcherCommandKind.PlayPlaylist:
+                    if (PlayPlaylist is null) return "Venue playlists not attached";
+                    PlayPlaylist(target);
+                    break;
+                case SwitcherCommandKind.StopPlaylist:
+                    if (StopPlaylist is null) return "Venue playlists not attached";
+                    StopPlaylist();
+                    break;
+                case SwitcherCommandKind.OpenWindow:
+                    if (OpenWindow is null) return "Windows not attached";
+                    OpenWindow(target);
+                    break;
+                case SwitcherCommandKind.PlayClip:
+                    if (PlayClip is null) return "Media not attached";
+                    PlayClip(target);
+                    break;
+                case SwitcherCommandKind.StopMedia:
+                    if (StopMedia is null) return "Media not attached";
+                    StopMedia();
+                    break;
+                case SwitcherCommandKind.StreamStart:
+                    if (StreamStart is null) return "Stream not attached";
+                    StreamStart();
+                    break;
+                case SwitcherCommandKind.StreamStop:
+                    if (StreamStop is null) return "Stream not attached";
+                    StreamStop();
+                    break;
+                default:
+                    return "Not bound";
+            }
+            var label = SwitcherCommands.Label(request.Command);
+            if (target.Length > 0) label += $" · {target}";
+            if (request.Command == SwitcherCommandKind.SetTransitionSeconds)
+                label = $"Transition {ParseSeconds(request, target):0.##} s";
+            if (request.BypassPreview) label += " · direct";
+            return label;
+        }
+        catch (Exception ex)
+        {
+            return $"{SwitcherCommands.Label(request.Command)} failed: {ex.Message}";
+        }
+    }
+
+    static int ParseStep(SwitcherActionRequest request, string target)
+    {
+        if (int.TryParse(target, NumberStyles.Integer, CultureInfo.InvariantCulture, out var direct)) return direct;
+        if (double.IsFinite(request.Value) && Math.Abs(request.Value) > 0.0001)
+            return Math.Sign(request.Value) * Math.Max(1, (int)Math.Round(Math.Abs(request.Value)));
+        return 1;
+    }
+
+    static double ParseSeconds(SwitcherActionRequest request, string target)
+    {
+        if (double.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var text)) return Math.Clamp(text, 0, 30);
+        if (double.IsFinite(request.Value)) return Math.Clamp(request.Value, 0, 30);
+        return 0.5;
+    }
+}
+
+/// <summary>
+/// Runs the production switcher: loads and saves production-switcher.json, reads hardware events
+/// from MIDI (DeviceHub/winmm), a TCP line-protocol port or a serial port, and sends each bound
+/// action to the host on the UI dispatcher. The service can run with no window open.
+/// </summary>
+public sealed class SwitcherConsoleService : IDisposable
+{
+    readonly DeviceHub _hub = new();
+    readonly object _gate = new();
+    TcpListener? _listener;
+    CancellationTokenSource? _networkCancel;
+    SerialPort? _serial;
+    bool _started;
+    bool _disposed;
+
+    public SwitcherConsoleActions Actions { get; }
+    public SwitcherConsoleRouter Router { get; } = new();
+    public SwitcherConsoleDocument Document { get; private set; }
+    public string LastStatus { get; private set; } = "Production switcher ready.";
+    /// <summary>True while the next control event is captured for binding (the window shows it).</summary>
+    public bool LearnMode { get; set; }
+
+    /// <summary>Raised after an action runs, with its one-line description.</summary>
+    public event Action<string>? LastEventChanged;
+    /// <summary>Raised when the document is replaced or reloaded.</summary>
+    public event Action? DocumentChanged;
+    /// <summary>Raised for every physical control event, even when nothing is bound (used by Learn).</summary>
+    public event Action<string, double, string>? ControlObserved;
+    public event Action<string>? StatusChanged;
+
+    public SwitcherConsoleService(SwitcherConsoleActions? actions = null)
+    {
+        Actions = actions ?? new SwitcherConsoleActions();
+        Document = SwitcherConsoleStore.Load();
+    }
+
+    public bool IsStarted { get { lock (_gate) return _started; } }
+
+    /// <summary>What the connection lines currently say (MIDI / network / serial).</summary>
+    public string ConnectionText { get; private set; } = "Not connected.";
+
+    public void Start()
+    {
+        lock (_gate)
+        {
+            if (_started || _disposed) return;
+            _started = true;
+        }
+        _hub.MidiMessage += OnMidi;
+        var notes = new List<string>();
+        if (Document.EnableMidi)
+        {
+            if (_hub.TryOpenMidiInput(out var midiError) || _hub.MidiInputOpen) notes.Add("MIDI input 0 listening");
+            else notes.Add(string.IsNullOrWhiteSpace(midiError) ? "MIDI input unavailable" : midiError);
+        }
+        if (Document.EnableNetwork) notes.Add(StartNetworkListener());
+        if (Document.EnableSerial) notes.Add(StartSerial());
+        SetConnection(notes.Count == 0 ? "No input enabled — use the on-screen console." : string.Join(" · ", notes));
+    }
+
+    public void Stop()
+    {
+        lock (_gate)
+        {
+            if (!_started) return;
+            _started = false;
+        }
+        _hub.MidiMessage -= OnMidi;
+        StopNetworkListener();
+        StopSerial();
+        SetConnection("Stopped.");
+    }
+
+    /// <summary>Starts or stops the hardware inputs to match the document after a settings change.</summary>
+    public void RestartInputs()
+    {
+        if (_disposed) return;
+        var wasStarted = IsStarted;
+        if (wasStarted) Stop();
+        if (wasStarted) Start();
+    }
+
+    /// <summary>Re-reads production-switcher.json from disk.</summary>
+    public SwitcherConsoleDocument Reload()
+    {
+        Document = SwitcherConsoleStore.Load();
+        Router.Reset();
+        DocumentChanged?.Invoke();
+        if (IsStarted) RestartInputs();
+        return Document;
+    }
+
+    /// <summary>Saves the current document without reconnecting inputs.</summary>
+    public void SaveDocument()
+    {
+        try { SwitcherConsoleStore.Save(Document); }
+        catch (Exception ex) { SetStatus($"Could not save switcher settings: {ex.Message}"); }
+    }
+
+    /// <summary>Replaces the document, saves it and applies new input settings at once.</summary>
+    public void ApplyDocument(SwitcherConsoleDocument document)
+    {
+        Document = document?.Copy() ?? SwitcherConsoleStore.Default();
+        Document.Normalize();
+        Router.Reset();
+        SaveDocument();
+        DocumentChanged?.Invoke();
+        if (IsStarted || Document.EnableNetwork || Document.EnableSerial) RestartInputs();
+    }
+
+    /// <summary>Runs one request directly (used by the quick macro and show strip on the console).</summary>
+    public string RunRequest(SwitcherActionRequest request)
+    {
+        if (_disposed || request is null) return "";
+        var text = "";
+        void Run()
+        {
+            text = Actions.Execute(request);
+            LastStatus = text;
+            LastEventChanged?.Invoke(text);
+            Actions.Status?.Invoke(text);
+            SetStatus(text, fromEvent: true);
+        }
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess()) dispatcher.Invoke(Run);
+        else Run();
+        return text;
+    }
+
+    /// <summary>Processes one control event (from any source) and runs every bound action.</summary>
+    public bool ProcessControl(string? controlId, double value, string source = "panel")
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(controlId)) return false;
+        var id = controlId.Trim();
+        if (!double.IsFinite(value)) value = 0;
+        ControlObserved?.Invoke(id, value, source);
+        if (LearnMode) return false;
+        var requests = Router.Process(Document, id, value, source);
+        if (requests.Count == 0) return false;
+        foreach (var request in requests)
+        {
+            var captured = request;
+            Post(() =>
+            {
+                var text = Actions.Execute(captured);
+                LastStatus = text;
+                LastEventChanged?.Invoke(text);
+                Actions.Status?.Invoke(text);
+                SetStatus(text, fromEvent: true);
+            });
+        }
+        return true;
+    }
+
+    void OnMidi(int status, int data1, int data2)
+    {
+        if (_disposed) return;
+        if (SwitcherMidi.TryMap(status, data1, data2, out var controlId, out var value))
+            ProcessControl(controlId, value, "MIDI");
+    }
+
+    string StartNetworkListener()
+    {
+        try
+        {
+            var port = Document.NetworkPort is > 0 and <= 65535 ? Document.NetworkPort : 8795;
+            _listener = new TcpListener(IPAddress.Any, port);
+            _listener.Start();
+            _networkCancel = new CancellationTokenSource();
+            var cancel = _networkCancel.Token;
+            _ = Task.Run(() => AcceptLoopAsync(_listener!, cancel));
+            return $"Network line protocol on port {port}";
+        }
+        catch (Exception ex)
+        {
+            _listener = null;
+            return $"Network port could not open: {ex.Message}";
+        }
+    }
+
+    async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancel)
+    {
+        while (!cancel.IsCancellationRequested && !_disposed)
+        {
+            try
+            {
+                var client = await listener.AcceptTcpClientAsync(cancel);
+                _ = Task.Run(() => ReadClientAsync(client, cancel));
+            }
+            catch (OperationCanceledException) { return; }
+            catch (ObjectDisposedException) { return; }
+            catch (SocketException)
+            {
+                if (cancel.IsCancellationRequested) return;
+            }
+            catch { return; }
+        }
+    }
+
+    async Task ReadClientAsync(TcpClient client, CancellationToken cancel)
+    {
+        try
+        {
+            using var stream = client.GetStream();
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (!cancel.IsCancellationRequested && !_disposed)
+            {
+                var line = await reader.ReadLineAsync(cancel);
+                if (line is null) break;
+                if (SwitcherLineProtocol.TryParse(line, out var controlId, out var value))
+                    ProcessControl(controlId, value, "network");
+            }
+        }
+        catch { }
+        finally { try { client.Close(); } catch { } }
+    }
+
+    void StopNetworkListener()
+    {
+        try { _networkCancel?.Cancel(); } catch { }
+        try { _listener?.Stop(); } catch { }
+        _networkCancel?.Dispose();
+        _networkCancel = null;
+        _listener = null;
+    }
+
+    string StartSerial()
+    {
+        var name = (Document.SerialPort ?? "").Trim();
+        if (name.Length == 0) return "Serial port not chosen";
+        try
+        {
+            _serial = new SerialPort(name, Document.BaudRate is >= 300 and <= 921600 ? Document.BaudRate : 9600,
+                Parity.None, 8, StopBits.One)
+            {
+                NewLine = "\n",
+                ReadTimeout = 500
+            };
+            _serial.DataReceived += OnSerialData;
+            _serial.Open();
+            return $"Serial {name} at {_serial.BaudRate} baud";
+        }
+        catch (Exception ex)
+        {
+            try { _serial?.Dispose(); } catch { }
+            _serial = null;
+            return $"Serial {name} could not open: {ex.Message}";
+        }
+    }
+
+    void OnSerialData(object sender, SerialDataReceivedEventArgs e)
+    {
+        if (_disposed || sender is not SerialPort port) return;
+        try
+        {
+            while (port.IsOpen && port.BytesToRead > 0)
+            {
+                var line = port.ReadLine().Trim();
+                if (SwitcherLineProtocol.TryParse(line, out var controlId, out var value))
+                    ProcessControl(controlId, value, "serial");
+            }
+        }
+        catch { }
+    }
+
+    void StopSerial()
+    {
+        if (_serial is null) return;
+        try { _serial.DataReceived -= OnSerialData; } catch { }
+        try { _serial.Close(); } catch { }
+        try { _serial.Dispose(); } catch { }
+        _serial = null;
+    }
+
+    void Post(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess()) dispatcher.BeginInvoke(action);
+        else action();
+    }
+
+    void SetConnection(string text)
+    {
+        ConnectionText = text;
+        SetStatus(text);
+    }
+
+    void SetStatus(string text, bool fromEvent = false)
+    {
+        if (!fromEvent) LastStatus = text;
+        StatusChanged?.Invoke(text);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { Stop(); } catch { }
+        try { _hub.Dispose(); } catch { }
+    }
+}

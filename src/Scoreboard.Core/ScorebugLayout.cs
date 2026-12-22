@@ -1521,6 +1521,11 @@ public sealed class ScorebugDisplay
     /// decides which lists a display is offered in and which boards may claim it.</summary>
     public DisplayKind Kind { get; set; } = DisplayKind.Show;
 
+    /// <summary>When true, clips tagged MASTER A or MASTER B cover this display's whole screen
+    /// behind the artwork, with no video box needed. When false, those clips only show inside
+    /// layout video boxes tagged MASTER A or MASTER B.</summary>
+    public bool MasterFullFrame { get; set; } = true;
+
     public List<ScorebugLayout> Layouts { get; set; } = [];
 
     /// <summary>The layout last open for editing on this display.</summary>
@@ -2230,6 +2235,18 @@ public sealed class ScorebugCatalog
         var display = FindDisplay(displayId);
         if (display is null) return false;
         edit(display);
+        Validate();
+        Save();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Turns the full-screen MASTER A/B layer on or off for one display.</summary>
+    public bool SetMasterFullFrame(string? displayId, bool enabled)
+    {
+        var display = FindDisplay(displayId);
+        if (display is null || display.MasterFullFrame == enabled) return false;
+        display.MasterFullFrame = enabled;
         Validate();
         Save();
         Changed?.Invoke();
