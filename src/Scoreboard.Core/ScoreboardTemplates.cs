@@ -173,14 +173,20 @@ public static class ScoreboardTemplates
     /// that a 25 fps frame number whose first digit climbed to 2 before rolling over.
     /// A shorter clock is chosen on the element: "Seconds" prints HH:MM:SS and "Minutes" prints
     /// HH:MM. Anything else, including null, prints the full time of day with the two finer digits.
+    /// The "12" variants print the same clock in 12-hour form with AM or PM, for example
+    /// "07:05:09 PM": "TwelveSeconds", "TwelveMinutes" and "Twelve" (full with finer digits).
     /// </summary>
-    static string TimecodeNow(string? format)
+    public static string TimecodeNow(string? format)
     {
         var now = DateTime.Now;
         if (string.Equals(format, "Minutes", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm");
         if (string.Equals(format, "Seconds", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm:ss");
+        if (string.Equals(format, "TwelveMinutes", StringComparison.OrdinalIgnoreCase)) return now.ToString("hh:mm tt");
+        if (string.Equals(format, "TwelveSeconds", StringComparison.OrdinalIgnoreCase)) return now.ToString("hh:mm:ss tt");
         var tenths = now.Millisecond / 100;
         var hundredths = now.Millisecond % 100 / 10;
+        if (string.Equals(format, "Twelve", StringComparison.OrdinalIgnoreCase))
+            return $"{now:hh:mm:ss}:{tenths}{hundredths} {now:tt}";
         return $"{now:HH:mm:ss}:{tenths}{hundredths}";
     }
 

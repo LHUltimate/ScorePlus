@@ -378,7 +378,7 @@
             <TextBox x:Name="StateTransitionSecondsInput" Width="52" FontSize="10" TextChanged="StateTransitionSeconds_Changed"
                      ToolTip="Seconds this state's hand-over takes"/>
             <TextBlock Text=" s" FontSize="9" Foreground="#5C6B7E" VerticalAlignment="Center"/>
-            <TextBlock x:Name="StateHintText" Text="Main is the design; a state is another look. Hold Shift while editing to update all states."
+            <TextBlock x:Name="StateHintText" Text="Main is the design; a state is another look. Click states to select more than one; edits save to every selected state."
                        Foreground="#5C6B7E" FontSize="9" TextWrapping="Wrap" VerticalAlignment="Center" Margin="6,0,0,0"/>
           </DockPanel>
           </StackPanel>
@@ -733,7 +733,7 @@
           <StackPanel x:Name="TimecodeFormatSection">
             <TextBlock Text="Timecode length for this element" Style="{StaticResource FieldLabel}"/>
             <ComboBox x:Name="TimecodeFormatInput" Margin="10,0,10,4" SelectedIndex="0" SelectionChanged="Property_Changed"
-                      ToolTip="How long {{TIMECODE}} prints on this element: HH:MM:SS, HH:MM, or HH:MM:SS:MS (full time of day with two finer digits)."/>
+                      ToolTip="How {{TIMECODE}} prints on this element: HH:MM:SS, HH:MM, HH:MM:SS:MS (full time of day with two finer digits), or the same forms in 12-hour time with AM/PM."/>
             <TextBlock Text="The setting travels with the element, like the quarter style. Use on any element that prints {{TIMECODE}}."
                        Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,4"/>
           </StackPanel>

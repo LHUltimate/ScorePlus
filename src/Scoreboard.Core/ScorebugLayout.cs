@@ -962,6 +962,13 @@ public sealed class LayoutMotion
     public string VideoTargetElementId { get; set; } = "";
     public string VideoTargetTag { get; set; } = "";
 
+    /// <summary>
+    /// True when this take switches the same layout from one saved state to another. The canvas
+    /// then animates only the items whose look actually changed, so a background or a plate that
+    /// is identical in both states stays still instead of sliding or fading with the text that did.
+    /// </summary>
+    public bool StateChange { get; set; }
+
     public static LayoutMotion Cut() => new() { Transition = LayoutTransition.Cut, Seconds = 0 };
 
     public LayoutMotion Copy() => new()
@@ -978,7 +985,8 @@ public sealed class LayoutMotion
         VideoAttachment = VideoAttachment,
         VideoTargetLayoutId = VideoTargetLayoutId,
         VideoTargetElementId = VideoTargetElementId,
-        VideoTargetTag = VideoTargetTag
+        VideoTargetTag = VideoTargetTag,
+        StateChange = StateChange
     };
 
     public void Normalize()
@@ -1350,6 +1358,13 @@ public sealed class ScorebugLayout
     /// layout id never changed.
     /// </summary>
     public LayoutMotion? PublishedMotion { get; set; }
+
+    /// <summary>
+    /// Set on the canvas's own copy of a layout when the take is a state change, so the hand-over
+    /// knows to leave unchanged artwork alone. Never saved.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool StateTake { get; set; }
 
     /// <summary>
     /// Raised by every publish of this layout. The look on air can change without the layout
@@ -1769,6 +1784,30 @@ public sealed class ScorebugCatalog
 {
     /// <summary>The id a picker passes for the designed look rather than a saved state.</summary>
     public const string MainStateId = ScorebugLayout.MainStateId;
+
+    /// <summary>Live T-bar mix: the preview layout drawn over the live layout at progress 0..1.
+    /// Transient only; it is never saved with the show.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? LiveMixLayoutId { get; private set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double LiveMixProgress { get; private set; }
+
+    /// <summary>
+    /// Shows the preview layout over the live layout at a T-bar position of 0..1. An empty layout
+    /// id or a progress of 0 clears the mix. Nothing is saved to disk; every view is told to redraw.
+    /// </summary>
+    public void SetLiveMix(string? layoutId, double progress)
+    {
+        var id = (layoutId ?? "").Trim();
+        var clamped = Math.Clamp(double.IsFinite(progress) ? progress : 0, 0, 1);
+        if (id.Length == 0 || clamped <= 0 || FindLayout(id) is null) { id = ""; clamped = 0; }
+        if (string.Equals(LiveMixLayoutId ?? "", id, StringComparison.OrdinalIgnoreCase)
+            && Math.Abs(LiveMixProgress - clamped) < 0.0001) return;
+        LiveMixLayoutId = id.Length == 0 ? null : id;
+        LiveMixProgress = clamped;
+        Changed?.Invoke();
+    }
 
     readonly string _path;
 
@@ -2504,7 +2543,7 @@ public sealed class ScorebugCatalog
                     if (item.PeriodFormat is not ("Full" or "Short" or "BeforeQ" or "Number" or "Ordinal")) item.PeriodFormat = null;
                     if (!Enum.IsDefined(item.GameClockFinalStyle)) item.GameClockFinalStyle = GameClockFinalStyle.Final;
                     // Only the three clock lengths are known; anything else falls back to the full one.
-                    if (item.TimecodeFormat is not ("Full" or "Seconds" or "Minutes")) item.TimecodeFormat = null;
+                    if (item.TimecodeFormat is not ("Full" or "Seconds" or "Minutes" or "Twelve" or "TwelveSeconds" or "TwelveMinutes")) item.TimecodeFormat = null;
                     if (string.IsNullOrWhiteSpace(item.FontFamily)) item.FontFamily = "Segoe UI";
                 }
             }
@@ -3893,6 +3932,41 @@ public sealed class ScorebugCatalog
         return Dirty();
     }
 
+    /// <summary>
+    /// Copies the layout's current look into each selected state (and Main when it is one of
+    /// them), so editing with several state chips selected changes all of them together. Every
+    /// state keeps its own hand-over, sound and name.
+    /// </summary>
+    public bool UpdateLayoutStates(string? layoutId, IEnumerable<string>? stateIds)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null) return false;
+        var wanted = (stateIds ?? []).Select(id => (id ?? "").Trim())
+            .Where(id => id.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (wanted.Count == 0) return false;
+        var elementIds = layout.Elements.Select(element => element.Id).ToList();
+        var changed = false;
+        foreach (var id in wanted)
+        {
+            if (string.Equals(id, MainStateId, StringComparison.OrdinalIgnoreCase))
+            {
+                var main = CaptureLook(layout, "Main", MainStateId);
+                main.Normalize(elementIds);
+                layout.MainState = main;
+                changed = true;
+                continue;
+            }
+            var state = layout.StateFor(id);
+            if (state is null) continue;
+            var look = CaptureLook(layout, state.Name, state.Id);
+            look.Normalize(elementIds);
+            state.Look = look.Look;
+            state.Layers = look.Layers;
+            changed = true;
+        }
+        return changed && Dirty();
+    }
+
     /// <summary>Recaptures the current look into an existing state (or into Main).</summary>
     public bool UpdateLayoutState(string? layoutId, string? stateId, string? name = null)
     {
@@ -4030,6 +4104,10 @@ public sealed class ScorebugCatalog
                 Seconds = state.Seconds,
                 Clip = state.TransitionClip?.Snapshot()
             };
+        // A state take changes the look of the same layout. The canvas animates only the items
+        // that differ between the two states, so unchanged artwork (a backdrop plate, another
+        // text box) stays still.
+        layout.PublishedMotion.StateChange = true;
         layout.PublishedMotion.Normalize();
         layout.PublishSerial++;
         // Taking the look that is already on air still has to animate, so this publishes explicitly
@@ -4107,6 +4185,9 @@ public sealed class ScorebugCatalog
         var state = copy.StateFor(wanted);
         if (state is not null)
             RestoreStateLook(copy, state, string.Equals(wanted, MainStateId, StringComparison.OrdinalIgnoreCase));
+        // Mark the copy with the state it shows, so a preview monitor treats a staged state switch
+        // as a state change and animates only the artwork that differs between the two states.
+        copy.ActiveStateId = state is null ? MainStateId : string.Equals(wanted, MainStateId, StringComparison.OrdinalIgnoreCase) ? MainStateId : state.Id;
         return copy;
     }
 

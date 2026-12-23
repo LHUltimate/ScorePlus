@@ -26,7 +26,8 @@ public sealed class MultiviewWallMessage
 
 public sealed record MultiviewBrowserTile(
     string Kind, string Label, string DisplayId, string LayoutId, int CameraIndex,
-    string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false);
+    string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false,
+    string TextBackground = "", string TextFont = "", bool TextBottom = false);
 
 /// <summary>One saved multiview tile. The source name is a string so old preference files stay readable.</summary>
 public sealed class MultiviewTileBinding
@@ -46,6 +47,12 @@ public sealed class MultiviewTileBinding
     /// <summary>Text size in pixels; 0 scales the text to fill the tile.</summary>
     public double TextSize { get; set; }
     public bool TextBold { get; set; }
+    /// <summary>Background colour behind custom text as #RRGGBB or #AARRGGBB; empty keeps solid black.</summary>
+    public string TextBackground { get; set; } = "";
+    /// <summary>Font family for custom text; empty uses Segoe UI.</summary>
+    public string TextFont { get; set; } = "";
+    /// <summary>Show this text as a full-width banner along the bottom of the multiview instead of a tile cell.</summary>
+    public bool TextBottom { get; set; }
 }
 
 /// <summary>
@@ -87,6 +94,9 @@ public sealed class MultiviewWindow : Window
         public string TextColor { get; set; } = "";
         public double TextSize { get; set; }
         public bool TextBold { get; set; }
+        public string TextBackground { get; set; } = "";
+        public string TextFont { get; set; } = "";
+        public bool TextBottom { get; set; }
     }
 
     sealed record TileSizeChoice(int Span, string Label)
@@ -112,6 +122,15 @@ public sealed class MultiviewWindow : Window
     // The wall itself: one UniformGrid stretching every camera to fill the window with no chrome.
     readonly Grid _wall = new() { Background = Brushes.Black, ClipToBounds = true };
     readonly SpanningUniformGrid _wallTiles = new();
+    // Text tiles marked bottom dock here as a full-width strip along the bottom edge of the wall,
+    // above the tiles, instead of taking a cell in the grid.
+    readonly StackPanel _bottomBanner = new()
+    {
+        Orientation = Orientation.Vertical,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        Visibility = Visibility.Collapsed
+    };
     readonly DockPanel _editorChrome = new() { Visibility = Visibility.Collapsed };
     readonly Button _editButton = new()
     {
@@ -181,6 +200,9 @@ public sealed class MultiviewWindow : Window
     string _signature = "";
         bool _rendering;
     const string TileDragFormat = "ScorePlus.Multiview.TileIndex";
+    Border? _dropBorder;
+    Brush? _dropOriginalBorder;
+    Brush? _dropOriginalBackground;
     bool _showLabels;
     int _focusedIndex;
     bool _maximized;
@@ -285,7 +307,14 @@ public sealed class MultiviewWindow : Window
     UIElement BuildChrome()
     {
         var root = new Grid();
+        // The bottom banner is its own row, so a docked text strip makes room for itself instead
+        // of covering the bottom of the tiles.
+        _wall.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _wall.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(_wallTiles, 0);
+        Grid.SetRow(_bottomBanner, 1);
         _wall.Children.Add(_wallTiles);
+        _wall.Children.Add(_bottomBanner);
         root.Children.Add(_wall);
         var header = new DockPanel { Margin = new Thickness(14, 11, 14, 0), LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -488,7 +517,7 @@ public sealed class MultiviewWindow : Window
         if (_preferences.MultiviewColumns is 2 or 4)
         {
             var columns = _preferences.MultiviewColumns;
-            var spans = _tiles.Select(tile => AllowedSpanFor(tile, columns)).ToList();
+            var spans = WallTiles().Select(tile => AllowedSpanFor(tile, columns)).ToList();
             // Keep the square wall shape for the presets. Packing is computed from the real spans
             // and grows a row when the tiles need it; it never falls back to overlapping cells.
             var rows = Math.Max(columns, SpanningUniformGrid.RequiredRows(columns, spans, columns));
@@ -497,19 +526,19 @@ public sealed class MultiviewWindow : Window
             ApplyTileSpans();
             return;
         }
-        var hasLarge = _tiles.Any(tile => tile.Size >= 2);
+        var hasLarge = WallTiles().Any(tile => tile.Size >= 2);
         if (hasLarge)
         {
             // Automatic mode with a large tile uses a 4 × 4 base grid so the 2 × 2 large tile is
             // exactly one quarter of the wall (half width × half height). Extra tiles grow rows.
             const int columns = 4;
-            var spans = _tiles.Select(tile => AllowedSpanFor(tile, columns)).ToList();
+            var spans = WallTiles().Select(tile => AllowedSpanFor(tile, columns)).ToList();
             _wallTiles.Columns = columns;
             _wallTiles.Rows = Math.Max(4, SpanningUniformGrid.RequiredRows(columns, spans, 4));
             ApplyTileSpans();
             return;
         }
-        var count = Math.Max(1, _tiles.Count);
+        var count = Math.Max(1, WallTiles().Count);
         var width = Math.Max(1, _wall.ActualWidth);
         var height = Math.Max(1, _wall.ActualHeight);
         // Pick the grid with the largest usable cell, preferring the screen's shape. This is what
@@ -662,7 +691,10 @@ public sealed class MultiviewWindow : Window
                 TextColor = kind == MultiviewSourceKind.Text ? binding.TextColor ?? "" : "",
                 TextSize = kind == MultiviewSourceKind.Text && double.IsFinite(binding.TextSize)
                     ? Math.Clamp(binding.TextSize, 0, 400) : 0,
-                TextBold = kind == MultiviewSourceKind.Text && binding.TextBold
+                TextBold = kind == MultiviewSourceKind.Text && binding.TextBold,
+                TextBackground = kind == MultiviewSourceKind.Text ? NormalizeTextColor(binding.TextBackground) : "",
+                TextFont = kind == MultiviewSourceKind.Text ? NormalizeFontName(binding.TextFont) : "",
+                TextBottom = kind == MultiviewSourceKind.Text && binding.TextBottom
             });
         }
         if (_tiles.Count == 0) DefaultTiles();
@@ -762,7 +794,10 @@ public sealed class MultiviewWindow : Window
                 kind == MultiviewSourceKind.Text ? binding.TextColor ?? "" : "",
                 kind == MultiviewSourceKind.Text && double.IsFinite(binding.TextSize)
                     ? Math.Clamp(binding.TextSize, 0, 400) : 0,
-                kind == MultiviewSourceKind.Text && binding.TextBold));
+                kind == MultiviewSourceKind.Text && binding.TextBold,
+                kind == MultiviewSourceKind.Text ? NormalizeTextColor(binding.TextBackground) : "",
+                kind == MultiviewSourceKind.Text ? NormalizeFontName(binding.TextFont) : "",
+                kind == MultiviewSourceKind.Text && binding.TextBottom));
         }
         if (tiles.Count == 0)
         {
@@ -821,7 +856,10 @@ public sealed class MultiviewWindow : Window
                         Text = tile.Kind == MultiviewSourceKind.Text ? tile.Text : "",
                         TextColor = tile.Kind == MultiviewSourceKind.Text ? tile.TextColor : "",
                         TextSize = tile.Kind == MultiviewSourceKind.Text ? tile.TextSize : 0,
-                        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold
+                        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold,
+                        TextBackground = tile.Kind == MultiviewSourceKind.Text ? NormalizeTextColor(tile.TextBackground) : "",
+                        TextFont = tile.Kind == MultiviewSourceKind.Text ? NormalizeFontName(tile.TextFont) : "",
+                        TextBottom = tile.Kind == MultiviewSourceKind.Text && tile.TextBottom
                     };
                 }).ToList()
             };
@@ -880,7 +918,10 @@ public sealed class MultiviewWindow : Window
                 TextColor = kind == MultiviewSourceKind.Text ? source.TextColor ?? "" : "",
                 TextSize = kind == MultiviewSourceKind.Text && double.IsFinite(source.TextSize)
                     ? Math.Clamp(source.TextSize, 0, 400) : 0,
-                TextBold = kind == MultiviewSourceKind.Text && source.TextBold
+                TextBold = kind == MultiviewSourceKind.Text && source.TextBold,
+                TextBackground = kind == MultiviewSourceKind.Text ? NormalizeTextColor(source.TextBackground) : "",
+                TextFont = kind == MultiviewSourceKind.Text ? NormalizeFontName(source.TextFont) : "",
+                TextBottom = kind == MultiviewSourceKind.Text && source.TextBottom
             });
         }
         if (imported.Count == 0) imported.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
@@ -909,10 +950,95 @@ public sealed class MultiviewWindow : Window
         var tile = _tiles[from];
         _tiles.RemoveAt(from);
         _tiles.Insert(to, tile);
+        _focusedIndex = to;
         SaveTiles();
         RenderTiles();
         _status.Text = $"TILE REORDERED · position {to + 1} of {_tiles.Count}";
     }
+
+    /// <summary>Completes a drag and drop. before is true when the pointer sat on the leading
+    /// half of the tile it was dropped on. One drop moves the tile exactly once.</summary>
+    void ReorderFromDrop(int from, int targetIndex, bool before)
+    {
+        ClearDropHighlight();
+        if (from < 0 || from >= _tiles.Count) return;
+        if (targetIndex < 0 || targetIndex >= _tiles.Count) return;
+        var insert = before ? targetIndex : targetIndex + 1;
+        if (insert > from) insert--;
+        insert = Math.Clamp(insert, 0, _tiles.Count - 1);
+        if (insert == from) return;
+        var tile = _tiles[from];
+        _tiles.RemoveAt(from);
+        _tiles.Insert(insert, tile);
+        _focusedIndex = insert;
+        SaveTiles();
+        RenderTiles();
+        _status.Text = $"TILE REORDERED · position {insert + 1} of {_tiles.Count}";
+    }
+
+    void ClearDropHighlight()
+    {
+        if (_dropBorder is null) return;
+        if (_dropOriginalBorder is not null) _dropBorder.BorderBrush = _dropOriginalBorder;
+        if (_dropOriginalBackground is not null) _dropBorder.Background = _dropOriginalBackground;
+        _dropBorder = null;
+        _dropOriginalBorder = null;
+        _dropOriginalBackground = null;
+    }
+
+    void SetDropHighlight(Border border)
+    {
+        if (ReferenceEquals(_dropBorder, border)) return;
+        ClearDropHighlight();
+        _dropBorder = border;
+        // Remember what the border looked like so the highlight can be removed without shifting
+        // layout or leaving a stuck accent colour on the main wall.
+        _dropOriginalBorder = border.BorderBrush;
+        _dropOriginalBackground = border.Background;
+        border.BorderBrush = _accentBrush;
+        border.Background = new SolidColorBrush(Color.FromArgb(0x33, 0x38, 0xD7, 0xA3));
+    }
+
+    void AttachDropTarget(Border border, Func<int> indexOf)
+    {
+        border.AllowDrop = true;
+        border.DragEnter += (_, e) => DragOverTile(e, border);
+        border.DragOver += (_, e) => DragOverTile(e, border);
+        border.DragLeave += (_, e) =>
+        {
+            if (!ReferenceEquals(_dropBorder, border)) return;
+            var position = e.GetPosition(border);
+            if (position.X < 0 || position.Y < 0 || position.X > border.ActualWidth || position.Y > border.ActualHeight)
+                ClearDropHighlight();
+        };
+        border.Drop += (_, e) =>
+        {
+            if (e.Data.GetData(TileDragFormat) is not int from) return;
+            var target = indexOf();
+            var position = e.GetPosition(border);
+            var before = position.X < border.ActualWidth / 2;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+            ReorderFromDrop(from, target, before);
+        };
+    }
+
+    void DragOverTile(DragEventArgs e, Border border)
+    {
+        if (!e.Data.GetDataPresent(TileDragFormat))
+        {
+            e.Effects = DragDropEffects.None;
+            return;
+        }
+        e.Effects = DragDropEffects.Move;
+        SetDropHighlight(border);
+        e.Handled = true;
+    }
+
+    static bool IsBottomText(TileConfig tile) => tile.Kind == MultiviewSourceKind.Text && tile.TextBottom;
+
+    /// <summary>The tiles that fill the grid. A text tile docked to the bottom banner takes no cell.</summary>
+    List<TileConfig> WallTiles() => _tiles.Where(tile => !IsBottomText(tile)).ToList();
 
     void CloseTile(TileConfig tile)
     {
@@ -945,7 +1071,10 @@ public sealed class MultiviewWindow : Window
         Text = tile.Kind == MultiviewSourceKind.Text ? tile.Text ?? "" : "",
         TextColor = tile.Kind == MultiviewSourceKind.Text ? tile.TextColor ?? "" : "",
         TextSize = tile.Kind == MultiviewSourceKind.Text && double.IsFinite(tile.TextSize) ? tile.TextSize : 0,
-        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold
+        TextBold = tile.Kind == MultiviewSourceKind.Text && tile.TextBold,
+        TextBackground = tile.Kind == MultiviewSourceKind.Text ? NormalizeTextColor(tile.TextBackground) : "",
+        TextFont = tile.Kind == MultiviewSourceKind.Text ? NormalizeFontName(tile.TextFont) : "",
+        TextBottom = tile.Kind == MultiviewSourceKind.Text && tile.TextBottom
     }).ToList();
 
     /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
@@ -1159,10 +1288,20 @@ public sealed class MultiviewWindow : Window
             {
                 if (_tiles.Count == 0) _tiles.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
                 _focusedIndex = Math.Clamp(_focusedIndex, 0, _tiles.Count - 1);
+                // A text tile docked to the bottom is drawn by the banner, not by the grid.
+                var wallTiles = WallTiles();
+                if (wallTiles.Count == 0)
+                {
+                    var spacer = new TileConfig { Kind = MultiviewSourceKind.Blank };
+                    wallTiles.Add(spacer);
+                    _focusedIndex = 0;
+                }
                 // Choose the wall's columns and spans before building, so a large tile is created
                 // with the quarter-screen span for this wall and not the previous one.
                 UpdateWallColumns();
-                IEnumerable<TileConfig> visible = _maximized ? [_tiles[_focusedIndex]] : _tiles;
+                IEnumerable<TileConfig> visible = _maximized
+                    ? [IsBottomText(_tiles[_focusedIndex]) ? new TileConfig { Kind = MultiviewSourceKind.Blank } : _tiles[_focusedIndex]]
+                    : wallTiles;
                 foreach (var tile in visible.ToList()) _wallTiles.Children.Add(BuildTile(tile, editing: false));
                 UpdateWallColumns();
                 _status.Text = _maximized
@@ -1171,6 +1310,7 @@ public sealed class MultiviewWindow : Window
             }
         }
         finally { _rendering = false; }
+        BuildBottomBanner();
         SyncReplay();
     }
 
@@ -1249,17 +1389,27 @@ public sealed class MultiviewWindow : Window
             {
                 dragStart = e.GetPosition(this);
                 pressed = true;
+                try { grip.CaptureMouse(); } catch { }
             };
             grip.PreviewMouseMove += (_, e) =>
             {
                 if (!pressed || e.LeftButton != MouseButtonState.Pressed) return;
                 var now = e.GetPosition(this);
-                if (Math.Abs(now.X - dragStart.X) < 4 && Math.Abs(now.Y - dragStart.Y) < 4) return;
+                // A small movement stays a click on the grip; only a real drag starts a drop.
+                if (Math.Abs(now.X - dragStart.X) < 6 && Math.Abs(now.Y - dragStart.Y) < 6) return;
                 pressed = false;
                 e.Handled = true;
-                DragDrop.DoDragDrop(grip, new DataObject(TileDragFormat, editorIndex), DragDropEffects.Move);
+                if (grip.IsMouseCaptured) grip.ReleaseMouseCapture();
+                var data = new DataObject();
+                data.SetData(TileDragFormat, editorIndex);
+                try { DragDrop.DoDragDrop(grip, data, DragDropEffects.Move); }
+                finally { ClearDropHighlight(); }
             };
-            grip.PreviewMouseLeftButtonUp += (_, _) => pressed = false;
+            grip.PreviewMouseLeftButtonUp += (_, _) =>
+            {
+                pressed = false;
+                if (grip.IsMouseCaptured) grip.ReleaseMouseCapture();
+            };
             DockPanel.SetDock(grip, Dock.Right);
             head.Children.Add(grip);
         }
@@ -1370,48 +1520,52 @@ public sealed class MultiviewWindow : Window
         Panel.SetZIndex(border, tile.Size >= 2 ? 2 : 1);
         if (!editing)
         {
-            border.MouseLeftButtonDown += (_, _) => SelectTile(tile, maximize: false);
             border.MouseRightButtonDown += (_, _) => SelectTile(tile, maximize: true);
+            // On the wall itself a press that travels becomes a tile drag; a press that stays put
+            // is still a click that focuses the tile. Drop onto another tile to reorder the wall.
+            Point wallStart = default;
+            var wallPressed = false;
+            border.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                if (_maximized)
+                {
+                    SelectTile(tile, maximize: false);
+                    return;
+                }
+                wallStart = e.GetPosition(this);
+                wallPressed = true;
+            };
+            border.PreviewMouseMove += (_, e) =>
+            {
+                if (!wallPressed || _maximized || e.LeftButton != MouseButtonState.Pressed) return;
+                var now = e.GetPosition(this);
+                if (Math.Abs(now.X - wallStart.X) < 12 && Math.Abs(now.Y - wallStart.Y) < 12) return;
+                wallPressed = false;
+                e.Handled = true;
+                var from = _tiles.IndexOf(tile);
+                if (from < 0) return;
+                var data = new DataObject();
+                data.SetData(TileDragFormat, from);
+                try { DragDrop.DoDragDrop(border, data, DragDropEffects.Move); }
+                finally { ClearDropHighlight(); }
+            };
+            border.PreviewMouseLeftButtonUp += (_, _) =>
+            {
+                if (!wallPressed) return;
+                wallPressed = false;
+                SelectTile(tile, maximize: false);
+            };
+            if (!_maximized)
+            {
+                AttachDropTarget(border, () => _tiles.IndexOf(tile));
+                border.ToolTip = "Click to focus · right-click to enlarge · drag onto another tile to reorder";
+            }
         }
         else if (editorIndex >= 0)
         {
             // Drop target for the drag grip: highlight the card while a tile hovers over it and
             // insert the dragged tile before or after it, depending on which half was dropped on.
-            border.AllowDrop = true;
-            var normalBorder = _borderBrush;
-            border.DragEnter += (_, e) =>
-            {
-                if (!e.Data.GetDataPresent(TileDragFormat)) return;
-                border.BorderBrush = _accentBrush;
-                border.BorderThickness = new Thickness(2);
-                e.Effects = DragDropEffects.Move;
-                e.Handled = true;
-            };
-            border.DragOver += (_, e) =>
-            {
-                if (!e.Data.GetDataPresent(TileDragFormat)) return;
-                e.Effects = DragDropEffects.Move;
-                e.Handled = true;
-            };
-            border.DragLeave += (_, _) =>
-            {
-                border.BorderBrush = normalBorder;
-                border.BorderThickness = new Thickness(1);
-            };
-            border.Drop += (_, e) =>
-            {
-                border.BorderBrush = normalBorder;
-                border.BorderThickness = new Thickness(1);
-                if (e.Data.GetData(TileDragFormat) is not int from) return;
-                if (from < 0 || from >= _tiles.Count) return;
-                var position = e.GetPosition(border);
-                var before = position.X < border.ActualWidth / 2;
-                var insert = before ? editorIndex : editorIndex + 1;
-                if (from < insert) insert--;
-                e.Effects = DragDropEffects.Move;
-                e.Handled = true;
-                MoveTile(from, insert);
-            };
+            AttachDropTarget(border, () => editorIndex);
         }
         return border;
     }
@@ -1485,8 +1639,50 @@ public sealed class MultiviewWindow : Window
         return false;
     }
 
-    /// <summary>A text tile sits on solid black so it blends with the wall instead of a navy panel.</summary>
-    static Brush TextBackdrop(string? textColor) => Solid("#000000");
+    /// <summary>A saved colour as #RRGGBB or #AARRGGBB, or empty when the value is blank or invalid.</summary>
+    static string NormalizeTextColor(string? text)
+    {
+        var clean = (text ?? "").Trim();
+        if (clean.Length == 0) return "";
+        if (!TrySolidColor(clean, out var color)) return "";
+        return color.A == 255
+            ? $"#{color.R:X2}{color.G:X2}{color.B:X2}"
+            : $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+    }
+
+    /// <summary>A saved font family name, trimmed. Quotes and control characters are refused so a
+    /// name can travel safely into the browser wall's stylesheet.</summary>
+    static string NormalizeFontName(string? text)
+    {
+        var clean = (text ?? "").Trim();
+        if (clean.Length == 0 || clean.Length > 100) return "";
+        if (clean.Any(c => char.IsControl(c) || c is ';' or '"' or '\\' or '<' or '>')) return "";
+        return clean;
+    }
+
+    /// <summary>A text tile sits on its chosen background, or solid black when none is set, so it
+    /// blends with the wall instead of a navy panel.</summary>
+    static Brush TextBackdrop(TileConfig tile)
+    {
+        var custom = NormalizeTextColor(tile.TextBackground);
+        return custom.Length > 0 ? Solid(custom) : Solid("#000000");
+    }
+
+    /// <summary>The shared look of text on the wall: chosen colour, family, size and weight.</summary>
+    static TextBlock StyledText(TileConfig tile)
+    {
+        var text = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(tile.Text) ? "TEXT" : tile.Text,
+            Foreground = TrySolidColor(tile.TextColor, out var color) ? new SolidColorBrush(color) : Solid("#F4F7FB"),
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            FontFamily = FontCatalog.Resolve(tile.TextFont),
+            FontWeight = tile.TextBold ? FontWeights.Bold : FontWeights.Normal
+        };
+        ThemeManager.SetSkipTheme(text, true);
+        return text;
+    }
 
     /// <summary>A custom text tile: centred wrapped text on a readable panel. Size 0 scales the
     /// lettering to fill the tile; a set size draws it at that pixel size.</summary>
@@ -1494,22 +1690,13 @@ public sealed class MultiviewWindow : Window
     {
         var grid = new Grid
         {
-            Background = TextBackdrop(tile.TextColor),
+            Background = TextBackdrop(tile),
             ClipToBounds = true
         };
         // The wall is its own surface, not theme chrome: keep the chosen lettering colour in both themes.
         ThemeManager.SetSkipTheme(grid, true);
-        var text = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(tile.Text) ? "TEXT" : tile.Text,
-            Foreground = TrySolidColor(tile.TextColor, out var color) ? new SolidColorBrush(color) : Solid("#F4F7FB"),
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            FontFamily = new FontFamily("Segoe UI"),
-            FontWeight = tile.TextBold ? FontWeights.Bold : FontWeights.Normal,
-            Margin = new Thickness(10)
-        };
-        ThemeManager.SetSkipTheme(text, true);
+        var text = StyledText(tile);
+        text.Margin = new Thickness(10);
         if (tile.TextSize > 0)
         {
             text.FontSize = Math.Clamp(tile.TextSize, 4, 400);
@@ -1656,11 +1843,196 @@ public sealed class MultiviewWindow : Window
             Text = "px · 0 fits the tile", FontSize = 10, Foreground = _mutedBrush,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
         });
+        // Background colour: empty is solid black, like the original text tile. A picker button
+        // opens the app colour dialog; the hex box and swatches change the tile at once.
+        var bgBox = new TextBox
+        {
+            Width = 86,
+            FontSize = 11,
+            MinHeight = 26,
+            Text = NormalizeTextColor(tile.TextBackground),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Background colour behind the text as #RRGGBB or #AARRGGBB. Empty is solid black."
+        };
+        bgBox.TextChanged += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.TextBackground = NormalizeTextColor(bgBox.Text);
+            RefreshTextBody(bodyContent, tile);
+            BuildBottomBanner();
+            SaveTiles();
+        };
+        var bgPick = new Button
+        {
+            Content = "BG…",
+            MinHeight = 26,
+            MinWidth = 42,
+            Padding = new Thickness(6, 0, 6, 0),
+            FontSize = 10,
+            Margin = new Thickness(0, 0, 4, 0),
+            ToolTip = "Pick the background colour behind this text"
+        };
+        bgPick.Click += (_, _) =>
+        {
+            var initial = NormalizeTextColor(tile.TextBackground);
+            if (ColorPickerWindow.Pick(this, initial.Length > 0 ? initial : "#000000") is not string picked) return;
+            var normalized = NormalizeTextColor(picked);
+            tile.TextBackground = normalized;
+            bgBox.Text = normalized;
+            RefreshTextBody(bodyContent, tile);
+            BuildBottomBanner();
+            SaveTiles();
+        };
+        var bgSwatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+        foreach (var swatch in new[] { "", "#000000", "#101820", "#1D3C50", "#17634D", "#7A1E1E", "#FFD166" })
+        {
+            var color = swatch;
+            var dot = new Button
+            {
+                Width = 20,
+                Height = 20,
+                MinHeight = 20,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, 3, 0),
+                Background = color.Length == 0 ? Solid("#000000") : Solid(color),
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                ToolTip = color.Length == 0 ? "Solid black (default)" : color,
+                Content = color.Length == 0 ? "×" : ""
+            };
+            ThemeManager.SetSkipTheme(dot, true);
+            if (color.Length == 0) dot.Foreground = Brushes.White;
+            dot.Click += (_, _) => bgBox.Text = color;
+            bgSwatches.Children.Add(dot);
+        }
+        var bgRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        bgRow.Children.Add(new TextBlock
+        {
+            Text = "BG", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        bgRow.Children.Add(bgPick);
+        bgRow.Children.Add(bgBox);
+        bgRow.Children.Add(bgSwatches);
+
+        // Font family: an editable list of installed and imported fonts. Typing a name and pressing
+        // Enter or leaving the box applies it; choosing from the list applies it at once.
+        var fontBox = new ComboBox
+        {
+            IsEditable = true,
+            FontSize = 11,
+            MinHeight = 26,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ItemsSource = FontCatalog.All.Select(choice => choice.Source).ToArray(),
+            Text = NormalizeFontName(tile.TextFont),
+            ToolTip = "Font family for this text. Empty uses Segoe UI."
+        };
+        void ApplyFont()
+        {
+            if (_rendering) return;
+            var value = NormalizeFontName(fontBox.Text);
+            if (string.Equals(value, tile.TextFont ?? "", StringComparison.Ordinal)) return;
+            tile.TextFont = value;
+            RefreshTextBody(bodyContent, tile);
+            BuildBottomBanner();
+            SaveTiles();
+        }
+        fontBox.SelectionChanged += (_, _) => ApplyFont();
+        fontBox.LostFocus += (_, _) => ApplyFont();
+        fontBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplyFont(); e.Handled = true; } };
+        var fontRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        fontRow.Children.Add(new TextBlock
+        {
+            Text = "FONT", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        fontRow.Children.Add(fontBox);
+
+        // Bottom banner: the text leaves the grid and spans the full wall width at the bottom edge.
+        var bottom = new CheckBox
+        {
+            Content = "Show as a banner at the bottom of the multiview",
+            IsChecked = tile.TextBottom,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(7, 0, 5, 4),
+            ToolTip = "Draw this text as a full-width strip along the bottom of the wall instead of a tile cell"
+        };
+        bottom.Checked += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.TextBottom = true;
+            SaveTiles();
+            BuildBottomBanner();
+        };
+        bottom.Unchecked += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.TextBottom = false;
+            SaveTiles();
+            BuildBottomBanner();
+        };
         var panel = new StackPanel();
         panel.Children.Add(words);
         panel.Children.Add(colorRow);
         panel.Children.Add(sizeRow);
+        panel.Children.Add(bgRow);
+        panel.Children.Add(fontRow);
+        panel.Children.Add(bottom);
         return panel;
+    }
+
+    /// <summary>Rebuilds the bottom banner from the text tiles that are docked to the bottom edge.</summary>
+    void BuildBottomBanner()
+    {
+        _bottomBanner.Children.Clear();
+        var banners = _tiles.Where(IsBottomText).ToList();
+        if (_editing || _maximized || banners.Count == 0)
+        {
+            _bottomBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        foreach (var tile in banners) _bottomBanner.Children.Add(BottomBannerStrip(tile));
+        _bottomBanner.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>One full-width text strip for the bottom banner: same text, colour, background, font,
+    /// size and weight as a text tile, docked to the bottom edge of the wall.</summary>
+    UIElement BottomBannerStrip(TileConfig tile)
+    {
+        var text = StyledText(tile);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        UIElement content;
+        if (tile.TextSize > 0)
+        {
+            text.FontSize = Math.Clamp(tile.TextSize, 4, 400);
+            text.Margin = new Thickness(18, 6, 18, 6);
+            content = text;
+        }
+        else
+        {
+            text.FontSize = 64;
+            text.Width = 1400;
+            content = new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly,
+                Height = 58,
+                Margin = new Thickness(18, 5, 18, 5),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = text
+            };
+        }
+        var strip = new Border
+        {
+            Background = TextBackdrop(tile),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ClipToBounds = true,
+            Child = content
+        };
+        ThemeManager.SetSkipTheme(strip, true);
+        return strip;
     }
 
     static Border LabelPlate(string text)

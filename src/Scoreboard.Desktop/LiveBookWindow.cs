@@ -204,6 +204,7 @@ public sealed class LiveBookWindow : Window
         _venue = venue;
         _theme = theme;
         _openGraphics = openGraphics;
+        Current = this;
         Title = "ScorePlus — Stream Studio Disclaimer";
         Width = 1220;
         Height = 820;
@@ -234,7 +235,9 @@ public sealed class LiveBookWindow : Window
         // back with the push already running.
         Closing += (_, e) =>
         {
-            if (!_push.IsRunning) return;
+            // Closing the whole program must close Stream Studio for real. Only the window's own X
+            // keeps a running push alive in the background.
+            if (App.IsShuttingDown || !_push.IsRunning) return;
             e.Cancel = true;
             Hide();
             _status.Text = "STREAM KEPT RUNNING · the provider push continues while Stream Studio is hidden. Open Stream Studio again to bring it back.";
@@ -250,6 +253,7 @@ public sealed class LiveBookWindow : Window
         };
         Closed += (_, _) =>
         {
+            if (ReferenceEquals(Current, this)) Current = null;
             _tick.Stop();
             CompositionTarget.Rendering -= OnVsync;
             CameraRouting.Changed -= ApplyRoutedCamera;
@@ -266,7 +270,13 @@ public sealed class LiveBookWindow : Window
         };
     }
 
+    /// <summary>The open Stream Studio, if any. A hidden one keeps a provider push alive, so a
+    /// switcher Stream Start reuses it instead of starting a second stream.</summary>
+    public static LiveBookWindow? Current { get; private set; }
+
     public bool IsLive => _running;
+    /// <summary>True while the provider push (ffmpeg) is sending the programme.</summary>
+    public bool IsPushing => _push.IsRunning;
     public long RenderedFrames => _frames;
     public double LastRenderMilliseconds => _renderMs;
     public string StreamUrl => _headend.StreamUrl(FirstStreamDestination().Id);
@@ -578,21 +588,32 @@ public sealed class LiveBookWindow : Window
 
     void TogglePush()
     {
+        if (_push.IsRunning) StopProviderPush();
+        else StartProviderPush();
+    }
+
+    /// <summary>Starts the provider push and returns a one-line status, also shown in the studio.
+    /// The switcher's Stream Start binding calls this, so a hardware button starts the same push
+    /// as the Push to provider button.</summary>
+    public string StartProviderPush()
+    {
         if (_push.IsRunning)
         {
-            _push.Stop();
-            _pushStreamId = "";
-            _pushWidth = _pushHeight = 0;
-            _pushButton.Content = "Push to provider";
-            _pushState.Text = "Provider push stopped.";
-            return;
+            _pushState.Text = "PUSHING · " + (string.IsNullOrWhiteSpace(_push.LastMessage) ? "ffmpeg active" : _push.LastMessage);
+            return _pushState.Text;
         }
-        ApplyProvider();
+        // Save the provider fields only when the picker is populated. A studio opened for a
+        // hardware start may not have laid out yet, and empty boxes must not wipe the saved keys.
+        if (_providerBox.SelectedItem is string) ApplyProvider();
         var stream = FirstStreamDestination();
         if (!_running)
         {
             ToggleRunning();
-            if (!_running) { _pushState.Text = "Start the local stream before pushing to a provider."; return; }
+            if (!_running)
+            {
+                _pushState.Text = "STREAM ERROR · " + (_headend.Error ?? "the local headend could not start");
+                return _pushState.Text;
+            }
         }
         // The app installs ffmpeg for itself the first time a push is asked for, so an operator
         // never has to find and install an encoder by hand.
@@ -604,7 +625,7 @@ public sealed class LiveBookWindow : Window
             if (ffmpeg is null)
             {
                 _pushState.Text = "PUSH ERROR · " + (StreamPushService.InstallError ?? "ffmpeg could not be installed");
-                return;
+                return _pushState.Text;
             }
         }
         _pushState.Text = $"ffmpeg ready · {ffmpeg}";
@@ -625,6 +646,23 @@ public sealed class LiveBookWindow : Window
             _pushButton.Content = "Push to provider";
             _pushState.Text = "PUSH ERROR · " + (_push.Error ?? "unknown error");
         }
+        return _pushState.Text;
+    }
+
+    /// <summary>Stops the provider push and returns a one-line status for the switcher.</summary>
+    public string StopProviderPush()
+    {
+        if (!_push.IsRunning)
+        {
+            _pushState.Text = "Provider push is not running.";
+            return "STREAM · no provider push running";
+        }
+        _push.Stop();
+        _pushStreamId = "";
+        _pushWidth = _pushHeight = 0;
+        _pushButton.Content = "Push to provider";
+        _pushState.Text = "Provider push stopped.";
+        return "STREAM · provider push stopped";
     }
 
     /// <summary>

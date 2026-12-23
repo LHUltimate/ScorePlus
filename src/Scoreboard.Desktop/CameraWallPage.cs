@@ -32,8 +32,10 @@ public static class CameraWallPage
         .tools{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}
         .tools label{display:flex;align-items:center;gap:5px;cursor:pointer}
         .tools a{color:var(--accent);text-decoration:none;border:1px solid #2b6654;border-radius:6px;padding:4px 8px}
-        main{flex:1;min-height:0;padding:6px;overflow:hidden}
-        #wall{height:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));grid-auto-rows:1fr;gap:6px}
+        main{flex:1;min-height:0;padding:6px;overflow:hidden;display:flex;flex-direction:column;gap:6px}
+        #wall{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));grid-auto-rows:1fr;gap:6px}
+        #banner{flex:0 0 auto;display:flex;flex-direction:column;gap:4px}
+        .bannerStrip{position:relative;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;padding:8px 18px;background:#000000;border-radius:4px}
         .tile{position:relative;min-height:130px;background:#000;border:2px solid var(--line);border-radius:7px;overflow:hidden;cursor:pointer}
         .tile.selected{border-color:var(--accent);box-shadow:0 0 0 1px #0b5a45 inset}
         .tile.blank{background:#0b1118;border-style:dashed}
@@ -64,7 +66,7 @@ public static class CameraWallPage
         </style></head><body>
         <header><div><span class="brand">__TITLE__</span><span class="sub" id="sub">ARROWS SELECT · ENTER ENLARGE · ESC WALL</span></div>
         <div class="tools"><label><input id="labels" type="checkbox" checked> Names</label><a href="/">Console</a></div></header>
-        <main><div id="wall"></div><div id="bigview"><div id="bigpix"><img id="bigimg" alt=""><div id="bigempty">Select a tile, then press Enter.</div><div id="bigname"></div></div>
+        <main><div id="wall"></div><div id="banner"></div><div id="bigview"><div id="bigpix"><img id="bigimg" alt=""><div id="bigempty">Select a tile, then press Enter.</div><div id="bigname"></div></div>
         <div id="controls"><div><span id="meta"></span><span id="metabold"></span></div>
         <div class="row"><button id="back15">−15s</button><button id="back5">−5s</button><button id="play" class="primary">Play</button><button id="fwd5">+5s</button><button id="fwd15">+15s</button><button id="live">Live Edge</button></div>
         <div class="row"><span style="font-size:10px;color:var(--accent)">LIVE</span><input id="scrub" type="range" min="0" max="120" value="0" step="0.1"><span id="windowLabel">2 MIN</span></div>
@@ -72,7 +74,7 @@ public static class CameraWallPage
         <footer id="status">Connecting to ScorePlus…</footer>
         <script>(function(){
           var mode='__MODE__', supportsReplay=__REPLAY__;
-          var wall=document.getElementById('wall'), big=document.getElementById('bigview'), bigimg=document.getElementById('bigimg');
+          var wall=document.getElementById('wall'), banner=document.getElementById('banner'), big=document.getElementById('bigview'), bigimg=document.getElementById('bigimg');
           var bigempty=document.getElementById('bigempty'), bigname=document.getElementById('bigname'), meta=document.getElementById('meta'), metabold=document.getElementById('metabold');
           var scrub=document.getElementById('scrub'), play=document.getElementById('play'), labels=document.getElementById('labels'), status=document.getElementById('status');
           var windowLabel=document.getElementById('windowLabel'), stoppageRow=document.getElementById('stoppageRow');
@@ -93,6 +95,12 @@ public static class CameraWallPage
           }
           function visualVersion(){return state.tilesVersion||0;}
           function textLuminance(hex){var h=String(hex||'').replace('#','');if(h.length===8)h=h.substring(2);if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];if(h.length!==6)return 256;var r=parseInt(h.substring(0,2),16),g=parseInt(h.substring(2,4),16),b=parseInt(h.substring(4,6),16);if(isNaN(r)||isNaN(g)||isNaN(b))return 256;return 0.299*r+0.587*g+0.114*b;}
+          // A colour is #AARRGGBB (WPF) or #RRGGBB. CSS uses #RRGGBB or rgba(), so convert it here
+          // instead of pasting eight hex digits into a style where CSS would read the wrong end.
+          function cssColor(value,fallback){var h=String(value||'').trim();if(!/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(h))return fallback;if(h.length===9){var a=parseInt(h.substring(1,3),16)/255,r=parseInt(h.substring(3,5),16),g=parseInt(h.substring(5,7),16),b=parseInt(h.substring(7,9),16);return 'rgba('+r+','+g+','+b+','+a.toFixed(3)+')';}return h;}
+          function fontCss(name){var clean=String(name||'').replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
+          function isBottomText(item){return !!item&&item.kind==='text'&&item.textBottom===true;}
+          function styleText(el,item,autoSize){el.textContent=item.text||item.label||'';el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');}
           function imageFor(item,live){
             if(!item)return '';
             if(item.kind==='camera')return frame(item.camera,false,cameraVersion(item.camera));
@@ -110,21 +118,20 @@ public static class CameraWallPage
           }
           function renderWall(){
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
-            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0');}).join('~');
-            if(sig!==signature||wall.children.length!==items.length){signature=sig;wall.innerHTML='';imageNodes={};
-              if(!items.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
-              items.forEach(function(item,index){
+            var gridItems=items.filter(function(item){return !isBottomText(item);});
+            var bannerItems=items.filter(isBottomText);
+            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0');}).join('~');
+            if(sig!==signature||wall.children.length!==gridItems.length||banner.children.length!==bannerItems.length){signature=sig;wall.innerHTML='';banner.innerHTML='';imageNodes={};
+              if(!gridItems.length&&!bannerItems.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
+              gridItems.forEach(function(item){
+                var index=items.indexOf(item);
                 var tile=document.createElement('div');tile.className='tile'+(item.kind==='blank'?' blank':'');tile.dataset.index=String(index);
                 var isText=item.kind==='text', img=null, incoming=null;
                 if(isText){
                   tile.classList.add('text');
                   var textDiv=document.createElement('div');textDiv.className='texttile';
-                  textDiv.textContent=item.text||item.label||'';
-                  var tc=item.textColor||'#f4f7fb';
-                  textDiv.style.color=tc;
-                  textDiv.style.fontWeight=item.textBold?'800':'600';
-                  textDiv.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':'clamp(16px,6vmin,64px)';
-                  tile.style.background='#000000';
+                  styleText(textDiv,item,'clamp(16px,6vmin,64px)');
+                  tile.style.background=cssColor(item.textBackground,'#000000');
                   tile.appendChild(textDiv);
                 }
                 if(!isText&&item.kind!=='blank'){img=document.createElement('img');img.alt=item.label||'';incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';tile.appendChild(img);tile.appendChild(incoming);}
@@ -138,6 +145,12 @@ public static class CameraWallPage
                   else {act({a:'select',index:item.camera});expanded=true;showBig();}
                 });
                 wall.appendChild(tile);imageNodes[index]={tile:tile,imgs:isText?[]:[img,incoming],active:0,src:'',name:name,item:item};
+              });
+              // Text docked to the bottom is a full-width strip under the grid, not a tile cell.
+              bannerItems.forEach(function(item){
+                var strip=document.createElement('div');strip.className='bannerStrip';
+                styleText(strip,item,'clamp(18px,5vmin,56px)');
+                banner.appendChild(strip);
               });
             }
             items.forEach(function(item,index){
@@ -170,8 +183,8 @@ public static class CameraWallPage
             var src=item?imageFor(item,true):(camera?frame(camera.index,supportsReplay,cameraVersion(camera.index)):'');
             if(item&&item.kind==='text'){
               bigimg.style.display='none';
-              bigempty.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;white-space:pre-wrap;line-height:1.1;color:'+(item.textColor||'#f4f7fb')+';background:#000000;font-weight:'+(item.textBold?'800':'600')+';font-size:'+(Number(item.textSize)>0?Number(item.textSize)+'px':'clamp(20px,7vmin,84px)')+';';
-              bigempty.textContent=item.text||item.label||'';
+              bigempty.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;white-space:pre-wrap;line-height:1.1;';
+              styleText(bigempty,item,'clamp(20px,7vmin,84px)');
             }else if(src){bigimg.getAttribute('src')!==src&&(bigimg.src=src);bigimg.style.display='block';bigempty.style.display='none';}
             else{bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent='Select a tile, then press Enter.';bigempty.style.display='block';}
             if(!supportsReplay)return;

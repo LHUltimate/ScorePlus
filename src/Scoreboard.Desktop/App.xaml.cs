@@ -11,6 +11,54 @@ namespace Scoreboard.Desktop;
 
 public partial class App : Application
 {
+    /// <summary>True once the operator has closed the console and the process is leaving. Windows
+    /// that normally hide instead of closing (Stream Studio with a running push) must close fully
+    /// then, or WPF cancels the shutdown and the process stays in Task Manager.</summary>
+    public static bool IsShuttingDown { get; private set; }
+
+    /// <summary>Closes every window and ends the process. A guard thread is started first so a
+    /// native component, a finalizer or a window that keeps WPF from finishing the shutdown can
+    /// never leave the process in Task Manager.</summary>
+    public static void ShutdownForExit()
+    {
+        if (IsShuttingDown) return;
+        IsShuttingDown = true;
+        StartExitGuard();
+        var windows = Current?.Windows.Cast<Window>().ToArray() ?? [];
+        for (var i = windows.Length - 1; i >= 0; i--)
+        {
+            try { windows[i].Close(); } catch { }
+        }
+        try { Current?.Shutdown(); } catch { }
+    }
+
+    /// <summary>Starts the watchdog before any shutdown step can block. It ends the process even
+    /// when OnExit is never reached.</summary>
+    static void StartExitGuard()
+    {
+        var guard = new Thread(() => { Thread.Sleep(3000); HardExit(); })
+        {
+            IsBackground = true,
+            Name = "ScorePlus exit guard"
+        };
+        guard.Start();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    /// <summary>Ends the process now with exit code 0. TerminateProcess cannot be blocked by a
+    /// hung finalizer or a native thread, which is what Environment.Exit was waiting on: the old
+    /// exit call ran finalizers on the UI thread and left one thread in Task Manager.</summary>
+    static void HardExit()
+    {
+        try { TerminateProcess(GetCurrentProcess(), 0); } catch { }
+        Environment.Exit(0);
+    }
+
     // Held for the life of the process; the OS releases it when ScorePlus exits.
     static Mutex? _singleInstance;
     static NodeAgent? _nodeAgent;
@@ -164,7 +212,7 @@ public partial class App : Application
             Shutdown();
             return;
         }
-        window.Closed += (_, _) => Shutdown();
+        window.Closed += (_, _) => ShutdownForExit();
         // The console opens filling the screen — full windowed, so the title bar and taskbar stay —
         // and ScreenFit keeps that true on a portrait monitor as well as a wide one.
         window.WindowState = WindowState.Maximized;
@@ -236,15 +284,17 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        IsShuttingDown = true;
         try { _nodeAgent?.Dispose(); } catch { }
         base.OnExit(e);
         // The smoke harness shares this App but creates and closes windows all run; don't terminate
         // it before its own cleanup and result reporting.
         if (SuppressStartupForSmoke) return;
         // A native codec, capture driver or audio endpoint can keep a thread alive after WPF has
-        // closed every window. The operator closed ScorePlus, so the process must leave Task Manager
-        // too, rather than sitting there with no window.
-        Environment.Exit(0);
+        // closed every window, and Environment.Exit runs finalizers on the UI thread where one of
+        // them can block forever. The operator closed ScorePlus, so terminate the process directly
+        // instead of waiting for a clean runtime shutdown.
+        HardExit();
     }
 
     /// <summary>Appends a timestamped error to <c>%LOCALAPPDATA%\ScorePlus\logs\errors.log</c>.</summary>

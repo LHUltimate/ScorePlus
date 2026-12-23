@@ -25,19 +25,30 @@ public sealed class DeviceHub : IDisposable
     /// <summary>A node found by an ArtPoll scan. The desk can turn this into a real output.</summary>
     public event Action<ArtNetNode>? ArtNetNodeFound;
     public sealed record ArtNetNode(string Address, string Name, int Universe);
+    /// <summary>One MIDI input Windows lists for this machine: its winmm index and its driver name.</summary>
+    public sealed record MidiInputDevice(int Index, string Name)
+    {
+        public override string ToString() => Name;
+    }
 
     readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     readonly UdpClient _udp = new();
     readonly Dictionary<int, UdpClient> _listeners = new();
     readonly Dictionary<string, SerialPort> _serial = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<uint, IntPtr> _midiOuts = new();
+    // One open handle per MIDI input device, keyed by its winmm index. Every device can be open at
+    // once so a Stream Deck, a pad controller and a mixer all drive the show together.
+    readonly Dictionary<uint, IntPtr> _midiIns = new();
     MidiInProc? _midiInProc;
-    IntPtr _midiIn;
-    bool _midiInputOpen;
+    int _midiSelection = -2;
     int _sequence;
     bool _disposed;
 
-    public bool MidiInputOpen => _midiInputOpen;
+    public bool MidiInputOpen => _midiIns.Count > 0;
+    /// <summary>The device selection the open inputs were opened for: -1 all devices, 0..n one device.</summary>
+    public int MidiInputSelection => _midiSelection;
+    /// <summary>The driver names of the MIDI inputs that are open right now.</summary>
+    public IReadOnlyList<string> OpenMidiInputNames { get; private set; } = [];
     public IReadOnlyCollection<int> ListeningPorts => _listeners.Keys;
     public bool DiscoverArtNet(out string message)
     {
@@ -312,27 +323,101 @@ public sealed class DeviceHub : IDisposable
         return text;
     }
 
-    /// <summary>Opens the first MIDI input so MTC and inbound notes work without a setup dialog.</summary>
-    public bool TryOpenMidiInput(out string message)
+    /// <summary>Every MIDI input Windows lists for this machine, in winmm order. Never throws.</summary>
+    public static IReadOnlyList<MidiInputDevice> MidiInputDevices()
+    {
+        var devices = new List<MidiInputDevice>();
+        try
+        {
+            var count = MidiInGetNumDevs();
+            for (uint index = 0; index < count; index++)
+            {
+                var name = $"MIDI input {index}";
+                try
+                {
+                    if (MidiInGetDevCaps(new UIntPtr(index), out var caps, (uint)Marshal.SizeOf<MidiInCaps>()) == 0
+                        && !string.IsNullOrWhiteSpace(caps.szPname))
+                        name = caps.szPname.Trim();
+                }
+                catch { }
+                devices.Add(new MidiInputDevice((int)index, name));
+            }
+        }
+        catch { }
+        return devices;
+    }
+
+    /// <summary>Opens every MIDI input on this machine so MTC, pads and faders all work with no setup dialog.</summary>
+    public bool TryOpenMidiInput(out string message) => TryOpenMidiInput(-1, out message);
+
+    /// <summary>
+    /// Opens the chosen MIDI input, or every input when <paramref name="deviceIndex"/> is -1. A device
+    /// that will not open is skipped so the rest still work. Asking for the selection that is already
+    /// open leaves it alone.
+    /// </summary>
+    public bool TryOpenMidiInput(int deviceIndex, out string message)
     {
         message = "";
-        if (_midiInputOpen) return true;
-        _midiInProc = MidiInCallback;
-        var result = MidiInOpen(out _midiIn, 0, _midiInProc, IntPtr.Zero, 0);
-        if (result != 0)
+        if (_disposed) { message = "The device hub is closed."; return false; }
+        var selection = deviceIndex < 0 ? -1 : deviceIndex;
+        if (_midiIns.Count > 0 && _midiSelection == selection) return true;
+        CloseMidiInputs();
+        var all = MidiInputDevices();
+        var devices = selection < 0 ? all : all.Where(device => device.Index == selection).ToList();
+        if (selection >= 0 && devices.Count == 0)
         {
-            message = $"MIDI input 0 could not be opened (code {result}).";
+            message = $"MIDI input {selection} is not connected.";
             return false;
         }
-        result = MidiInStart(_midiIn);
-        if (result != 0)
+        if (devices.Count == 0)
         {
-            MidiInClose(_midiIn);
-            message = $"MIDI input could not start (code {result}).";
+            message = "No MIDI input devices found.";
             return false;
         }
-        _midiInputOpen = true;
+        _midiInProc ??= MidiInCallback;
+        var opened = new List<string>();
+        var errors = new List<int>();
+        foreach (var device in devices)
+        {
+            var result = MidiInOpen(out var handle, (uint)device.Index, _midiInProc, IntPtr.Zero, 0);
+            if (result != 0) { errors.Add(result); continue; }
+            var started = MidiInStart(handle);
+            if (started != 0)
+            {
+                try { MidiInClose(handle); } catch { }
+                errors.Add(started);
+                continue;
+            }
+            _midiIns[(uint)device.Index] = handle;
+            opened.Add(device.Name);
+        }
+        if (_midiIns.Count == 0)
+        {
+            _midiSelection = -2;
+            message = $"MIDI input{(devices.Count == 1 ? "" : "s")} could not be opened (code {(errors.Count > 0 ? errors[0] : -1)}).";
+            return false;
+        }
+        _midiSelection = selection;
+        OpenMidiInputNames = opened;
+        message = opened.Count == 1
+            ? $"MIDI input listening: {opened[0]}"
+            : $"MIDI inputs listening: {opened.Count} ({string.Join(", ", opened)})";
+        if (errors.Count > 0) message += $" · {errors.Count} could not open";
         return true;
+    }
+
+    /// <summary>Stops and closes every open MIDI input. Safe to call when none is open.</summary>
+    public void CloseMidiInputs()
+    {
+        foreach (var handle in _midiIns.Values)
+        {
+            try { MidiInStop(handle); } catch { }
+            try { MidiInReset(handle); } catch { }
+            try { MidiInClose(handle); } catch { }
+        }
+        _midiIns.Clear();
+        _midiSelection = -2;
+        OpenMidiInputNames = [];
     }
 
     void MidiInCallback(IntPtr handle, uint message, IntPtr instance, IntPtr param1, IntPtr param2)
@@ -357,13 +442,28 @@ public sealed class DeviceHub : IDisposable
         _serial.Clear();
         foreach (var handle in _midiOuts.Values) { try { MidiOutClose(handle); } catch { } }
         _midiOuts.Clear();
-        if (_midiInputOpen) { try { MidiInStop(_midiIn); MidiInReset(_midiIn); MidiInClose(_midiIn); } catch { } _midiInputOpen = false; }
+        CloseMidiInputs();
         _udp.Dispose();
         _http.Dispose();
     }
 
     delegate void MidiInProc(IntPtr handle, uint message, IntPtr instance, IntPtr param1, IntPtr param2);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MidiInCaps
+    {
+        public ushort wMid;
+        public ushort wPid;
+        public uint vDriverVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szPname;
+        public uint dwSupport;
+    }
+
+    [DllImport("winmm.dll", EntryPoint = "midiInGetNumDevs")]
+    static extern uint MidiInGetNumDevs();
+    [DllImport("winmm.dll", EntryPoint = "midiInGetDevCapsW", CharSet = CharSet.Unicode)]
+    static extern int MidiInGetDevCaps(UIntPtr deviceId, out MidiInCaps caps, uint size);
     [DllImport("winmm.dll", EntryPoint = "midiOutOpen")]
     static extern int MidiOutOpen(out IntPtr handle, uint deviceId, IntPtr callback, IntPtr instance, uint flags);
     [DllImport("winmm.dll", EntryPoint = "midiOutShortMsg")]

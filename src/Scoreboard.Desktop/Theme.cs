@@ -103,6 +103,38 @@ public sealed class UserPreferences
     /// <summary>The output tag Camera Switch Fill B sends to (empty follows the camera's own tag).</summary>
     public string CameraFillBTag { get; set; } = "";
 
+    /// <summary>Output tags for Camera Switch fills C through H (empty follows the camera's own tag).</summary>
+    public string CameraFillCTag { get; set; } = "";
+    public string CameraFillDTag { get; set; } = "";
+    public string CameraFillETag { get; set; } = "";
+    public string CameraFillFTag { get; set; } = "";
+    public string CameraFillGTag { get; set; } = "";
+    public string CameraFillHTag { get; set; } = "";
+
+    /// <summary>The saved output tag for a Camera Switch fill 0..7 (A..H), or blank for Default.</summary>
+    public string GetCameraFillTag(int fill) => Math.Clamp(fill, 0, 7) switch
+    {
+        0 => CameraFillATag, 1 => CameraFillBTag, 2 => CameraFillCTag, 3 => CameraFillDTag,
+        4 => CameraFillETag, 5 => CameraFillFTag, 6 => CameraFillGTag, _ => CameraFillHTag
+    };
+
+    /// <summary>Stores the output tag for a Camera Switch fill 0..7 (A..H). Blank means Default.</summary>
+    public void SetCameraFillTag(int fill, string value)
+    {
+        var tag = string.IsNullOrWhiteSpace(value) ? "" : MediaLibrary.NormalizeTag(value);
+        switch (Math.Clamp(fill, 0, 7))
+        {
+            case 0: CameraFillATag = tag; break;
+            case 1: CameraFillBTag = tag; break;
+            case 2: CameraFillCTag = tag; break;
+            case 3: CameraFillDTag = tag; break;
+            case 4: CameraFillETag = tag; break;
+            case 5: CameraFillFTag = tag; break;
+            case 6: CameraFillGTag = tag; break;
+            default: CameraFillHTag = tag; break;
+        }
+    }
+
     /// <summary>Off until a league cloud endpoint is configured.</summary>
     public bool LeagueCloudEnabled { get; set; }
     /// <summary>POST endpoint for this game's live snapshot.</summary>
@@ -304,6 +336,12 @@ public sealed class UserPreferences
         TieAllowPeriod = TieAllowPeriod,
         CameraFillATag = CameraFillATag,
         CameraFillBTag = CameraFillBTag,
+        CameraFillCTag = CameraFillCTag,
+        CameraFillDTag = CameraFillDTag,
+        CameraFillETag = CameraFillETag,
+        CameraFillFTag = CameraFillFTag,
+        CameraFillGTag = CameraFillGTag,
+        CameraFillHTag = CameraFillHTag,
         LeagueCloudEnabled = LeagueCloudEnabled,
         LeagueCloudUploadUrl = LeagueCloudUploadUrl,
         LeagueCloudFeedUrl = LeagueCloudFeedUrl,
@@ -478,8 +516,8 @@ public static class PreferencesStore
         preferences.ProgrammeRoute.Normalize();
         preferences.CameraSlots ??= [];
         while (preferences.CameraSlots.Count < 8) preferences.CameraSlots.Add(string.Empty);
-        preferences.CameraFillATag = string.IsNullOrWhiteSpace(preferences.CameraFillATag) ? "" : MediaLibrary.NormalizeTag(preferences.CameraFillATag);
-        preferences.CameraFillBTag = string.IsNullOrWhiteSpace(preferences.CameraFillBTag) ? "" : MediaLibrary.NormalizeTag(preferences.CameraFillBTag);
+        for (var fill = 0; fill < 8; fill++)
+            preferences.SetCameraFillTag(fill, preferences.GetCameraFillTag(fill));
         // A tag map points library paths at an output tag. Hand-edited duplicates or blanks are
         // normalised here so the pickers always open on a valid row.
         preferences.MediaTags ??= [];

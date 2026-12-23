@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -21,7 +22,11 @@ public sealed class GraphicsOutputWindow : Window
     readonly MediaPlayback? _playback;
     readonly VenueStore _venue;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    readonly DispatcherTimer _render = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    // A steady frame clock with an adaptive interval: the next tick is always given more
+    // time than a real render takes, so a heavy layout lowers the frame rate instead of
+    // dropping frames. A change in the game or the show also asks for an immediate frame.
+    readonly DispatcherTimer _render = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly DispatcherTimer _kick = new() { Interval = TimeSpan.FromMilliseconds(15) };
     readonly ComboBox _layoutBox = new() { MinHeight = 30, Margin = new Thickness(0, 0, 0, 7) };
     readonly ComboBox _standardBox = new() { MinHeight = 30, Margin = new Thickness(0, 0, 0, 7) };
     readonly TextBox _safeAction = new() { Text = "90", MinHeight = 28, Width = 50 };
@@ -36,12 +41,23 @@ public sealed class GraphicsOutputWindow : Window
     readonly TextBlock _frames = new() { FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB2)) };
     readonly string _theme;
     bool _running;
-    bool _rendering;
+    bool _closed;
+    bool _dirty = true;
     long _frameCount;
     long _missed;
     double _lastRenderMs;
+    double _smoothedRenderMs;
+    long _fpsFrames;
+    double _fps;
+    DateTime _fpsStamp = DateTime.UtcNow;
+    DateTime _lastFrameStart = DateTime.UtcNow;
     string _outputId = "router-fill-key";
-    DateTime _lastTick = DateTime.UtcNow;
+    byte[]? _sentJpeg, _sentFill, _sentKey;
+    string _sentOutputId = "";
+    // The FILL/KEY previews are decoded off the UI thread and only when new PNG bytes arrive,
+    // so decoding full-size PNGs never sits inside the frame path.
+    bool _previewDecoding;
+    byte[]? _previewFillBytes, _previewKeyBytes;
 
     sealed record LayoutChoice(string LayoutId, string Label)
     {
@@ -77,15 +93,19 @@ public sealed class GraphicsOutputWindow : Window
         _engine.Changed += EngineChanged;
         _catalog.Changed += CatalogChanged;
         PreviewSync.Changed += SharedPreviewChanged;
-        _render.Tick += (_, _) => RenderFrame();
-        Loaded += (_, _) => { RefreshChoices(); _render.Start(); };
+        _render.Tick += (_, _) => OnTimerTick();
+        _kick.Tick += (_, _) => { _kick.Stop(); RenderFrame(); };
+        Loaded += (_, _) => { RefreshChoices(); _lastFrameStart = DateTime.UtcNow; _render.Start(); };
         Closed += (_, _) =>
         {
+            _closed = true;
             _render.Stop();
+            _kick.Stop();
             _engine.Changed -= EngineChanged;
             _catalog.Changed -= CatalogChanged;
             PreviewSync.Changed -= SharedPreviewChanged;
             _headend.Unregister(_outputId);
+            BroadcastRenderer.ReleaseCachedSurfaces();
         };
     }
 
@@ -318,6 +338,14 @@ public sealed class GraphicsOutputWindow : Window
     void ToggleOutput()
     {
         _running = !_running;
+        _sentJpeg = _sentFill = _sentKey = null;
+        _sentOutputId = "";
+        _lastFrameStart = DateTime.UtcNow;
+        _lastRenderMs = 0;
+        _smoothedRenderMs = 0;
+        _fpsFrames = 0;
+        _fps = 0;
+        _fpsStamp = DateTime.UtcNow;
         _startButton.Content = _running ? "Stop output" : "Start output";
         if (_running)
         {
@@ -368,32 +396,72 @@ public sealed class GraphicsOutputWindow : Window
         _streamUrl.ToolTip = _streamUrl.Text;
     }
 
+    void OnTimerTick()
+    {
+        if (_closed) return;
+        if (_running) RenderFrame();
+        else if (_dirty) RenderFrame();
+    }
+
     void RenderFrame()
     {
-        if (_rendering) return;
+        if (_closed) return;
         if (CurrentLayout() is not { } layout) { RefreshChoices(); return; }
-        _rendering = true;
+        _dirty = false;
         try
         {
+            var now = DateTime.UtcNow;
+            var interval = _render.Interval.TotalSeconds;
+            if (_running)
+            {
+                // Count a frame as dropped only when the gap between two real frames is longer
+                // than the frame clock: an idle tick or a skipped duplicate is not a lost frame.
+                var elapsed = (now - _lastFrameStart).TotalSeconds;
+                if (elapsed > interval * 1.8) _missed += Math.Max(1, (long)Math.Round(elapsed / interval) - 1);
+                _lastFrameStart = now;
+            }
             var frame = BroadcastRenderer.Render(_catalog, _engine, _playback, layout);
-            _fillImage.Source = ImageFrom(frame.FillPng);
-            _keyImage.Source = ImageFrom(frame.KeyPng);
-            if (!_running) return;
-            _headend.SetFrames(_outputId, frame);
             _lastRenderMs = frame.Milliseconds;
+            UpdatePreviews(frame.FillPng, frame.KeyPng);
+            if (!_running) return;
+            // The renderer reuses the same byte arrays while the picture has not changed, so the
+            // headend is only handed a new frame when there really is a new frame.
+            var changed = !string.Equals(_sentOutputId, _outputId, StringComparison.Ordinal)
+                || !ReferenceEquals(_sentJpeg, frame.Jpeg)
+                || !ReferenceEquals(_sentFill, frame.FillPng)
+                || !ReferenceEquals(_sentKey, frame.KeyPng);
+            if (changed)
+            {
+                _headend.SetFrames(_outputId, frame);
+                _sentJpeg = frame.Jpeg;
+                _sentFill = frame.FillPng;
+                _sentKey = frame.KeyPng;
+                _sentOutputId = _outputId;
+            }
             _headend.NoteRender(frame.Milliseconds);
             _frameCount++;
-            var now = DateTime.UtcNow;
-            var expected = 0.25;
-            var elapsed = (now - _lastTick).TotalSeconds;
-            if (elapsed > expected * 2.2) _missed += (long)(elapsed / expected) - 1;
-            _lastTick = now;
+            _fpsFrames++;
+            var window = (now - _fpsStamp).TotalSeconds;
+            if (window >= 0.5)
+            {
+                _fps = _fpsFrames / window;
+                _fpsFrames = 0;
+                _fpsStamp = now;
+            }
+            // Give the next tick more time than a real render costs, so a heavy layout runs at a
+            // lower frame rate instead of making every later frame late and lost.
+            _smoothedRenderMs = _smoothedRenderMs <= 0
+                ? Math.Min(frame.Milliseconds, 120)
+                : _smoothedRenderMs * 0.75 + frame.Milliseconds * 0.25;
+            var target = Math.Clamp(_smoothedRenderMs * 2.0, 50, 250);
+            if (Math.Abs(_render.Interval.TotalMilliseconds - target) > 5)
+                _render.Interval = TimeSpan.FromMilliseconds(target);
             var destination = _venue.State.Broadcast.Destinations.FirstOrDefault(item => item.Id == _outputId);
             if (destination is not null)
             {
                 _headend.RefreshDestination(destination);
                 _frames.Text = $"FILL + KEY · {frame.Width}×{frame.Height}\n"
-                    + $"{_lastRenderMs:0.0} ms render · {_frameCount} frames · {_missed} dropped\n"
+                    + $"{_lastRenderMs:0.0} ms render · {_fps:0.0} fps · {_frameCount} frames · {_missed} dropped\n"
                     + $"{destination.StateLabel} · genlock {_venue.State.Broadcast.GenlockSource}\n"
                     + $"viewers {_headend.ViewerCount(_outputId)}";
             }
@@ -402,38 +470,76 @@ public sealed class GraphicsOutputWindow : Window
         {
             _status.Text = "OUTPUT ERROR · " + ex.Message;
         }
-        finally { _rendering = false; }
     }
 
-    static ImageSource ImageFrom(byte[] png)
+    /// <summary>Decodes the FILL and KEY previews away from the UI thread. A decode that is
+    /// already running skips this frame; the next new frame is decoded when it finishes.</summary>
+    void UpdatePreviews(byte[] fillPng, byte[] keyPng)
+    {
+        if (ReferenceEquals(fillPng, _previewFillBytes) && ReferenceEquals(keyPng, _previewKeyBytes)) return;
+        if (_previewDecoding) return;
+        _previewDecoding = true;
+        _previewFillBytes = fillPng;
+        _previewKeyBytes = keyPng;
+        var fill = fillPng;
+        var key = keyPng;
+        Task.Run(() =>
+        {
+            ImageSource? fillImage = null, keyImage = null;
+            try { fillImage = DecodePng(fill); } catch { }
+            try { keyImage = DecodePng(key); } catch { }
+            void Apply()
+            {
+                _previewDecoding = false;
+                if (_closed) return;
+                if (fillImage is not null) _fillImage.Source = fillImage;
+                if (keyImage is not null) _keyImage.Source = keyImage;
+            }
+            try
+            {
+                if (_closed) { _previewDecoding = false; return; }
+                Dispatcher.BeginInvoke(new Action(Apply));
+            }
+            catch { _previewDecoding = false; }
+        });
+    }
+
+    static ImageSource? DecodePng(byte[] png)
     {
         using var stream = new MemoryStream(png);
         var image = new BitmapImage();
         image.BeginInit();
         image.CacheOption = BitmapCacheOption.OnLoad;
+        image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
         image.StreamSource = stream;
         image.EndInit();
         image.Freeze();
         return image;
     }
 
-    void EngineChanged()
+    /// <summary>Marks the picture dirty and asks for one immediate frame. A burst of engine
+    /// changes in the same tick coalesces into a single render instead of dropping one.</summary>
+    void MarkDirty()
     {
-        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(EngineChanged); return; }
-        RenderFrame();
+        if (_closed) return;
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(MarkDirty); return; }
+        _dirty = true;
+        if (!_kick.IsEnabled) _kick.Start();
     }
+
+    void EngineChanged() => MarkDirty();
 
     void CatalogChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         if (_layoutBox.SelectedItem is null) RefreshChoices();
-        RenderFrame();
+        MarkDirty();
     }
 
     void SharedPreviewChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SharedPreviewChanged); return; }
         if (PreviewSync.LastChange == PreviewChange.Live) return;
-        RenderFrame();
+        MarkDirty();
     }
 }

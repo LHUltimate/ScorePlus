@@ -89,6 +89,12 @@ public sealed class ScorebugCanvasView : Grid
     readonly bool _transparentBackdrop;
     // A nested feed must follow every game value, not just the clocks a preview copies.
     readonly bool _liveValues;
+    readonly bool _fillBox;
+    // Live T-bar mix: the preview layout drawn over the live layout at progress 0..1.
+    ScorebugCanvasView? _mixView;
+    string _mixLayoutId = "";
+    /// <summary>True on the mix overlay's own view so it never draws another mix inside itself.</summary>
+    public bool SuppressLiveMix { get; set; }
     /// <summary>Set while a saved game or a new game replaces the show. The first layout rebuild
     /// must not look like an operator hand-over and play a transition video just because the
     /// loaded design changed.</summary>
@@ -159,6 +165,7 @@ public sealed class ScorebugCanvasView : Grid
         _catalog=catalog;_engine=engine;_live=stateProvider is null;_automation=automation;
         _timelineProvider=timelineProvider;
         _liveValues=liveValues;
+        _fillBox=fillBox;
         _layoutChain=layoutChain is null
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(layoutChain,StringComparer.OrdinalIgnoreCase);
@@ -353,10 +360,63 @@ public sealed class ScorebugCanvasView : Grid
         SyncMasterLayers(Layout, []);
     }
 
+    /// <summary>
+    /// Shows or updates the T-bar mix overlay. The live layout stays underneath; the preview
+    /// layout sits over it at the fader's progress, so halfway is a blend of both layouts.
+    /// </summary>
+    void UpdateLiveMix()
+    {
+        if (_disposed) { RemoveLiveMixView(); return; }
+        var mixId = SuppressLiveMix ? null : _catalog.LiveMixLayoutId;
+        var progress = mixId is null ? 0 : Math.Clamp(_catalog.LiveMixProgress, 0, 1);
+        ScorebugLayout? mixLayout = null;
+        if (!string.IsNullOrWhiteSpace(mixId) && progress > 0)
+        {
+            mixLayout = _catalog.FindLayout(mixId);
+            // Mixing the layout over itself changes nothing.
+            if (mixLayout is not null && string.Equals(mixLayout.Id, Layout.Id, StringComparison.OrdinalIgnoreCase))
+                mixLayout = null;
+        }
+        if (mixLayout is null) { RemoveLiveMixView(); return; }
+        if (_mixView is null || !string.Equals(_mixLayoutId, mixLayout.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            RemoveLiveMixView();
+            var mixedId = mixLayout.Id;
+            _mixLayoutId = mixedId;
+            var view = new ScorebugCanvasView(_catalog, _engine, stateProvider: _stateProvider, playback: _playback,
+                muteVideo: _muteVideo, publishedLayout: false,
+                layoutProvider: () => _catalog.FindLayout(mixedId) ?? mixLayout,
+                onAirVideo: _onAirVideo, displayId: _displayId, automation: _automation,
+                layoutChain: _layoutChain, liveValues: _liveValues, fillBox: _fillBox,
+                timelineProvider: _timelineProvider, transparentBackdrop: _transparentBackdrop)
+            {
+                SuppressLiveMix = true,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = false,
+                Opacity = progress
+            };
+            _mixView = view;
+            Children.Add(view);
+        }
+        _mixView!.Opacity = progress;
+    }
+
+    void RemoveLiveMixView()
+    {
+        if (_mixView is null) return;
+        var view = _mixView;
+        _mixView = null;
+        _mixLayoutId = "";
+        Children.Remove(view);
+        view.Dispose();
+    }
+
     public void Rebuild()
     {
         if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(Rebuild);return;}
         if(_disposed)return;
+        UpdateLiveMix();
         // A new game or a rebuilt layout starts from the current score, never by replaying the
         // celebration that happened before it.
         ClearScoreAnimation();
@@ -507,6 +567,7 @@ public sealed class ScorebugCanvasView : Grid
         {
             var copy=JsonSerializer.Deserialize<ScorebugLayout>(JsonSerializer.Serialize(layout));
             if(copy is null)return layout;
+            copy.StateTake=motion.StateChange;
             copy.Transition=motion.Clip is not null?LayoutTransition.Fade:motion.Transition;
             copy.TransitionSeconds=motion.Clip is { } clip?clip.TotalSeconds:Math.Clamp(motion.Seconds,0,5);
             copy.TransitionClip=motion.Clip?.Snapshot();
@@ -550,6 +611,15 @@ public sealed class ScorebugCanvasView : Grid
     /// </summary>
     void PlaySwap(RenderTargetBitmap outgoing,ScorebugLayout? outgoingLayout,ScorebugLayout incoming)
     {
+        // A state change switches the look of the same layout. Only the items whose look differs
+        // animate; a backdrop plate or another text box that is identical in both states stays
+        // still instead of moving or fading with the text that changed.
+        var stateChange = incoming.StateTake
+            || (outgoingLayout is not null
+                && string.Equals(outgoingLayout.Id, incoming.Id, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(string.IsNullOrWhiteSpace(outgoingLayout.ActiveStateId) ? ScorebugLayout.MainStateId : outgoingLayout.ActiveStateId,
+                    string.IsNullOrWhiteSpace(incoming.ActiveStateId) ? ScorebugLayout.MainStateId : incoming.ActiveStateId,
+                    StringComparison.OrdinalIgnoreCase));
         // A video file chosen for this layout is the hand-over: it plays full-frame over the
         // outgoing still and ends with the new layout showing underneath.
         if(TryPlayVideoSwap(outgoing,incoming))return;
@@ -559,7 +629,13 @@ public sealed class ScorebugCanvasView : Grid
         // phase plays as the arrival instead of the layout falling back to its default transition.
         if(incoming.TransitionClip is { IsEmpty: false } clip)
         {
-            PlayClipSwap(outgoing,outgoingLayout,incoming,clip);
+            PlayClipSwap(outgoing,outgoingLayout,incoming,clip,stateChange);
+            return;
+        }
+        if(stateChange&&outgoingLayout is not null)
+        {
+            if(!HasChangedElements(outgoingLayout,incoming)){FinishSwap();return;}
+            PlaySmartSwap(outgoing,outgoingLayout,incoming);
             return;
         }
         // Position-morph: an item that exists on both layouts (a duplicate keeps its element names)
@@ -858,7 +934,7 @@ public sealed class ScorebugCanvasView : Grid
     /// incoming look is identical (a state switch used only to trigger an animation) every visible
     /// element takes the motion instead of the take being dropped as "nothing changed".
     /// </summary>
-    void PlayAnimationSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip, MotionPhase? motion, double width, double height)
+    void PlayAnimationSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip, MotionPhase? motion, double width, double height, bool stateTake = false)
     {
         FinishSwap();
         if (motion is null || !motion.Enabled || motion.IsEmpty) return;
@@ -905,7 +981,7 @@ public sealed class ScorebugCanvasView : Grid
         var partClip = string.Equals(incoming.PartOff?.Clip?.Id, clip.Id, StringComparison.OrdinalIgnoreCase)
             || string.Equals(incoming.PartOn?.Clip?.Id, clip.Id, StringComparison.OrdinalIgnoreCase);
         var targets = new List<ScorebugElement>();
-        if (partClip)
+        if (partClip || stateTake)
         {
             if (changes is not null)
                 foreach (var item in incomingVisible.Where(item => changes.Incoming.Contains(item.Id)))
@@ -919,9 +995,11 @@ public sealed class ScorebugCanvasView : Grid
             targets.AddRange(incomingVisible);
         }
         // If a part take changed only an element that is not on screen, let whole-graphic animated
-        // artwork show the take rather than silently doing nothing.
-        if (targets.Count == 0 && leaving.Count == 0)
+        // artwork show the take rather than silently doing nothing. A state change animates only
+        // what changed, so an identical look simply cuts instead of moving the whole graphic.
+        if (!stateTake && targets.Count == 0 && leaving.Count == 0)
             targets.AddRange(incomingVisible);
+        if (stateTake && targets.Count == 0 && leaving.Count == 0) return;
 
         // Outgoing crops for leaving parts, in the outgoing still's own pixels.
         Canvas? outgoingHost = null;
@@ -1031,7 +1109,7 @@ public sealed class ScorebugCanvasView : Grid
         }
     }
 
-    void PlayClipSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip)
+    void PlayClipSwap(RenderTargetBitmap outgoing, ScorebugLayout? outgoingLayout, ScorebugLayout incoming, MotionClip clip, bool stateTake = false)
     {
         FinishSwap();
         var width=Math.Max(1,_canvas.Width);
@@ -1052,12 +1130,13 @@ public sealed class ScorebugCanvasView : Grid
                 &&!string.Equals(enter.Leg,"Exit",StringComparison.OrdinalIgnoreCase));
         if(animationTake)
         {
-            PlayAnimationSwap(outgoing,outgoingLayout,incoming,clip,enter??exit,width,height);
+            PlayAnimationSwap(outgoing,outgoingLayout,incoming,clip,enter??exit,width,height,stateTake);
             return;
         }
         // Smart mode applies to custom clips too: the exit and arrival only run on the items that
-        // differ between the two layouts, not on the whole canvas.
-        var smart=incoming.OnlyAnimateChanges&&outgoingLayout is not null;
+        // differ between the two layouts, not on the whole canvas. A state change always uses it,
+        // so unchanged artwork stays put while only the changed text animates.
+        var smart=(incoming.OnlyAnimateChanges||stateTake)&&outgoingLayout is not null;
         var changes=smart?ChangedElements(outgoingLayout!,incoming):null;
         if(smart&&changes!.Incoming.Count==0&&changes.Outgoing.Count==0)return;
         // Items the operator unchecked in the transition maker stay put, and any key scoped to a
@@ -2633,6 +2712,7 @@ public sealed class ScorebugCanvasView : Grid
         _wallClock.Stop();
         _timelineClock.Stop();
         foreach(var (id,_) in _pendingText.ToArray()) CancelPending(id);
+        RemoveLiveMixView();
         _catalog.Changed-=Rebuild;
         if(_automation is not null)_automation.Changed-=Rebuild;
         if(_playback is not null)_playback.Changed-=UpdateMasterOrder;

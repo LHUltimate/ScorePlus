@@ -50,8 +50,12 @@ public sealed class BroadcastHeadend : IDisposable
 
     public bool IsRunning => _server.IsRunning;
     public int Port => _server.Port;
+    /// <summary>The port every link advertises: the live port, or the port Start will try next.
+    /// Never 0, even before the headend has been started.</summary>
+    public int LinkPort => _server.Port is >= 1024 and <= 65535 ? _server.Port
+        : _server.PlannedPort is >= 1024 and <= 65535 ? _server.PlannedPort : 8100;
     public string? Error => _server.Error;
-    public string BaseUrl => _server.IsRunning ? _server.BaseUrl : $"http://127.0.0.1:{(_server.Port > 0 ? _server.Port : 8100)}";
+    public string BaseUrl => _server.IsRunning ? _server.BaseUrl : $"http://127.0.0.1:{LinkPort}";
 
     public IReadOnlyList<BroadcastOutput> Outputs => _outputs.Values
         .OrderBy(output => output.Name, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -62,6 +66,8 @@ public sealed class BroadcastHeadend : IDisposable
         {
             if (_server.IsRunning) return true;
             var start = preferredPort <= 0 ? 8100 : Math.Clamp(preferredPort, 1024, 65535);
+            // Printed links show the planned port before the socket is open, never port 0.
+            _server.PlannedPort = start;
             for (var offset = 0; offset < 12; offset++)
             {
                 var port = start + offset;
@@ -122,9 +128,9 @@ public sealed class BroadcastHeadend : IDisposable
     /// </summary>
     public string PlayerUrl(string id) => $"{BaseUrl}/player/{Uri.EscapeDataString(CleanId(id))}";
     /// <summary>The same stream address on loopback, for an encoder running on this machine.</summary>
-    public string LocalStreamUrl(string id) => $"http://127.0.0.1:{Port}/display/{Uri.EscapeDataString(CleanId(id))}.mjpeg";
+    public string LocalStreamUrl(string id) => $"http://127.0.0.1:{LinkPort}/display/{Uri.EscapeDataString(CleanId(id))}.mjpeg";
     /// <summary>The programme's system-audio mix on loopback, for the provider encoder.</summary>
-    public string LocalAudioUrl(string id) => $"http://127.0.0.1:{Port}/audio/{Uri.EscapeDataString(CleanId(id))}.wav";
+    public string LocalAudioUrl(string id) => $"http://127.0.0.1:{LinkPort}/audio/{Uri.EscapeDataString(CleanId(id))}.wav";
     public string FillUrl(string id) => $"{BaseUrl}/fill/{Uri.EscapeDataString(CleanId(id))}.png";
     public string KeyUrl(string id) => $"{BaseUrl}/key/{Uri.EscapeDataString(CleanId(id))}.png";
     public int ViewerCount(string id) => _server.ViewerCount(CleanId(id));

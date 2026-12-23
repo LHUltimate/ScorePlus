@@ -3522,9 +3522,57 @@ finally
         "the LED label saves and reloads with the switcher document");
     Check(new ScorebugDisplay().MasterFullFrame && !new ScorebugDisplay { MasterFullFrame = false }.MasterFullFrame,
         "a display turns full-screen MASTER A/B on by default and can turn it off");
-    var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true };
-    Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold,
-        "a Multiview layout tile carries custom text settings");
+    var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true, TextBackground = "#112233", TextFont = "Segoe UI", TextBottom = true };
+    Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold
+        && textTile.TextBackground == "#112233" && textTile.TextFont == "Segoe UI" && textTile.TextBottom,
+        "a Multiview layout tile carries custom text settings, background, font and bottom banner");
+    var twelveSeconds = ScoreboardTemplates.TimecodeNow("TwelveSeconds");
+    var twelveMinutes = ScoreboardTemplates.TimecodeNow("TwelveMinutes");
+    var twelveFull = ScoreboardTemplates.TimecodeNow("Twelve");
+    Check(twelveSeconds.Length == 11 && (twelveSeconds.EndsWith(" AM", StringComparison.Ordinal) || twelveSeconds.EndsWith(" PM", StringComparison.Ordinal))
+        && int.TryParse(twelveSeconds[..2], out var hour12) && hour12 is >= 1 and <= 12
+        && (twelveMinutes.EndsWith(" AM", StringComparison.Ordinal) || twelveMinutes.EndsWith(" PM", StringComparison.Ordinal))
+        && (twelveFull.EndsWith(" AM", StringComparison.Ordinal) || twelveFull.EndsWith(" PM", StringComparison.Ordinal)),
+        "timecode has a 12-hour form with AM or PM");
+    var fadeDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = faderControl.Id, Command = SwitcherCommandKind.TakeLayout } ]
+    };
+    fadeDoc.Normalize();
+    var fadeRouter = new SwitcherConsoleRouter();
+    var fadeStepLow = fadeRouter.Process(fadeDoc, faderControl.Id, 0.3, "panel", crossfadeAvailable: true);
+    var fadeStepHigh = fadeRouter.Process(fadeDoc, faderControl.Id, 0.7, "panel", crossfadeAvailable: true);
+    Check(fadeStepLow.Count == 1 && fadeStepLow[0].Command == SwitcherCommandKind.CrossfadeLayout && Math.Abs(fadeStepLow[0].Value - 0.3) < 0.001
+        && fadeStepHigh.Count == 1 && Math.Abs(fadeStepHigh[0].Value - 0.7) < 0.001,
+        "a T-bar fader bound to a layout take sends every crossfade position");
+    var midiDeviceDoc = new SwitcherConsoleDocument { MidiDeviceIndex = 2 };
+    midiDeviceDoc.Normalize();
+    var midiDeviceRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(midiDeviceDoc));
+    Check(midiDeviceRound is not null && midiDeviceRound.MidiDeviceIndex == 2 && new SwitcherConsoleDocument().MidiDeviceIndex == -1,
+        "the switcher document remembers the chosen MIDI device");
+    var mixPath = Path.Combine(Path.GetTempPath(), "scoreplus-livemix-" + Guid.NewGuid().ToString("N") + ".json");
+    var mixCatalog = new ScorebugCatalog(mixPath);
+    var mixLayoutId = mixCatalog.Layout.Id;
+    mixCatalog.SetLiveMix(mixLayoutId, 0.4);
+    var mixSet = mixCatalog.LiveMixLayoutId == mixLayoutId && Math.Abs(mixCatalog.LiveMixProgress - 0.4) < 0.001;
+    mixCatalog.SetLiveMix(mixLayoutId, 2.0);
+    var mixClamped = Math.Abs(mixCatalog.LiveMixProgress - 1.0) < 0.001;
+    mixCatalog.SetLiveMix(null, 0);
+    Check(mixSet && mixClamped && mixCatalog.LiveMixLayoutId is null && mixCatalog.LiveMixProgress == 0
+        && !File.Exists(mixPath),
+        "the catalog mixes live and preview layouts at a progress without saving");
+    var statePath = Path.Combine(Path.GetTempPath(), "scoreplus-states-" + Guid.NewGuid().ToString("N") + ".json");
+    var stateCatalog = new ScorebugCatalog(statePath);
+    var stateLayoutId = stateCatalog.Layout.Id;
+    stateCatalog.AddLayoutState(stateLayoutId, "One", out var stateOne);
+    stateCatalog.AddLayoutState(stateLayoutId, "Two", out var stateTwo);
+    stateCatalog.ApplyLayoutState(stateLayoutId, stateOne);
+    var stateTakeFlag = stateCatalog.Layout.PublishedMotion?.StateChange == true;
+    var statesUpdated = stateCatalog.UpdateLayoutStates(stateLayoutId, [ScorebugLayout.MainStateId, stateOne, stateTwo]);
+    Check(stateTakeFlag && statesUpdated,
+        "a state take is marked as a state change and selected states save together");
+    try { File.Delete(statePath); } catch { }
 }
 
 Stage8Tests.Run();

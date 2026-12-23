@@ -70,6 +70,9 @@ public sealed class SwitcherConsoleActions
     public Action? StopMedia { get; set; }
     public Action? StreamStart { get; set; }
     public Action? StreamStop { get; set; }
+    /// <summary>T-bar/fader live crossfade: progress 0..1 between the live layout and the staged preview
+    /// layout. 0 clears the blend, 1 completes the take and swaps live and preview.</summary>
+    public Action<double>? CrossfadeLayout { get; set; }
 
     /// <summary>One line describing what is currently on program and in preview, shown on the console.</summary>
     public Func<string>? Summary { get; set; }
@@ -114,6 +117,15 @@ public sealed class SwitcherConsoleActions
                     break;
                 case SwitcherCommandKind.TakeLayout:
                     TakeLayout?.Invoke(request.BypassPreview);
+                    break;
+                case SwitcherCommandKind.CrossfadeLayout:
+                    if (CrossfadeLayout is not null)
+                    {
+                        CrossfadeLayout(Math.Clamp(request.Value, 0, 1));
+                        break;
+                    }
+                    if (TakeLayout is null) return "Crossfade not attached";
+                    TakeLayout(request.BypassPreview);
                     break;
                 case SwitcherCommandKind.CutLayout:
                     CutLayout?.Invoke(target);
@@ -217,6 +229,8 @@ public sealed class SwitcherConsoleActions
             if (target.Length > 0) label += $" · {target}";
             if (request.Command == SwitcherCommandKind.SetTransitionSeconds)
                 label = $"Transition {ParseSeconds(request, target):0.##} s";
+            if (request.Command == SwitcherCommandKind.CrossfadeLayout)
+                label = $"Crossfade {Math.Clamp(request.Value, 0, 1) * 100:0}%";
             if (request.BypassPreview) label += " · direct";
             return label;
         }
@@ -294,8 +308,9 @@ public sealed class SwitcherConsoleService : IDisposable
         var notes = new List<string>();
         if (Document.EnableMidi)
         {
-            if (_hub.TryOpenMidiInput(out var midiError) || _hub.MidiInputOpen) notes.Add("MIDI input 0 listening");
-            else notes.Add(string.IsNullOrWhiteSpace(midiError) ? "MIDI input unavailable" : midiError);
+            var opened = _hub.TryOpenMidiInput(Document.MidiDeviceIndex, out var midiMessage);
+            if (opened || _hub.MidiInputOpen) notes.Add(midiMessage.Length > 0 ? midiMessage : "MIDI inputs listening");
+            else notes.Add(string.IsNullOrWhiteSpace(midiMessage) ? "MIDI input unavailable" : midiMessage);
         }
         if (Document.EnableNetwork) notes.Add(StartNetworkListener());
         if (Document.EnableSerial) notes.Add(StartSerial());
@@ -310,6 +325,7 @@ public sealed class SwitcherConsoleService : IDisposable
             _started = false;
         }
         _hub.MidiMessage -= OnMidi;
+        try { _hub.CloseMidiInputs(); } catch { }
         StopNetworkListener();
         StopSerial();
         SetConnection("Stopped.");
@@ -379,7 +395,7 @@ public sealed class SwitcherConsoleService : IDisposable
         if (!double.IsFinite(value)) value = 0;
         ControlObserved?.Invoke(id, value, source);
         if (LearnMode) return false;
-        var requests = Router.Process(Document, id, value, source);
+        var requests = Router.Process(Document, id, value, source, Actions.CrossfadeLayout is not null);
         if (requests.Count == 0) return false;
         foreach (var request in requests)
         {

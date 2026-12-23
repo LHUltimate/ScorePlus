@@ -23,7 +23,8 @@ public sealed class LiveClipsWindow : Window
     static readonly List<LiveClipsWindow> OpenWindows = [];
     bool _applyingShared;
 
-    /// <summary>The fill values Work Together shares: loaded/staged clips, cameras, mark-in and selected fill.</summary>
+    /// <summary>The fill values Work Together shares: loaded/staged clips, cameras, mark-in and selected fill.
+    /// The A/B fields stay for older peers; the indexed lists carry every fill (A..H) on every page.</summary>
     public sealed class LiveClipsSharedState
     {
         public string EntryA { get; set; } = "";
@@ -35,7 +36,17 @@ public sealed class LiveClipsWindow : Window
         public double MarkInA { get; set; }
         public double MarkInB { get; set; }
         public int Target { get; set; }
+        public List<string> Entries { get; set; } = [];
+        public List<string> Staged { get; set; } = [];
+        public List<int?> Cameras { get; set; } = [];
+        public List<double> MarkIns { get; set; } = [];
+        public int FillPage { get; set; }
     }
+
+    public const int FillCount = 8;
+    public const int FillsPerPage = 2;
+    public const int FillPages = FillCount / FillsPerPage;
+    static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
 
     readonly MediaSession? _session;
     readonly MediaPlayback? _playback;
@@ -43,33 +54,33 @@ public sealed class LiveClipsWindow : Window
     readonly ScorebugCatalog? _catalog;
     readonly GameEngine? _engine;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
-    readonly ClipChannelPlayer _channelA = new("FILL A");
-    readonly ClipChannelPlayer _channelB = new("FILL B");
-    readonly Image _cameraA = new() { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
-    readonly Image _cameraB = new() { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
+    readonly ClipChannelPlayer[] _channels = Enumerable.Range(0, FillCount)
+        .Select(index => new ClipChannelPlayer($"FILL {FillLetter(index)}")).ToArray();
+    readonly Image[] _cameraImages = Enumerable.Range(0, FillCount)
+        .Select(_ => new Image { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed }).ToArray();
     readonly WrapPanel _clipPanel = new();
     readonly WrapPanel _cameraPanel = new();
     readonly ScrollViewer _wallScroll;
     readonly TextBlock _status = new() { FontSize = 10, Foreground = Solid("#B0B0B0"), TextTrimming = TextTrimming.CharacterEllipsis };
-    readonly TextBlock _channelAStatus = new() { FontSize = 10, Foreground = Solid("#8DEBCB") };
-    readonly TextBlock _channelBStatus = new() { FontSize = 10, Foreground = Solid("#8DEBCB") };
+    readonly TextBlock[] _channelStatus = Enumerable.Range(0, FillCount)
+        .Select(_ => new TextBlock { FontSize = 10, Foreground = Solid("#8DEBCB") }).ToArray();
     readonly TextBlock _onAir = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
-    Border? _badgeA;
-    Border? _badgeB;
-    TextBlock? _badgeAText;
-    TextBlock? _badgeBText;
+    readonly Border?[] _badges = new Border?[FillCount];
+    readonly TextBlock?[] _badgeTexts = new TextBlock?[FillCount];
     readonly TextBlock _health = new() { FontSize = 9, FontFamily = new FontFamily("Consolas"), Foreground = Solid("#6C7A8C"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 0, 0, 0) };
-    readonly Border _cardA;
-    readonly Border _cardB;
+    readonly Border[] _cards = new Border[FillCount];
+    readonly WrapPanel _fillPageStrip = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+    readonly StackPanel _cardsHost = new();
+    int _fillPage;
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _cameraHandlers = [];
-    (CameraFeed? Feed, Action<BitmapSource>? Handler) _channelCameraA;
-    (CameraFeed? Feed, Action<BitmapSource>? Handler) _channelCameraB;
+    readonly (CameraFeed? Feed, Action<BitmapSource>? Handler)[] _channelCameras =
+        new (CameraFeed? Feed, Action<BitmapSource>? Handler)[FillCount];
+    readonly Action[] _channelChangedHandlers = new Action[FillCount];
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromSeconds(1) };
     // A light preview tick that copies each fill's picture to the shared bus so Multiview and the
     // Show page see the moving clip or camera, not only the still published when it was loaded.
     readonly DispatcherTimer _fillWatch = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    Grid? _pictureA;
-    Grid? _pictureB;
+    readonly Grid?[] _pictureHosts = new Grid?[FillCount];
     readonly ContentControl _previewHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     readonly ContentControl _audienceHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     readonly TextBlock _previewLabel = new() { FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
@@ -86,27 +97,23 @@ public sealed class LiveClipsWindow : Window
     int _target;
     DateTime _lastSessionRefresh = DateTime.MinValue;
     DateTime _lastCameraScan = DateTime.MinValue;
-    int? _cameraIndexA;
-    int? _cameraIndexB;
-    MediaEntry? _entryA;
-    MediaEntry? _entryB;
+    readonly int?[] _cameraIndex = new int?[FillCount];
+    readonly MediaEntry?[] _entries = new MediaEntry?[FillCount];
     // What a filled channel will take next. Loading a clip never disturbs a fill that is already
     // on air: the new clip waits here until TAKE.
-    MediaEntry? _stagedA;
-    MediaEntry? _stagedB;
-    Button? _pauseA;
-    Button? _pauseB;
+    readonly MediaEntry?[] _staged = new MediaEntry?[FillCount];
+    readonly Button?[] _pauseButtons = new Button?[FillCount];
     readonly UserPreferences _preferences;
-    readonly ComboBox _tagA = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
-    readonly ComboBox _tagB = new() { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) };
+    readonly ComboBox[] _tagBoxes = Enumerable.Range(0, FillCount)
+        .Select(_ => new ComboBox { FontSize = 9, MinHeight = 24, Margin = new Thickness(0, 4, 0, 0) }).ToArray();
     bool _tagLoading;
     int _onAirFill = -1;
     // Where each fill's loaded clip starts when it goes on air. The scrubber sets it; loading a
     // different clip resets it to the head of the file.
-    readonly double[] _markIn = new double[2];
-    readonly Slider?[] _markSlider = new Slider?[2];
-    readonly TextBlock?[] _markLabel = new TextBlock?[2];
-    readonly TextBlock?[] _markLength = new TextBlock?[2];
+    readonly double[] _markIn = new double[FillCount];
+    readonly Slider?[] _markSlider = new Slider?[FillCount];
+    readonly TextBlock?[] _markLabel = new TextBlock?[FillCount];
+    readonly TextBlock?[] _markLength = new TextBlock?[FillCount];
     bool _markSyncing;
 
     // Stage 2: frame-anchored telestration over the preview monitor. The layer lives in a fixed
@@ -175,15 +182,18 @@ public sealed class LiveClipsWindow : Window
             VerticalAlignment = VerticalAlignment.Stretch
         };
 
-        _cardA = ChannelCard("FILL A", _channelA, _cameraA, _channelAStatus, 0);
-        _cardB = ChannelCard("FILL B", _channelB, _cameraB, _channelBStatus, 1);
+        for (var fill = 0; fill < FillCount; fill++) _cards[fill] = ChannelCard(fill);
         Content = BuildChrome();
         ThemeManager.SetSkipTheme(this, true);
         Panel.SetZIndex(_drawLayer, 20);
         _drawLayer.Status += message => _status.Text = message;
         _drawLayer.Changed += DrawChanged;
-        _channelA.Changed += ChannelChanged;
-        _channelB.Changed += ChannelChanged;
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            var index = fill;
+            _channelChangedHandlers[index] = () => ChannelChanged(index);
+            _channels[index].Changed += _channelChangedHandlers[index];
+        }
         _session?.StateChanged += SessionChanged;
         _session?.ThumbnailReady += ThumbnailReady;
         if (_catalog is not null) _catalog.Changed += CatalogChanged;
@@ -194,22 +204,97 @@ public sealed class LiveClipsWindow : Window
         _watch.Start();
         _fillWatch.Tick += (_, _) => PublishFillPreviews();
         _fillWatch.Start();
-        Loaded += (_, _) => { RefreshChoices(); SelectTarget(0); UpdateOutputSection(); UpdateDrawSurface(); };
+        Loaded += (_, _) => { RefreshChoices(); ShowFillPage(_fillPage, false); SelectTarget(_target); UpdateOutputSection(); UpdateDrawSurface(); };
         Closed += (_, _) => Shutdown();
         RefreshChoices();
+        ShowFillPage(0, false);
         SelectTarget(0);
         RefreshTagBoxes();
         ApplySavedSharedState();
     }
 
-    public ClipChannelPlayer ChannelA => _channelA;
-    public ClipChannelPlayer ChannelB => _channelB;
-    /// <summary>The tag pickers on each fill card, exposed so a check can confirm both are offered.</summary>
-    public ComboBox TagBoxA => _tagA;
-    public ComboBox TagBoxB => _tagB;
+    public ClipChannelPlayer ChannelA => _channels[0];
+    public ClipChannelPlayer ChannelB => _channels[1];
+    public ClipChannelPlayer ChannelC => _channels[2];
+    public ClipChannelPlayer ChannelD => _channels[3];
+    public ClipChannelPlayer ChannelFor(int fill) => _channels[Math.Clamp(fill, 0, FillCount - 1)];
+    /// <summary>The tag pickers on each fill card, exposed so a check can confirm every fill is offered.</summary>
+    public ComboBox TagBoxA => _tagBoxes[0];
+    public ComboBox TagBoxB => _tagBoxes[1];
+    public ComboBox TagBoxFor(int fill) => _tagBoxes[Math.Clamp(fill, 0, FillCount - 1)];
     public int ClipTileCount => _clipPanel.Children.Count;
     public int CameraTileCount => _cameraPanel.Children.Count;
-    public string? TargetChannel => _target == 0 ? "A" : "B";
+    public string? TargetChannel => FillLetter(_target);
+    public int FillPageNumber => _fillPage + 1;
+    public int FillPageCount => FillPages;
+
+    UIElement BuildFillPageStrip()
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var label = new TextBlock
+        {
+            Text = "FILLS", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        };
+        DockPanel.SetDock(label, Dock.Left);
+        row.Children.Add(label);
+        row.Children.Add(_fillPageStrip);
+        return row;
+    }
+
+    void RebuildFillPageStrip()
+    {
+        _fillPageStrip.Children.Clear();
+        for (var page = 0; page < FillPages; page++)
+        {
+            var number = page;
+            var first = page * FillsPerPage;
+            var title = $"{page + 1} · {FillLetter(first)}/{FillLetter(first + 1)}";
+            var button = new Button
+            {
+                Content = title, FontSize = 9, FontWeight = FontWeights.Bold, MinHeight = 26,
+                Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 4, 0),
+                Background = page == _fillPage ? Solid("#123C33") : Solid("#1A1A1A"),
+                Foreground = page == _fillPage ? Solid("#8DEBCB") : Solid("#B0B0B0"),
+                BorderBrush = page == _fillPage ? Solid("#38D7A3") : Solid("#383838"),
+                ToolTip = $"Show fills {FillLetter(first)} and {FillLetter(first + 1)} · nothing goes to air"
+            };
+            ThemeManager.SetSkipTheme(button, true);
+            button.Click += (_, _) => SelectFillPage(number);
+            _fillPageStrip.Children.Add(button);
+        }
+    }
+
+    /// <summary>Shows another pair of fills (A/B, C/D, E/F, G/H). Nothing is taken or cleared.</summary>
+    public void SelectFillPage(int page)
+    {
+        var next = Math.Clamp(page, 0, FillPages - 1);
+        if (next == _fillPage) return;
+        ShowFillPage(next, true);
+        _status.Text = $"FILL PAGE {_fillPage + 1} · {FillLetter(_fillPage * FillsPerPage)}/{FillLetter(_fillPage * FillsPerPage + 1)} on the desk · nothing went to air";
+    }
+
+    void ShowFillPage(int page, bool selectTarget)
+    {
+        _fillPage = Math.Clamp(page, 0, FillPages - 1);
+        _cardsHost.Children.Clear();
+        _cardsHost.Children.Add(_cards[_fillPage * FillsPerPage]);
+        _cardsHost.Children.Add(_cards[_fillPage * FillsPerPage + 1]);
+        RebuildFillPageStrip();
+        var first = _fillPage * FillsPerPage;
+        if (selectTarget || _target / FillsPerPage != _fillPage) _target = first;
+        HighlightTarget();
+    }
+
+    void HighlightTarget()
+    {
+        for (var page = 0; page < FillPages; page++)
+            for (var slot = 0; slot < FillsPerPage; slot++)
+            {
+                var fill = page * FillsPerPage + slot;
+                _cards[fill].BorderBrush = fill == _target ? Solid("#38D7A3") : Brushes.Transparent;
+            }
+    }
 
     UIElement BuildChrome()
     {
@@ -266,8 +351,8 @@ public sealed class LiveClipsWindow : Window
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var channels = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
-        channels.Children.Add(_cardA);
-        channels.Children.Add(_cardB);
+        channels.Children.Add(BuildFillPageStrip());
+        channels.Children.Add(_cardsHost);
         body.Children.Add(channels);
 
         var wall = new Border { Background = Solid("#141414"), CornerRadius = new CornerRadius(9), Padding = new Thickness(9) };
@@ -456,7 +541,7 @@ public sealed class LiveClipsWindow : Window
     MediaEntry? CurrentDrawEntry()
     {
         if (_stillEntry is not null) return _stillEntry;
-        var entry = _target == 0 ? (_channelA.Entry ?? _entryA) : (_channelB.Entry ?? _entryB);
+        var entry = _channels[_target].Entry ?? _entries[_target];
         if (entry is not null && !entry.IsCamera && !entry.IsMicrophone && !entry.IsSpeaker) return entry;
         if (_session?.Current is { } current && !current.IsCamera && !current.IsMicrophone && !current.IsSpeaker) return current;
         return _session?.Selected is { } selected && !selected.IsCamera && !selected.IsMicrophone && !selected.IsSpeaker ? selected : null;
@@ -579,7 +664,7 @@ public sealed class LiveClipsWindow : Window
         var fps = DrawFps;
         if (_stillEntry is null)
         {
-            var player = _target == 0 ? _channelA : _channelB;
+            var player = _channels[_target];
             if (ReferenceEquals(player.Entry, entry))
             {
                 duration = player.Duration;
@@ -619,7 +704,7 @@ public sealed class LiveClipsWindow : Window
     double CurrentDrawDuration(MediaEntry entry)
     {
         if (_stillEntry is not null || entry.IsImage) return 0;
-        var player = _target == 0 ? _channelA : _channelB;
+        var player = _channels[_target];
         if (ReferenceEquals(player.Entry, entry) && player.Duration > 0) return player.Duration;
         if (_session?.Current is { } current && string.Equals(current.Path, entry.Path, StringComparison.OrdinalIgnoreCase))
             return _session.Duration;
@@ -840,8 +925,12 @@ public sealed class LiveClipsWindow : Window
         return chosen.Layouts.ElementAtOrDefault(Math.Clamp(chosen.PublishedIndex, 0, Math.Max(0, chosen.Layouts.Count - 1)));
     }
 
-    Border ChannelCard(string label, ClipChannelPlayer player, Image camera, TextBlock status, int channel)
+    Border ChannelCard(int channel)
     {
+        var label = $"FILL {FillLetter(channel)}";
+        var player = _channels[channel];
+        var camera = _cameraImages[channel];
+        var status = _channelStatus[channel];
         var card = new Border
         {
             Background = Solid("#141414"), CornerRadius = new CornerRadius(9),
@@ -867,12 +956,12 @@ public sealed class LiveClipsWindow : Window
         };
         DockPanel.SetDock(badge, Dock.Right);
         head.Children.Add(badge);
-        if (channel == 0) { _badgeA = badge; _badgeAText = badgeText; }
-        else { _badgeB = badge; _badgeBText = badgeText; }
+        _badges[channel] = badge;
+        _badgeTexts[channel] = badgeText;
         stack.Children.Add(head);
         // A 16:9 fill monitor; the old fixed 144-high picture in a 270-wide card was a squashed strip.
         var picture = new Grid { Background = Brushes.Black, ClipToBounds = true, Height = 152 };
-        if (channel == 0) _pictureA = picture; else _pictureB = picture;
+        _pictureHosts[channel] = picture;
         picture.Children.Add(player.Visual);
         picture.Children.Add(camera);
         stack.Children.Add(new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = picture });
@@ -935,15 +1024,15 @@ public sealed class LiveClipsWindow : Window
         // held, so an operator never has to work out which of two buttons applies.
         var pause = SmallButton("PAUSE", () =>
         {
-            var cameraLoaded = channel == 0 ? _cameraIndexA is not null : _cameraIndexB is not null;
+            var cameraLoaded = _cameraIndex[channel] is not null;
             if (cameraLoaded)
             {
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera is already live";
+                _status.Text = $"FILL {FillLetter(channel)} · camera is already live";
                 return;
             }
             if (player.Entry is null)
             {
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · nothing loaded";
+                _status.Text = $"FILL {FillLetter(channel)} · nothing loaded";
                 return;
             }
             // Stop used to wipe the fill's position. Pause holds the frame; resume picks the clip
@@ -954,25 +1043,25 @@ public sealed class LiveClipsWindow : Window
                 // The fill monitor is not the show. The taken clip is drawn by each video box from
                 // the session transport, so pausing here must hold those frames as well.
                 HoldOnAir(channel, hold: true);
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · paused {player.Entry.Label} · every output holds the frame";
+                _status.Text = $"FILL {FillLetter(channel)} · paused {player.Entry.Label} · every output holds the frame";
             }
             else
             {
                 player.Play();
                 HoldOnAir(channel, hold: false);
-                _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · resumed {player.Entry.Label} · outputs follow";
+                _status.Text = $"FILL {FillLetter(channel)} · resumed {player.Entry.Label} · outputs follow";
             }
             SyncTransport(channel);
         });
-        if (channel == 0) _pauseA = pause; else _pauseB = pause;
+        _pauseButtons[channel] = pause;
         transport.Children.Add(pause);
         transport.Children.Add(SmallButton("STOP", () =>
         {
             Player(player, channel, camera).Stop();
-            if (channel == 0) _cameraIndexA = null; else _cameraIndexB = null;
+            _cameraIndex[channel] = null;
             camera.Visibility = Visibility.Collapsed;
             player.Visual.Visibility = Visibility.Visible;
-            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · stopped";
+            _status.Text = $"FILL {FillLetter(channel)} · stopped";
         }));
         transport.Children.Add(SmallButton("TAKE", () => Take(channel)));
         transport.Children.Add(SmallButton("CLEAR", () => Clear(channel)));
@@ -990,7 +1079,7 @@ public sealed class LiveClipsWindow : Window
         };
         DockPanel.SetDock(tagLabel, Dock.Left);
         tagRow.Children.Add(tagLabel);
-        var tagBox = channel == 0 ? _tagA : _tagB;
+        var tagBox = _tagBoxes[channel];
         tagBox.Tag = "output-tag";
         tagBox.SelectionChanged += (_, _) => TagChanged(channel);
         tagRow.Children.Add(tagBox);
@@ -1036,16 +1125,15 @@ public sealed class LiveClipsWindow : Window
 
     void SelectTarget(int channel)
     {
-        _target = channel;
-        _cardA.BorderBrush = channel == 0 ? Solid("#38D7A3") : Brushes.Transparent;
-        _cardB.BorderBrush = channel == 1 ? Solid("#38D7A3") : Brushes.Transparent;
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} selected";
+        _target = Math.Clamp(channel, 0, FillCount - 1);
+        if (_target / FillsPerPage != _fillPage) ShowFillPage(_target / FillsPerPage, false);
+        HighlightTarget();
+        _status.Text = $"FILL {FillLetter(_target)} selected";
     }
 
     void RefreshTagBoxes()
     {
-        RefreshTagBox(0);
-        RefreshTagBox(1);
+        for (var fill = 0; fill < FillCount; fill++) RefreshTagBox(fill);
     }
 
     /// <summary>
@@ -1055,7 +1143,7 @@ public sealed class LiveClipsWindow : Window
     void RefreshTagBox(int channel)
     {
         var entry = TakeEntry(channel);
-        var box = channel == 0 ? _tagA : _tagB;
+        var box = _tagBoxes[channel];
         var fallback = entry is { IsCamera: true } ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
         _tagLoading = true;
         try
@@ -1074,12 +1162,12 @@ public sealed class LiveClipsWindow : Window
     {
         if (_tagLoading) return;
         var entry = TakeEntry(channel);
-        var box = channel == 0 ? _tagA : _tagB;
+        var box = _tagBoxes[channel];
         if (entry is null || box.SelectedItem is not MediaTagChoice choice) return;
         MediaTagPicker.Remember(_preferences, entry, choice.Tag);
         try { PreferencesStore.Save(_preferences); } catch { }
         var tag = MediaLibrary.NormalizeTag(Tagged(entry).Tag);
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · {entry.Label} will take to tag {tag}";
+        _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} will take to tag {tag}";
     }
 
     /// <summary>The library item as it should go to air: its own tag, or the chosen output tag.</summary>
@@ -1173,7 +1261,7 @@ public sealed class LiveClipsWindow : Window
             Width = 190, Margin = new Thickness(0, 0, 8, 8), Background = Solid("#0A0A0A"),
             CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), BorderBrush = Solid("#383838"),
             Cursor = System.Windows.Input.Cursors.Hand, Tag = entry,
-            ToolTip = $"{entry.Label}\nMedia tag: {entry.Tag}\nPlays in video boxes tagged {entry.Tag}; GLOBAL plays in every box\nClick: load into fill {(_target == 0 ? "A" : "B")} · double-click: take to air"
+            ToolTip = $"{entry.Label}\nMedia tag: {entry.Tag}\nPlays in video boxes tagged {entry.Tag}; GLOBAL plays in every box\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
         };
         var stack = new StackPanel();
         var picture = new Grid { Height = 106, Background = Brushes.Black, ClipToBounds = true };
@@ -1246,7 +1334,7 @@ public sealed class LiveClipsWindow : Window
             Width = 216, Margin = new Thickness(0, 0, 8, 8), Background = Solid("#0A0A0A"),
             CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), BorderBrush = Solid("#383838"),
             Cursor = System.Windows.Input.Cursors.Hand, Tag = entry,
-            ToolTip = $"{entry.Label}\nClick: load into fill {(_target == 0 ? "A" : "B")} · double-click: take to air"
+            ToolTip = $"{entry.Label}\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
         };
         var stack = new StackPanel();
         var picture = new Grid { Height = 122, Background = Brushes.Black, ClipToBounds = true };
@@ -1286,8 +1374,8 @@ public sealed class LiveClipsWindow : Window
 
     void SetBadge(int channel, string text, string color, string background)
     {
-        var badge = channel == 0 ? _badgeA : _badgeB;
-        var label = channel == 0 ? _badgeAText : _badgeBText;
+        var badge = _badges[channel];
+        var label = _badgeTexts[channel];
         if (badge is null || label is null) return;
         label.Text = text;
         label.Foreground = Solid(color);
@@ -1296,15 +1384,14 @@ public sealed class LiveClipsWindow : Window
     }
 
     /// <summary>The entry a take would use: the clip staged while the fill is on air, else the loaded one.</summary>
-    MediaEntry? TakeEntry(int channel) => (channel == 0 ? _stagedA : _stagedB)
-        ?? (channel == 0 ? _entryA : _entryB);
+    MediaEntry? TakeEntry(int channel) => _staged[channel] ?? _entries[channel];
 
     /// <summary>True while this fill's picture is on the programme, whether it was taken here or
     /// by a macro, the media dock or a remote press.</summary>
     bool FillIsLive(int channel)
     {
         if (_onAirFill == channel) return true;
-        var entry = channel == 0 ? _entryA : _entryB;
+        var entry = _entries[channel];
         return entry is not null && _session?.IsOnAir(entry) == true;
     }
 
@@ -1317,7 +1404,7 @@ public sealed class LiveClipsWindow : Window
     void HoldOnAir(int channel, bool hold)
     {
         if (!FillIsLive(channel)) return;
-        var entry = TakeEntry(channel) ?? (channel == 0 ? _channelA : _channelB).Entry;
+        var entry = TakeEntry(channel) ?? _channels[channel].Entry;
         if (entry is null) return;
         // Another source on another tag must never be frozen by this button.
         var current = _session?.Current;
@@ -1332,8 +1419,8 @@ public sealed class LiveClipsWindow : Window
 
     void SyncTransport(int channel)
     {
-        var button = channel == 0 ? _pauseA : _pauseB;
-        var player = channel == 0 ? _channelA : _channelB;
+        var button = _pauseButtons[channel];
+        var player = _channels[channel];
         if (button is null) return;
         var playing = player is { IsPlaying: true, Entry: not null };
         button.Content = playing ? "PAUSE" : "RESUME";
@@ -1345,16 +1432,16 @@ public sealed class LiveClipsWindow : Window
     void LoadClip(MediaEntry entry, int channel)
     {
         ClearStillPreview();
-        var player = channel == 0 ? _channelA : _channelB;
-        var camera = channel == 0 ? _cameraA : _cameraB;
+        var player = _channels[channel];
+        var camera = _cameraImages[channel];
         if (FillIsLive(channel))
         {
             // A fill that is already live keeps playing. The new clip is only staged, and TAKE
             // is what changes the picture, so loading the next package never cuts the programme.
-            if (channel == 0) _stagedA = entry; else _stagedB = entry;
+            _staged[channel] = entry;
             SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
             RefreshTagBox(channel);
-            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · {entry.Label} staged · press TAKE to cut to it";
+            _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} staged · press TAKE to cut to it";
             return;
         }
         camera.Visibility = Visibility.Collapsed;
@@ -1367,14 +1454,15 @@ public sealed class LiveClipsWindow : Window
         // The preview monitors follow the loaded clip; the audience monitor keeps the live cue.
         // A peer apply restores the fill without changing this machine's shared preview cue.
         if (!_applyingShared) _playback?.SetPreview(entry);
-        if (channel == 0) { _entryA = entry; _cameraIndexA = null; _channelAStatus.Text = $"{entry.Label} · loaded"; }
-        else { _entryB = entry; _cameraIndexB = null; _channelBStatus.Text = $"{entry.Label} · loaded"; }
+        _entries[channel] = entry;
+        _cameraIndex[channel] = null;
+        _channelStatus[channel].Text = $"{entry.Label} · loaded";
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, _session?.Thumbnail(entry));
         RefreshTagBox(channel);
         SyncTransport(channel);
         UpdateDrawSurface();
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
     void LoadCamera(MediaEntry entry, int channel)
@@ -1383,10 +1471,10 @@ public sealed class LiveClipsWindow : Window
         if (FillIsLive(channel))
         {
             // Same rule as a clip: the live picture stays until TAKE.
-            if (channel == 0) _stagedA = entry; else _stagedB = entry;
+            _staged[channel] = entry;
             SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
             RefreshTagBox(channel);
-            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} staged · press TAKE to cut to it";
+            _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} staged · press TAKE to cut to it";
             return;
         }
         ApplyCamera(entry, channel);
@@ -1394,8 +1482,8 @@ public sealed class LiveClipsWindow : Window
 
     void ApplyCamera(MediaEntry entry, int channel)
     {
-        var player = channel == 0 ? _channelA : _channelB;
-        var camera = channel == 0 ? _cameraA : _cameraB;
+        var player = _channels[channel];
+        var camera = _cameraImages[channel];
         player.Pause();
         ResetMark(channel, player);
         player.Visual.Visibility = Visibility.Collapsed;
@@ -1405,21 +1493,22 @@ public sealed class LiveClipsWindow : Window
         if (feed.LastFrame is { } last) camera.Source = last;
         // One handler per channel monitor, replaced rather than stacked when the operator loads a
         // different camera into the same fill.
-        if (channel == 0 && _channelCameraA.Handler is { } oldA) _channelCameraA.Feed?.FrameReady -= oldA;
-        if (channel == 1 && _channelCameraB.Handler is { } oldB) _channelCameraB.Feed?.FrameReady -= oldB;
+        if (_channelCameras[channel].Handler is { } old) _channelCameras[channel].Feed?.FrameReady -= old;
         Action<BitmapSource> handler = frame =>
         {
             if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => camera.Source = frame); return; }
             camera.Source = frame;
         };
         feed.FrameReady += handler;
-        if (channel == 0) _channelCameraA = (feed, handler); else _channelCameraB = (feed, handler);
-        if (channel == 0) { _entryA = entry; _stagedA = null; _cameraIndexA = entry.CameraIndex; _channelAStatus.Text = $"{entry.Label} · camera"; }
-        else { _entryB = entry; _stagedB = null; _cameraIndexB = entry.CameraIndex; _channelBStatus.Text = $"{entry.Label} · camera"; }
+        _channelCameras[channel] = (feed, handler);
+        _entries[channel] = entry;
+        _staged[channel] = null;
+        _cameraIndex[channel] = entry.CameraIndex;
+        _channelStatus[channel].Text = $"{entry.Label} · camera";
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
     }
 
     /// <summary>This window's own keys: take and clear each fill, so a clip can go to air without
@@ -1439,14 +1528,16 @@ public sealed class LiveClipsWindow : Window
     void Clear(int channel)
     {
         ClearStillPreview();
-        var player = channel == 0 ? _channelA : _channelB;
-        var camera = channel == 0 ? _cameraA : _cameraB;
+        var player = _channels[channel];
+        var camera = _cameraImages[channel];
         player.Open(null);
         player.Visual.Visibility = Visibility.Visible;
         camera.Visibility = Visibility.Collapsed;
         player.SetMuted(false);
-        if (channel == 0) { _entryA = null; _stagedA = null; _cameraIndexA = null; _channelAStatus.Text = "No clip loaded"; }
-        else { _entryB = null; _stagedB = null; _cameraIndexB = null; _channelBStatus.Text = "No clip loaded"; }
+        _entries[channel] = null;
+        _staged[channel] = null;
+        _cameraIndex[channel] = null;
+        _channelStatus[channel].Text = "No clip loaded";
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
         if (!_applyingShared) _playback?.SetPreview(null);
@@ -1457,16 +1548,16 @@ public sealed class LiveClipsWindow : Window
             CameraRouting.Clear();
             _onAir.Text = "PROGRAMME · layout";
         }
-        _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · cleared";
+        _status.Text = $"FILL {FillLetter(channel)} · cleared";
     }
 
     void Take(int channel)
     {
-        var player = channel == 0 ? _channelA : _channelB;
+        var player = _channels[channel];
         var entry = TakeEntry(channel);
         if (entry is null)
         {
-            _status.Text = $"FILL {(channel == 0 ? "A" : "B")} · nothing loaded";
+            _status.Text = $"FILL {FillLetter(channel)} · nothing loaded";
             return;
         }
         var routed = Tagged(entry);
@@ -1485,8 +1576,8 @@ public sealed class LiveClipsWindow : Window
             player.SeekTo(mark);
             player.SetMuted(true);
             player.Play();
-            if (channel == 0) { _entryA = entry; _stagedA = null; }
-            else { _entryB = entry; _stagedB = null; }
+            _entries[channel] = entry;
+            _staged[channel] = null;
             SyncTransport(channel);
         }
         else
@@ -1504,37 +1595,36 @@ public sealed class LiveClipsWindow : Window
             string.Equals(active.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) ?? false);
         _onAirFill = channel;
         SetBadge(channel, "ON AIR", "#FF9B9B", "#2A1214");
-        SetBadge(channel == 0 ? 1 : 0, (channel == 0 ? _entryB : _entryA) is null ? "CLEAR" : "PREVIEW",
-            (channel == 0 ? _entryB : _entryA) is null ? "#93A0B2" : "#8DEBCB",
-            (channel == 0 ? _entryB : _entryA) is null ? "#0B0B0B" : "#10231D");
+        var other = channel ^ 1;
+        SetBadge(other, _entries[other] is null ? "CLEAR" : "PREVIEW",
+            _entries[other] is null ? "#93A0B2" : "#8DEBCB",
+            _entries[other] is null ? "#0B0B0B" : "#10231D");
         _onAir.Text = onProgramme
-            ? $"ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · {routed.Label} · tag {routed.Tag}"
-            : $"NOT ON AIR · {(channel == 0 ? "FILL A" : "FILL B")} · the programme refused {routed.Label}";
+            ? $"ON AIR · FILL {FillLetter(channel)} · {routed.Label} · tag {routed.Tag}"
+            : $"NOT ON AIR · FILL {FillLetter(channel)} · the programme refused {routed.Label}";
         LiveClipsBus.Shared.SetLive($"{routed.Label} · {routed.KindLabel}", _session?.Thumbnail(entry));
-        _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {(channel == 0 ? "A" : "B")} is on the programme bus";
+        _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {FillLetter(channel)} is on the programme bus";
     }
 
-    void ChannelChanged()
+    void ChannelChanged(int channel)
     {
-        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ChannelChanged); return; }
-        if (_entryA is null) _channelAStatus.Text = _channelA.Error ?? "No clip loaded";
-        if (_entryB is null) _channelBStatus.Text = _channelB.Error ?? "No clip loaded";
-        SyncTransport(0);
-        SyncTransport(1);
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => ChannelChanged(channel)); return; }
+        if (_entries[channel] is null) _channelStatus[channel].Text = _channels[channel].Error ?? "No clip loaded";
+        SyncTransport(channel);
     }
 
     void PublishFillPreviews()
     {
         if (!IsVisible || !IsLoaded) return;
-        PublishFillPicture(0);
-        PublishFillPicture(1);
+        PublishFillPicture(_fillPage * FillsPerPage);
+        PublishFillPicture(_fillPage * FillsPerPage + 1);
     }
 
     void PublishFillPicture(int channel)
     {
-        var host = channel == 0 ? _pictureA : _pictureB;
-        var player = channel == 0 ? _channelA : _channelB;
-        var entry = channel == 0 ? _entryA : _entryB;
+        var host = _pictureHosts[channel];
+        var player = _channels[channel];
+        var entry = _entries[channel];
         if (host is null || host.ActualWidth <= 0 || host.ActualHeight <= 0) return;
         if (entry is null && player.Entry is null) return;
         try
@@ -1581,10 +1671,15 @@ public sealed class LiveClipsWindow : Window
         int? CameraOf(MediaEntry? entry, int? index) => entry is { IsCamera: true } ? entry.CameraIndex : index;
         return JsonSerializer.Serialize(new LiveClipsSharedState
         {
-            EntryA = PathOf(_entryA), EntryB = PathOf(_entryB),
-            StagedA = PathOf(_stagedA), StagedB = PathOf(_stagedB),
-            CameraA = CameraOf(_entryA, _cameraIndexA), CameraB = CameraOf(_entryB, _cameraIndexB),
-            MarkInA = _markIn[0], MarkInB = _markIn[1], Target = _target
+            EntryA = PathOf(_entries[0]), EntryB = PathOf(_entries[1]),
+            StagedA = PathOf(_staged[0]), StagedB = PathOf(_staged[1]),
+            CameraA = CameraOf(_entries[0], _cameraIndex[0]), CameraB = CameraOf(_entries[1], _cameraIndex[1]),
+            MarkInA = _markIn[0], MarkInB = _markIn[1], Target = _target,
+            Entries = Enumerable.Range(0, FillCount).Select(fill => PathOf(_entries[fill])).ToList(),
+            Staged = Enumerable.Range(0, FillCount).Select(fill => PathOf(_staged[fill])).ToList(),
+            Cameras = Enumerable.Range(0, FillCount).Select(fill => CameraOf(_entries[fill], _cameraIndex[fill])).ToList(),
+            MarkIns = Enumerable.Range(0, FillCount).Select(fill => _markIn[fill]).ToList(),
+            FillPage = _fillPage
         });
     }
 
@@ -1648,16 +1743,32 @@ public sealed class LiveClipsWindow : Window
         _applyingShared = true;
         try
         {
-            SelectTarget(state.Target == 1 ? 1 : 0);
-            ApplyFill(0, state.EntryA, state.StagedA, state.CameraA, state.MarkInA);
-            ApplyFill(1, state.EntryB, state.StagedB, state.CameraB, state.MarkInB);
+            var indexed = state.Entries is { Count: > 0 };
+            var page = indexed ? Math.Clamp(state.FillPage, 0, FillPages - 1) : 0;
+            ShowFillPage(page, false);
+            var first = page * FillsPerPage;
+            var target = indexed ? Math.Clamp(state.Target, 0, FillCount - 1) : (state.Target == 1 ? 1 : 0);
+            if (target / FillsPerPage == page) SelectTarget(target);
+            else SelectTarget(first);
+            for (var fill = 0; fill < FillCount; fill++)
+            {
+                string Entry(int slot, string legacy) => indexed && slot < state.Entries.Count ? state.Entries[slot] ?? "" : legacy;
+                string StagedAt(int slot, string legacy) => indexed && slot < state.Staged.Count ? state.Staged[slot] ?? "" : legacy;
+                int? Camera(int slot, int? legacy) => indexed && slot < state.Cameras.Count ? state.Cameras[slot] : legacy;
+                double Mark(int slot, double legacy) => indexed && slot < state.MarkIns.Count ? state.MarkIns[slot] : legacy;
+                ApplyFill(fill,
+                    Entry(fill, fill == 0 ? state.EntryA : fill == 1 ? state.EntryB : ""),
+                    StagedAt(fill, fill == 0 ? state.StagedA : fill == 1 ? state.StagedB : ""),
+                    Camera(fill, fill == 0 ? state.CameraA : fill == 1 ? state.CameraB : null),
+                    Mark(fill, fill == 0 ? state.MarkInA : fill == 1 ? state.MarkInB : 0));
+            }
         }
         finally { _applyingShared = false; }
     }
 
     void ApplyFill(int channel, string entryPath, string stagedPath, int? cameraIndex, double markIn)
     {
-        var player = channel == 0 ? _channelA : _channelB;
+        var player = _channels[channel];
         var current = TakeEntry(channel);
         if (cameraIndex is int camera)
         {
@@ -1670,9 +1781,9 @@ public sealed class LiveClipsWindow : Window
             var entry = ResolveClipEntry(entryPath);
             if (entry is not null && !SameClip(current, entry)) LoadClip(entry, channel);
             var staged = ResolveClipEntry(stagedPath);
-            if (staged is not null && !SameClip(channel == 0 ? _stagedA : _stagedB, staged))
+            if (staged is not null && !SameClip(_staged[channel], staged))
             {
-                if (channel == 0) _stagedA = staged; else _stagedB = staged;
+                _staged[channel] = staged;
                 RefreshTagBox(channel);
             }
             if (double.IsFinite(markIn) && markIn >= 0 && Math.Abs(_markIn[channel] - markIn) > 0.001)
@@ -1738,10 +1849,11 @@ public sealed class LiveClipsWindow : Window
         _drawLayer.Changed -= DrawChanged;
         foreach (var (feed, handler) in _cameraHandlers) feed.FrameReady -= handler;
         _cameraHandlers.Clear();
-        if (_channelCameraA.Handler is { } channelA) _channelCameraA.Feed?.FrameReady -= channelA;
-        if (_channelCameraB.Handler is { } channelB) _channelCameraB.Feed?.FrameReady -= channelB;
-        _channelA.Changed -= ChannelChanged;
-        _channelB.Changed -= ChannelChanged;
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            if (_channelCameras[fill].Handler is { } handler) _channelCameras[fill].Feed?.FrameReady -= handler;
+            _channels[fill].Changed -= _channelChangedHandlers[fill];
+        }
         if (_catalog is not null) _catalog.Changed -= CatalogChanged;
         if (_session is not null)
         {
@@ -1750,8 +1862,7 @@ public sealed class LiveClipsWindow : Window
         }
         _previewView?.Dispose();
         _audienceView?.Dispose();
-        _channelA.Dispose();
-        _channelB.Dispose();
+        foreach (var channel in _channels) channel.Dispose();
     }
 }
 

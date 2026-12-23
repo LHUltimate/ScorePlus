@@ -82,6 +82,8 @@ public enum SwitcherCommandKind
     PreviewLayout,
     /// <summary>Publish the staged layout (Update Output).</summary>
     TakeLayout,
+    /// <summary>T-bar/fader crossfade: blend live and preview layouts by fader position 0..1 when the transition is Fade; at 1 the take completes and the two layouts swap.</summary>
+    CrossfadeLayout,
     /// <summary>Cut straight to a layout. With no target publishes the staged layout instantly; with a target, skips preview.</summary>
     CutLayout,
     /// <summary>Move the staged layout forward/back. Target or Value is the signed step (+1, -1).</summary>
@@ -189,7 +191,8 @@ public static class SwitcherCommands
         new(SwitcherCommandKind.CutCamera, "Cut camera", "cameras", "Cut to a camera immediately. Leave the target empty to cut the staged camera; set a target to skip preview and load+take that camera"),
         new(SwitcherCommandKind.PreviewLayout, "Preview layout", "layouts", "Stage a layout for the preview display (or the next layout when the target is empty)"),
         new(SwitcherCommandKind.SelectLayoutPreview, "Select layout for preview", "layouts", "Stage one specific layout in the preview display"),
-        new(SwitcherCommandKind.TakeLayout, "Take layout (Update Output)", "", "Publish the staged layout to air"),
+        new(SwitcherCommandKind.TakeLayout, "Take layout (Update Output)", "", "Publish the staged layout to air. On a fader or T-bar it acts as a live crossfade when the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap"),
+        new(SwitcherCommandKind.CrossfadeLayout, "Crossfade layouts (T-bar)", "", "Blend the live layout into the preview layout with a T-bar or fader when the transition is Fade; at the top the take completes and live and preview swap"),
         new(SwitcherCommandKind.CutLayout, "Cut layout", "layouts", "Publish a layout immediately. Empty target publishes the staged layout; a target loads and publishes that layout, skipping preview"),
         new(SwitcherCommandKind.StepLayout, "Step layout preview", "steps", "Move the staged layout forward (+1) or back (-1)"),
         new(SwitcherCommandKind.SetTransition, "Set transition", "transitions", "Choose the transition the next take uses"),
@@ -261,9 +264,12 @@ public sealed class SwitcherConsoleDocument
     public string ActiveProfileId { get; set; } = "blackmagic-atem-mini";
     public List<SwitcherBinding> Bindings { get; set; } = [];
 
-    /// <summary>Open MIDI input 0 through DeviceHub (works with MIDI pads, faders and Stream Deck MIDI).</summary>
+    /// <summary>Open the MIDI input(s) through DeviceHub (works with MIDI pads, faders and Stream Deck MIDI).</summary>
     public bool EnableMidi { get; set; } = true;
+    /// <summary>Legacy free-text MIDI device note kept so older production-switcher.json files still load.</summary>
     public string MidiDevice { get; set; } = "";
+    /// <summary>-1 listens to every MIDI input on this machine; 0..n opens one winmm input device by index.</summary>
+    public int MidiDeviceIndex { get; set; } = -1;
 
     /// <summary>Listen on a TCP port for the simple line protocol (BUTTON / FADER / PAD / KEY).</summary>
     public bool EnableNetwork { get; set; }
@@ -304,6 +310,7 @@ public sealed class SwitcherConsoleDocument
         BaudRate = BaudRate is >= 300 and <= 921600 ? BaudRate : 9600;
         SerialPort = (SerialPort ?? "").Trim();
         MidiDevice = (MidiDevice ?? "").Trim();
+        MidiDeviceIndex = Math.Clamp(MidiDeviceIndex, -1, 63);
     }
 
     public SwitcherBinding? BindingFor(string? controlId) =>
@@ -325,7 +332,7 @@ public sealed class SwitcherConsoleDocument
         {
             ActiveProfileId = ActiveProfileId,
             Bindings = Bindings.Select(binding => binding.Copy()).ToList(),
-            EnableMidi = EnableMidi, MidiDevice = MidiDevice,
+            EnableMidi = EnableMidi, MidiDevice = MidiDevice, MidiDeviceIndex = MidiDeviceIndex,
             EnableNetwork = EnableNetwork, NetworkPort = NetworkPort,
             EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
             TransitionSeconds = TransitionSeconds
@@ -853,7 +860,7 @@ public sealed class SwitcherConsoleRouter
         _last.TryGetValue(controlId, out var value) ? value : 0;
 
     public IReadOnlyList<SwitcherActionRequest> Process(SwitcherConsoleDocument document, string? controlId,
-        double value, string source = "panel")
+        double value, string source = "panel", bool crossfadeAvailable = false)
     {
         var results = new List<SwitcherActionRequest>();
         if (document is null || string.IsNullOrWhiteSpace(controlId)) return results;
@@ -886,6 +893,23 @@ public sealed class SwitcherConsoleRouter
             var effective = binding.Invert ? 1 - normalized : normalized;
             var invertedPrevious = binding.Invert ? 1 - previous : previous;
 
+            // A fader-bound layout take is a live crossfade: every lever position is sent to the host
+            // so both layouts can blend, and 1 completes the take. When the host has no crossfade
+            // handler the old halfway fire below stays in charge.
+            if (kind == SwitcherControlKind.Fader && crossfadeAvailable
+                && binding.Command is SwitcherCommandKind.TakeLayout or SwitcherCommandKind.CrossfadeLayout)
+            {
+                if (Math.Abs(effective - invertedPrevious) > 0.0001)
+                    results.Add(new SwitcherActionRequest
+                    {
+                        Command = SwitcherCommandKind.CrossfadeLayout,
+                        Target = binding.Target ?? "", Target2 = binding.Target2 ?? "",
+                        Value = Math.Clamp(effective, 0, 1), BypassPreview = binding.BypassPreview,
+                        ControlId = key, Source = source, Binding = binding
+                    });
+                continue;
+            }
+
             // A fader-bound command fires continuously for continuous actions (transition sweep).
             if (kind == SwitcherControlKind.Fader && binding.Continuous)
             {
@@ -911,7 +935,16 @@ public sealed class SwitcherConsoleRouter
                 // Buttons and encoders: press edge only, so holding a key does not repeat.
                 fire = invertedPrevious < 0.5 && effective >= 0.5;
             }
-            if (fire) results.Add(Build(binding, effective, binding.Value, source, key));
+            if (!fire) continue;
+            // A button bound to the T-bar crossfade command still performs a normal layout take.
+            if (binding.Command == SwitcherCommandKind.CrossfadeLayout)
+            {
+                var request = Build(binding, effective, binding.Value, source, key);
+                request.Command = SwitcherCommandKind.TakeLayout;
+                results.Add(request);
+                continue;
+            }
+            results.Add(Build(binding, effective, binding.Value, source, key));
         }
         return results;
     }

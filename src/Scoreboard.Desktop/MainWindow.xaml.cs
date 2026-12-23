@@ -122,6 +122,11 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     VideoTransition? _switcherTransitionVideo;
     double _switcherTransitionSeconds = 0.5;
     bool _switcherDirectMode;
+    // T-bar crossfade: the live layout and the staged preview layout blend while the fader is
+    // moved, and the take completes at the top of the throw.
+    bool _switcherCrossfadeActive;
+    double _switcherCrossfadeProgress;
+    bool _switcherFaderTakeFired;
 
     /// <summary>
     /// The exit prompt is on for operators. The UI checks turn it off because they create and close
@@ -379,6 +384,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _switcherConsole.Start();
         Closed += (_, _) =>
         {
+            try { _scorebug.SetLiveMix(null, 0); } catch { }
             _switcherConsole?.Dispose();
             _switcherConsole = null;
             _switcherWindow = null;
@@ -427,7 +433,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             text = tile.Text,
                             textColor = tile.TextColor,
                             textSize = tile.TextSize,
-                            textBold = tile.TextBold
+                            textBold = tile.TextBold,
+                            textBackground = tile.TextBackground,
+                            textFont = tile.TextFont,
+                            textBottom = tile.TextBottom
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 node["tilesVersion"] = _watchVersion;
@@ -1237,6 +1246,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             SwitcherPublishLayout(index, direct: true);
         },
         StepLayoutPreview = delta => ShiftLayout(delta == 0 ? 1 : delta),
+        CrossfadeLayout = SwitcherCrossfadeLayout,
         SetTransition = SwitcherSetTransition,
         SetTransitionSeconds = seconds =>
         {
@@ -1287,6 +1297,16 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         OpenWindow = SwitcherOpenWindow,
         PlayClip = SwitcherPlayClip,
         StopMedia = () => _session.Stop(),
+        StreamStart = () =>
+        {
+            var message = SwitcherStreamStart();
+            StatusText.Text = "SWITCHER · " + message;
+        },
+        StreamStop = () =>
+        {
+            var message = SwitcherStreamStop();
+            StatusText.Text = "SWITCHER · " + message;
+        },
         TalkbackLines = () => ["1 · Line 1", "2 · Line 2", "3 · Line 3"],
         Lights = () => _venueControl.State.LightingCues.Select((cue, index) => $"{index + 1} · {cue.Name}").ToArray(),
         Moments = () => _venueControl.State.Moments.Select((moment, index) => $"{index + 1} · {moment.Name}").ToArray(),
@@ -1452,10 +1472,120 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     string SwitcherSummary()
     {
         var display = _program.Display;
-        var onAir = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, display.Layouts.Count - 1))?.Name ?? "none";
+        var liveIndex = Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1));
+        var onAir = display.Layouts.ElementAtOrDefault(liveIndex)?.Name ?? "none";
         var previewCam = _switcherPreviewCamera is { } staged ? $"CAM {staged.CameraIndex + 1} {staged.Label}" : "none";
+        var previewIndex = Math.Clamp(_program.LayoutIndex, 0, Math.Max(0, display.Layouts.Count - 1));
+        var previewName = display.Layouts.ElementAtOrDefault(previewIndex)?.Name ?? "none";
+        var previewLabel = _program.LabelFor(display.Id)
+            + (string.Equals(previewName, onAir, StringComparison.OrdinalIgnoreCase) ? " (on air)" : "");
         var onAirCam = CameraRouting.HasAny ? $"CAM {CameraRouting.Active.Values.First() + 1}" : onAir;
-        return $"ON AIR: {display.Name} · {onAirCam}   |   PREVIEW: {display.Name} · {_program.LabelFor(display.Id)}   |   CAMERA: {previewCam}   |   TRANSITION: {_switcherTransition}{( _switcherTransition == LayoutTransition.Cut ? "" : $" {_switcherTransitionSeconds:0.##}s")}";
+        var mix = _switcherCrossfadeActive
+            ? $"   |   CROSSFADE: {Math.Round(_switcherCrossfadeProgress * 100):0}% · live {onAir} → preview {previewName}"
+            : "";
+        return $"ON AIR: {display.Name} · {onAirCam}   |   PREVIEW: {display.Name} · {previewLabel}   |   CAMERA: {previewCam}   |   TRANSITION: {_switcherTransition}{( _switcherTransition == LayoutTransition.Cut ? "" : $" {_switcherTransitionSeconds:0.##}s")}{mix}";
+    }
+
+    /// <summary>
+    /// The T-bar/fader layout take. With the plain Fade transition the throw blends the live layout
+    /// and the staged preview layout using the fader position; reaching the top completes the take
+    /// and swaps them, so the layout that was on air becomes the preview. Any other transition
+    /// behaves like the Take layout button and fires once at the top of the throw.
+    /// </summary>
+    void SwitcherCrossfadeLayout(double progress)
+    {
+        if (!double.IsFinite(progress)) progress = 0;
+        progress = Math.Clamp(progress, 0, 1);
+        if (progress <= 0.02)
+        {
+            _switcherFaderTakeFired = false;
+            if (_switcherCrossfadeActive)
+            {
+                _scorebug.SetLiveMix(null, 0);
+                _switcherCrossfadeActive = false;
+                _switcherCrossfadeProgress = 0;
+                StatusText.Text = "SWITCHER · crossfade cancelled — the live layout stays on air";
+            }
+            return;
+        }
+        var display = _program.Display;
+        var count = display.Layouts.Count;
+        if (count == 0) return;
+        var liveIndex = Math.Clamp(display.PublishedIndex, 0, count - 1);
+        var fade = _switcherTransition == LayoutTransition.Fade
+            && _switcherTransitionClip is null && _switcherTransitionVideo is null;
+        if (!fade)
+        {
+            if (progress < 0.98 || _switcherFaderTakeFired) return;
+            _switcherFaderTakeFired = true;
+            SwitcherPublishLayout(null, false);
+            return;
+        }
+        var previewIndex = Math.Clamp(_program.LayoutIndex, 0, count - 1);
+        if (previewIndex == liveIndex)
+        {
+            // Nothing is staged yet: the next layout is the one the throw brings in.
+            if (count < 2) return;
+            previewIndex = (liveIndex + 1) % count;
+            _program.SelectLayout(previewIndex);
+        }
+        var liveName = display.Layouts[liveIndex].Name;
+        var incoming = display.Layouts[previewIndex];
+        if (progress >= 0.98)
+        {
+            if (_switcherFaderTakeFired) return;
+            _switcherFaderTakeFired = true;
+            _switcherCrossfadeActive = false;
+            _switcherCrossfadeProgress = 0;
+            _scorebug.SetLiveMix(null, 0);
+            var scene = new StoryboardScene
+            {
+                Name = incoming.Name,
+                LayoutId = incoming.Id,
+                Transition = LayoutTransition.Cut,
+                TransitionSeconds = 0,
+                TransitionClip = null,
+                TransitionVideo = null,
+                ClearTransitionVideo = true
+            };
+            if (!_scorebug.PublishStoryboardScene(scene)) PublishOutput();
+            else PublishGameState();
+            CueSounds.Play(incoming.SwitchSoundPath);
+            // After the throw the layout that was live is staged for preview, ready to throw back.
+            _program.SelectLayout(liveIndex);
+            StatusText.Text = $"SWITCHER · CROSSFADE complete · ON AIR: {display.Name} · {incoming.Name} · PREVIEW: {liveName}";
+            return;
+        }
+        _switcherCrossfadeActive = true;
+        _switcherCrossfadeProgress = progress;
+        _scorebug.SetLiveMix(incoming.Id, progress);
+        StatusText.Text = $"SWITCHER · CROSSFADE {Math.Round(progress * 100):0}% · live {liveName} → preview {incoming.Name}";
+    }
+
+    /// <summary>Switcher Stream Start: pushes the configured provider stream through Stream Studio.</summary>
+    string SwitcherStreamStart()
+    {
+        var studio = LiveBookWindow.Current;
+        if (studio is null)
+        {
+            NoticeWindow.Tell(this, "Stream Studio Disclaimer",
+                "Stream Studio is very broken and should only be used for testing.", warning: true);
+            studio = new LiveBookWindow(_scorebug, _engine, _playback, _session, _venue.Store, _preferences.Theme) { Owner = this };
+            App.ShowQuiet(studio);
+        }
+        else
+        {
+            if (!studio.IsVisible) App.ShowQuiet(studio);
+            App.ActivateQuiet(studio);
+        }
+        return studio.StartProviderPush();
+    }
+
+    /// <summary>Switcher Stream Stop: stops the provider push if Stream Studio has one running.</summary>
+    string SwitcherStreamStop()
+    {
+        var studio = LiveBookWindow.Current;
+        return studio is null ? "STREAM · no provider push running" : studio.StopProviderPush();
     }
 
     IReadOnlyList<string> SwitcherTransitionNames()
@@ -1553,6 +1683,11 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     {
         var display = _program.Display;
         if (display.Layouts.Count == 0) return;
+        // A normal take or cut cancels a T-bar blend that was left part-way through.
+        if (_switcherCrossfadeActive) _scorebug.SetLiveMix(null, 0);
+        _switcherCrossfadeActive = false;
+        _switcherCrossfadeProgress = 0;
+        _switcherFaderTakeFired = false;
         var index = directIndex ?? _program.LayoutIndex;
         index = Math.Clamp(index, 0, display.Layouts.Count - 1);
         if (!direct && _program.LayoutIndex != index) _program.SelectLayout(index);
@@ -1584,6 +1719,11 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var clean = (target ?? "").Trim();
         _switcherTransitionClip = null;
         _switcherTransitionVideo = null;
+        // A transition change abandons any T-bar blend that was left part-way through.
+        if (_switcherCrossfadeActive) _scorebug.SetLiveMix(null, 0);
+        _switcherCrossfadeActive = false;
+        _switcherCrossfadeProgress = 0;
+        _switcherFaderTakeFired = false;
         var custom = _scorebug.Transitions.FirstOrDefault(clip => clip is not null && !clip.IsEmpty
             && (string.Equals(clip.Name, clean, StringComparison.OrdinalIgnoreCase)
                 || string.Equals("custom · " + clip.Name, clean, StringComparison.OrdinalIgnoreCase)

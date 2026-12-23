@@ -178,7 +178,6 @@ public partial class ScorebugEditorWindow : Window
     // A state command (add, rename, remove, hand-over edit) must not look like an external edit.
     bool _stateCommand;
     // Holding Shift while editing one state makes every saved state follow the new look.
-    bool _multiStateEdit;
     string _observedActiveStateId = ScorebugLayout.MainStateId;
     KeybindSettings _keybinds = KeybindStore.Current;
 
@@ -632,10 +631,39 @@ public partial class ScorebugEditorWindow : Window
     // ---------- layout states ----------
 
     string _stateSelectionId = ScorebugLayout.MainStateId;
+    // States selected in the STATES strip. Clicking a chip toggles it in or out, so several
+    // states (and Main) can be edited together without holding Shift.
+    readonly HashSet<string> _stateSelectedIds = new(StringComparer.OrdinalIgnoreCase) { ScorebugLayout.MainStateId };
     bool _stateLoading;
     string _stateSignature = "";
 
     LayoutState? SelectedLayoutState => _catalog.Layout.StateFor(_stateSelectionId);
+
+    /// <summary>Makes one state the only selected chip and the look loaded in the studio.</summary>
+    void SelectOnlyState(string id)
+    {
+        _stateSelectedIds.Clear();
+        _stateSelectedIds.Add(id);
+        _stateSelectionId = id;
+    }
+
+    /// <summary>Drops selected states that no longer exist and keeps the active chip selected.</summary>
+    void PruneStateSelection(ScorebugLayout layout)
+    {
+        _stateSelectedIds.RemoveWhere(id =>
+            !string.Equals(id, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+            && layout.StateFor(id) is null);
+        if (_stateSelectedIds.Count == 0) _stateSelectedIds.Add(ScorebugLayout.MainStateId);
+        if (!_stateSelectedIds.Contains(_stateSelectionId)) _stateSelectionId = _stateSelectedIds.First();
+    }
+
+    /// <summary>Loads a state's saved look into the studio canvas without publishing it.</summary>
+    void LoadStateLook(string id)
+    {
+        _applyingState = true;
+        try { _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false); }
+        finally { _applyingState = false; }
+    }
 
     /// <summary>
     /// The STATES strip: Main first, then every saved look. A chip only chooses which state the
@@ -655,15 +683,21 @@ public partial class ScorebugEditorWindow : Window
                 && layout.StateFor(active) is not null)
             {
                 _observedActiveStateId = active;
-                _stateSelectionId = active;
+                SelectOnlyState(active);
                 _stateSignature = "";
             }
         }
-        if (layout.StateFor(_stateSelectionId) is null) _stateSelectionId = ScorebugLayout.MainStateId;
-        var signature = layout.Id + "|" + _stateSelectionId + "|" + (layout.MainState is { } main
-            ? $"{main.Name}:{main.Transition}:{main.Seconds:0.##}"
-            : "-") + "|" + string.Join(";", layout.States.Select(state =>
-                $"{state.Id}:{state.Name}:{state.Transition}:{state.Seconds:0.##}"));
+                    if (layout.StateFor(_stateSelectionId) is null)
+            {
+                _stateSelectionId = ScorebugLayout.MainStateId;
+                SelectOnlyState(_stateSelectionId);
+            }
+            PruneStateSelection(layout);
+            var signature = layout.Id + "|" + _stateSelectionId + "|" + (layout.MainState is { } main
+                ? $"{main.Name}:{main.Transition}:{main.Seconds:0.##}"
+                : "-") + "|" + string.Join(";", layout.States.Select(state =>
+                    $"{state.Id}:{state.Name}:{state.Transition}:{state.Seconds:0.##}"))
+                + "|" + string.Join(",", _stateSelectedIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase));
         if (!string.Equals(signature, _stateSignature))
         {
             _stateSignature = signature;
@@ -692,47 +726,70 @@ public partial class ScorebugEditorWindow : Window
                 StateTransitionSecondsInput.Text = (state?.Seconds ?? layout.TransitionSeconds).ToString("0.##");
             var selectedName = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
                 ? "Main" : state?.Name ?? "Main";
+            var editingCount = _stateSelectedIds.Count;
+            var editingNames = new[] { ScorebugLayout.MainStateId }.Concat(layout.States.Select(item => item.Id))
+                .Where(id => _stateSelectedIds.Contains(id))
+                .Select(id => string.Equals(id, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+                    ? "Main" : layout.StateFor(id)?.Name ?? "Main");
             StateHintText.Text = (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
                 ? $"  Main is the layout as designed · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s. Edits save automatically."
                 : $"  {selectedName} · loaded in the studio · arrives on {transition} over {(state?.Seconds ?? layout.TransitionSeconds):0.##}s · edits save to this state automatically.")
-                + " Hold Shift while editing to update all states.";
+                + (editingCount > 1
+                    ? $" Editing {editingCount} selected states together: {string.Join(", ", editingNames)}."
+                    : " Click another state chip to edit both together.");
         }
         finally { _stateLoading = false; }
     }
 
     Button StateChip(string id, string label)
     {
-        var selected = string.Equals(id, _stateSelectionId, StringComparison.OrdinalIgnoreCase);
+        var selected = _stateSelectedIds.Contains(id);
+        var active = string.Equals(id, _stateSelectionId, StringComparison.OrdinalIgnoreCase);
         var button = new Button
         {
-            Content = label, FontSize = 10, Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 0, 4, 0),
+            Content = selected ? $"✓ {label}" : label, FontSize = 10, Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 0, 4, 0),
             MinHeight = 26, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
             BorderThickness = new Thickness(selected ? 2 : 1),
-            ToolTip = selected ? $"{label} — being edited" : $"Choose {label} to edit its look and hand-over"
+            ToolTip = selected
+                ? $"{label} — selected{(active ? " and loaded in the studio" : "")} · click to remove it from the selection"
+                : $"Click {label} to select and edit it · click another state to edit both together"
         };
         if (selected) button.SetResourceReference(Control.BorderBrushProperty, "Accent");
         else button.BorderBrush = new SolidColorBrush(Color.FromRgb(0x2E, 0x3B, 0x4A));
         button.Click += (_, _) =>
         {
-            // Flush a pending property edit into the state or design being left before the canvas
+            // Flush a pending property edit into the states or design being left before the canvas
             // loads the next look. Otherwise the old state's debounced values landed on the newly
             // selected state and appeared to change every state at once.
             _propertySave.Stop();
             SaveProperties();
-            _stateSelectionId = id;
+            var wasSelected = _stateSelectedIds.Contains(id);
+            if (wasSelected)
+            {
+                // Clicking a selected chip takes it out of a multi-selection. The last selected
+                // chip stays selected so there is always something to edit.
+                if (_stateSelectedIds.Count <= 1) return;
+                _stateSelectedIds.Remove(id);
+                if (active)
+                {
+                    // The loaded state left the selection: load another selected state.
+                    _stateSelectionId = _stateSelectedIds.First();
+                    LoadStateLook(_stateSelectionId);
+                    CueSounds.Play(SelectedLayoutState?.SoundPath);
+                }
+            }
+            else
+            {
+                // Clicking another chip adds it to the selection and loads its look in the studio.
+                _stateSelectedIds.Add(id);
+                _stateSelectionId = id;
+                LoadStateLook(id);
+                CueSounds.Play(SelectedLayoutState?.SoundPath);
+            }
             _stateSignature = "";
-            // Picking a state loads its saved look into the studio canvas, so every state can be
-            // inspected and edited on its own. The guard stops the load from being captured straight
-            // back into the state it came from.
-            _applyingState = true;
-            try { _catalog.ApplyLayoutState(_catalog.Layout.Id, id, publish: false); }
-            finally { _applyingState = false; }
             Render();
             RefreshStates();
-            // A state can carry its own sound: choosing it previews the look and plays the cue.
-            CueSounds.Play(SelectedLayoutState?.SoundPath);
             SyncScoreSettings();
-            StateHintText.Text = $"  {label} loaded in the studio · edits save to this state automatically. Hold Shift while editing to update all states.";
         };
         return button;
     }
@@ -760,7 +817,7 @@ public partial class ScorebugEditorWindow : Window
         try { added = _catalog.AddLayoutState(_catalog.Layout.Id, name, out id); }
         finally { _stateCommand = false; }
         if (!added) return;
-        _stateSelectionId = id;
+        SelectOnlyState(id);
         _stateSignature = "";
         Render();
         RefreshStates();
@@ -802,7 +859,7 @@ public partial class ScorebugEditorWindow : Window
         try { removed = _catalog.RemoveLayoutState(_catalog.Layout.Id, _stateSelectionId); }
         finally { _stateCommand = false; }
         if (!removed) return;
-        _stateSelectionId = ScorebugLayout.MainStateId;
+        SelectOnlyState(ScorebugLayout.MainStateId);
         _stateSignature = "";
         _applyingState = true;
         try { _catalog.ApplyLayoutState(_catalog.Layout.Id, ScorebugLayout.MainStateId, publish: false); }
@@ -825,27 +882,26 @@ public partial class ScorebugEditorWindow : Window
     /// captured into whichever state chip happens to be selected.</summary>
     void SaveSelectedState()
     {
-        // Holding Shift while editing is multi-state editing: the edited look is copied into
-        // every saved state and Main, even if the states were different before. The flag is set
-        // when the edit starts so a debounced property save still knows Shift was held.
-        var updateAll = _multiStateEdit || (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-        _multiStateEdit = false;
         if (_applyingState || _historyApplying || _stateCommand || _stateAutoSaving || _stateLoading || _loading || _stateTransitionEditing) return;
-        var isMain = string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase);
         var layout = _catalog.Layout;
+        PruneStateSelection(layout);
+        var ids = _stateSelectedIds.ToList();
+        var singleMain = ids.Count == 1 && string.Equals(ids[0], ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase);
         // Main is the designed look; once any state exists its Main snapshot must follow design edits
         // or taking Main later would restore an older design. Before the first state there is no
         // Main snapshot to keep in sync.
-        if (isMain && layout.MainState is null) return;
-        if (SelectedLayoutState is null) return;
+        if (singleMain && layout.MainState is null) return;
+        if (!singleMain && ids.All(id => !string.Equals(id, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+                && layout.StateFor(id) is null)) return;
         _stateAutoSaving = true;
         var saved = false;
         try
         {
-            if (updateAll && (layout.States.Count > 0 || layout.MainState is not null))
-                saved = _catalog.UpdateAllLayoutStates(layout.Id);
-            else
-                saved = _catalog.UpdateLayoutState(layout.Id, _stateSelectionId);
+            // The look is written into every selected chip: one state behaves as before, several
+            // selected states follow the edit together while keeping their own hand-over and sound.
+            saved = singleMain
+                ? _catalog.UpdateLayoutState(layout.Id, ScorebugLayout.MainStateId)
+                : _catalog.UpdateLayoutStates(layout.Id, ids);
         }
         finally { _stateAutoSaving = false; }
         // The state snapshot belongs in the undo baseline too. Otherwise the next edit records
@@ -860,7 +916,6 @@ public partial class ScorebugEditorWindow : Window
     /// by Live Switch, a macro or another window.</summary>
     void EditLayout(Action<ScorebugLayout> edit)
     {
-        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) _multiStateEdit = true;
         _localArtworkEdit++;
         try { _catalog.Update(edit); }
         finally { _localArtworkEdit--; }
@@ -889,9 +944,11 @@ public partial class ScorebugEditorWindow : Window
             _observedActiveStateId = active;
             return;
         }
-        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)) return;
-        if (layout.StateFor(_stateSelectionId) is null) return;
-        _stateSelectionId = ScorebugLayout.MainStateId;
+        if (string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+            && _stateSelectedIds.Count == 1) return;
+        if (!string.Equals(_stateSelectionId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+            && layout.StateFor(_stateSelectionId) is null) return;
+        SelectOnlyState(ScorebugLayout.MainStateId);
         _stateSignature = "";
         RefreshStates();
     }
@@ -1670,7 +1727,10 @@ public partial class ScorebugEditorWindow : Window
     [
         new("Seconds", "HH:MM:SS"),
         new("Minutes", "HH:MM"),
-        new(null, "HH:MM:SS:MS")
+        new(null, "HH:MM:SS:MS"),
+        new("TwelveSeconds", "HH:MM:SS AM/PM"),
+        new("TwelveMinutes", "HH:MM AM/PM"),
+        new("Twelve", "HH:MM:SS:MS AM/PM")
     ];
 
     static readonly ColorSourceOption[] ColorSources =
@@ -3288,7 +3348,6 @@ public partial class ScorebugEditorWindow : Window
     void ApplyProperties(object sender)
     {
         if(_loading||_resizing||_resizeSettling||Selected is null)return;
-        if((Keyboard.Modifiers&ModifierKeys.Shift)!=0)_multiStateEdit=true;
         // Every Add button creates an element with no background box. The moment a background
         // color, palette slot or gradient is chosen, that flag has to come off — otherwise the
         // new paint is discarded at the last step and the swatch stays blank.
@@ -3469,8 +3528,7 @@ public partial class ScorebugEditorWindow : Window
     void SaveProperties()
     {
         if(_loading||_resizing||_resizeSettling)return;
-        if((Keyboard.Modifiers&ModifierKeys.Shift)!=0)_multiStateEdit=true;
-        var item=Selected; if(item is null){_multiStateEdit=false;return;}
+        var item=Selected; if(item is null)return;
         var ids=_selectedIds.Count>0?_selectedIds.ToArray():[item.Id];
         var name=NameInput.Text; var content=ContentInput.Text;
         var xOk=double.TryParse(XInput.Text,out var x); var yOk=double.TryParse(YInput.Text,out var y);
@@ -3665,7 +3723,7 @@ public partial class ScorebugEditorWindow : Window
             &&(!shadowSoftnessOk||Math.Abs(item.TextShadowSoftness-shadowSoftness)<0.001)
             &&(!shadowAngleOk||Math.Abs(item.TextShadowAngle-shadowAngle)<0.001)
             &&(align is null||item.TextAlign==align)
-            &&item.NestedPreserveAspect==nestedAspect){_multiStateEdit=false;return;}
+            &&item.NestedPreserveAspect==nestedAspect)return;
         // Everything below follows the same rule: a group edit carries only what this panel edit
         // actually changed, measured against the element being edited.
         var groupEdits=new List<Action<ScorebugElement>>();

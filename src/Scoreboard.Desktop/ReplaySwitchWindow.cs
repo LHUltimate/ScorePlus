@@ -60,12 +60,17 @@ public sealed class ReplaySwitchWindow : Window
 
     CutupsWindow? _reviewWindow;
 
-    // Pages: the desk holds several prepared looks, so an operator can build a touchdown page and
-    // a coach-cam page and step between them. A page is only what is being prepared — switching it
+    // Pages: two fills per page. Page 1 holds FILL A and FILL B, page 2 holds FILL C and FILL D,
+    // page 3 holds E/F and page 4 holds G/H. A page is only what is being prepared — switching it
     // never takes anything to air and never stops a replay that is already rolling.
-    const int MaxPages = 8;
+    public const int FillCount = 8;
+    public const int FillsPerPage = 2;
+    public const int FillPages = FillCount / FillsPerPage;
+    const int MaxPages = FillPages;
+    static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
     readonly List<SavedPage> _pages = [];
     readonly WrapPanel _pageStrip = new() { VerticalAlignment = VerticalAlignment.Center };
+    readonly Grid _fillMonitors = new() { Margin = new Thickness(0, 10, 0, 0) };
     int _page;
 
     /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
@@ -122,7 +127,8 @@ public sealed class ReplaySwitchWindow : Window
         public double Speed { get; set; } = 1;
     }
 
-    /// <summary>One page of the desk: both fills and which one the wall loads into.</summary>
+    /// <summary>One page of the desk: the two fills on that page and which one the wall loads into
+    /// (0 = the page's first fill, 1 = its second). Older files stored the same two slots for A/B.</summary>
     sealed class SavedPage
     {
         public List<SavedFill> Fills { get; set; } = [];
@@ -223,6 +229,7 @@ public sealed class ReplaySwitchWindow : Window
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(BuildHeader());
+        for (var fill = 0; fill < FillCount; fill++) BuildFillCard($"FILL {FillLetter(fill)}", fill);
 
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition());
@@ -446,19 +453,11 @@ public sealed class ReplaySwitchWindow : Window
         Grid.SetRow(scroll, 2);
         stack.Children.Add(scroll);
 
-        var monitors = new Grid { Margin = new Thickness(0, 10, 0, 0) };
-        monitors.ColumnDefinitions.Add(new ColumnDefinition());
-        monitors.ColumnDefinitions.Add(new ColumnDefinition());
-        var a = BuildFillCard("FILL A", 0);
-        var b = BuildFillCard("FILL B", 1);
-        a.Card.Margin = new Thickness(0, 0, 5, 0);
-        b.Card.Margin = new Thickness(5, 0, 0, 0);
-        Grid.SetColumn(a.Card, 0);
-        Grid.SetColumn(b.Card, 1);
-        monitors.Children.Add(a.Card);
-        monitors.Children.Add(b.Card);
-        Grid.SetRow(monitors, 3);
-        stack.Children.Add(monitors);
+        _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
+        _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetRow(_fillMonitors, 3);
+        stack.Children.Add(_fillMonitors);
+        ShowFillPage();
         return stack;
     }
 
@@ -605,7 +604,7 @@ public sealed class ReplaySwitchWindow : Window
         speedValueText.Text = $"{speed.Value:0.0}×";
         var fill = new Fill
         {
-            Name = index == 0 ? "A" : "B", Index = index, Card = card, Badge = badge, CameraName = camera, Preview = preview,
+            Name = FillLetter(index), Index = index, Card = card, Badge = badge, CameraName = camera, Preview = preview,
             PictureHost = pictureHost,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
             Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
@@ -727,11 +726,48 @@ public sealed class ReplaySwitchWindow : Window
 
     void SelectTarget(int index)
     {
-        _target = index == 0 ? 0 : 1;
+        var next = Math.Clamp(index, 0, FillCount - 1);
+        if (next / FillsPerPage != _page)
+        {
+            SavePage(_page);
+            CloseOtherPagePreviews(next / FillsPerPage);
+            _page = next / FillsPerPage;
+            LoadPage(_page);
+            RebuildPageStrip();
+            SaveDesk();
+        }
+        _target = next;
         for (var step = 0; step < _fills.Count; step++)
             _fills[step].Badge.Visibility = step == _target ? Visibility.Visible : Visibility.Collapsed;
-        _targetLabel.Text = $"Cameras load into FILL {(_target == 0 ? "A" : "B")}.";
+        _targetLabel.Text = $"Cameras load into FILL {FillLetter(_target)}.";
         RefreshFills();
+    }
+
+    /// <summary>Shows the two fill cards of the current page (A/B, C/D, E/F or G/H).</summary>
+    void ShowFillPage()
+    {
+        var first = _page * FillsPerPage;
+        _fillMonitors.Children.Clear();
+        for (var slot = 0; slot < FillsPerPage; slot++)
+        {
+            if (first + slot >= _fills.Count) break;
+            var card = _fills[first + slot].Card;
+            card.Margin = slot == 0 ? new Thickness(0, 0, 5, 0) : new Thickness(5, 0, 0, 0);
+            Grid.SetColumn(card, slot);
+            _fillMonitors.Children.Add(card);
+        }
+    }
+
+    /// <summary>Stops the decoders of fills that are no longer on the desk's page, unless one of
+    /// them is on air. Their prepared state stays in memory and on disk.</summary>
+    void CloseOtherPagePreviews(int keepPage)
+    {
+        foreach (var fill in _fills)
+        {
+            if (fill.Index / FillsPerPage == keepPage || fill.Index == _onAirFill) continue;
+            ClosePreview(fill);
+            fill.Playing = false;
+        }
     }
 
     void SharedPreviewChanged()
@@ -1059,7 +1095,7 @@ public sealed class ReplaySwitchWindow : Window
             // Reopening the fill's decoder is what brings the new footage in: the same seconds back
             // now resolves to the newer recording, and the picture rolls from there. A timed update
             // leaves the running picture alone and only lengthens the tape it will roll next.
-            if (reopen) ShowRewound(fill);
+            if (reopen && (fill.Index / FillsPerPage == _page || fill.Index == _onAirFill)) ShowRewound(fill);
             if (fill.Feed is not null) live++;
         }
         RefreshFills();
@@ -1150,8 +1186,8 @@ public sealed class ReplaySwitchWindow : Window
 
     // ---- Pages -------------------------------------------------------------------------------
 
-    /// <summary>The page strip: one button per page, then + and −. It wraps, so it fits the window
-    /// at its smallest size instead of pushing the take panel off the edge.</summary>
+    /// <summary>The page strip: one button per fill pair (A/B, C/D, E/F, G/H). Switching it only
+    /// changes which fills are on the desk; nothing goes to air and no replay is stopped.</summary>
     UIElement BuildPageStrip()
     {
         var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = true };
@@ -1170,16 +1206,18 @@ public sealed class ReplaySwitchWindow : Window
     void RebuildPageStrip()
     {
         _pageStrip.Children.Clear();
-        for (var index = 0; index < _pages.Count; index++)
+        for (var index = 0; index < FillPages; index++)
         {
             var number = index;
+            var first = index * FillsPerPage;
+            var title = $"{index + 1} · {FillLetter(first)}/{FillLetter(first + 1)}";
             var button = new Button
             {
-                Content = $"{index + 1}", MinWidth = 34, MinHeight = 26, FontSize = 10,
+                Content = title, MinWidth = 54, MinHeight = 26, FontSize = 10, Padding = new Thickness(8, 2, 8, 2),
                 Margin = new Thickness(0, 0, 4, 0),
                 ToolTip = index == _page
                     ? $"Page {index + 1} is on the desk"
-                    : $"Show page {index + 1}: the fills change, nothing goes to air"
+                    : $"Show fills {FillLetter(first)} and {FillLetter(first + 1)}: the fills change, nothing goes to air"
             };
             // The current page carries the accent, so the desk reads at a glance.
             button.SetResourceReference(Control.BackgroundProperty, index == _page ? "Accent" : "OperatorSurfaceBrush");
@@ -1188,26 +1226,6 @@ public sealed class ReplaySwitchWindow : Window
             button.Click += (_, _) => SwitchPage(number);
             _pageStrip.Children.Add(button);
         }
-        var add = new Button
-        {
-            Content = "+", MinWidth = 30, MinHeight = 26, FontSize = 11, Margin = new Thickness(4, 0, 4, 0),
-            ToolTip = "Add a page: it starts empty"
-        };
-        add.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
-        add.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
-        add.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
-        add.Click += (_, _) => AddPage();
-        _pageStrip.Children.Add(add);
-        var remove = new Button
-        {
-            Content = "−", MinWidth = 30, MinHeight = 26, FontSize = 11,
-            ToolTip = "Remove this page"
-        };
-        remove.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
-        remove.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
-        remove.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
-        remove.Click += (_, _) => RemovePage();
-        _pageStrip.Children.Add(remove);
     }
 
     /// <summary>
@@ -1219,18 +1237,15 @@ public sealed class ReplaySwitchWindow : Window
 
     void SwitchPage(int index)
     {
-        if (index < 0 || index >= _pages.Count || index == _page) return;
-        if (ReplayOnAir)
-        {
-            _status.Text = "A replay is on air. CLEAR or RETURN TO LIVE before changing pages.";
-            return;
-        }
+        if (index < 0 || index >= FillPages || index == _page) return;
         SavePage(_page);
+        // A replay already on air stays on air; only the pages being prepared change places.
+        CloseOtherPagePreviews(index);
         _page = index;
         LoadPage(_page);
         RebuildPageStrip();
         SaveDesk();
-        _status.Text = $"Page {_page + 1} on the desk · nothing went to air.";
+        _status.Text = $"Page {_page + 1} on the desk · fills {FillLetter(_page * FillsPerPage)}/{FillLetter(_page * FillsPerPage + 1)} · nothing went to air.";
     }
 
     void AddPage()
@@ -1277,12 +1292,14 @@ public sealed class ReplaySwitchWindow : Window
 
     static SavedPage NewPage() => new() { Fills = [new SavedFill(), new SavedFill()], Target = 0 };
 
-    /// <summary>Copies both fills into the page they belong to, so a switch keeps what was set.</summary>
+    /// <summary>Copies the two fills of a page into that page's saved slot, so a switch keeps what was set.</summary>
     void SavePage(int index)
     {
-        if (index < 0 || index >= _pages.Count || _fills.Count == 0) return;
+        if (index < 0 || index >= FillPages || _fills.Count == 0) return;
+        while (_pages.Count <= index) _pages.Add(NewPage());
         var page = _pages[index];
-        page.Fills = _fills.Select(fill => new SavedFill
+        var first = index * FillsPerPage;
+        SavedFill Snapshot(Fill fill) => new()
         {
             Camera = fill.CameraIndex,
             Label = fill.CameraLabel,
@@ -1290,8 +1307,9 @@ public sealed class ReplaySwitchWindow : Window
             Tag = fill.Tag,
             Transition = fill.TransitionKey,
             Speed = fill.Speed.Value
-        }).ToList();
-        page.Target = _target;
+        };
+        page.Fills = [Snapshot(_fills[first]), Snapshot(_fills[first + 1])];
+        page.Target = Math.Clamp(_target - first, 0, FillsPerPage - 1);
     }
 
     /// <summary>
@@ -1301,18 +1319,19 @@ public sealed class ReplaySwitchWindow : Window
     /// </summary>
     void LoadPage(int index)
     {
-        if (_pages.Count == 0) _pages.Add(NewPage());
-        index = Math.Clamp(index, 0, _pages.Count - 1);
+        while (_pages.Count < FillPages) _pages.Add(NewPage());
+        index = Math.Clamp(index, 0, FillPages - 1);
         var page = _pages[index];
+        var first = index * FillsPerPage;
         _syncingFills = true;
         try
         {
-            for (var step = 0; step < _fills.Count; step++)
+            for (var slot = 0; slot < FillsPerPage; slot++)
             {
-                var fill = _fills[step];
-                var saved = step < page.Fills.Count && page.Fills[step] is { } stored ? stored : new SavedFill();
-                ClosePreview(fill);
-                fill.Playing = false;
+                var fill = _fills[first + slot];
+                var saved = slot < page.Fills.Count && page.Fills[slot] is { } stored ? stored : new SavedFill();
+                if (fill.Index != _onAirFill) ClosePreview(fill);
+                if (fill.Index != _onAirFill) fill.Playing = false;
                 fill.CameraIndex = saved.Camera;
                 fill.CameraLabel = saved.Label ?? "";
                 fill.RewindSeconds = Math.Max(0, saved.Rewind);
@@ -1333,8 +1352,13 @@ public sealed class ReplaySwitchWindow : Window
         finally { _syncingFills = false; }
         // The session's replay was opened by the old page, so the next play opens this one's angle.
         _transportFill = -1;
-        SelectTarget(page.Target);
-        foreach (var fill in _fills) if (fill.Ready) ShowRewound(fill);
+        ShowFillPage();
+        SelectTarget(first + Math.Clamp(page.Target, 0, FillsPerPage - 1));
+        for (var slot = 0; slot < FillsPerPage; slot++)
+        {
+            var fill = _fills[first + slot];
+            if (fill.Ready) ShowRewound(fill);
+        }
         RefreshFills();
     }
 
@@ -1374,9 +1398,9 @@ public sealed class ReplaySwitchWindow : Window
             }
         }
         catch { }
-        if (_pages.Count == 0) _pages.Add(NewPage());
+        while (_pages.Count < FillPages) _pages.Add(NewPage());
         // A file that names a page the desk no longer has falls back to the first page.
-        _page = Math.Clamp(page, 0, _pages.Count - 1);
+        _page = Math.Clamp(page, 0, FillPages - 1);
     }
 
     /// <summary>

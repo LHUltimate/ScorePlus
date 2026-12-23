@@ -35,7 +35,17 @@ public sealed class ChannelStreamServer : IDisposable
     Task? _accept;
     SystemAudioTap? _audio;
 
+    /// <summary>The port the Live Channel headend listens on unless another port is requested.</summary>
+    public const int DefaultPort = 8099;
+
     public int Port { get; private set; }
+    /// <summary>
+    /// The port the links advertise. Before the server starts it is the port the next Start will
+    /// try, never 0: a link printed while the stream is off must not read "http://host:0/...".
+    /// </summary>
+    public int PlannedPort { get; set; } = DefaultPort;
+    /// <summary>The port written into every printed link: the live port, or the planned one.</summary>
+    public int LinkPort => Port is >= 1024 and <= 65535 ? Port : Math.Clamp(PlannedPort, 1024, 65535);
     public bool IsRunning => _listener is not null;
     public string? Error { get; private set; }
     public Func<IReadOnlyList<ChannelHealth>>? HealthProvider { get; set; }
@@ -69,25 +79,42 @@ public sealed class ChannelStreamServer : IDisposable
     public bool HasFrame(string id) => _frames.ContainsKey(id);
     public void RemoveFrame(string id) => _frames.TryRemove(id, out _);
 
+    /// <summary>
+    /// Opens the headend on the requested port. A port that is already taken (0 means the default,
+    /// and the next nearby ports are tried in turn) must never leave the links reading port 0, so
+    /// the server walks forward to a free port and reports the one it really bound in <see cref="Port"/>
+    /// and in <see cref="Error"/> when every attempt fails.
+    /// </summary>
     public bool Start(int port)
     {
         if (IsRunning) return true;
-        try
+        var requested = port <= 0 ? DefaultPort : port;
+        PlannedPort = Math.Clamp(requested, 1024, 65535);
+        var firstError = "";
+        for (var offset = 0; offset < 24; offset++)
         {
-            if (_stop.IsCancellationRequested) _stop = new CancellationTokenSource();
-            Port = Math.Clamp(port, 1024, 65535);
-            _listener = new TcpListener(IPAddress.Any, Port);
-            _listener.Start();
-            Error = null;
-            _accept = Task.Run(AcceptLoopAsync);
-            return true;
+            var candidate = PlannedPort + offset;
+            if (candidate > 65535) break;
+            try
+            {
+                if (_stop.IsCancellationRequested) _stop = new CancellationTokenSource();
+                var listener = new TcpListener(IPAddress.Any, candidate);
+                listener.Start();
+                _listener = listener;
+                Port = candidate;
+                Error = null;
+                _accept = Task.Run(AcceptLoopAsync);
+                return true;
+            }
+            catch (Exception ex) when (ex is SocketException or InvalidOperationException or ArgumentOutOfRangeException)
+            {
+                firstError = $"Stream port {candidate} could not open: {ex.Message}";
+                _listener = null;
+            }
         }
-        catch (Exception ex) when (ex is SocketException or InvalidOperationException or ArgumentOutOfRangeException)
-        {
-            Error = $"Stream port {port} could not open: {ex.Message}";
-            _listener = null;
-            return false;
-        }
+        Port = 0;
+        Error = firstError.Length > 0 ? firstError : $"Stream port {PlannedPort} could not open.";
+        return false;
     }
 
     public void Stop()
@@ -101,6 +128,8 @@ public sealed class ChannelStreamServer : IDisposable
         _askedAt.Clear();
         _listener = null;
         _accept = null;
+        // Links go back to the planned port while the stream is off, never to a stale or 0 port.
+        Port = 0;
     }
 
     public void UpdateFrame(string displayId, byte[] jpeg)
@@ -141,12 +170,14 @@ public sealed class ChannelStreamServer : IDisposable
     /// </summary>
     string Host(string? advertised)
     {
+        var linkPort = LinkPort;
         var text = BroadcastSettings.NormalizeAddress(advertised);
-        if (text.Length == 0) return $"{LocalAddress()}:{Port}";
-        if (text.Contains("::", StringComparison.Ordinal)) return $"[{text.Trim('[', ']')}]:{Port}";
+        if (text.Length == 0) return $"{LocalAddress()}:{linkPort}";
+        if (text.Contains("::", StringComparison.Ordinal)) return $"[{text.Trim('[', ']')}]:{linkPort}";
         var colon = text.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(text[(colon + 1)..], out _)) return text;
-        return $"{text}:{Port}";
+        if (colon > 0 && int.TryParse(text[(colon + 1)..], out var advertisedPort)
+            && advertisedPort is >= 1 and <= 65535) return text;
+        return $"{text}:{linkPort}";
     }
 
     async Task AcceptLoopAsync()

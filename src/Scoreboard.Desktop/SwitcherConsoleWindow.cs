@@ -32,6 +32,11 @@ public sealed class SwitcherConsoleWindow : Window
 
     readonly ComboBox _profileBox = new() { MinHeight = 30, MinWidth = 300, Margin = new Thickness(0, 0, 8, 6) };
     readonly CheckBox _midiToggle = new() { Content = "MIDI input", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6) };
+    readonly ComboBox _midiDeviceBox = new()
+    {
+        MinWidth = 200, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "All MIDI inputs listens to every MIDI controller on this machine at the same time. Pick one device to ignore the rest."
+    };
     readonly CheckBox _networkToggle = new() { Content = "Network port", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) };
     readonly TextBox _networkPortBox = new() { Width = 64, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center };
     readonly CheckBox _serialToggle = new() { Content = "Serial", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) };
@@ -114,6 +119,8 @@ public sealed class SwitcherConsoleWindow : Window
         var connectionRow = new WrapPanel();
         connectionRow.Children.Add(Caption("INPUTS"));
         connectionRow.Children.Add(_midiToggle);
+        connectionRow.Children.Add(_midiDeviceBox);
+        _midiDeviceBox.SelectionChanged += (_, _) => MidiDeviceChanged();
         connectionRow.Children.Add(_networkToggle);
         connectionRow.Children.Add(_networkPortBox);
         connectionRow.Children.Add(_serialToggle);
@@ -224,7 +231,7 @@ public sealed class SwitcherConsoleWindow : Window
         // Footer hint.
         var footer = new TextBlock
         {
-            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. Faders on a take command fire once past the halfway point.",
+            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. A T-bar or fader bound to a layout take is a live crossfade while the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap. Other take faders fire once past the halfway point.",
             FontSize = 10, TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0)
         };
         Grid.SetRow(footer, 3);
@@ -294,6 +301,7 @@ public sealed class SwitcherConsoleWindow : Window
         {
             _profileBox.SelectedItem = SwitcherProfiles.Find(_service.Document.ActiveProfileId);
             _midiToggle.IsChecked = _service.Document.EnableMidi;
+            RefreshMidiDevices();
             _networkToggle.IsChecked = _service.Document.EnableNetwork;
             _networkPortBox.Text = _service.Document.NetworkPort.ToString(CultureInfo.InvariantCulture);
             _serialToggle.IsChecked = _service.Document.EnableSerial;
@@ -322,10 +330,44 @@ public sealed class SwitcherConsoleWindow : Window
         _service.ApplyDocument(document);
     }
 
+    sealed record MidiDeviceChoice(int Index, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>Fills the MIDI device picker from the winmm device list, always offering All MIDI inputs.</summary>
+    void RefreshMidiDevices()
+    {
+        var choices = new List<MidiDeviceChoice> { new(-1, "All MIDI inputs") };
+        foreach (var device in DeviceHub.MidiInputDevices())
+            choices.Add(new MidiDeviceChoice(device.Index, $"{device.Index}: {device.Name}"));
+        var wanted = _service.Document.MidiDeviceIndex;
+        var selected = choices.FirstOrDefault(choice => choice.Index == wanted);
+        if (selected is null && wanted >= 0)
+        {
+            // The saved device is not plugged in right now; keep it listed so the choice is not lost.
+            selected = new MidiDeviceChoice(wanted, $"{wanted}: Device not connected");
+            choices.Add(selected);
+        }
+        _midiDeviceBox.ItemsSource = null;
+        _midiDeviceBox.ItemsSource = choices;
+        _midiDeviceBox.SelectedItem = selected ?? choices[0];
+    }
+
+    void MidiDeviceChanged()
+    {
+        if (_building || _midiDeviceBox.SelectedItem is not MidiDeviceChoice choice) return;
+        if (choice.Index == _service.Document.MidiDeviceIndex) return;
+        var document = _service.Document.Copy();
+        document.MidiDeviceIndex = choice.Index;
+        _service.ApplyDocument(document);
+    }
+
     void ApplyConnections()
     {
         var document = _service.Document.Copy();
         document.EnableMidi = _midiToggle.IsChecked == true;
+        document.MidiDeviceIndex = (_midiDeviceBox.SelectedItem as MidiDeviceChoice)?.Index ?? -1;
         document.EnableNetwork = _networkToggle.IsChecked == true;
         document.NetworkPort = int.TryParse(_networkPortBox.Text.Trim(), out var port) ? Math.Clamp(port, 1, 65535) : 8795;
         document.EnableSerial = _serialToggle.IsChecked == true;

@@ -24,6 +24,12 @@ public sealed class MultiviewLayoutTile
     /// <summary>Text size in pixels; 0 scales the text to fill the tile.</summary>
     public double TextSize { get; set; }
     public bool TextBold { get; set; }
+    /// <summary>Background colour behind custom text as #RRGGBB or #AARRGGBB; empty keeps solid black.</summary>
+    public string TextBackground { get; set; } = "";
+    /// <summary>Font family for custom text; empty uses Segoe UI.</summary>
+    public string TextFont { get; set; } = "";
+    /// <summary>Show this text as a full-width banner along the bottom of the multiview instead of a tile cell.</summary>
+    public bool TextBottom { get; set; }
 }
 
 /// <summary>A portable wall of preview, audience, camera, replay and blank tiles.</summary>

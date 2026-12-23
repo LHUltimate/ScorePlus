@@ -86,6 +86,9 @@ public partial class LiveChannelWindow : Window
         _catalog.Changed += CatalogChanged;
         _engine.Changed += EngineChanged;
         PreviewSync.Changed += SharedPreviewChanged;
+        // Links printed before the stream starts must already show the port the server will open,
+        // not port 0. The server also walks to a free nearby port if that one is taken.
+        _stream.PlannedPort = ChannelStreamServer.DefaultPort;
         _stream.HealthProvider = BuildStreamHealth;
         // A player that is waiting for a picture asks the headend for one, and the headend asks this
         // window. Rendering on that request keeps the picture moving even when no watch flag or
@@ -352,21 +355,35 @@ public partial class LiveChannelWindow : Window
         Refresh();
     }
 
-    void StartStream_Click(object sender, RoutedEventArgs e)
+    void StartStream_Click(object sender, RoutedEventArgs e) => StartStream();
+
+    /// <summary>
+    /// Starts the Live Channel headend and reports the port it really bound. A start that fails
+    /// shows the error and keeps the links at the planned port instead of a dead address.
+    /// </summary>
+    bool StartStream()
     {
-        if (_stream.Start(8099))
+        if (_stream.IsRunning)
+        {
+            BuildHealth();
+            return true;
+        }
+        var preferred = _stream.PlannedPort;
+        if (_stream.Start(preferred))
         {
             EnsureCameras();
             _streamTimer.Start();
-            StreamStatusText.Text = $"STREAM ON · {_stream.BaseUrl}/ · browser players letterbox the whole picture";
-            StatusText.Text = $"LIVE CHANNEL · headend on {_stream.BaseUrl} · every display has a browser player and an .mjpeg URL";
+            StreamStatusText.Text = $"STREAM ON · port {_stream.Port} · {_stream.BaseUrl}/ · browser players letterbox the whole picture";
+            StatusText.Text = $"LIVE CHANNEL · headend on {_stream.BaseUrl} (port {_stream.Port}) · every display has a browser player and an .mjpeg URL";
             CaptureStreamFrames();
             BuildHealth();
+            return true;
         }
-        else
-        {
-            StreamStatusText.Text = _stream.Error ?? "Stream could not start.";
-        }
+        _stream.PlannedPort = preferred;
+        StreamStatusText.Text = _stream.Error ?? "Stream could not start.";
+        StatusText.Text = "LIVE CHANNEL · " + (_stream.Error ?? "the stream could not start");
+        BuildHealth();
+        return false;
     }
 
     void StopStream_Click(object sender, RoutedEventArgs e)
@@ -376,6 +393,15 @@ public partial class LiveChannelWindow : Window
         StopCameras();
         StreamStatusText.Text = "STREAM OFF";
         BuildHealth();
+    }
+
+    /// <summary>Opens one of the printed links. If the stream has not been started the server is
+    /// started first, so an OPEN press never sends the browser to a closed port.</summary>
+    void OpenLink(string url)
+    {
+        if (!_stream.IsRunning && !StartStream()) return;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { StatusText.Text = "PLAYER · could not open a browser: " + ex.Message; }
     }
 
     // ---------- advertised addresses ----------
@@ -645,11 +671,7 @@ public partial class LiveChannelWindow : Window
                 var linkLine = new DockPanel { Margin = new Thickness(13, 2, 0, 0) };
                 var link = links[index];
                 var open = new Button { Content = "OPEN", MinHeight = 20, MinWidth = 40, Padding = new Thickness(4, 0, 4, 0), FontSize = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 4, 0), ToolTip = $"Open the {link.Detail} link in a browser" };
-                open.Click += (_, _) =>
-                {
-                    try { Process.Start(new ProcessStartInfo(link.Url) { UseShellExecute = true }); }
-                    catch (Exception ex) { StatusText.Text = "PLAYER · could not open a browser: " + ex.Message; }
-                };
+                open.Click += (_, _) => OpenLink(link.Url);
                 DockPanel.SetDock(open, Dock.Right);
                 linkLine.Children.Add(open);
                 if (index == 0)
@@ -670,8 +692,8 @@ public partial class LiveChannelWindow : Window
             HealthPanel.Children.Add(entry);
         }
         StreamStatusText.Text = _stream.IsRunning
-            ? $"STREAM ON · {_stream.BaseUrl}/ · picture follows each display's raster (up to 4K) · browser player letterboxes it · sound on its own link"
-            : "STREAM OFF · Start stream to publish every display";
+            ? $"STREAM ON · port {_stream.Port} · {_stream.BaseUrl}/ · picture follows each display's raster (up to 4K) · browser player letterboxes it · sound on its own link"
+            : $"STREAM OFF · Start stream to publish every display · links will use port {_stream.LinkPort}";
     }
 
     /// <summary>

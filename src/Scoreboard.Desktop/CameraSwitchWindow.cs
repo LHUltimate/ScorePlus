@@ -25,20 +25,25 @@ public sealed class CameraSwitchWindow : Window
     readonly UniformGrid _multiview = new() { Rows = 2, Columns = 4 };
     readonly WrapPanel _cameraPanel = new() { Margin = new Thickness(0, 2, 0, 0) };
     readonly TextBlock _status = new() { FontSize = 11, Foreground = Solid("#B8C4D4"), TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock _fillAState = new() { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
-    readonly TextBlock _fillBState = new() { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
+    public const int FillCount = 8;
+    public const int FillsPerPage = 2;
+    public const int FillPages = FillCount / FillsPerPage;
+    static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
+    readonly TextBlock[] _fillStates = Enumerable.Range(0, FillCount)
+        .Select(_ => new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis }).ToArray();
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
     readonly TextBlock _multiviewPage = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _routeLabel = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
     readonly TextBlock _routeSummary = new() { FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
-    readonly Image _fillAImage = new() { Stretch = Stretch.Uniform };
-    readonly Image _fillBImage = new() { Stretch = Stretch.Uniform };
-    Border _fillACard = null!;
-    Border _fillBCard = null!;
-    Border _targetABorder = null!;
-    Border _targetBBorder = null!;
-    Button _takeA = null!;
-    Button _takeB = null!;
+    readonly Image[] _fillImages = Enumerable.Range(0, FillCount)
+        .Select(_ => new Image { Stretch = Stretch.Uniform }).ToArray();
+    readonly Border[] _fillCards = new Border[FillCount];
+    readonly Border[] _targetBorders = new Border[FillCount];
+    readonly Button[] _takeButtons = new Button[FillCount];
+    readonly Grid _fillMonitors = new() { Margin = new Thickness(0, 0, 0, 8) };
+    readonly WrapPanel _fillPageStrip = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+    readonly StackPanel _fillTagPanel = new();
+    int _fillPage;
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _wallHandlers = [];
     readonly List<TileState> _tileStates = [];
     readonly List<MediaEntry> _cameraOrder = [];
@@ -47,16 +52,15 @@ public sealed class CameraSwitchWindow : Window
     int _page;
     int _selectedSlot;
     bool _assigningSlot;
-    (CameraFeed? Feed, Action<BitmapSource>? Handler) _aFeed;
-    (CameraFeed? Feed, Action<BitmapSource>? Handler) _bFeed;
-    MediaEntry? _entryA;
-    MediaEntry? _entryB;
+    readonly (CameraFeed? Feed, Action<BitmapSource>? Handler)[] _fillFeeds =
+        new (CameraFeed? Feed, Action<BitmapSource>? Handler)[FillCount];
+    readonly MediaEntry?[] _entries = new MediaEntry?[FillCount];
     int _target;
     int _onAirFill = -1;
     // Each fill carries its own output tag, independent of the camera loaded into it: Fill A
     // can feed one scorebug video box and Fill B another, and either choice survives a new camera.
-    readonly ComboBox _fillATagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
-    readonly ComboBox _fillBTagBox = new() { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 };
+    readonly ComboBox[] _fillTagBoxes = Enumerable.Range(0, FillCount)
+        .Select(_ => new ComboBox { MinHeight = 26, Margin = new Thickness(0, 0, 0, 6), FontSize = 10 }).ToArray();
     bool _tagLoading;
     string _cameraSignature = "\u0000";
     // The hand-over a take plays over the camera cut. It offers the same clips as the layout live
@@ -123,6 +127,14 @@ public sealed class CameraSwitchWindow : Window
         header.Children.Add(titles);
         root.Children.Add(header);
 
+        for (var fill = 0; fill < FillCount; fill++)
+            (_fillCards[fill], _targetBorders[fill], _takeButtons[fill]) = BuildFillCard(fill);
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            var index = fill;
+            _fillTagBoxes[index].Tag = "output-tag";
+            _fillTagBoxes[index].SelectionChanged += (_, _) => FillTagChanged(index, _fillTagBoxes[index]);
+        }
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition());
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(302) });
@@ -155,25 +167,105 @@ public sealed class CameraSwitchWindow : Window
             // Keep the neutral black window surface even if another window's theme pass has
             // already run in this process.
             Background = Solid("#050505");
-            SelectTarget(0);
+            ShowFillPage(_fillPage, false);
+            SelectTarget(_target);
             RefreshCameras();
             RefreshFillChrome();
         };
         Closed += (_, _) => Shutdown();
         RefreshCameras();
         RefreshCameraTransitions();
+        ShowFillPage(0, false);
         SelectTarget(0);
     }
 
-    public ComboBox OutputTagBox => _target == 0 ? _fillATagBox : _fillBTagBox;
-    public ComboBox FillATagBox => _fillATagBox;
-    public ComboBox FillBTagBox => _fillBTagBox;
+    public ComboBox OutputTagBox => _fillTagBoxes[Math.Clamp(_target, 0, FillCount - 1)];
+    public ComboBox FillATagBox => _fillTagBoxes[0];
+    public ComboBox FillBTagBox => _fillTagBoxes[1];
+    public ComboBox FillCTagBox => _fillTagBoxes[2];
+    public ComboBox FillDTagBox => _fillTagBoxes[3];
+    public ComboBox FillTagBoxFor(int fill) => _fillTagBoxes[Math.Clamp(fill, 0, FillCount - 1)];
     public ComboBox TransitionBox => _transitionBox;
     public int CameraTileCount => _cameraPanel.Children.Count;
     public int MultiviewTileCount => _multiview.Children.Count;
-    public string? TargetChannel => _target == 0 ? "A" : "B";
-    public string? FillALabel => _entryA?.Label;
-    public string? FillBLabel => _entryB?.Label;
+    public string? TargetChannel => FillLetter(_target);
+    public string? FillALabel => _entries[0]?.Label;
+    public string? FillBLabel => _entries[1]?.Label;
+    public string? FillCLabel => _entries[2]?.Label;
+    public string? FillDLabel => _entries[3]?.Label;
+    public string? FillLabelFor(int fill) => _entries[Math.Clamp(fill, 0, FillCount - 1)]?.Label;
+    public int FillPageNumber => _fillPage + 1;
+    public int FillPageCount => FillPages;
+
+    /// <summary>Shows another pair of fills (A/B, C/D, E/F, G/H). Nothing is taken or cleared.</summary>
+    public void SelectFillPage(int page)
+    {
+        var next = Math.Clamp(page, 0, FillPages - 1);
+        if (next == _fillPage) return;
+        ShowFillPage(next, true);
+        _status.Text = $"FILL PAGE {_fillPage + 1} · {FillLetter(_fillPage * FillsPerPage)}/{FillLetter(_fillPage * FillsPerPage + 1)} on the desk · nothing went to air";
+    }
+
+    void ShowFillPage(int page, bool selectTarget)
+    {
+        _fillPage = Math.Clamp(page, 0, FillPages - 1);
+        var first = _fillPage * FillsPerPage;
+        _fillMonitors.Children.Clear();
+        _fillCards[first].Margin = new Thickness(0, 0, 5, 0);
+        _fillCards[first + 1].Margin = new Thickness(5, 0, 0, 0);
+        Grid.SetColumn(_fillCards[first], 0);
+        Grid.SetColumn(_fillCards[first + 1], 1);
+        _fillMonitors.Children.Add(_fillCards[first]);
+        _fillMonitors.Children.Add(_fillCards[first + 1]);
+        foreach (var fill in new[] { first, first + 1 })
+        {
+            if (_fillTagBoxes[fill].Parent is Panel oldParent) oldParent.Children.Remove(_fillTagBoxes[fill]);
+        }
+        _fillTagPanel.Children.Clear();
+        AddFillTagPicker(_fillTagPanel, $"OUTPUT TAG · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
+        AddFillTagPicker(_fillTagPanel, $"OUTPUT TAG · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
+        RebuildFillPageStrip();
+        if (selectTarget || _target / FillsPerPage != _fillPage) _target = first;
+        RefreshFillChrome();
+        RefreshOutputTags();
+    }
+
+    void RebuildFillPageStrip()
+    {
+        _fillPageStrip.Children.Clear();
+        for (var page = 0; page < FillPages; page++)
+        {
+            var number = page;
+            var first = page * FillsPerPage;
+            var title = $"{page + 1} · {FillLetter(first)}/{FillLetter(first + 1)}";
+            var button = new Button
+            {
+                Content = title, FontSize = 9, FontWeight = FontWeights.Bold, MinHeight = 26,
+                Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 4, 0),
+                Background = page == _fillPage ? Solid("#123C33") : Solid("#1A1A1A"),
+                Foreground = page == _fillPage ? Solid("#8DEBCB") : Solid("#B0B0B0"),
+                BorderBrush = page == _fillPage ? Solid("#38D7A3") : Solid("#383838"),
+                ToolTip = $"Show fills {FillLetter(first)} and {FillLetter(first + 1)} · nothing goes to air"
+            };
+            ThemeManager.SetSkipTheme(button, true);
+            button.Click += (_, _) => SelectFillPage(number);
+            _fillPageStrip.Children.Add(button);
+        }
+    }
+
+    UIElement BuildFillPageStrip()
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var label = new TextBlock
+        {
+            Text = "FILLS", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        };
+        DockPanel.SetDock(label, Dock.Left);
+        row.Children.Add(label);
+        row.Children.Add(_fillPageStrip);
+        return row;
+    }
     public int PageNumber => _page + 1;
     public string PageLabel => _pageLabel.Text;
     public IReadOnlyList<string> SourceSlots => _preferences.CameraSlots;
@@ -215,18 +307,10 @@ public sealed class CameraSwitchWindow : Window
         };
         stack.Children.Add(wall);
 
-        var monitors = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        monitors.ColumnDefinitions.Add(new ColumnDefinition());
-        monitors.ColumnDefinitions.Add(new ColumnDefinition());
-        (_fillACard, _targetABorder, _takeA) = BuildFillCard("FILL A", 0, _fillAImage, _fillAState);
-        (_fillBCard, _targetBBorder, _takeB) = BuildFillCard("FILL B", 1, _fillBImage, _fillBState);
-        _fillACard.Margin = new Thickness(0, 0, 5, 0);
-        _fillBCard.Margin = new Thickness(5, 0, 0, 0);
-        Grid.SetColumn(_fillACard, 0);
-        Grid.SetColumn(_fillBCard, 1);
-        monitors.Children.Add(_fillACard);
-        monitors.Children.Add(_fillBCard);
-        stack.Children.Add(monitors);
+        stack.Children.Add(BuildFillPageStrip());
+        _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
+        _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
+        stack.Children.Add(_fillMonitors);
 
         // The strip of camera thumbnails under the fills is gone: the multiview above and the
         // source slots on the switch panel already list every input, and the third copy of the
@@ -252,10 +336,9 @@ public sealed class CameraSwitchWindow : Window
         targetButtons.Children.Add(a);
         targetButtons.Children.Add(b);
         stack.Children.Add(targetButtons);
-        // Each fill owns its output tag, so Fill A and Fill B can feed different scorebug video
-        // boxes without retagging the capture device or coupling the choice to one camera.
-        AddFillTagPicker(stack, "OUTPUT TAG · FILL A", _fillATagBox, 0);
-        AddFillTagPicker(stack, "OUTPUT TAG · FILL B", _fillBTagBox, 1);
+        // Each fill owns its output tag, so every fill can feed a different scorebug video
+        // box without retagging the capture device or coupling the choice to one camera.
+        stack.Children.Add(_fillTagPanel);
         stack.Children.Add(new TextBlock
         {
             Text = "TRANSITION", FontSize = 9, FontWeight = FontWeights.Bold,
@@ -329,13 +412,14 @@ public sealed class CameraSwitchWindow : Window
             Text = label, FontSize = 9, FontWeight = FontWeights.Bold,
             Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
         });
-        box.Tag = "output-tag";
-        box.SelectionChanged += (_, _) => FillTagChanged(fill, box);
         stack.Children.Add(box);
     }
 
-    (Border Card, Border Target, Button Take) BuildFillCard(string title, int fill, Image image, TextBlock state)
+    (Border Card, Border Target, Button Take) BuildFillCard(int fill)
     {
+        var title = $"FILL {FillLetter(fill)}";
+        var image = _fillImages[fill];
+        var state = _fillStates[fill];
         var card = new Border
         {
             Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
@@ -406,7 +490,7 @@ public sealed class CameraSwitchWindow : Window
             _status.Text = "No cameras on the wall yet. Connect a camera and press REFRESH.";
             return;
         }
-        var entry = _target == 0 ? _entryA : _entryB;
+        var entry = _entries[_target];
         var current = entry is null ? -1 : _cameraOrder.FindIndex(camera => SamePath(camera, entry.Path));
         var next = current < 0 ? 0 : (current + delta + _cameraOrder.Count) % _cameraOrder.Count;
         Load(_cameraOrder[next], _target);
@@ -426,24 +510,21 @@ public sealed class CameraSwitchWindow : Window
 
     void SelectTarget(int fill)
     {
-        _target = fill == 0 ? 0 : 1;
-        _targetABorder.Visibility = _target == 0 ? Visibility.Visible : Visibility.Collapsed;
-        _targetBBorder.Visibility = _target == 1 ? Visibility.Visible : Visibility.Collapsed;
-        _fillACard.BorderBrush = _onAirFill == 0 ? Solid("#FF9B9B") : _target == 0 ? Solid("#8DEBCB") : Solid("#2A2A2A");
-        _fillBCard.BorderBrush = _onAirFill == 1 ? Solid("#FF9B9B") : _target == 1 ? Solid("#8DEBCB") : Solid("#2A2A2A");
+        _target = Math.Clamp(fill, 0, FillCount - 1);
+        if (_target / FillsPerPage != _fillPage) ShowFillPage(_target / FillsPerPage, false);
+        RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTags();
-        _status.Text = $"Loading cameras into FILL {(_target == 0 ? "A" : "B")}. Click a camera, or double-click to take it straight to programme.";
+        _status.Text = $"Loading cameras into FILL {FillLetter(_target)}. Click a camera, or double-click to take it straight to programme.";
     }
 
-    /// <summary>Keeps both fill tag pickers current: each shows its own remembered tag, or Default.</summary>
+    /// <summary>Keeps every fill tag picker current: each shows its own remembered tag, or Default.</summary>
     void RefreshOutputTags()
     {
         _tagLoading = true;
         try
         {
-            FillFillTagBox(_fillATagBox, _entryA, 0);
-            FillFillTagBox(_fillBTagBox, _entryB, 1);
+            for (var fill = 0; fill < FillCount; fill++) FillFillTagBox(_fillTagBoxes[fill], _entries[fill], fill);
         }
         finally { _tagLoading = false; }
     }
@@ -457,14 +538,14 @@ public sealed class CameraSwitchWindow : Window
         MediaTagPicker.Fill(box, _session, defaultLabel, FillTag(fill));
         box.IsEnabled = true;
         box.ToolTip = entry is null
-            ? $"Which scorebug video box Fill {(fill == 0 ? "A" : "B")} takes to. Default uses the loaded camera's own tag."
-            : $"Which scorebug video box Fill {(fill == 0 ? "A" : "B")} takes to. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
+            ? $"Which scorebug video box Fill {FillLetter(fill)} takes to. Default uses the loaded camera's own tag."
+            : $"Which scorebug video box Fill {FillLetter(fill)} takes to. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
     }
 
     /// <summary>The tag stored for a fill, or null when that fill follows the camera's own/route tag.</summary>
     string? FillTag(int fill)
     {
-        var raw = (fill == 0 ? _preferences.CameraFillATag : _preferences.CameraFillBTag) ?? "";
+        var raw = _preferences.GetCameraFillTag(fill) ?? "";
         return string.IsNullOrWhiteSpace(raw) ? null : MediaLibrary.NormalizeTag(raw);
     }
 
@@ -472,19 +553,18 @@ public sealed class CameraSwitchWindow : Window
     {
         if (_tagLoading || box.SelectedItem is not MediaTagChoice choice) return;
         var saved = choice.Tag is null ? "" : MediaLibrary.NormalizeTag(choice.Tag);
-        if (fill == 0) _preferences.CameraFillATag = saved;
-        else _preferences.CameraFillBTag = saved;
+        _preferences.SetCameraFillTag(fill, saved);
         try { PreferencesStore.Save(_preferences); } catch { }
-        var entry = fill == 0 ? _entryA : _entryB;
+        var entry = _entries[fill];
         if (entry is null)
         {
             var shown = choice.Tag is null ? "Default (the camera's own tag)" : saved;
-            _status.Text = $"FILL {(fill == 0 ? "A" : "B")} output tag set to {shown}. Load a camera to take this fill to that tag.";
+            _status.Text = $"FILL {FillLetter(fill)} output tag set to {shown}. Load a camera to take this fill to that tag.";
         }
         else
         {
             var tag = MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag);
-            _status.Text = $"{entry.Label} in FILL {(fill == 0 ? "A" : "B")} will take to tag {tag}.";
+            _status.Text = $"{entry.Label} in FILL {FillLetter(fill)} will take to tag {tag}.";
         }
         RefreshRouteSummary();
     }
@@ -809,30 +889,18 @@ public sealed class CameraSwitchWindow : Window
     {
         var feed = CameraFeed.Get(entry.CameraIndex);
         try { feed.Start(); } catch { }
-        if (fill == 0)
-        {
-            DetachFill(0);
-            _entryA = entry;
-            _fillAState.Text = $"{entry.Label} · CAMERA · loaded";
-            _fillAState.Foreground = Solid("#8DEBCB");
-            _aFeed = AttachFill(_fillAImage, feed);
-            _fillAImage.Source = feed.LastFrame;
-            LiveClipsBus.Shared.SetChannel(0, $"{entry.Label} · CAMERA", feed.LastFrame);
-        }
-        else
-        {
-            DetachFill(1);
-            _entryB = entry;
-            _fillBState.Text = $"{entry.Label} · CAMERA · loaded";
-            _fillBState.Foreground = Solid("#8DEBCB");
-            _bFeed = AttachFill(_fillBImage, feed);
-            _fillBImage.Source = feed.LastFrame;
-            LiveClipsBus.Shared.SetChannel(1, $"{entry.Label} · CAMERA", feed.LastFrame);
-        }
+        fill = Math.Clamp(fill, 0, FillCount - 1);
+        DetachFill(fill);
+        _entries[fill] = entry;
+        _fillStates[fill].Text = $"{entry.Label} · CAMERA · loaded";
+        _fillStates[fill].Foreground = Solid("#8DEBCB");
+        _fillFeeds[fill] = AttachFill(_fillImages[fill], feed);
+        _fillImages[fill].Source = feed.LastFrame;
+        LiveClipsBus.Shared.SetChannel(fill, $"{entry.Label} · CAMERA", feed.LastFrame);
         RefreshTileBadges();
         RefreshRouteSummary();
         RefreshOutputTags();
-        _status.Text = $"FILL {(fill == 0 ? "A" : "B")} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
+        _status.Text = $"FILL {FillLetter(fill)} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
     }
 
     (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(Image image, CameraFeed feed)
@@ -848,17 +916,19 @@ public sealed class CameraSwitchWindow : Window
 
     void DetachFill(int fill)
     {
-        var current = fill == 0 ? _aFeed : _bFeed;
+        if (fill < 0 || fill >= FillCount) return;
+        var current = _fillFeeds[fill];
         if (current.Handler is { } handler) current.Feed?.FrameReady -= handler;
-        if (fill == 0) _aFeed = default; else _bFeed = default;
+        _fillFeeds[fill] = default;
     }
 
     void Take(int fill, bool cut = false)
     {
-        var entry = fill == 0 ? _entryA : _entryB;
+        fill = Math.Clamp(fill, 0, FillCount - 1);
+        var entry = _entries[fill];
         if (entry is null)
         {
-            _status.Text = $"FILL {(fill == 0 ? "A" : "B")} has no camera loaded.";
+            _status.Text = $"FILL {FillLetter(fill)} has no camera loaded.";
             return;
         }
         var route = RouteFor(entry);
@@ -870,12 +940,12 @@ public sealed class CameraSwitchWindow : Window
         _session?.Play(Arrival(routed, chosen));
         RouteTake(entry, route);
         _onAirFill = fill;
-        _onAir.Text = $"ON AIR · FILL {(fill == 0 ? "A" : "B")} · {entry.Label} · tag {routed.Tag}";
-        var frame = (fill == 0 ? _aFeed.Feed : _bFeed.Feed)?.LastFrame;
+        _onAir.Text = $"ON AIR · FILL {FillLetter(fill)} · {entry.Label} · tag {routed.Tag}";
+        var frame = _fillFeeds[fill].Feed?.LastFrame;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", frame);
         if (chosen?.Clip is { IsEmpty: false } clip) PlayCameraTransition(clip);
         else if (chosen?.Video is { } video) PlayCameraTransition(video);
-        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {(fill == 0 ? "A" : "B")} · tag {routed.Tag}"
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {FillLetter(fill)} · tag {routed.Tag}"
             + (chosen is { } pick ? $" · {pick.Label}" : "")
             + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
@@ -942,8 +1012,8 @@ public sealed class CameraSwitchWindow : Window
         if (CameraRouting.HasAny)
         {
             var camera = CameraRouting.Active.Values.FirstOrDefault();
-            if (_entryA is not null && _entryA.CameraIndex == camera) _onAirFill = 0;
-            else if (_entryB is not null && _entryB.CameraIndex == camera) _onAirFill = 1;
+            var found = Array.FindIndex(_entries, entry => entry is not null && entry.CameraIndex == camera);
+            if (found >= 0) _onAirFill = found;
             _onAir.Text = $"ON AIR · CAMERA {camera + 1} · live from another surface";
         }
         else if (_onAirFill >= 0 && _playback?.IsCamera != true)
@@ -1106,23 +1176,13 @@ public sealed class CameraSwitchWindow : Window
 
     void Clear(int fill)
     {
+        fill = Math.Clamp(fill, 0, FillCount - 1);
         DetachFill(fill);
-        if (fill == 0)
-        {
-            _entryA = null;
-            _fillAState.Text = "No camera loaded";
-            _fillAState.Foreground = Solid("#8DEBCB");
-            _fillAImage.Source = null;
-            LiveClipsBus.Shared.SetChannel(0, "", null);
-        }
-        else
-        {
-            _entryB = null;
-            _fillBState.Text = "No camera loaded";
-            _fillBState.Foreground = Solid("#8DEBCB");
-            _fillBImage.Source = null;
-            LiveClipsBus.Shared.SetChannel(1, "", null);
-        }
+        _entries[fill] = null;
+        _fillStates[fill].Text = "No camera loaded";
+        _fillStates[fill].Foreground = Solid("#8DEBCB");
+        _fillImages[fill].Source = null;
+        LiveClipsBus.Shared.SetChannel(fill, "", null);
         if (_onAirFill == fill)
         {
             _onAirFill = -1;
@@ -1132,19 +1192,25 @@ public sealed class CameraSwitchWindow : Window
         RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTags();
-        _status.Text = $"FILL {(fill == 0 ? "A" : "B")} cleared.";
+        _status.Text = $"FILL {FillLetter(fill)} cleared.";
     }
 
     void RefreshTileBadges()
     {
+        var pageA = _fillPage * FillsPerPage;
+        var pageB = pageA + 1;
         foreach (var tile in _tileStates)
         {
-            var onA = _entryA is not null && SameCamera(tile.Entry, _entryA);
-            var onB = _entryB is not null && SameCamera(tile.Entry, _entryB);
+            var entryA = _entries[pageA];
+            var entryB = _entries[pageB];
+            var onA = entryA is not null && SameCamera(tile.Entry, entryA);
+            var onB = entryB is not null && SameCamera(tile.Entry, entryB);
             tile.ABadge.Visibility = onA ? Visibility.Visible : Visibility.Collapsed;
             tile.BBadge.Visibility = onB ? Visibility.Visible : Visibility.Collapsed;
-            tile.ABadge.Background = onA && _onAirFill == 0 ? Solid("#E6FF9B9B") : Solid("#CC0A0A0A");
-            tile.BBadge.Background = onB && _onAirFill == 1 ? Solid("#E6FF9B9B") : Solid("#CC0A0A0A");
+            tile.ABadge.Background = onA && _onAirFill == pageA ? Solid("#E6FF9B9B") : Solid("#CC0A0A0A");
+            tile.BBadge.Background = onB && _onAirFill == pageB ? Solid("#E6FF9B9B") : Solid("#CC0A0A0A");
+            if (tile.ABadge.Child is TextBlock aText) aText.Text = FillLetter(pageA);
+            if (tile.BBadge.Child is TextBlock bText) bText.Text = FillLetter(pageB);
         }
     }
 
@@ -1165,7 +1231,7 @@ public sealed class CameraSwitchWindow : Window
 
     void RefreshRouteSummary()
     {
-        var entry = _target == 0 ? _entryA : _entryB;
+        var entry = _entries[_target];
         _routeLabel.Text = entry is null ? "No camera in this fill" : $"{entry.Label} · CAM {entry.CameraIndex + 1}";
         _routeSummary.Text = entry is null
             ? "Load a camera, then route it to displays, channels and tags."
@@ -1174,7 +1240,7 @@ public sealed class CameraSwitchWindow : Window
 
     void EditRouteForTarget()
     {
-        var entry = _target == 0 ? _entryA : _entryB;
+        var entry = _entries[_target];
         if (entry is null)
         {
             _status.Text = "Load a camera into the target fill before routing it.";
@@ -1239,16 +1305,17 @@ public sealed class CameraSwitchWindow : Window
 
     void RefreshFillChrome()
     {
-        _fillACard.BorderBrush = _onAirFill == 0 ? Solid("#FF9B9B") : _target == 0 ? Solid("#8DEBCB") : Solid("#2A2A2A");
-        _fillBCard.BorderBrush = _onAirFill == 1 ? Solid("#FF9B9B") : _target == 1 ? Solid("#8DEBCB") : Solid("#2A2A2A");
-        _fillAState.Text = _entryA is null ? "No camera loaded"
-            : _onAirFill == 0 ? $"{_entryA.Label} · ON AIR" : $"{_entryA.Label} · CAMERA · preview";
-        _fillBState.Text = _entryB is null ? "No camera loaded"
-            : _onAirFill == 1 ? $"{_entryB.Label} · ON AIR" : $"{_entryB.Label} · CAMERA · preview";
-        _fillAState.Foreground = _onAirFill == 0 ? Solid("#FF9B9B") : Solid("#8DEBCB");
-        _fillBState.Foreground = _onAirFill == 1 ? Solid("#FF9B9B") : Solid("#8DEBCB");
-        _takeA.Content = _onAirFill == 0 ? "ON AIR · A" : "TAKE A";
-        _takeB.Content = _onAirFill == 1 ? "ON AIR · B" : "TAKE B";
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            _fillCards[fill].BorderBrush = _onAirFill == fill ? Solid("#FF9B9B")
+                : _target == fill ? Solid("#8DEBCB") : Solid("#2A2A2A");
+            _targetBorders[fill].Visibility = _target == fill ? Visibility.Visible : Visibility.Collapsed;
+            var entry = _entries[fill];
+            _fillStates[fill].Text = entry is null ? "No camera loaded"
+                : _onAirFill == fill ? $"{entry.Label} · ON AIR" : $"{entry.Label} · CAMERA · preview";
+            _fillStates[fill].Foreground = _onAirFill == fill ? Solid("#FF9B9B") : Solid("#8DEBCB");
+            _takeButtons[fill].Content = _onAirFill == fill ? $"ON AIR · {FillLetter(fill)}" : $"TAKE {FillLetter(fill)}";
+        }
     }
 
     void SessionChanged()
@@ -1275,8 +1342,7 @@ public sealed class CameraSwitchWindow : Window
         if (_venue is not null) _venue.Saved -= VenueChanged;
         foreach (var (feed, handler) in _wallHandlers) feed.FrameReady -= handler;
         _wallHandlers.Clear();
-        DetachFill(0);
-        DetachFill(1);
+        for (var fill = 0; fill < FillCount; fill++) DetachFill(fill);
     }
 
     static TextBlock Section(string text) => new()
