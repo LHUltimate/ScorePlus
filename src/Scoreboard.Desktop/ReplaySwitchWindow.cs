@@ -786,9 +786,9 @@ public sealed class ReplaySwitchWindow : Window
         // The real clock time of the frame this fill is showing, right under the tag.
         var timecode = new TextBlock
         {
-            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, 0, 0, 6),
-            ToolTip = "The real clock time of the replay frame this fill is showing, or the current timecode when no camera is selected"
+            ToolTip = "The venue timecode of the replay frame this fill is showing, or the current venue timecode when no camera is selected"
         };
         stack.Children.Add(timecode);
 
@@ -1362,11 +1362,11 @@ public sealed class ReplaySwitchWindow : Window
 
     string FillTimecode(Fill fill)
     {
-        // With no camera selected for the fill, show the live time of day instead.
-        if (!fill.Ready) return ScoreboardTemplates.TimecodeNow("");
+        // With no camera selected for the fill, show the venue's current timecode instead.
+        if (!fill.Ready) return VenueControlRuntime.TimecodeFor();
         return FillMoment(fill) is { } moment
-            ? ScoreboardTemplates.TimecodeAt(moment, "")
-            : ScoreboardTemplates.TimecodeNow("");
+            ? VenueControlRuntime.TimecodeFor(moment)
+            : VenueControlRuntime.TimecodeFor();
     }
 
     double Depth(int cameraIndex) =>

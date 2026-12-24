@@ -55,16 +55,16 @@ public sealed class CameraSwitchWindow : Window
     readonly TextBlock[] _fillTimecodes = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock
         {
-            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(0, 2, 0, 0),
-            ToolTip = "The live clock time of the camera frame this fill is showing, or the current timecode when no camera is loaded"
+            ToolTip = "The venue timecode of the camera frame this fill is showing, or the current venue timecode when no camera is loaded"
         }).ToArray();
     readonly TextBlock[] _fillTagTimecodes = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock
         {
-            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 11, FontWeight = FontWeights.Bold,
+            Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 11, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, -3, 0, 6),
-            ToolTip = "The live clock time of the camera frame this fill is showing, or the current timecode when no camera is loaded"
+            ToolTip = "The venue timecode of the camera frame this fill is showing, or the current venue timecode when no camera is loaded"
         }).ToArray();
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
     readonly TextBlock _multiviewPage = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
@@ -1569,7 +1569,7 @@ public sealed class CameraSwitchWindow : Window
     /// <summary>Updates only the timecode lines, and only when a line's text changed.</summary>
     void UpdateTimecodes()
     {
-        var now = ScoreboardTemplates.TimecodeNow("");
+        var now = VenueControlRuntime.TimecodeFor();
         for (var fill = 0; fill < FillCount; fill++)
         {
             if (!string.Equals(_fillTimecodes[fill].Text, now, StringComparison.Ordinal)) _fillTimecodes[fill].Text = now;

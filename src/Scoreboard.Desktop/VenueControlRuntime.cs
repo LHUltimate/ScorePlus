@@ -50,6 +50,7 @@ public sealed class VenueControlRuntime : IDisposable
         _session = session;
         _venue = venue;
         Hub = hub ?? new DeviceHub();
+        Current = this;
         Timecode.SetFps(State.Timecode.Fps);
         _emergencyActive = State.Priority.Level == VenuePriority.Emergency;
         Hub.Status += message => Status?.Invoke(message);
@@ -74,6 +75,20 @@ public sealed class VenueControlRuntime : IDisposable
     /// while its card is still on a screen.</summary>
     public bool EmergencyActive => _emergencyActive || Priority.Level == VenuePriority.Emergency;
     public TimecodeClock Timecode { get; } = new();
+    /// <summary>The live venue runtime, so camera, replay and layout timecodes follow the venue's
+    /// own timecode source and zone.</summary>
+    public static VenueControlRuntime? Current { get; private set; }
+    public string TimecodeAt(DateTimeOffset? moment = null) =>
+        VenueTimecode.LabelAt(State.Timecode, Timecode, DateTimeOffset.Now, moment);
+    /// <summary>Venue timecode at <paramref name="moment"/> (null = now), for camera and replay
+    /// timecode readouts. Uses the open venue runtime when there is one, otherwise the venue's
+    /// default clock settings.</summary>
+    public static string TimecodeFor(DateTimeOffset? moment = null)
+    {
+        var runtime = Current;
+        if (runtime is not null) return runtime.TimecodeAt(moment);
+        return VenueTimecode.LabelAt(new TimecodeSettings(), null, DateTimeOffset.Now, moment);
+    }
     public string LastStatus { get; private set; } = "Venue control ready.";
     public VenueMoment? LastMoment { get; private set; }
     public DateTimeOffset? LastMomentAt { get; private set; }
@@ -1467,6 +1482,7 @@ public sealed class VenueControlRuntime : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (ReferenceEquals(Current, this)) Current = null;
         _venue.PublishGuard = null;
         StopIntegrations();
         _venueAudio.Dispose();

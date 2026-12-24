@@ -587,14 +587,57 @@ public sealed class TimecodeClock
         LastAt = null;
     }
 
-    public string PositionLabel
+    /// <summary>The clock's position at another moment (for example the wall-clock time a replay
+    /// frame was recorded), carried forward from where the chase is now.</summary>
+    public TimeSpan PositionAt(DateTimeOffset moment, DateTimeOffset now)
     {
-        get
-        {
-            var at = Position;
-            var frames = (int)Math.Floor((at.TotalSeconds - Math.Floor(at.TotalSeconds)) * Fps);
-            return $"{at.Hours:00}:{at.Minutes:00}:{at.Seconds:00}:{frames:00}";
-        }
+        if (!Running) return TimeSpan.Zero;
+        var at = Position;
+        if (LastAt is { } last) at += now - last;
+        at += moment - now;
+        var seconds = at.TotalSeconds % 86400.0;
+        if (seconds < 0) seconds += 86400.0;
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    public string PositionLabel => VenueTimecode.Format(Position, Fps);
+}
+
+/// <summary>
+/// The venue timecode every camera, replay and layout readout follows. The live label is the
+/// venue's own running clock (wall clock in its zone or the chased MTC/LTC source); a past moment
+/// such as a replay frame is the same clock shifted back by how long ago that moment was. When
+/// the venue timecode is off or waiting for frames, the plate falls back to the venue zone's
+/// real-world clock with its offset.
+/// </summary>
+public static class VenueTimecode
+{
+    public static string Format(TimeSpan position, double fps)
+    {
+        var ticks = position.Ticks % TimeSpan.TicksPerDay;
+        if (ticks < 0) ticks += TimeSpan.TicksPerDay;
+        var whole = ticks / TimeSpan.TicksPerSecond;
+        var fraction = ticks % TimeSpan.TicksPerSecond;
+        var rate = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 120);
+        var frames = Math.Clamp((int)Math.Floor(fraction * rate / TimeSpan.TicksPerSecond), 0, 119);
+        var at = TimeSpan.FromSeconds(whole);
+        return $"{at.Hours:00}:{at.Minutes:00}:{at.Seconds:00}:{frames:00}";
+    }
+
+    /// <summary>The venue timecode position at <paramref name="moment"/> (null = now).</summary>
+    public static TimeSpan PositionAt(TimecodeSettings settings, TimecodeClock? clock, DateTimeOffset now, DateTimeOffset? moment = null)
+    {
+        var target = moment ?? now;
+        if (clock is { Running: true }) return clock.PositionAt(target, now);
+        var zone = WallClockTimecode.Find(settings.TimeZoneId);
+        return WallClockTimecode.Position(zone, target, settings.OffsetSeconds);
+    }
+
+    /// <summary>The venue timecode label at <paramref name="moment"/> (null = now).</summary>
+    public static string LabelAt(TimecodeSettings settings, TimecodeClock? clock, DateTimeOffset now, DateTimeOffset? moment = null)
+    {
+        var fps = Math.Clamp(double.IsFinite(settings.Fps) ? settings.Fps : 25, 1, 120);
+        return Format(PositionAt(settings, clock, now, moment), fps);
     }
 }
 

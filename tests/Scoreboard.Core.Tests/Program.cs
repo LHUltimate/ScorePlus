@@ -3551,6 +3551,21 @@ finally
         && ScoreboardTemplates.NormalizeTimecodeFormat(" twelveSeconds ") == "TwelveSeconds"
         && ScoreboardTemplates.NormalizeTimecodeFormat("bogus") == "",
         "timecode formats any exact moment for Multiview text tiles and replay fill tiles, with normalized format names");
+    var venueSettings = new TimecodeSettings { Fps = 25, OffsetSeconds = 1 };
+    var venueNow = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+    var venueRun = new TimecodeClock();
+    venueRun.SetFps(25);
+    venueRun.ReChase(new TimeSpan(10, 20, 30), venueNow);
+    Check(VenueTimecode.Format(new TimeSpan(1, 2, 3) + TimeSpan.FromSeconds(0.52), 25) == "01:02:03:13",
+        "venue timecode prints the venue frame count after the seconds");
+    Check(VenueTimecode.PositionAt(venueSettings, venueRun, venueNow, venueNow.AddSeconds(2)) == new TimeSpan(10, 20, 32),
+        "venue timecode carries the running clock to a past moment");
+    Check(VenueTimecode.LabelAt(new TimecodeSettings { Fps = 25 }, venueRun, venueNow, venueNow.AddSeconds(2)) == "10:20:32:00"
+        && venueRun.PositionLabel == "10:20:30:00",
+        "venue timecode labels the running clock and its past moment in whole frames");
+    Check(VenueTimecode.LabelAt(new TimecodeSettings { Fps = 30 }, new TimecodeClock(), venueNow, venueNow.AddSeconds(-10))
+            == VenueTimecode.Format(WallClockTimecode.Position(null, venueNow.AddSeconds(-10), 0), 30),
+        "venue timecode falls back to the venue zone's real-world clock when no clock is running");
     var twelveSeconds = ScoreboardTemplates.TimecodeNow("TwelveSeconds");
     var twelveMinutes = ScoreboardTemplates.TimecodeNow("TwelveMinutes");
     var twelveFull = ScoreboardTemplates.TimecodeNow("Twelve");

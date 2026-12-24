@@ -37,7 +37,6 @@ public partial class LiveSwitchWindow : Window
     // text block whose value changed, so a rolling replay stays smooth.
     readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
     readonly List<TextBlock> _tileTimecodes = [];
-    const string TimecodePlaceholder = "--:--:--:--";
     // The program and preview monitors are built once per display and kept. Recreating them on
     // every click disposed each video and HTML surface and drew the new layout statically, which is
     // why a take never animated here and why selecting a layout took about a second.
@@ -747,8 +746,9 @@ public partial class LiveSwitchWindow : Window
             row.Children.Add(new TextBlock { Text = layout.Name, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis });
             var timecode = new TextBlock
             {
-                Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 10,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x9F, 0xB3, 0xC8)), Margin = new Thickness(0, 1, 0, 0)
+                Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9F, 0xB3, 0xC8)), Margin = new Thickness(0, 1, 0, 0),
+                ToolTip = "The venue timecode of the frame on screen: the on-air replay while a replay is on air, otherwise the live timecode"
             };
             _tileTimecodes.Add(timecode);
             var stripStack = new StackPanel();
@@ -793,16 +793,16 @@ public partial class LiveSwitchWindow : Window
         }
     }
 
-    /// <summary>The clock time of the frame showing: the on-air replay's recording moment while a
-    /// replay is on air, otherwise the live time of day.</summary>
+    /// <summary>The venue timecode of the frame showing: the on-air replay's recording moment
+    /// while a replay is on air, otherwise the live venue timecode.</summary>
     string CurrentTimecode()
     {
         if (_session is { IsReplaying: true, ReplayOnAir: true } replaying
             && _booth is not null
             && replaying.OnAirReplayEntry is { } entry
             && _booth.MomentAt(entry.CameraIndex, Math.Max(0, replaying.ReplayBack)) is { } moment)
-            return ScoreboardTemplates.TimecodeAt(moment, "");
-        return ScoreboardTemplates.TimecodeNow("");
+            return VenueControlRuntime.TimecodeFor(moment);
+        return VenueControlRuntime.TimecodeFor();
     }
 
     void BuildSources(IReadOnlyList<ScorebugLayout> layouts, int programIndex)
