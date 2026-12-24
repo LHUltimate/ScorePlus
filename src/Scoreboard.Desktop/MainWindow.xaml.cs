@@ -1343,6 +1343,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         Devices = () => _venueControl.State.Devices.Select((device, index) => $"{index + 1} · {device.Name}").ToArray(),
         Clips = () => _session.Library.Where(entry => !entry.IsCamera).Select((entry, index) => $"{index + 1} · {entry.Label}").ToArray(),
         Windows = () => ["display-studio", "content-studio", "show", "live-switch", "live-clips", "live-channel", "replay-booth", "replay-switch", "camera-switch", "multiview", "talkback", "venue", "venue-control", "graphics-output", "animation-maker", "transition-maker", "switcher", "control-room"],
+        KFrameSources = () => _switcherConsole?.KFrameSourceChoices() ?? new KFrameState().SourceChoices(),
+        KFrameMacros = () => _switcherConsole?.KFrameMacroChoices() ?? new KFrameState().MacroChoices(),
+        KFrameCommand = request => _switcherConsole?.ExecuteKFrame(request) ?? "K-Frame not attached",
         Status = message => StatusText.Text = "SWITCHER · " + message
     };
 

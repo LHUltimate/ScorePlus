@@ -3618,8 +3618,118 @@ finally
     var nativeRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(nativeDoc));
     Check(nativeRound is not null && nativeRound.NativeDevice == SwitcherNativeDevice.BlackmagicAtem
         && nativeRound.NativeHost == "10.0.0.5" && nativeRound.NativePort == 9910
-        && SwitcherNativeNetwork.DefaultAtemPort == 9910 && SwitcherNativeNetwork.DefaultGrassValleyPort == 12345,
+        && SwitcherNativeNetwork.DefaultAtemPort == 9910 && SwitcherNativeNetwork.DefaultGrassValleyPort == 12345
+        && SwitcherNativeNetwork.DefaultKFramePort == 5000,
         "the switcher document remembers its native network device and default ports");
+    var kframeDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = "grass-valley-karrera-frame", NativeDevice = SwitcherNativeDevice.KFrame,
+        NativeHost = " 10.0.0.9 ", NativePort = 0
+    };
+    kframeDoc.Normalize();
+    var kframeRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(kframeDoc));
+    var kframeBindings = SwitcherProfiles.DefaultBindingsFor("grass-valley-karrera-frame");
+    Check(kframeRound is not null && kframeRound.NativeDevice == SwitcherNativeDevice.KFrame
+        && kframeRound.NativeHost == "10.0.0.9" && kframeRound.ActiveProfileId == "grass-valley-karrera-frame"
+        && SwitcherProfiles.Find("grass-valley-karrera-frame").Id == "grass-valley-karrera-frame"
+        && kframeBindings.Any(b => b.ControlId == "src-2" && b.Command == SwitcherCommandKind.KFrameCrosspoint && b.Target == "2" && b.Target2 == "PGM-A")
+        && kframeBindings.Any(b => b.ControlId == "cut" && b.Command == SwitcherCommandKind.KFrameCut && b.Target == "PGM")
+        && kframeBindings.Any(b => b.ControlId == "macro-1" && b.Command == SwitcherCommandKind.KFrameMacro && b.Target == "1")
+        && SwitcherCommands.Info(SwitcherCommandKind.KFrameCrosspoint).TargetKind == "kframe-sources"
+        && SwitcherCommands.Info(SwitcherCommandKind.KFrameAux).Target2Kind == "kframe-sources",
+        "the Karrera frame profile and K-Frame commands save with the native K-Frame device");
+    Check(KFrameCpl.TryParseCrosspointTarget("PGM-A", out var kfPid, out var kfDid)
+        && kfPid == 0x104A && kfDid == 0x04000003
+        && KFrameCpl.TryParseCrosspointTarget("me2-k3", out var kfKeyPid, out var kfKeyDid)
+        && kfKeyPid == 0x103A && kfKeyDid == 0x08000021
+        && !KFrameCpl.TryParseCrosspointTarget("PGM-Z", out _, out _)
+        && KFrameCpl.TryParseTransitionTarget("ME1", out var cutDid) && cutDid == 0x03000000
+        && KFrameCpl.TryParseTransitionTarget("ME4-K6", out var autoDid) && autoDid == 0x08000054
+        && KFrameCpl.TryReadNumber("12 · CAM 12", 1, 809, out var readSource) && readSource == 12,
+        "K-Frame bus, keyer and transition targets map to CPL PIDs and DIDs");
+    var kfCross = KFrameCpl.BuildCrosspoint(0x1234, "PGM-A", 12);
+    var kfCut = KFrameCpl.BuildTransition(0x1234, "PGM", auto: false);
+    var kfAuto = KFrameCpl.BuildTransition(0x1234, "ME2", auto: true);
+    var kfMacro = KFrameCpl.BuildMacroPlay(0x0305, 5);
+    var kfAux = KFrameCpl.BuildAuxRoute(0x1234, 2, 7);
+    var kfEmem = KFrameCpl.BuildEMemRecall(0x1234, 12);
+    var kfPanel = KFrameCpl.BuildPanelMemRecall(0x1234, 3);
+    Check(kfCross.Length == 26 && kfCross[0] == 0x00 && kfCross[1] == 0x04
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCross.AsSpan(2)) == 0x1234
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCross.AsSpan(6)) == 0x0006
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfCross.AsSpan(8)) == 10
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfCross.AsSpan(12)) == 18
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCross.AsSpan(16)) == 0x104A
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCross.AsSpan(18)) == 0x0100
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfCross.AsSpan(20)) == 0x04000003
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCross.AsSpan(24)) == 12
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfCut.AsSpan(16)) == 0x0044
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfCut.AsSpan(20)) == 0x03000003
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfAuto.AsSpan(16)) == 0x0043
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfAuto.AsSpan(20)) == 0x03000001
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfMacro.AsSpan(16)) == 0x0002
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfMacro.AsSpan(20)) == 0x77000000
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfMacro.AsSpan(24)) == 4
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfAux.AsSpan(16)) == 0x007E
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfAux.AsSpan(20)) == 0x19000101
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfAux.AsSpan(24)) == 7 && kfAux[27] == 1
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfEmem.AsSpan(16)) == 0x0041
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfEmem.AsSpan(20)) == 0x35000001
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfEmem.AsSpan(28)) == 12
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfPanel.AsSpan(16)) == 0x14D2
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(kfPanel.AsSpan(20)) == 0x22000000
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfPanel.AsSpan(24)) == 3,
+        "K-Frame CPL command builders emit crosspoint, CUT/AUTO, macro, AUX, E-MEM and panel memory packets");
+    var kfAuth = KFrameCpl.BuildAuthPayload(3, "ScorePlus");
+    var kfSub = KFrameCpl.BuildSubscribePayload(0x01FE,
+        [0, 2, 0, 4, 0, 2, 0, 0, 0, 0], [0, 8, 0, 1, 1, 0, 0, 1]);
+    Check(kfAuth.Length == 26 && kfAuth[0] == 0 && kfAuth[1] == 2 && kfAuth[2] == 0 && kfAuth[3] == 0x1F
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfAuth.AsSpan(12)) == 3
+        && System.Text.Encoding.ASCII.GetString(kfAuth, 16, 9) == "ScorePlus"
+        && kfSub.Length == 48 && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfSub.AsSpan(2)) == 8
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfSub.AsSpan(28)) == 0x01FE
+        && System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(kfSub.AsSpan(40)) == 0x0008,
+        "K-Frame TCP auth and subscribe payloads match the CPL session layout");
+    var kfSession = KFrameCpl.BuildSessionFrame(kfCross.AsSpan(4).ToArray());
+    var kfStreamBuffer = new byte[kfSession.Length];
+    Buffer.BlockCopy(kfSession, 0, kfStreamBuffer, 0, kfSession.Length);
+    var kfFrames = KFrameCpl.ReadSessionFrames(ref kfStreamBuffer);
+    Check(kfFrames.Count == 1 && kfFrames[0].Length == kfCross.Length - 4 && kfStreamBuffer.Length == 0
+        && kfSession[0] == 0xB9 && kfSession[1] == 0x91 && kfSession[2] == 0x6F && kfSession[3] == 0x84
+        && kfSession[^4] == 0x37 && kfSession[^3] == 0x62 && kfSession[^2] == 0xC5 && kfSession[^1] == 0xD9,
+        "K-Frame TCP session framing wraps and unwraps CPL payloads");
+    var kfState = new KFrameState();
+    var kfBusPayload = new byte[12 + 24];
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfBusPayload.AsSpan(0), 1);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfBusPayload.AsSpan(2), 0x0010);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(kfBusPayload.AsSpan(4), 24);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(kfBusPayload.AsSpan(8), 31);
+    var kfPb = 12;
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfBusPayload.AsSpan(kfPb + 8), 0x104A);
+    kfBusPayload[kfPb + 12] = 0x04;
+    kfBusPayload[kfPb + 15] = 0x03;
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfBusPayload.AsSpan(kfPb + 20), 5);
+    var kfFirst = KFrameCpl.ParsePayload(kfBusPayload, kfState);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfBusPayload.AsSpan(kfPb + 20), 7);
+    var kfSecond = KFrameCpl.ParsePayload(kfBusPayload, kfState);
+    Check(kfFirst.Count == 0 && kfSecond.Any(e => e.ControlId == "kframe:bus:PGM-A:7")
+        && kfSecond.Any(e => e.ControlId == "kframe:pgm:7") && kfState.BusSource("PGM-A") == 7,
+        "K-Frame ME bus responses become learnable controls after the initial state dump");
+    var kfNamesPayload = new byte[12 + 61];
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfNamesPayload.AsSpan(0), 1);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfNamesPayload.AsSpan(2), 0x0010);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(kfNamesPayload.AsSpan(4), 61);
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfNamesPayload.AsSpan(kfPb), 0x020B);
+    var kfWrapper = kfPb + 16;
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfNamesPayload.AsSpan(kfWrapper + 10), 33);
+    var kfRec = kfWrapper + 12;
+    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(kfNamesPayload.AsSpan(kfRec), 5);
+    var kfStrings = System.Text.Encoding.ASCII.GetBytes("OLED\0SH\0ENG\0PANEL\0MENU\0\0");
+    Buffer.BlockCopy(kfStrings, 0, kfNamesPayload, kfRec + 9, kfStrings.Length);
+    _ = KFrameCpl.ParsePayload(kfNamesPayload, kfState);
+    Check(kfState.SourceName(5) == "PANEL" && kfState.SourceChoices(6)[4] == "5 · PANEL"
+        && kfState.LabelsVersion > 0,
+        "K-Frame source name responses show the frame's own source names");
     var labelDoc = new SwitcherConsoleDocument
     {
         ActiveProfileId = SwitcherProfiles.Default.Id,

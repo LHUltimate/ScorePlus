@@ -24,11 +24,17 @@ public sealed class SwitcherNativeNetwork : IDisposable
 {
     public const int DefaultAtemPort = 9910;
     public const int DefaultGrassValleyPort = 12345;
+    public const int DefaultKFramePort = 5000;
 
     readonly SwitcherNativeDevice _device;
     readonly string _host;
     readonly int _port;
     readonly object _gate = new();
+    readonly object _sendGate = new();
+    readonly KFrameState _kframeState = new();
+    NetworkStream? _kframeStream;
+    ushort _kframeMessageId = 0x1000;
+    volatile bool _kframeReady;
     readonly Dictionary<int, (string Long, string Short)> _inputNames = new();
     readonly HashSet<int> _sentNames = new();
     CancellationTokenSource? _cancel;
@@ -47,12 +53,88 @@ public sealed class SwitcherNativeNetwork : IDisposable
         _port = port is > 0 and <= 65535
             ? port
             : device == SwitcherNativeDevice.BlackmagicAtem ? DefaultAtemPort
-            : device == SwitcherNativeDevice.GrassValley ? DefaultGrassValleyPort : 0;
+            : device == SwitcherNativeDevice.GrassValley ? DefaultGrassValleyPort
+            : device == SwitcherNativeDevice.KFrame ? DefaultKFramePort : 0;
     }
 
     public bool IsConnected => _connected;
 
     public string Status => _status;
+
+    /// <summary>Source names, macro names, bus and keyer sources read from a connected K-Frame.</summary>
+    public KFrameState KFrameState => _kframeState;
+
+    /// <summary>Sends a K-Frame crosspoint (source to a bus/keyer such as PGM-A or ME1-K2).</summary>
+    public string SendKFrameCrosspoint(string bus, int source)
+    {
+        if (!KFrameCpl.TryParseCrosspointTarget(bus, out _, out _)) return $"K-Frame: unknown bus '{bus}'.";
+        if (source is < 1 or > 809) return "K-Frame: source must be 1-809.";
+        return SendKFrame(id => KFrameCpl.BuildCrosspoint(id, bus, source),
+            $"K-Frame crosspoint {(bus.Length == 0 ? "PGM-A" : bus.Trim().ToUpperInvariant())} → {source}");
+    }
+
+    /// <summary>Sends a K-Frame CUT or AUTO transition to PGM, an M/E or a keyer.</summary>
+    public string SendKFrameTransition(string target, bool auto)
+    {
+        if (!KFrameCpl.TryParseTransitionTarget(target, out _)) return $"K-Frame: unknown transition target '{target}'.";
+        return SendKFrame(id => KFrameCpl.BuildTransition(id, target, auto),
+            $"K-Frame {(auto ? "AUTO" : "CUT")} {(target.Length == 0 ? "PGM" : target.Trim().ToUpperInvariant())}");
+    }
+
+    public string SendKFrameMacro(int macro, bool stop = false)
+    {
+        if (macro is < 1 or > 999) return "K-Frame: macro must be 1-999.";
+        return SendKFrame(id => KFrameCpl.BuildMacroPlay(id, macro, stop),
+            $"K-Frame macro {macro} {(stop ? "stop" : "play")}");
+    }
+
+    public string SendKFrameMacroStopAll() =>
+        SendKFrame(KFrameCpl.BuildMacroStopAll, "K-Frame macros stopped");
+
+    public string SendKFrameAux(int aux, int source, int transition = 0)
+    {
+        if (aux is < 1 or > 96) return "K-Frame: AUX must be 1-96.";
+        if (source is < 1 or > 850) return "K-Frame: AUX source must be 1-850.";
+        return SendKFrame(id => KFrameCpl.BuildAuxRoute(id, aux, source, transition),
+            $"K-Frame AUX {aux} → {source}");
+    }
+
+    public string SendKFrameEMem(int register)
+    {
+        if (register is < 0 or > 999) return "K-Frame: E-MEM register must be 0-999.";
+        return SendKFrame(id => KFrameCpl.BuildEMemRecall(id, register), $"K-Frame E-MEM {register}");
+    }
+
+    public string SendKFramePanelMem(int register)
+    {
+        if (register is < 1 or > 99) return "K-Frame: panel memory register must be 1-99.";
+        return SendKFrame(id => KFrameCpl.BuildPanelMemRecall(id, register), $"K-Frame panel memory {register}");
+    }
+
+    string SendKFrame(Func<ushort, byte[]> build, string success)
+    {
+        if (_device != SwitcherNativeDevice.KFrame) return "Native device is not K-Frame.";
+        if (!_kframeReady) return "K-Frame is not connected.";
+        try
+        {
+            lock (_sendGate)
+            {
+                var stream = _kframeStream;
+                if (stream is null) return "K-Frame is not connected.";
+                var msgId = ++_kframeMessageId;
+                // CPL commands carry a 4-byte UDP DATA header; on TCP the session wraps the body only.
+                var packet = build(msgId);
+                var session = KFrameCpl.BuildSessionFrame(packet.AsSpan(4).ToArray());
+                stream.Write(session, 0, session.Length);
+            }
+            return success;
+        }
+        catch (Exception ex)
+        {
+            _status = $"Native K-Frame: send failed ({ex.Message}).";
+            return $"K-Frame send failed: {ex.Message}";
+        }
+    }
 
     /// <summary>Sets the ATEM source name (long and short) for one input, for example from a binding's
     /// LED label. Stored and sent as soon as the session is ready, and sent again after a reconnect.</summary>
@@ -136,6 +218,7 @@ public sealed class SwitcherNativeNetwork : IDisposable
     {
         SwitcherNativeDevice.BlackmagicAtem => "Blackmagic ATEM",
         SwitcherNativeDevice.GrassValley => "Grass Valley GVG-100",
+        SwitcherNativeDevice.KFrame => "Grass Valley K-Frame (CPL)",
         _ => "none"
     };
 
@@ -145,6 +228,7 @@ public sealed class SwitcherNativeNetwork : IDisposable
         {
             if (_device == SwitcherNativeDevice.BlackmagicAtem) RunAtem(cancel);
             else if (_device == SwitcherNativeDevice.GrassValley) RunGrassValley(cancel);
+            else if (_device == SwitcherNativeDevice.KFrame) RunKFrame(cancel);
         }
         catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
@@ -618,6 +702,204 @@ public sealed class SwitcherNativeNetwork : IDisposable
             if (cancel.IsCancellationRequested || _disposed) break;
             try { Task.Delay(retryDelay, cancel).Wait(cancel); } catch { break; }
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Grass Valley K-Frame / X-Frame / XP-Frame over CPL on TCP 5000 (V16+/V18 session)
+    // ---------------------------------------------------------------------------------------------
+
+    void RunKFrame(CancellationToken cancel)
+    {
+        var retryDelay = TimeSpan.FromSeconds(2);
+        while (!cancel.IsCancellationRequested && !_disposed)
+        {
+            using var client = new TcpClient();
+            NetworkStream? stream = null;
+            try
+            {
+                _status = $"Native K-Frame: connecting to {_host}:{_port}…";
+                var connect = client.ConnectAsync(_host, _port, cancel).AsTask();
+                try { connect.Wait(TimeSpan.FromSeconds(4), cancel); }
+                catch (AggregateException ex) { throw ex.InnerException ?? ex; }
+                if (!client.Connected) throw new SocketException((int)SocketError.TimedOut);
+                client.NoDelay = true;
+                client.ReceiveTimeout = 250;
+                stream = client.GetStream();
+                lock (_sendGate) _kframeStream = stream;
+
+                // The K-Frame Menu waits about 1 s after TCP connect before AUTH seq 1.
+                if (cancel.WaitHandle.WaitOne(1000)) break;
+                WriteKFrame(stream, KFrameCpl.BuildAuthPayload(1, "ScorePlus"));
+                if (!WaitForKFrameAuth(stream, cancel))
+                    throw new IOException("no framed AUTH reply within 3 s");
+                if (cancel.WaitHandle.WaitOne(500)) break;
+                WriteKFrame(stream, KFrameCpl.BuildAuthPayload(3, "ScorePlus"));
+                if (cancel.WaitHandle.WaitOne(500)) break;
+
+                _status = $"Native K-Frame: registering with {_host}:{_port}…";
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0005,
+                    HexBytes("0000000300010002000000"), HexBytes("11e5000022000000")));
+                Thread.Sleep(100);
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0002,
+                    HexBytes("00010003000300000000"), HexBytes("11a1000062000000")));
+                Thread.Sleep(100);
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0002,
+                    HexBytes("00000003000100000000"), HexBytes("11a5000062000000")));
+                Thread.Sleep(100);
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0005,
+                    HexBytes("00010003000300000000"), HexBytes("11e5000022000000")));
+                Thread.Sleep(100);
+
+                // Frame info subscriptions (sub id 0x01fe) and suite 1 selection.
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x01FE,
+                    HexBytes("00010004000200000000"), HexBytes("000800010100000f")));
+                Thread.Sleep(100);
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x01FE,
+                    HexBytes("00020004000200000000"), HexBytes("0008000101000001")));
+                WriteKFrame(stream, HexBytes("017c000200060000000c0000001417960200010000070000000a"));
+                Thread.Sleep(100);
+                WriteKFrame(stream, HexBytes("07a700020005000000090000001004b600000100000700"));
+
+                // Macro catalog and macro status subscriptions over TCP.
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0208,
+                    HexBytes("00010004000200000000"), HexBytes("0023000177000000")));
+                WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x0234,
+                    HexBytes("00010004000200000000"), HexBytes("002f000077000000")));
+                Thread.Sleep(200);
+                if (cancel.IsCancellationRequested || _disposed) break;
+
+                _kframeReady = true;
+                _connected = true;
+                _status = $"Native K-Frame connected at {_host}:{_port}";
+                retryDelay = TimeSpan.FromSeconds(2);
+
+                // Source name, AUX and M/E subscriptions are paced at 50 ms so the frame's
+                // CPL scheduler is not overflowed; they are sent while the read loop runs.
+                var queue = new Queue<byte[]>();
+                ushort sequence = 1;
+                ushort subId = 0x0100;
+                queue.Enqueue(KFrameCpl.BuildSourceDefSubscription(sequence++));
+                queue.Enqueue(KFrameCpl.BuildSourceNameSubscription(sequence++));
+                for (var bus = 0; bus < 96; bus++)
+                    queue.Enqueue(KFrameCpl.BuildAuxSubscription(sequence++, subId++, bus));
+                for (var busCode = 0; busCode <= 3; busCode++)
+                    for (var me = 0; me <= 4; me++)
+                        queue.Enqueue(KFrameCpl.BuildMeBusSubscription(sequence++, subId++, (busCode << 4) | me));
+                for (var key = 0; key < 6; key++)
+                    for (var me = 0; me < 5; me++)
+                        queue.Enqueue(KFrameCpl.BuildKeyerSubscription(sequence++, subId++, 0x08000000u + (uint)((key << 4) | me)));
+
+                var sessionBuffer = Array.Empty<byte>();
+                var chunk = new byte[4096];
+                var nextSubscription = DateTime.UtcNow;
+                var nextHeartbeat = DateTime.UtcNow.AddSeconds(8);
+                var lastData = DateTime.UtcNow;
+                while (!cancel.IsCancellationRequested && !_disposed && client.Connected)
+                {
+                    var now = DateTime.UtcNow;
+                    if (queue.Count > 0 && now >= nextSubscription)
+                    {
+                        var packet = queue.Dequeue();
+                        // DATA subscribe packets carry a 4-byte UDP header; TCP wraps the body.
+                        WriteKFrame(stream, packet.AsSpan(4).ToArray());
+                        nextSubscription = now.AddMilliseconds(50);
+                    }
+                    else if (now >= nextHeartbeat)
+                    {
+                        WriteKFrame(stream, KFrameCpl.BuildSubscribePayload(0x01FE,
+                            HexBytes("00020004000200000000"), HexBytes("0008000101000001")));
+                        nextHeartbeat = now.AddSeconds(8);
+                    }
+                    if (now - lastData > TimeSpan.FromSeconds(30))
+                        throw new IOException("no data from frame for 30 s");
+
+                    int read;
+                    try { read = stream.Read(chunk, 0, chunk.Length); }
+                    catch (IOException ex) when (ex.InnerException is SocketException se
+                        && se.SocketErrorCode == SocketError.TimedOut)
+                    {
+                        continue;
+                    }
+                    catch (IOException) { break; }
+                    if (read <= 0) break;
+                    lastData = DateTime.UtcNow;
+                    var merged = new byte[sessionBuffer.Length + read];
+                    Buffer.BlockCopy(sessionBuffer, 0, merged, 0, sessionBuffer.Length);
+                    Buffer.BlockCopy(chunk, 0, merged, sessionBuffer.Length, read);
+                    sessionBuffer = merged;
+                    foreach (var frame in KFrameCpl.ReadSessionFrames(ref sessionBuffer))
+                    {
+                        foreach (var change in KFrameCpl.ParsePayload(frame, _kframeState))
+                            Raise(change.ControlId, change.Value);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { break; }
+            catch (SocketException ex)
+            {
+                _status = $"Native K-Frame: {_host}:{_port} not reachable ({ex.SocketErrorCode}); retrying…";
+            }
+            catch (Exception ex)
+            {
+                _status = $"Native K-Frame: {_host}:{_port} stopped ({ex.Message}); retrying…";
+            }
+            finally
+            {
+                _kframeReady = false;
+                _connected = false;
+                lock (_sendGate)
+                {
+                    if (ReferenceEquals(_kframeStream, stream)) _kframeStream = null;
+                }
+            }
+            if (cancel.IsCancellationRequested || _disposed) break;
+            try { Task.Delay(retryDelay, cancel).Wait(cancel); } catch { break; }
+        }
+    }
+
+    void WriteKFrame(NetworkStream stream, byte[] payload)
+    {
+        lock (_sendGate)
+        {
+            var frame = KFrameCpl.BuildSessionFrame(payload);
+            stream.Write(frame, 0, frame.Length);
+        }
+    }
+
+    static bool WaitForKFrameAuth(NetworkStream stream, CancellationToken cancel)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var buffer = Array.Empty<byte>();
+        var chunk = new byte[2048];
+        while (DateTime.UtcNow < deadline && !cancel.IsCancellationRequested)
+        {
+            try
+            {
+                var read = stream.Read(chunk, 0, chunk.Length);
+                if (read <= 0) return false;
+                var merged = new byte[buffer.Length + read];
+                Buffer.BlockCopy(buffer, 0, merged, 0, buffer.Length);
+                Buffer.BlockCopy(chunk, 0, merged, buffer.Length, read);
+                buffer = merged;
+                if (KFrameCpl.ReadSessionFrames(ref buffer).Count > 0) return true;
+            }
+            catch (IOException ex) when (ex.InnerException is SocketException se
+                && se.SocketErrorCode == SocketError.TimedOut)
+            {
+                continue;
+            }
+            catch (IOException) { return false; }
+        }
+        return false;
+    }
+
+    static byte[] HexBytes(string hex)
+    {
+        var bytes = new byte[hex.Length / 2];
+        for (var i = 0; i < bytes.Length; i++)
+            bytes[i] = byte.Parse(hex.AsSpan(i * 2, 2), System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture);
+        return bytes;
     }
 
     /// <summary>

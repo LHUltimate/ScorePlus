@@ -42,17 +42,17 @@ public sealed class SwitcherConsoleWindow : Window
     readonly ComboBox _nativeDeviceBox = new()
     {
         MinWidth = 170, MinHeight = 28, Margin = new Thickness(0, 0, 8, 6), VerticalContentAlignment = VerticalAlignment.Center,
-        ToolTip = "Native network control: connect to a Blackmagic ATEM or Grass Valley switcher over its own protocol so its program, preview and T-bar changes drive this console."
+        ToolTip = "Native network control: connect to a Blackmagic ATEM, a Grass Valley GVG-100 switcher, or a Grass Valley K-Frame / X-Frame / XP-Frame over CPL on TCP 5000. K-Frame commands also drive the frame from bindings."
     };
     readonly TextBox _nativeHostBox = new()
     {
         Width = 120, MinHeight = 28, Margin = new Thickness(0, 0, 4, 6), VerticalContentAlignment = VerticalAlignment.Center,
-        ToolTip = "IP address or host name of the ATEM or Grass Valley switcher"
+        ToolTip = "IP address or host name of the ATEM, Grass Valley or K-Frame frame"
     };
     readonly TextBox _nativePortBox = new()
     {
         Width = 64, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
-        ToolTip = "Native network port (0 uses the protocol default: 9910 for ATEM, 12345 for Grass Valley)"
+        ToolTip = "Native network port (0 uses the protocol default: 9910 for ATEM, 12345 for Grass Valley, 5000 for K-Frame CPL)"
     };
     readonly CheckBox _serialToggle = new() { Content = "Serial", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) };
     readonly TextBox _serialPortBox = new() { Width = 78, MinHeight = 28, Margin = new Thickness(0, 0, 4, 6), VerticalContentAlignment = VerticalAlignment.Center };
@@ -210,7 +210,8 @@ public sealed class SwitcherConsoleWindow : Window
         {
             new NativeDeviceChoice(SwitcherNativeDevice.None, "None"),
             new NativeDeviceChoice(SwitcherNativeDevice.BlackmagicAtem, "Blackmagic ATEM"),
-            new NativeDeviceChoice(SwitcherNativeDevice.GrassValley, "Grass Valley")
+            new NativeDeviceChoice(SwitcherNativeDevice.GrassValley, "Grass Valley GVG-100"),
+            new NativeDeviceChoice(SwitcherNativeDevice.KFrame, "Grass Valley K-Frame (CPL)")
         };
         _nativeDeviceBox.SelectedIndex = 0;
         connectionRow.Children.Add(_nativeDeviceBox);
@@ -405,6 +406,13 @@ public sealed class SwitcherConsoleWindow : Window
         if (_summary is null) return;
         try { _summary.Text = _actions.Summary?.Invoke() ?? "Program ready"; }
         catch { _summary.Text = "Program summary unavailable"; }
+        // When a connected K-Frame sends its source names, refresh the LED plates that show them.
+        var version = _service.KFrameNamesVersion;
+        if (version != _kframeNamesVersion)
+        {
+            _kframeNamesVersion = version;
+            foreach (var controlId in _ledDisplays.Keys.ToArray()) UpdateLed(controlId);
+        }
     }
 
     void RefreshConnectionFields()
@@ -669,8 +677,17 @@ public sealed class SwitcherConsoleWindow : Window
     {
         var binding = _service.Document.BindingFor(controlId);
         if (binding is { LedLabel.Length: > 0 }) return binding.LedLabel;
+        // A K-Frame crosspoint button shows the frame's own source name when the binding has no LED label.
+        if (binding?.Command == SwitcherCommandKind.KFrameCrosspoint
+            && KFrameCpl.TryReadNumber(binding.Target, 1, 850, out var frameSource))
+        {
+            var frameName = _service.KFrameSourceLabel(frameSource);
+            if (frameName.Length > 0) return frameName;
+        }
         return fallback;
     }
+
+    int _kframeNamesVersion = -1;
 
     void UpdateLed(string controlId)
     {
@@ -1042,6 +1059,10 @@ public sealed class SwitcherConsoleWindow : Window
                 var info = SwitcherCommands.Info(command);
                 IReadOnlyList<string> items = info.TargetKind switch
                 {
+                    "kframe-sources" => SafeList(_actions.KFrameSources),
+                    "kframe-macros" => SafeList(_actions.KFrameMacros),
+                    "kframe-transitions" => KFrameCpl.TransitionTargets,
+                    "kframe-aux" => KFrameCpl.AuxTargets,
                     "cameras" => SafeList(_actions.Cameras),
                     "layouts" => SafeList(_actions.Layouts),
                     "macros" => SafeList(_actions.Macros),
@@ -1061,11 +1082,14 @@ public sealed class SwitcherConsoleWindow : Window
                 };
                 targetBox.ItemsSource = items;
                 targetBox.Text = current?.Target ?? "";
-                targetBox.IsEnabled = info.TargetKind.Length > 0 || command is SwitcherCommandKind.RunMacro or SwitcherCommandKind.SetTransition or SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel;
+                targetBox.IsEnabled = info.TargetKind.Length > 0 || command is SwitcherCommandKind.RunMacro or SwitcherCommandKind.SetTransition or SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel
+                    or SwitcherCommandKind.KFrameEMem or SwitcherCommandKind.KFramePanelMem;
                 targetBox.ToolTip = info.Hint;
                 var secondKind = info.Target2Kind ?? "";
                 IReadOnlyList<string> secondItems = secondKind switch
                 {
+                    "kframe-buses" => KFrameCpl.CrosspointTargets,
+                    "kframe-sources" => SafeList(_actions.KFrameSources),
                     "replay-fills" => SafeList(_actions.ReplayFills),
                     "camera-fills" => SafeList(_actions.CameraSwitchFills),
                     "layouts" => SafeList(_actions.Layouts),
@@ -1079,6 +1103,8 @@ public sealed class SwitcherConsoleWindow : Window
                     "replay-fills" or "camera-fills" => "Fill",
                     "layouts" => "Layout",
                     "layout-states" => "State",
+                    "kframe-buses" => "Bus / keyer",
+                    "kframe-sources" => "Source",
                     _ => "Second target"
                 };
                 target2Box.ItemsSource = secondItems;
@@ -1088,6 +1114,8 @@ public sealed class SwitcherConsoleWindow : Window
                 {
                     "replay-fills" or "camera-fills" => "Fill letter A–L to load the camera into (empty uses the selected fill)",
                     "layouts" => "Layout id, name or number (empty uses the preview layout)",
+                    "kframe-buses" => "K-Frame target bus or keyer: PGM-A, ME1-B, ME2-K1 (empty uses PGM-A)",
+                    "kframe-sources" => "K-Frame source number or name",
                     _ => "Optional second target"
                 };
                 UpdateSweepVisibility(command);

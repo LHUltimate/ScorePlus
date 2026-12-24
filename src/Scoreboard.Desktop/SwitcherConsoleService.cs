@@ -104,6 +104,12 @@ public sealed class SwitcherConsoleActions
     public Func<IReadOnlyList<string>>? ReplayFills { get; set; }
     /// <summary>Camera Switch fills (A..L) for the camera switch command.</summary>
     public Func<IReadOnlyList<string>>? CameraSwitchFills { get; set; }
+    /// <summary>Target picker entries for K-Frame frame sources (frame's own source names when connected).</summary>
+    public Func<IReadOnlyList<string>>? KFrameSources { get; set; }
+    /// <summary>Target picker entries for K-Frame frame macros (frame's own macro names when connected).</summary>
+    public Func<IReadOnlyList<string>>? KFrameMacros { get; set; }
+    /// <summary>Sends a K-Frame native command (crosspoint, CUT/AUTO, macro, AUX, E-MEM, panel memory).</summary>
+    public Func<SwitcherActionRequest, string>? KFrameCommand { get; set; }
     /// <summary>Receives every executed action's one-line result for the host status bar.</summary>
     public Action<string>? Status { get; set; }
 
@@ -257,6 +263,16 @@ public sealed class SwitcherConsoleActions
                     if (StreamStop is null) return "Stream not attached";
                     StreamStop();
                     break;
+                case SwitcherCommandKind.KFrameCrosspoint:
+                case SwitcherCommandKind.KFrameCut:
+                case SwitcherCommandKind.KFrameAuto:
+                case SwitcherCommandKind.KFrameMacro:
+                case SwitcherCommandKind.KFrameMacroStop:
+                case SwitcherCommandKind.KFrameAux:
+                case SwitcherCommandKind.KFrameEMem:
+                case SwitcherCommandKind.KFramePanelMem:
+                    if (KFrameCommand is null) return "K-Frame not attached";
+                    return KFrameCommand(request);
                 default:
                     return "Not bound";
             }
@@ -1027,6 +1043,73 @@ public sealed class SwitcherConsoleService : IDisposable
     {
         if (_disposed) return;
         ProcessControl(controlId, value, "native");
+    }
+
+    /// <summary>Target picker entries for K-Frame sources: the frame's own source names when connected.</summary>
+    public IReadOnlyList<string> KFrameSourceChoices() =>
+        _native?.KFrameState.SourceChoices() ?? new KFrameState().SourceChoices();
+
+    /// <summary>Target picker entries for K-Frame macros: the frame's own macro names when connected.</summary>
+    public IReadOnlyList<string> KFrameMacroChoices() =>
+        _native?.KFrameState.MacroChoices() ?? new KFrameState().MacroChoices();
+
+    /// <summary>Frame source name for an LED plate (empty when the frame is not connected or has no name).</summary>
+    public string KFrameSourceLabel(int source) => _native?.KFrameState.SourceName(source) ?? "";
+
+    /// <summary>Changes whenever the connected frame sends source or macro names (for LED refresh).</summary>
+    public int KFrameNamesVersion => _native?.KFrameState.LabelsVersion ?? 0;
+
+    /// <summary>Runs one K-Frame command binding against the connected frame and returns a one-line result.</summary>
+    public string ExecuteKFrame(SwitcherActionRequest request)
+    {
+        if (request is null) return "";
+        var native = _native;
+        if (native is null || Document.NativeDevice != SwitcherNativeDevice.KFrame)
+            return "K-Frame is not connected. Choose Native: Grass Valley K-Frame (CPL), set the frame address and apply.";
+        var target = (request.Target ?? "").Trim();
+        var second = (request.Target2 ?? "").Trim();
+        try
+        {
+            switch (request.Command)
+            {
+                case SwitcherCommandKind.KFrameCrosspoint:
+                    if (!KFrameCpl.TryReadNumber(target, 1, 809, out var source))
+                        return "K-Frame: choose a source 1-809.";
+                    return native.SendKFrameCrosspoint(second.Length == 0 ? "PGM-A" : second, source);
+                case SwitcherCommandKind.KFrameCut:
+                    return native.SendKFrameTransition(target.Length == 0 ? "PGM" : target, auto: false);
+                case SwitcherCommandKind.KFrameAuto:
+                    return native.SendKFrameTransition(target.Length == 0 ? "PGM" : target, auto: true);
+                case SwitcherCommandKind.KFrameMacro:
+                    if (!KFrameCpl.TryReadNumber(target, 1, 999, out var macro))
+                        return "K-Frame: choose a macro 1-999.";
+                    return native.SendKFrameMacro(macro);
+                case SwitcherCommandKind.KFrameMacroStop:
+                    if (!KFrameCpl.TryReadNumber(target, 1, 999, out var stopMacro))
+                        return "K-Frame: choose a macro 1-999.";
+                    return native.SendKFrameMacro(stopMacro, stop: true);
+                case SwitcherCommandKind.KFrameAux:
+                    if (!KFrameCpl.TryReadNumber(target, 1, 96, out var aux))
+                        return "K-Frame: choose an AUX 1-96.";
+                    if (!KFrameCpl.TryReadNumber(second, 1, 850, out var auxSource))
+                        return "K-Frame: choose an AUX source 1-850 as the second target.";
+                    return native.SendKFrameAux(aux, auxSource);
+                case SwitcherCommandKind.KFrameEMem:
+                    if (!KFrameCpl.TryReadNumber(target, 0, 999, out var register))
+                        return "K-Frame: choose an E-MEM register 0-999.";
+                    return native.SendKFrameEMem(register);
+                case SwitcherCommandKind.KFramePanelMem:
+                    if (!KFrameCpl.TryReadNumber(target, 1, 99, out var panelRegister))
+                        return "K-Frame: choose a panel memory register 1-99.";
+                    return native.SendKFramePanelMem(panelRegister);
+                default:
+                    return "Not a K-Frame command.";
+            }
+        }
+        catch (Exception ex)
+        {
+            return $"K-Frame command failed: {ex.Message}";
+        }
     }
 
     string StartNetworkListener()

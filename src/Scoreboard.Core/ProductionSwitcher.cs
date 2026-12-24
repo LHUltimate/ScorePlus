@@ -11,7 +11,9 @@ public enum SwitcherNativeDevice
 {
     None,
     BlackmagicAtem,
-    GrassValley
+    GrassValley,
+    /// <summary>Grass Valley K-Frame / X-Frame / XP-Frame over CPL on TCP 5000 (V16+/V18).</summary>
+    KFrame
 }
 
 /// <summary>Which MIDI display protocol carries LED labels to a physical console.</summary>
@@ -152,7 +154,23 @@ public enum SwitcherCommandKind
     /// <summary>Load a camera into a Camera Switch fill. Target is the camera; Target2 is the fill letter/number.</summary>
     SetCameraSwitchCamera,
     /// <summary>Change/take a layout state. Target is the state; Target2 is the layout (empty = preview/on-air display layout).</summary>
-    SetLayoutState
+    SetLayoutState,
+    /// <summary>Grass Valley K-Frame CPL: route a source to any bus or keyer. Target is the source; Target2 is the bus/keyer (PGM-A, ME1-B, ME2-K1).</summary>
+    KFrameCrosspoint,
+    /// <summary>Grass Valley K-Frame CPL: CUT a transition target (PGM, ME1..ME4 or a keyer such as ME1-K2).</summary>
+    KFrameCut,
+    /// <summary>Grass Valley K-Frame CPL: AUTO transition on a target (PGM, ME1..ME4 or a keyer).</summary>
+    KFrameAuto,
+    /// <summary>Grass Valley K-Frame CPL: play a frame macro by number (1-999).</summary>
+    KFrameMacro,
+    /// <summary>Grass Valley K-Frame CPL: stop a frame macro by number (1-999).</summary>
+    KFrameMacroStop,
+    /// <summary>Grass Valley K-Frame CPL: route a source to an AUX bus. Target is the AUX (1-96); Target2 is the source.</summary>
+    KFrameAux,
+    /// <summary>Grass Valley K-Frame CPL: recall an E-MEM register (0-999).</summary>
+    KFrameEMem,
+    /// <summary>Grass Valley K-Frame CPL: recall a panel memory register (1-99).</summary>
+    KFramePanelMem
 }
 
 /// <summary>One binding: what a single control does.</summary>
@@ -253,7 +271,15 @@ public static class SwitcherCommands
         new(SwitcherCommandKind.ReplayStepBack, "Step replay back", "", "Each press moves the Replay Switch fill further back from live by the step in seconds (default 5). Two presses = 10 s back, four presses = 20 s back."),
         new(SwitcherCommandKind.SetReplayCamera, "Replay camera", "cameras", "Load a camera into a Replay Switch fill (second target picks A–L; empty uses the fill on the desk)", "replay-fills"),
         new(SwitcherCommandKind.SetCameraSwitchCamera, "Camera Switch camera", "cameras", "Load a camera into a Camera Switch fill (second target picks A–L; empty uses the fill on the desk)", "camera-fills"),
-        new(SwitcherCommandKind.SetLayoutState, "Change layout state", "layout-states", "Take a saved layout state on air (second target picks the layout; empty uses the display's layout)", "layouts")
+        new(SwitcherCommandKind.SetLayoutState, "Change layout state", "layout-states", "Take a saved layout state on air (second target picks the layout; empty uses the display's layout)", "layouts"),
+        new(SwitcherCommandKind.KFrameCrosspoint, "K-Frame crosspoint", "kframe-sources", "Route a source to a K-Frame bus or keyer: pick the source, then the bus/keyer (PGM-A, ME1-B, ME2-K1) as the second target"),
+        new(SwitcherCommandKind.KFrameCut, "K-Frame CUT", "kframe-transitions", "Cut on the K-Frame target: PGM or ME1..ME4, or a keyer such as ME1-K2", ""),
+        new(SwitcherCommandKind.KFrameAuto, "K-Frame AUTO", "kframe-transitions", "Run an AUTO transition on the K-Frame target: PGM or ME1..ME4, or a keyer", ""),
+        new(SwitcherCommandKind.KFrameMacro, "K-Frame macro play", "kframe-macros", "Play a macro stored on the K-Frame (macro number 1-999)"),
+        new(SwitcherCommandKind.KFrameMacroStop, "K-Frame macro stop", "kframe-macros", "Stop a macro stored on the K-Frame (macro number 1-999)"),
+        new(SwitcherCommandKind.KFrameAux, "K-Frame AUX route", "kframe-aux", "Route a source to a K-Frame AUX bus: pick the AUX (1-96), then the source as the second target", "kframe-sources"),
+        new(SwitcherCommandKind.KFrameEMem, "K-Frame E-MEM recall", "", "Recall a K-Frame E-MEM register (0-999)"),
+        new(SwitcherCommandKind.KFramePanelMem, "K-Frame panel memory recall", "", "Recall a K-Frame panel memory register (1-99)")
     ];
 
     public static SwitcherCommandChoice Info(SwitcherCommandKind kind) =>
@@ -319,11 +345,11 @@ public sealed class SwitcherConsoleDocument
     public string SerialPort { get; set; } = "";
     public int BaudRate { get; set; } = 9600;
 
-    /// <summary>Native network switcher to listen to (ATEM UDP 9910 or Grass Valley TCP 12345).</summary>
+    /// <summary>Native network switcher to connect to (ATEM UDP 9910, Grass Valley GVG-100 TCP 12345 or K-Frame CPL TCP 5000).</summary>
     public SwitcherNativeDevice NativeDevice { get; set; } = SwitcherNativeDevice.None;
     /// <summary>IP address or host name of the native network switcher.</summary>
     public string NativeHost { get; set; } = "";
-    /// <summary>Native network port; 0 uses the protocol default (ATEM 9910, Grass Valley 12345).</summary>
+    /// <summary>Native network port; 0 uses the protocol default (ATEM 9910, Grass Valley 12345, K-Frame 5000).</summary>
     public int NativePort { get; set; }
 
     /// <summary>Send every LED label to the connected hardware: LABEL lines to line-protocol and
@@ -576,6 +602,47 @@ public static class SwitcherProfiles
             var id = $"macro-{macro}";
             profile.Controls.Add(Button(id, $"PM {macro}", 3, macro - 1, $"Grass Valley macro key {macro}"));
             profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
+    static SwitcherProfile GrassValleyKarreraFrame()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "grass-valley-karrera-frame",
+            Name = "Grass Valley · Karrera frame (CPL)",
+            Vendor = SwitcherVendor.GrassValley,
+            Description = "A Grass Valley Karrera panel wired straight to a K-Frame / X-Frame / XP-Frame over CPL (native device K-Frame, TCP 5000): source buttons route sources to the PGM bus, CUT/AUTO drive the PGM engine, and PM keys play frame macros. Every binding sends frame commands; the real Karrera panel can stay connected at the same time."
+        };
+        for (var source = 1; source <= 12; source++)
+        {
+            var id = $"src-{source}";
+            profile.Controls.Add(Button(id, $"{source}", 0, source - 1, $"Route source {source} to the K-Frame PGM A bus"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.KFrameCrosspoint, source.ToString(CultureInfo.InvariantCulture), target2: "PGM-A"));
+        }
+        profile.Controls.Add(Button("cut", "CUT", 1, 0));
+        profile.Controls.Add(Button("auto", "AUTO", 1, 1));
+        profile.Controls.Add(Button("ftb", "FTB", 1, 2));
+        profile.Controls.Add(Button("next-layout", "LAYOUT +", 1, 3));
+        profile.Controls.Add(Button("prev-layout", "LAYOUT −", 1, 4));
+        profile.Controls.Add(Button("take-layout", "ON AIR", 1, 5));
+        profile.DefaultBindings.Add(Bind("cut", SwitcherCommandKind.KFrameCut, "PGM"));
+        profile.DefaultBindings.Add(Bind("auto", SwitcherCommandKind.KFrameAuto, "PGM"));
+        profile.Controls.Add(Fader("tbar", "T-BAR", 2, 0));
+        profile.Controls.Add(Fader("trans-dur", "TRANS SEC", 2, 1, "Sweeps ScorePlus transition time 0–5 seconds"));
+        profile.DefaultBindings.Add(Bind("trans-dur", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
+        for (var macro = 1; macro <= 6; macro++)
+        {
+            var id = $"macro-{macro}";
+            profile.Controls.Add(Button(id, $"PM {macro}", 3, macro - 1, $"Play K-Frame macro {macro}"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.KFrameMacro, macro.ToString(CultureInfo.InvariantCulture)));
+        }
+        for (var register = 1; register <= 4; register++)
+        {
+            var id = $"emem-{register}";
+            profile.Controls.Add(Button(id, $"E-MEM {register}", 4, register - 1, $"Recall K-Frame E-MEM register {register}"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.KFrameEMem, register.ToString(CultureInfo.InvariantCulture)));
         }
         return profile;
     }
@@ -977,6 +1044,7 @@ public static class SwitcherProfiles
         BlackmagicExtreme(),
         BlackmagicAdvanced(),
         GrassValleyKarrera(),
+        GrassValleyKarreraFrame(),
         GrassValleyLever(),
         GrassValleyPanel(),
         GenericMidi(),
