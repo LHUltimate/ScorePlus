@@ -52,20 +52,19 @@ public sealed class CameraSwitchWindow : Window
     readonly TextBlock[] _fillStates = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis }).ToArray();
     readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
-    const string TimecodePlaceholder = "--:--:--:--";
     readonly TextBlock[] _fillTimecodes = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock
         {
-            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(0, 2, 0, 0),
-            ToolTip = "The live clock time of the camera frame this fill is showing"
+            ToolTip = "The live clock time of the camera frame this fill is showing, or the current timecode when no camera is loaded"
         }).ToArray();
     readonly TextBlock[] _fillTagTimecodes = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock
         {
-            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 11, FontWeight = FontWeights.Bold,
+            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 11, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, -3, 0, 6),
-            ToolTip = "The live clock time of the camera frame this fill is showing"
+            ToolTip = "The live clock time of the camera frame this fill is showing, or the current timecode when no camera is loaded"
         }).ToArray();
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
     readonly TextBlock _multiviewPage = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
@@ -1573,9 +1572,8 @@ public sealed class CameraSwitchWindow : Window
         var now = ScoreboardTemplates.TimecodeNow("");
         for (var fill = 0; fill < FillCount; fill++)
         {
-            var text = _entries[fill] is null ? TimecodePlaceholder : now;
-            if (!string.Equals(_fillTimecodes[fill].Text, text, StringComparison.Ordinal)) _fillTimecodes[fill].Text = text;
-            if (!string.Equals(_fillTagTimecodes[fill].Text, text, StringComparison.Ordinal)) _fillTagTimecodes[fill].Text = text;
+            if (!string.Equals(_fillTimecodes[fill].Text, now, StringComparison.Ordinal)) _fillTimecodes[fill].Text = now;
+            if (!string.Equals(_fillTagTimecodes[fill].Text, now, StringComparison.Ordinal)) _fillTagTimecodes[fill].Text = now;
         }
     }
 

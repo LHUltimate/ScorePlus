@@ -64,7 +64,6 @@ public sealed class ReplaySwitchWindow : Window
     // The timecode readout under each fill's tag follows the frame at 50 ms and only touches the
     // text block whose value changed, so a rolling replay stays smooth.
     readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
-    const string TimecodePlaceholder = "--:--:--:--";
     readonly List<(int Index, TextBlock Depth)> _tileDepths = [];
     // When the timed update is on, this is when the cameras were last read.
     DateTime _autoUpdateAt;
@@ -787,9 +786,9 @@ public sealed class ReplaySwitchWindow : Window
         // The real clock time of the frame this fill is showing, right under the tag.
         var timecode = new TextBlock
         {
-            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Text = ScoreboardTemplates.TimecodeNow(""), FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, 0, 0, 6),
-            ToolTip = "The real clock time of the replay frame this fill is showing"
+            ToolTip = "The real clock time of the replay frame this fill is showing, or the current timecode when no camera is selected"
         };
         stack.Children.Add(timecode);
 
@@ -1363,10 +1362,11 @@ public sealed class ReplaySwitchWindow : Window
 
     string FillTimecode(Fill fill)
     {
-        if (!fill.Ready) return TimecodePlaceholder;
+        // With no camera selected for the fill, show the live time of day instead.
+        if (!fill.Ready) return ScoreboardTemplates.TimecodeNow("");
         return FillMoment(fill) is { } moment
             ? ScoreboardTemplates.TimecodeAt(moment, "")
-            : TimecodePlaceholder;
+            : ScoreboardTemplates.TimecodeNow("");
     }
 
     double Depth(int cameraIndex) =>
