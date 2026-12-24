@@ -34,7 +34,7 @@ public static class CameraWallPage
         .tools a{color:var(--accent);text-decoration:none;border:1px solid #2b6654;border-radius:6px;padding:4px 8px}
         main{flex:1;min-height:0;padding:6px;overflow:hidden;display:flex;flex-direction:column;gap:6px}
         #wall{flex:1;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));grid-auto-rows:1fr;gap:6px}
-        #banner{flex:0 0 auto;display:flex;flex-direction:column;gap:4px}
+        #banner{flex:0 0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
         .bannerStrip{position:relative;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;padding:8px 18px;background:#000000;border-radius:4px}
         .tile{position:relative;min-height:130px;background:#000;border:2px solid var(--line);border-radius:7px;overflow:hidden;cursor:pointer}
         .tile.selected{border-color:var(--accent);box-shadow:0 0 0 1px #0b5a45 inset}
@@ -101,6 +101,32 @@ public static class CameraWallPage
           // Only a family name reaches CSS: a stored file-backed font source is reduced to its family.
           function fontCss(name){var raw=String(name||'');var hash=raw.lastIndexOf('#');if(hash>=0&&hash<raw.length-1)raw=raw.substring(hash+1);else if(/^file:/i.test(raw.trim()))raw='';var clean=raw.replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
           function isBottomText(item){return !!item&&item.kind==='text'&&item.textBottom===true;}
+          // How many columns the wall grid really has at this width, so the bottom banner wraps
+          // exactly like the desktop wall (same count as the grid tracks).
+          function wallColumnCount(){
+            if(window.innerWidth<=700)return 2;
+            try{
+              var tracks=(getComputedStyle(wall).gridTemplateColumns||'').trim();
+              if(tracks&&tracks.indexOf('repeat')<0&&tracks.indexOf('minmax')<0&&tracks!=='none'){
+                var parts=tracks.split(/\s+/).filter(function(x){return x;});
+                if(parts.length)return parts.length;
+              }
+            }catch(e){}
+            var width=wall.clientWidth||0;
+            if(width<=0)return 1;
+            var count=Math.max(1,Math.floor((width+6)/(230+6)));
+            if(wall.children.length>0)count=Math.min(count,wall.children.length);
+            return Math.max(1,count);
+          }
+          // Bottom text tiles sit side by side across the wall (first in the list = leftmost);
+          // when there are more of them than the wall's columns the rest wrap below.
+          function layoutBanner(){
+            var strips=banner.children.length;
+            if(!strips){banner.style.gridTemplateColumns='';return;}
+            var columns=strips<=1?1:Math.min(strips,wallColumnCount());
+            var template='repeat('+Math.max(1,columns)+',minmax(0,1fr))';
+            if(banner.style.gridTemplateColumns!==template)banner.style.gridTemplateColumns=template;
+          }
           function styleText(el,item,autoSize){el.textContent=item.text||item.label||'';el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');}
           function isFillSource(kind){return /^(clips|replay|camera)-[a-l]$/.test(String(kind||''));}
           function imageFor(item,live){
@@ -150,13 +176,16 @@ public static class CameraWallPage
                 });
                 wall.appendChild(tile);imageNodes[index]={tile:tile,imgs:isText?[]:[img,incoming],active:0,src:'',name:name,item:item};
               });
-              // Text docked to the bottom is a full-width strip under the grid, not a tile cell.
+              // Text docked to the bottom is a strip under the grid, not a tile cell. Several
+              // bottom tiles share a row (tile order left to right) and wrap below when the wall
+              // has fewer columns than bottom tiles; one tile stays full width.
               bannerItems.forEach(function(item){
                 var strip=document.createElement('div');strip.className='bannerStrip';
                 styleText(strip,item,'clamp(18px,5vmin,56px)');
                 banner.appendChild(strip);
               });
             }
+            layoutBanner();
             items.forEach(function(item,index){
               var node=imageNodes[index];if(!node)return;
               node.tile.classList.toggle('selected',useTiles()?index===tileIndex:item.camera===state.selected);
@@ -263,6 +292,7 @@ public static class CameraWallPage
             else if(id==='replay.playpause')act({a:'toggle'});
           }
           labels.addEventListener('change',function(){act({a:'labels',value:labels.checked?'1':'0'});});
+          window.addEventListener('resize',layoutBanner);
           document.addEventListener('keydown',function(e){
             if(['INPUT','TEXTAREA','SELECT'].indexOf(document.activeElement.tagName)>=0)return;
             var action=boundAction(e);

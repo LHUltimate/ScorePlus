@@ -39,6 +39,9 @@ public sealed class MultiviewLayoutDocument
     public string Format { get; set; } = FormatName;
     public int Version { get; set; } = 1;
     public string Name { get; set; } = "";
+    /// <summary>The wall's DEFAULT CELL column preset: 2 or 4 columns; 0 keeps the current wall's
+    /// choice (also what older .spml files without the field mean).</summary>
+    public int Columns { get; set; }
     public List<MultiviewLayoutTile> Tiles { get; set; } = [];
 }
 

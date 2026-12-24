@@ -73,8 +73,9 @@ public sealed class MultiviewWindow : Window
     /// Nothing in this file sends it; the node service can subscribe when it is available.</summary>
     public static event Action<string>? WallChanged;
 
-    /// <summary>Opens another multiview beside the ones already open. Each wall has its own tiles
-    /// and focus; the saved preference is shared, so a new one starts from the same wall.</summary>
+    /// <summary>Opens another multiview beside the ones already open. A new wall starts from the
+    /// saved preference wall, then keeps its own tiles and column choice: edits, imports and
+    /// exports in one window never reach the others.</summary>
     public static MultiviewWindow? OpenAnother()
     {
         if (_factory is null) return null;
@@ -222,11 +223,11 @@ public sealed class MultiviewWindow : Window
     // The wall itself: one UniformGrid stretching every camera to fill the window with no chrome.
     readonly Grid _wall = new() { Background = Brushes.Black, ClipToBounds = true };
     readonly SpanningUniformGrid _wallTiles = new();
-    // Text tiles marked bottom dock here as a full-width strip along the bottom edge of the wall,
-    // above the tiles, instead of taking a cell in the grid.
-    readonly StackPanel _bottomBanner = new()
+    // Text tiles marked bottom dock here as a strip along the bottom edge of the wall, above the
+    // tiles, instead of taking a cell in the grid. Several bottom tiles sit side by side and wrap
+    // onto the next line when the wall has fewer columns.
+    readonly Grid _bottomBanner = new()
     {
-        Orientation = Orientation.Vertical,
         VerticalAlignment = VerticalAlignment.Bottom,
         HorizontalAlignment = HorizontalAlignment.Stretch,
         Visibility = Visibility.Collapsed
@@ -305,6 +306,11 @@ public sealed class MultiviewWindow : Window
     Brush? _dropOriginalBackground;
     bool _showLabels;
     int _focusedIndex;
+    // This window's own DEFAULT CELL column choice (0 automatic, 2 or 4 fixed columns). A second
+    // or third wall keeps its own choice instead of following the first window.
+    int _columns;
+    // Guards the size picker while its selection is set from code (import, shared wall, inbox).
+    bool _sizeBoxLoading;
     bool _maximized;
     /// <summary>Off after Escape, so the wall is a clean picture with no green outline on it.</summary>
     bool _showSelection = true;
@@ -356,6 +362,7 @@ public sealed class MultiviewWindow : Window
         _program = program;
         _automation = automation;
         _playback = playback;
+        _columns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
         // This is the recipe for an identical wall: another window needs no extra arguments.
         _factory = () => new MultiviewWindow(session, preferences, catalog, engine, publishedEngine, program, automation, playback);
         OpenWalls.Add(this);
@@ -403,7 +410,8 @@ public sealed class MultiviewWindow : Window
         ApplyPalette(preferences.Theme);
         // The window-wide theme pass runs on Loaded and paints every TextBlock; re-apply the few
         // bespoke pieces afterwards so the title and hint never wash out into the black wall.
-        Loaded += (_, _) => { ApplyPalette(preferences.Theme); Focus(); ApplyWallInbox(); };
+        // Only the first open wall follows the shared inbox; a second window keeps its own wall.
+        Loaded += (_, _) => { ApplyPalette(preferences.Theme); Focus(); if (IsPrimary) ApplyWallInbox(); };
     }
 
     UIElement BuildChrome()
@@ -489,7 +497,7 @@ public sealed class MultiviewWindow : Window
             Content = "New window",
             Padding = new Thickness(12, 6, 12, 6),
             Margin = new Thickness(0, 0, 6, 0),
-            ToolTip = "Open another multiview beside this one. Both share the saved wall."
+            ToolTip = "Open another multiview beside this one. The new window starts from the saved wall and then keeps its own tiles."
         };
         another.Click += (_, _) => OpenAnother();
         layoutActions.Children.Add(saveLayout);
@@ -507,15 +515,20 @@ public sealed class MultiviewWindow : Window
             new SizeChoice(2, "Quarter screen · 2 × 2"),
             new SizeChoice(4, "Quarter of a quarter · 4 × 4")
         };
-        _sizeBox.SelectedItem = (_sizeBox.ItemsSource as IEnumerable<SizeChoice>)!
-            .FirstOrDefault(choice => choice.Columns == _preferences.MultiviewColumns);
-        if (_sizeBox.SelectedItem is null) _sizeBox.SelectedIndex = 0;
+        SelectSizeChoice(_columns);
         _sizeBox.SelectionChanged += (_, _) =>
         {
+            if (_sizeBoxLoading) return;
             if (_sizeBox.SelectedItem is not SizeChoice choice) return;
-            _preferences.MultiviewColumns = choice.Columns;
-            PreferencesStore.Save(_preferences);
+            if (choice.Columns == _columns) return;
+            _columns = choice.Columns;
+            if (IsPrimary)
+            {
+                _preferences.MultiviewColumns = choice.Columns;
+                PreferencesStore.Save(_preferences);
+            }
             UpdateWallColumns();
+            BuildBottomBanner();
         };
         layoutActions.Children.Add(_sizeBox);
 
@@ -603,6 +616,24 @@ public sealed class MultiviewWindow : Window
         public override string ToString() => Label;
     }
 
+    /// <summary>True for the first open wall. It owns the saved preference wall, the shared inbox,
+    /// the browser/node wall and Work Together's shared wall; a second or third wall stays local.
+    /// </summary>
+    bool IsPrimary => ReferenceEquals(OpenWalls.FirstOrDefault(), this);
+
+    /// <summary>Shows a DEFAULT CELL choice in the picker without running its change handler.</summary>
+    void SelectSizeChoice(int columns)
+    {
+        _sizeBoxLoading = true;
+        try
+        {
+            _sizeBox.SelectedItem = (_sizeBox.ItemsSource as IEnumerable<SizeChoice>)?
+                .FirstOrDefault(choice => choice.Columns == columns);
+            if (_sizeBox.SelectedItem is null) _sizeBox.SelectedIndex = 0;
+        }
+        finally { _sizeBoxLoading = false; }
+    }
+
     void UpdateWallColumns()
     {
         if (_maximized)
@@ -610,15 +641,16 @@ public sealed class MultiviewWindow : Window
             _wallTiles.Columns = 1;
             _wallTiles.Rows = 1;
             ApplyTileSpans();
+            BuildBottomBanner();
             return;
         }
         // A wall fixed to two or four columns shows one source per cell when every tile is small,
         // and a large tile gets a 2 × 2 block in a wall of four or more columns. Rows are left to
         // fit the tiles and their spans, so a large tile adds a row instead of being squashed back
         // to one cell.
-        if (_preferences.MultiviewColumns is 2 or 4)
+        if (_columns is 2 or 4)
         {
-            var columns = _preferences.MultiviewColumns;
+            var columns = _columns;
             var spans = WallTiles().Select(tile => AllowedSpanFor(tile, columns)).ToList();
             // Keep the square wall shape for the presets. Packing is computed from the real spans
             // and grows a row when the tiles need it; it never falls back to overlapping cells.
@@ -626,6 +658,7 @@ public sealed class MultiviewWindow : Window
             _wallTiles.Columns = columns;
             _wallTiles.Rows = rows;
             ApplyTileSpans();
+            BuildBottomBanner();
             return;
         }
         var hasLarge = WallTiles().Any(tile => tile.Size >= 2);
@@ -638,6 +671,7 @@ public sealed class MultiviewWindow : Window
             _wallTiles.Columns = columns;
             _wallTiles.Rows = Math.Max(4, SpanningUniformGrid.RequiredRows(columns, spans, 4));
             ApplyTileSpans();
+            BuildBottomBanner();
             return;
         }
         var count = Math.Max(1, WallTiles().Count);
@@ -661,6 +695,7 @@ public sealed class MultiviewWindow : Window
         _wallTiles.Columns = bestColumns;
         _wallTiles.Rows = 0;
         ApplyTileSpans();
+        BuildBottomBanner();
     }
 
     void ApplyPalette(string theme)
@@ -730,15 +765,21 @@ public sealed class MultiviewWindow : Window
         catch { return ""; }
     }
 
+    /// <summary>The window that represents the wall to the outside world: the first loaded wall,
+    /// else the first open one. A second or third window is never overwritten by an outside wall.</summary>
+    static MultiviewWindow? SharedWallOwner() =>
+        OpenWalls.FirstOrDefault(window => window.IsLoaded) ?? OpenWalls.FirstOrDefault();
+
     /// <summary>
-    /// Applies a peer's shared wall to every open wall and saves it as the inbox wall for the next
-    /// one. It never raises <see cref="WallChanged"/>, so a peer's wall is not echoed back out.
+    /// Applies a peer's shared wall to the first open wall only and saves it as the inbox wall for
+    /// the next one. It never raises <see cref="WallChanged"/>, so a peer's wall is not echoed
+    /// back out, and other open windows keep their own walls.
     /// </summary>
     public static bool ApplySharedJson(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return false;
-        var applied = false;
-        foreach (var window in OpenWalls.ToArray()) applied |= window.ApplyWall(json);
+        var window = SharedWallOwner();
+        var applied = window is not null && window.ApplyWall(json);
         return WriteSharedInbox(json) || applied;
     }
 
@@ -936,6 +977,7 @@ public sealed class MultiviewWindow : Window
             var document = new MultiviewLayoutDocument
             {
                 Name = Path.GetFileNameWithoutExtension(dialog.FileName),
+                Columns = _columns is 2 or 4 ? _columns : 0,
                 Tiles = _tiles.Select(tile =>
                 {
                     var display = tile.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
@@ -1030,9 +1072,16 @@ public sealed class MultiviewWindow : Window
             });
         }
         if (imported.Count == 0) imported.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
+        // The column preset travels in the file when present; only this window changes.
+        if (document.Columns is 2 or 4)
+        {
+            _columns = document.Columns;
+            SelectSizeChoice(_columns);
+        }
         _tiles.Clear();
         _tiles.AddRange(imported);
         SaveTiles();
+        UpdateWallColumns();
         RenderTiles();
         _status.Text = $"LAYOUT IMPORTED · {Path.GetFileName(dialog.FileName)} · {_tiles.Count} tiles";
     }
@@ -1155,14 +1204,17 @@ public sealed class MultiviewWindow : Window
 
     void SaveTiles()
     {
-        _preferences.MultiviewTiles = Bindings();
-        PreferencesStore.Save(_preferences);
-        // Tell the other machines (through whatever transport is wired) and the other walls here.
+        // Each window keeps its own wall: nothing here copies it to another open window. Only the
+        // first open wall saves the preference, the shared inbox and the browser/node wall; a
+        // second or third window saves nothing outside itself so it never changes the others.
         var wall = WallJson();
+        if (!IsPrimary) return;
+        _preferences.MultiviewTiles = Bindings();
+        _preferences.MultiviewColumns = _columns;
+        PreferencesStore.Save(_preferences);
         // Keep the latest wall in the shared inbox too, so a Work Together capture while no wall
         // window is open still carries the wall the operator last built.
         WriteSharedInbox(wall);
-        foreach (var other in OpenWalls.Where(other => other != this).ToArray()) other.ApplyWall(wall);
         WallChanged?.Invoke(wall);
     }
 
@@ -1185,17 +1237,17 @@ public sealed class MultiviewWindow : Window
     /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
     public string WallJson() => JsonSerializer.Serialize(new MultiviewWallMessage
     {
-        Columns = _preferences.MultiviewColumns,
+        Columns = _columns,
         Tiles = Bindings()
     });
 
-    /// <summary>Replaces every open wall with the wall described by the text. Returns false when
-    /// the text is not a multiview wall.</summary>
+    /// <summary>Replaces the first open wall with the wall described by the text. Returns false
+    /// when the text is not a multiview wall. Other open windows keep their own walls.</summary>
     public static bool ApplyWallJson(string json)
     {
-        var applied = false;
-        foreach (var window in OpenWalls.ToArray()) applied |= window.ApplyWall(json);
-        return applied;
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        var window = SharedWallOwner();
+        return window is not null && window.ApplyWall(json);
     }
 
     bool ApplyWall(string json)
@@ -1204,16 +1256,22 @@ public sealed class MultiviewWindow : Window
         try { message = JsonSerializer.Deserialize<MultiviewWallMessage>(json); }
         catch { return false; }
         if (message?.Tiles is not { Count: > 0 }) return false;
-        if (message.Columns is 0 or 2 or 4)
+        if (message.Columns is 0 or 2 or 4 && message.Columns != _columns)
         {
-            _preferences.MultiviewColumns = message.Columns;
+            _columns = message.Columns;
+            SelectSizeChoice(_columns);
             UpdateWallColumns();
         }
         SetTilesFrom(message.Tiles);
         // Keep the wall on this machine's next open, without saving through SaveTiles (which would
-        // broadcast it back to peers). The wall is window state, not a personal preference.
-        _preferences.MultiviewTiles = Bindings();
-        try { PreferencesStore.Save(_preferences); } catch { }
+        // broadcast it back to peers). The wall is window state, not a personal preference. Only
+        // the first open wall persists here so a second window's state never leaks into others.
+        if (IsPrimary)
+        {
+            _preferences.MultiviewColumns = _columns;
+            _preferences.MultiviewTiles = Bindings();
+            try { PreferencesStore.Save(_preferences); } catch { }
+        }
         _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
         UpdateWallColumns();
         RenderTiles();
@@ -2109,7 +2167,7 @@ public sealed class MultiviewWindow : Window
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(7, 0, 5, 4),
-            ToolTip = "Draw this text as a full-width strip along the bottom of the wall instead of a tile cell"
+            ToolTip = "Draw this text as a strip along the bottom of the wall instead of a tile cell. Bottom texts sit side by side and wrap below when the wall has fewer columns."
         };
         bottom.Checked += (_, _) =>
         {
@@ -2135,17 +2193,37 @@ public sealed class MultiviewWindow : Window
         return panel;
     }
 
-    /// <summary>Rebuilds the bottom banner from the text tiles that are docked to the bottom edge.</summary>
+    /// <summary>Rebuilds the bottom banner from the text tiles that are docked to the bottom edge.
+    /// The higher a bottom tile sits in the tile list, the higher its priority: it comes first
+    /// (leftmost). Several bottom tiles sit side by side and wrap below the previous ones when the
+    /// wall has fewer columns than bottom text tiles.</summary>
     void BuildBottomBanner()
     {
         _bottomBanner.Children.Clear();
+        _bottomBanner.ColumnDefinitions.Clear();
+        _bottomBanner.RowDefinitions.Clear();
         var banners = _tiles.Where(IsBottomText).ToList();
         if (_editing || _maximized || banners.Count == 0)
         {
             _bottomBanner.Visibility = Visibility.Collapsed;
             return;
         }
-        foreach (var tile in banners) _bottomBanner.Children.Add(BottomBannerStrip(tile));
+        var wallColumns = Math.Max(1, _wallTiles.Columns);
+        // Up to the wall's column count share one row (a single text stays full width); the rest
+        // start a new line below the previous ones.
+        var columns = Math.Min(wallColumns, banners.Count);
+        var rows = (int)Math.Ceiling(banners.Count / (double)columns);
+        for (var column = 0; column < columns; column++)
+            _bottomBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var row = 0; row < rows; row++)
+            _bottomBanner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var index = 0; index < banners.Count; index++)
+        {
+            var strip = BottomBannerStrip(banners[index]);
+            Grid.SetColumn(strip, index % columns);
+            Grid.SetRow(strip, index / columns);
+            _bottomBanner.Children.Add(strip);
+        }
         _bottomBanner.Visibility = Visibility.Visible;
     }
 

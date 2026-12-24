@@ -39,6 +39,10 @@ try
     MultiviewLayoutFiles.Save(multiviewPath,wall);
     var wallAgain=MultiviewLayoutFiles.Load(multiviewPath);
     Check(wallAgain is not null&&wallAgain.Tiles.Count==2&&wallAgain.Tiles[0].LayoutName=="Lower third"&&wallAgain.Tiles[1].CameraName=="Sideline","multiview layouts round-trip through .spml with their displays, layouts and cameras");
+    var textWall=new MultiviewLayoutDocument{Name="Text wall",Columns=4,Tiles=[new MultiviewLayoutTile{Source="text",Size=2,Text="SCORE",TextColor="#FFCC00",TextSize=42,TextBold=true,TextBackground="#112233",TextFont="Segoe UI",TextBottom=true},new MultiviewLayoutTile{Source="preview",Size=1,DisplayId="d1"}]};
+    MultiviewLayoutFiles.Save(multiviewPath,textWall);
+    var textWallAgain=MultiviewLayoutFiles.Load(multiviewPath);
+    Check(textWallAgain is not null&&textWallAgain.Columns==4&&textWallAgain.Tiles.Count==2&&textWallAgain.Tiles[0].Size==2&&textWallAgain.Tiles[0].Text=="SCORE"&&textWallAgain.Tiles[0].TextColor=="#FFCC00"&&textWallAgain.Tiles[0].TextSize==42&&textWallAgain.Tiles[0].TextBold&&textWallAgain.Tiles[0].TextBackground=="#112233"&&textWallAgain.Tiles[0].TextFont=="Segoe UI"&&textWallAgain.Tiles[0].TextBottom&&textWallAgain.Tiles[1].Size==1,"multiview layouts round-trip text tiles, every tile size and the wall columns through .spml");
     File.WriteAllText(multiviewPath,"not a layout");
     Check(MultiviewLayoutFiles.Load(multiviewPath) is null,"a foreign file is rejected instead of replacing the wall");
 }
