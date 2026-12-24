@@ -13,7 +13,7 @@ using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
-public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Text, Blank, ClipFillA, ClipFillB, ReplayPreviewA, ReplayPreviewB }
+public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay, Text, Blank, ClipFillA, ClipFillB, ReplayPreviewA, ReplayPreviewB, ClipFill, ReplayPreviewFill, CameraSwitchFill }
 
 /// <summary>A flattened tile for the browser multiview. It carries the saved source, not the
 /// desktop window's live controls, so a browser page can render the same wall without one open.</summary>
@@ -86,6 +86,8 @@ public sealed class MultiviewWindow : Window
     sealed class TileConfig
     {
         public MultiviewSourceKind Kind { get; set; }
+        /// <summary>Zero-based fill for a Live Clips, Replay Switch or Camera Switch fill source (A=0..L=11).</summary>
+        public int FillIndex { get; set; } = -1;
         public string DisplayId { get; set; } = "";
         public int CameraIndex { get; set; } = -1;
         public string LayoutId { get; set; } = "";
@@ -104,9 +106,107 @@ public sealed class MultiviewWindow : Window
         public override string ToString() => Label;
     }
 
-    sealed record SourceChoice(MultiviewSourceKind Kind, string DisplayId, int CameraIndex, string Label, string LayoutId = "")
+    sealed record SourceChoice(MultiviewSourceKind Kind, string DisplayId, int CameraIndex, string Label, string LayoutId = "", int FillIndex = -1)
     {
         public override string ToString() => Label;
+    }
+
+    const int MaxFills = 12;
+
+    static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, MaxFills - 1))).ToString();
+
+    static bool IsFillKind(MultiviewSourceKind kind) =>
+        kind is MultiviewSourceKind.ClipFillA or MultiviewSourceKind.ClipFillB
+            or MultiviewSourceKind.ReplayPreviewA or MultiviewSourceKind.ReplayPreviewB
+            or MultiviewSourceKind.ClipFill or MultiviewSourceKind.ReplayPreviewFill
+            or MultiviewSourceKind.CameraSwitchFill;
+
+    static int EffectiveFill(MultiviewSourceKind kind, int fillIndex) => kind switch
+    {
+        MultiviewSourceKind.ClipFillA or MultiviewSourceKind.ReplayPreviewA => 0,
+        MultiviewSourceKind.ClipFillB or MultiviewSourceKind.ReplayPreviewB => 1,
+        MultiviewSourceKind.ClipFill or MultiviewSourceKind.ReplayPreviewFill or MultiviewSourceKind.CameraSwitchFill
+            => Math.Clamp(fillIndex, 0, MaxFills - 1),
+        _ => -1
+    };
+
+    static bool TryParseFill(string text, string prefix, out int fill)
+    {
+        fill = -1;
+        if (!text.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var tail = text[prefix.Length..];
+        if (tail.Length != 1) return false;
+        var index = char.ToLowerInvariant(tail[0]) - 'a';
+        if (index < 0 || index >= MaxFills) return false;
+        fill = index;
+        return true;
+    }
+
+    static string SourceName(MultiviewSourceKind kind, int fillIndex = -1) => kind switch
+    {
+        MultiviewSourceKind.ProgramPreview => "preview",
+        MultiviewSourceKind.AudienceOutput => "audience",
+        MultiviewSourceKind.Camera => "camera",
+        MultiviewSourceKind.Replay => "replay",
+        MultiviewSourceKind.ClipFillA => "clips-a",
+        MultiviewSourceKind.ClipFillB => "clips-b",
+        MultiviewSourceKind.ReplayPreviewA => "replay-a",
+        MultiviewSourceKind.ReplayPreviewB => "replay-b",
+        MultiviewSourceKind.ClipFill => "clips-" + FillLetter(fillIndex).ToLowerInvariant(),
+        MultiviewSourceKind.ReplayPreviewFill => "replay-" + FillLetter(fillIndex).ToLowerInvariant(),
+        MultiviewSourceKind.CameraSwitchFill => "camera-" + FillLetter(fillIndex).ToLowerInvariant(),
+        MultiviewSourceKind.Text => "text",
+        _ => "blank"
+    };
+
+    static MultiviewSourceKind ParseSource(string? source, out int fillIndex)
+    {
+        fillIndex = -1;
+        var text = (source ?? "").Trim().ToLowerInvariant();
+        if (TryParseFill(text, "clips-", out fillIndex) || TryParseFill(text, "clip-fill-", out fillIndex)
+            || TryParseFill(text, "clipsfill-", out fillIndex))
+            return fillIndex switch
+            {
+                0 => MultiviewSourceKind.ClipFillA,
+                1 => MultiviewSourceKind.ClipFillB,
+                _ => MultiviewSourceKind.ClipFill
+            };
+        if (TryParseFill(text, "replay-", out fillIndex) || TryParseFill(text, "replay-preview-", out fillIndex)
+            || TryParseFill(text, "replaypreview-", out fillIndex))
+            return fillIndex switch
+            {
+                0 => MultiviewSourceKind.ReplayPreviewA,
+                1 => MultiviewSourceKind.ReplayPreviewB,
+                _ => MultiviewSourceKind.ReplayPreviewFill
+            };
+        if (TryParseFill(text, "camera-", out fillIndex) || TryParseFill(text, "camera-switch-", out fillIndex)
+            || TryParseFill(text, "cameraswitch-", out fillIndex))
+            return MultiviewSourceKind.CameraSwitchFill;
+        return text switch
+        {
+            "preview" or "program" => MultiviewSourceKind.ProgramPreview,
+            "audience" or "output" => MultiviewSourceKind.AudienceOutput,
+            "camera" => MultiviewSourceKind.Camera,
+            "replay" => MultiviewSourceKind.Replay,
+            "text" or "title" or "caption" => MultiviewSourceKind.Text,
+            _ => MultiviewSourceKind.Blank
+        };
+    }
+
+    static MultiviewSourceKind ParseSource(string? source) => ParseSource(source, out _);
+
+    static string FillSourceLabel(MultiviewSourceKind kind, int fillIndex)
+    {
+        var letter = FillLetter(fillIndex);
+        return kind switch
+        {
+            MultiviewSourceKind.ClipFillA or MultiviewSourceKind.ClipFillB => $"CLIPS · FILL {letter}",
+            MultiviewSourceKind.ClipFill => $"LIVE CLIPS · FILL {letter}",
+            MultiviewSourceKind.ReplayPreviewA or MultiviewSourceKind.ReplayPreviewB => $"REPLAY PREVIEW · FILL {letter}",
+            MultiviewSourceKind.ReplayPreviewFill => $"REPLAY SWITCH · FILL {letter}",
+            MultiviewSourceKind.CameraSwitchFill => $"CAMERA SWITCH · FILL {letter}",
+            _ => ""
+        };
     }
 
     readonly MediaSession _session;
@@ -288,6 +388,8 @@ public sealed class MultiviewWindow : Window
         LiveClipsBus.Shared.Changed += FeedsChanged;
         LiveClipsBus.Shared.PictureChanged += FeedsChanged;
         ReplaySwitchBus.Shared.Changed += FeedsChanged;
+        CameraSwitchBus.Shared.Changed += FeedsChanged;
+        CameraSwitchBus.Shared.PictureChanged += FeedsChanged;
         RenderTiles();
         _tick.Tick += (_, _) => Refresh();
         _tick.Start();
@@ -670,7 +772,7 @@ public sealed class MultiviewWindow : Window
         var hasReplay = false;
         foreach (var binding in saved)
         {
-            var kind = ParseSource(binding.Source);
+            var kind = ParseSource(binding.Source, out var fillIndex);
             if (kind == MultiviewSourceKind.Replay && hasReplay) kind = MultiviewSourceKind.Blank;
             if (kind == MultiviewSourceKind.Replay) hasReplay = true;
             var display = ResolveDisplay(binding.DisplayId);
@@ -681,6 +783,7 @@ public sealed class MultiviewWindow : Window
             _tiles.Add(new TileConfig
             {
                 Kind = kind,
+                FillIndex = IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1,
                 DisplayId = kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
                     ? display?.Id ?? ""
                     : "",
@@ -760,7 +863,7 @@ public sealed class MultiviewWindow : Window
         var hasReplay = false;
         foreach (var binding in preferences.MultiviewTiles ?? [])
         {
-            var kind = ParseSource(binding.Source);
+            var kind = ParseSource(binding.Source, out var fillIndex);
             if (kind == MultiviewSourceKind.Replay && hasReplay) kind = MultiviewSourceKind.Blank;
             if (kind == MultiviewSourceKind.Replay) hasReplay = true;
             if (kind is MultiviewSourceKind.Camera && !CameraExists(binding.CameraIndex)) kind = MultiviewSourceKind.Blank;
@@ -780,14 +883,14 @@ public sealed class MultiviewWindow : Window
                 MultiviewSourceKind.AudienceOutput => $"AUDIENCE · {display?.Name ?? "output"}",
                 MultiviewSourceKind.Camera => camera?.Label ?? CameraFeed.CameraName(binding.CameraIndex),
                 MultiviewSourceKind.Replay => "REPLAY · live / recorded preview",
-                MultiviewSourceKind.ClipFillA => "CLIPS · FILL A",
-                MultiviewSourceKind.ClipFillB => "CLIPS · FILL B",
-                MultiviewSourceKind.ReplayPreviewA => "REPLAY PREVIEW · FILL A",
-                MultiviewSourceKind.ReplayPreviewB => "REPLAY PREVIEW · FILL B",
+                MultiviewSourceKind.ClipFillA or MultiviewSourceKind.ClipFillB
+                    or MultiviewSourceKind.ClipFill or MultiviewSourceKind.ReplayPreviewA
+                    or MultiviewSourceKind.ReplayPreviewB or MultiviewSourceKind.ReplayPreviewFill
+                    or MultiviewSourceKind.CameraSwitchFill => FillSourceLabel(kind, EffectiveFill(kind, fillIndex)),
                 MultiviewSourceKind.Text => FirstLine(binding.Text),
                 _ => ""
             };
-            tiles.Add(new MultiviewBrowserTile(SourceName(kind), label,
+            tiles.Add(new MultiviewBrowserTile(SourceName(kind, IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1), label,
                 kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput ? display?.Id ?? "" : "",
                 layoutId, kind == MultiviewSourceKind.Camera ? binding.CameraIndex : -1,
                 kind == MultiviewSourceKind.Text ? binding.Text ?? "" : "",
@@ -845,7 +948,7 @@ public sealed class MultiviewWindow : Window
                         : null;
                     return new MultiviewLayoutTile
                     {
-                        Source = SourceName(tile.Kind),
+                        Source = SourceName(tile.Kind, tile.FillIndex),
                         DisplayId = display?.Id ?? "",
                         DisplayName = display?.Name ?? "",
                         LayoutId = layout?.Id ?? "",
@@ -895,7 +998,7 @@ public sealed class MultiviewWindow : Window
         var hasReplay = false;
         foreach (var source in document.Tiles)
         {
-            var kind = ParseSource(source.Source);
+            var kind = ParseSource(source.Source, out var fillIndex);
             if (kind == MultiviewSourceKind.Replay && hasReplay) kind = MultiviewSourceKind.Blank;
             if (kind == MultiviewSourceKind.Replay) hasReplay = true;
             var display = ResolveDisplay(source.DisplayId, source.DisplayName);
@@ -906,6 +1009,7 @@ public sealed class MultiviewWindow : Window
             imported.Add(new TileConfig
             {
                 Kind = kind,
+                FillIndex = IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1,
                 DisplayId = kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
                     ? display?.Id ?? ""
                     : "",
@@ -1063,7 +1167,7 @@ public sealed class MultiviewWindow : Window
 
     List<MultiviewTileBinding> Bindings() => _tiles.Select(tile => new MultiviewTileBinding
     {
-        Source = SourceName(tile.Kind),
+        Source = SourceName(tile.Kind, tile.FillIndex),
         DisplayId = tile.DisplayId,
         CameraIndex = tile.CameraIndex,
         LayoutId = tile.LayoutId,
@@ -1142,34 +1246,6 @@ public sealed class MultiviewWindow : Window
             Panel.SetZIndex(border, tile.Size >= 2 ? 2 : 1);
         }
     }
-
-    static string SourceName(MultiviewSourceKind kind) => kind switch
-    {
-        MultiviewSourceKind.ProgramPreview => "preview",
-        MultiviewSourceKind.AudienceOutput => "audience",
-        MultiviewSourceKind.Camera => "camera",
-        MultiviewSourceKind.Replay => "replay",
-        MultiviewSourceKind.ClipFillA => "clips-a",
-        MultiviewSourceKind.ClipFillB => "clips-b",
-        MultiviewSourceKind.ReplayPreviewA => "replay-a",
-        MultiviewSourceKind.ReplayPreviewB => "replay-b",
-        MultiviewSourceKind.Text => "text",
-        _ => "blank"
-    };
-
-    static MultiviewSourceKind ParseSource(string? source) => (source ?? "").Trim().ToLowerInvariant() switch
-    {
-        "preview" or "program" => MultiviewSourceKind.ProgramPreview,
-        "audience" or "output" => MultiviewSourceKind.AudienceOutput,
-        "camera" => MultiviewSourceKind.Camera,
-        "replay" => MultiviewSourceKind.Replay,
-        "clips-a" or "clip-fill-a" or "clipsfill-a" => MultiviewSourceKind.ClipFillA,
-        "clips-b" or "clip-fill-b" or "clipsfill-b" => MultiviewSourceKind.ClipFillB,
-        "replay-a" or "replay-preview-a" => MultiviewSourceKind.ReplayPreviewA,
-        "replay-b" or "replay-preview-b" => MultiviewSourceKind.ReplayPreviewB,
-        "text" or "title" or "caption" => MultiviewSourceKind.Text,
-        _ => MultiviewSourceKind.Blank
-    };
 
     ScorebugDisplay? ResolveDisplay(string? id, string? name = null)
     {
@@ -2077,13 +2153,13 @@ public sealed class MultiviewWindow : Window
             case MultiviewSourceKind.Replay:
                 return "REPLAY · live / recorded preview";
             case MultiviewSourceKind.ClipFillA:
-                return "CLIPS · FILL A";
             case MultiviewSourceKind.ClipFillB:
-                return "CLIPS · FILL B";
+            case MultiviewSourceKind.ClipFill:
             case MultiviewSourceKind.ReplayPreviewA:
-                return "REPLAY PREVIEW · FILL A";
             case MultiviewSourceKind.ReplayPreviewB:
-                return "REPLAY PREVIEW · FILL B";
+            case MultiviewSourceKind.ReplayPreviewFill:
+            case MultiviewSourceKind.CameraSwitchFill:
+                return FillSourceLabel(tile.Kind, EffectiveFill(tile.Kind, tile.FillIndex));
             case MultiviewSourceKind.Text:
                 return "";
             default:
@@ -2232,6 +2308,7 @@ public sealed class MultiviewWindow : Window
     void ApplyChoice(TileConfig tile, SourceChoice choice)
     {
         tile.Kind = choice.Kind;
+        tile.FillIndex = IsFillKind(choice.Kind) ? EffectiveFill(choice.Kind, choice.FillIndex) : -1;
         tile.DisplayId = choice.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
             ? choice.DisplayId : "";
         tile.CameraIndex = choice.Kind == MultiviewSourceKind.Camera ? choice.CameraIndex : -1;
@@ -2245,7 +2322,9 @@ public sealed class MultiviewWindow : Window
             || string.Equals(choice.DisplayId, tile.DisplayId, StringComparison.OrdinalIgnoreCase))
         && (choice.Kind != MultiviewSourceKind.ProgramPreview
             || string.Equals(choice.LayoutId, tile.LayoutId, StringComparison.OrdinalIgnoreCase))
-        && (choice.Kind != MultiviewSourceKind.Camera || choice.CameraIndex == tile.CameraIndex);
+        && (choice.Kind != MultiviewSourceKind.Camera || choice.CameraIndex == tile.CameraIndex)
+        && (!IsFillKind(choice.Kind)
+            || EffectiveFill(choice.Kind, choice.FillIndex) == EffectiveFill(tile.Kind, tile.FillIndex));
 
     List<SourceChoice> SourceChoices(TileConfig tile)
     {
@@ -2262,12 +2341,22 @@ public sealed class MultiviewWindow : Window
             choices.Add(new SourceChoice(MultiviewSourceKind.AudienceOutput, display.Id, -1, $"AUDIENCE OUTPUT · {display.Name}"));
         if (tile.Kind == MultiviewSourceKind.Replay || !_tiles.Any(other => other.Kind == MultiviewSourceKind.Replay))
             choices.Add(new SourceChoice(MultiviewSourceKind.Replay, "", -1, "REPLAY · live / recorded preview"));
-        // The two clip-server fills and the two Replay Switch preview fills are always available,
-        // so a director can watch them on the wall beside the programme and the cameras.
-        choices.Add(new SourceChoice(MultiviewSourceKind.ClipFillA, "", -1, "CLIPS · FILL A"));
-        choices.Add(new SourceChoice(MultiviewSourceKind.ClipFillB, "", -1, "CLIPS · FILL B"));
-        choices.Add(new SourceChoice(MultiviewSourceKind.ReplayPreviewA, "", -1, "REPLAY PREVIEW · FILL A"));
-        choices.Add(new SourceChoice(MultiviewSourceKind.ReplayPreviewB, "", -1, "REPLAY PREVIEW · FILL B"));
+        // Every fill of the clip server, Replay Switch and Camera Switch desks (A..L), so a
+        // director can watch any individual fill on the wall beside the programme and cameras.
+        for (var fill = 0; fill < MaxFills; fill++)
+        {
+            var clipKind = fill == 0 ? MultiviewSourceKind.ClipFillA
+                : fill == 1 ? MultiviewSourceKind.ClipFillB : MultiviewSourceKind.ClipFill;
+            choices.Add(new SourceChoice(clipKind, "", -1, FillSourceLabel(fill < 2 ? clipKind : MultiviewSourceKind.ClipFill, fill), FillIndex: fill));
+        }
+        for (var fill = 0; fill < MaxFills; fill++)
+        {
+            var replayKind = fill == 0 ? MultiviewSourceKind.ReplayPreviewA
+                : fill == 1 ? MultiviewSourceKind.ReplayPreviewB : MultiviewSourceKind.ReplayPreviewFill;
+            choices.Add(new SourceChoice(replayKind, "", -1, FillSourceLabel(fill < 2 ? replayKind : MultiviewSourceKind.ReplayPreviewFill, fill), FillIndex: fill));
+        }
+        for (var fill = 0; fill < MaxFills; fill++)
+            choices.Add(new SourceChoice(MultiviewSourceKind.CameraSwitchFill, "", -1, FillSourceLabel(MultiviewSourceKind.CameraSwitchFill, fill), FillIndex: fill));
         // Every capture device, whether or not it was added to the media library first. A camera
         // plugged in mid-show can be put on the wall immediately.
         foreach (var device in _session.CameraDevices().OrderBy(device => device.Index))
@@ -2300,13 +2389,24 @@ public sealed class MultiviewWindow : Window
             case MultiviewSourceKind.Replay:
                 return _replayBody;
             case MultiviewSourceKind.ClipFillA:
-                return FeedTile(() => LiveClipsBus.Shared.FillAPicture, "No clip loaded · Live Clips Fill A");
             case MultiviewSourceKind.ClipFillB:
-                return FeedTile(() => LiveClipsBus.Shared.FillBPicture, "No clip loaded · Live Clips Fill B");
+            case MultiviewSourceKind.ClipFill:
+            {
+                var fill = EffectiveFill(tile.Kind, tile.FillIndex);
+                return FeedTile(() => LiveClipsBus.Shared.FillPictureFor(fill), $"No clip loaded · Live Clips Fill {FillLetter(fill)}");
+            }
             case MultiviewSourceKind.ReplayPreviewA:
-                return FeedTile(() => ReplaySwitchBus.Shared.FillAPicture, "No replay loaded · Replay Switch Fill A");
             case MultiviewSourceKind.ReplayPreviewB:
-                return FeedTile(() => ReplaySwitchBus.Shared.FillBPicture, "No replay loaded · Replay Switch Fill B");
+            case MultiviewSourceKind.ReplayPreviewFill:
+            {
+                var fill = EffectiveFill(tile.Kind, tile.FillIndex);
+                return FeedTile(() => ReplaySwitchBus.Shared.PictureFor(fill), $"No replay loaded · Replay Switch Fill {FillLetter(fill)}");
+            }
+            case MultiviewSourceKind.CameraSwitchFill:
+            {
+                var fill = EffectiveFill(tile.Kind, tile.FillIndex);
+                return FeedTile(() => CameraSwitchBus.Shared.PictureFor(fill), $"No camera loaded · Camera Switch Fill {FillLetter(fill)}");
+            }
             case MultiviewSourceKind.Text:
                 return TextTile(tile);
             default:
@@ -2628,6 +2728,8 @@ public sealed class MultiviewWindow : Window
         LiveClipsBus.Shared.Changed -= FeedsChanged;
         LiveClipsBus.Shared.PictureChanged -= FeedsChanged;
         ReplaySwitchBus.Shared.Changed -= FeedsChanged;
+        CameraSwitchBus.Shared.Changed -= FeedsChanged;
+        CameraSwitchBus.Shared.PictureChanged -= FeedsChanged;
         foreach (var (feed, handler) in _cameraHandlers) feed.FrameReady -= handler;
         _cameraHandlers.Clear();
         StopMirror();

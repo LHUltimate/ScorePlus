@@ -31,6 +31,12 @@ public sealed class DeviceHub : IDisposable
         public override string ToString() => Name;
     }
 
+    /// <summary>One MIDI output Windows lists for this machine: its winmm index and its driver name.</summary>
+    public sealed record MidiOutputDevice(int Index, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
     readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     readonly UdpClient _udp = new();
     readonly Dictionary<int, UdpClient> _listeners = new();
@@ -170,6 +176,70 @@ public sealed class DeviceHub : IDisposable
         var sent = MidiOutShortMsg(handle, packed);
         if (sent != 0) { message = $"MIDI send failed (code {sent})."; return false; }
         return true;
+    }
+
+    /// <summary>
+    /// Sends complete System Exclusive messages to one MIDI output device, for example the LCD
+    /// strips on an X-Touch or a Mackie MCU. Never throws; returns false with a readable reason.
+    /// </summary>
+    public bool SendMidiSysEx(int deviceIndex, IReadOnlyList<byte[]> messages, out string message)
+    {
+        message = "";
+        if (_disposed) { message = "The device hub is closed."; return false; }
+        if (messages is null || messages.Count == 0) return true;
+        try
+        {
+            var index = (uint)Math.Max(0, deviceIndex);
+            if (!_midiOuts.TryGetValue(index, out var handle))
+            {
+                var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
+                if (result != 0)
+                {
+                    message = $"MIDI output {index} could not be opened (code {result}).";
+                    return false;
+                }
+                _midiOuts[index] = handle;
+            }
+            var headerSize = (uint)Marshal.SizeOf<MidiHeader>();
+            foreach (var bytes in messages)
+            {
+                if (bytes is null || bytes.Length == 0) continue;
+                var header = new MidiHeader
+                {
+                    lpData = Marshal.AllocHGlobal(bytes.Length),
+                    dwBufferLength = (uint)bytes.Length,
+                    dwReserved = new IntPtr[8]
+                };
+                try
+                {
+                    Marshal.Copy(bytes, 0, header.lpData, bytes.Length);
+                    var prepare = MidiOutPrepareHeader(handle, ref header, headerSize);
+                    if (prepare != 0)
+                    {
+                        message = $"MIDI SysEx prepare failed (code {prepare}).";
+                        continue;
+                    }
+                    var sent = MidiOutLongMsg(handle, ref header, headerSize);
+                    if (sent != 0)
+                    {
+                        message = $"MIDI SysEx send failed (code {sent}).";
+                        MidiOutUnprepareHeader(handle, ref header, headerSize);
+                        continue;
+                    }
+                    // Let the driver finish with the buffer before it is freed.
+                    var spin = 0;
+                    while ((header.dwFlags & 1) == 0 && spin++ < 200) Thread.Sleep(1);
+                    MidiOutUnprepareHeader(handle, ref header, headerSize);
+                }
+                finally { Marshal.FreeHGlobal(header.lpData); }
+            }
+            return message.Length == 0;
+        }
+        catch (Exception ex)
+        {
+            message = $"MIDI SysEx send failed: {ex.Message}";
+            return false;
+        }
     }
 
     bool SendSerial(VenueDevice device, double value, out string message)
@@ -347,6 +417,30 @@ public sealed class DeviceHub : IDisposable
         return devices;
     }
 
+    /// <summary>Every MIDI output Windows lists for this machine, in winmm order. Never throws.</summary>
+    public static IReadOnlyList<MidiOutputDevice> MidiOutputDevices()
+    {
+        var devices = new List<MidiOutputDevice>();
+        try
+        {
+            var count = MidiOutGetNumDevs();
+            for (uint index = 0; index < count; index++)
+            {
+                var name = $"MIDI output {index}";
+                try
+                {
+                    if (MidiOutGetDevCaps(new UIntPtr(index), out var caps, (uint)Marshal.SizeOf<MidiOutCaps>()) == 0
+                        && !string.IsNullOrWhiteSpace(caps.szPname))
+                        name = caps.szPname.Trim();
+                }
+                catch { }
+                devices.Add(new MidiOutputDevice((int)index, name));
+            }
+        }
+        catch { }
+        return devices;
+    }
+
     /// <summary>Opens every MIDI input on this machine so MTC, pads and faders all work with no setup dialog.</summary>
     public bool TryOpenMidiInput(out string message) => TryOpenMidiInput(-1, out message);
 
@@ -460,6 +554,46 @@ public sealed class DeviceHub : IDisposable
         public uint dwSupport;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MidiOutCaps
+    {
+        public ushort wMid;
+        public ushort wPid;
+        public uint vDriverVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szPname;
+        public ushort wTechnology;
+        public ushort wVoices;
+        public ushort wNotes;
+        public ushort wChannelMask;
+        public uint dwSupport;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MidiHeader
+    {
+        public IntPtr lpData;
+        public uint dwBufferLength;
+        public uint dwBytesRecorded;
+        public IntPtr dwUser;
+        public uint dwFlags;
+        public IntPtr lpNext;
+        public IntPtr reserved;
+        public uint dwOffset;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)]
+        public IntPtr[] dwReserved;
+    }
+
+    [DllImport("winmm.dll", EntryPoint = "midiOutGetNumDevs")]
+    static extern uint MidiOutGetNumDevs();
+    [DllImport("winmm.dll", EntryPoint = "midiOutGetDevCapsW", CharSet = CharSet.Unicode)]
+    static extern int MidiOutGetDevCaps(UIntPtr deviceId, out MidiOutCaps caps, uint size);
+    [DllImport("winmm.dll", EntryPoint = "midiOutPrepareHeader")]
+    static extern int MidiOutPrepareHeader(IntPtr handle, ref MidiHeader header, uint size);
+    [DllImport("winmm.dll", EntryPoint = "midiOutUnprepareHeader")]
+    static extern int MidiOutUnprepareHeader(IntPtr handle, ref MidiHeader header, uint size);
+    [DllImport("winmm.dll", EntryPoint = "midiOutLongMsg")]
+    static extern int MidiOutLongMsg(IntPtr handle, ref MidiHeader header, uint size);
     [DllImport("winmm.dll", EntryPoint = "midiInGetNumDevs")]
     static extern uint MidiInGetNumDevs();
     [DllImport("winmm.dll", EntryPoint = "midiInGetDevCapsW", CharSet = CharSet.Unicode)]

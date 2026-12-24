@@ -73,6 +73,15 @@ public sealed class SwitcherConsoleActions
     /// <summary>T-bar/fader live crossfade: progress 0..1 between the live layout and the staged preview
     /// layout. 0 clears the blend, 1 completes the take and swaps live and preview.</summary>
     public Action<double>? CrossfadeLayout { get; set; }
+    /// <summary>Set up a replay further back from live: each press adds the seconds (default 5) to the
+    /// Replay Switch fill's rewind point, so two presses is 10 seconds back.</summary>
+    public Action<double>? ReplayStepBack { get; set; }
+    /// <summary>Load a camera into a Replay Switch fill (camera target, fill letter or empty for the selected fill).</summary>
+    public Action<string, string>? SetReplayCamera { get; set; }
+    /// <summary>Load a camera into a Camera Switch fill (camera target, fill letter or empty for the selected fill).</summary>
+    public Action<string, string>? SetCameraSwitchCamera { get; set; }
+    /// <summary>Take a layout state on air (state target, optional layout target).</summary>
+    public Action<string, string>? SetLayoutState { get; set; }
 
     /// <summary>One line describing what is currently on program and in preview, shown on the console.</summary>
     public Func<string>? Summary { get; set; }
@@ -89,6 +98,12 @@ public sealed class SwitcherConsoleActions
     public Func<IReadOnlyList<string>>? Devices { get; set; }
     public Func<IReadOnlyList<string>>? Clips { get; set; }
     public Func<IReadOnlyList<string>>? Takeovers { get; set; }
+    /// <summary>Saved layout states for the state command (each display's layouts, empty state is Main).</summary>
+    public Func<IReadOnlyList<string>>? LayoutStates { get; set; }
+    /// <summary>Replay Switch fills (A..L) for the replay camera command.</summary>
+    public Func<IReadOnlyList<string>>? ReplayFills { get; set; }
+    /// <summary>Camera Switch fills (A..L) for the camera switch command.</summary>
+    public Func<IReadOnlyList<string>>? CameraSwitchFills { get; set; }
     /// <summary>Receives every executed action's one-line result for the host status bar.</summary>
     public Action<string>? Status { get; set; }
 
@@ -126,6 +141,26 @@ public sealed class SwitcherConsoleActions
                     }
                     if (TakeLayout is null) return "Crossfade not attached";
                     TakeLayout(request.BypassPreview);
+                    break;
+                case SwitcherCommandKind.ReplayStepBack:
+                {
+                    if (ReplayStepBack is null) return "Replay Switch not attached";
+                    var seconds = request.Value > 0 ? request.Value : (request.Binding?.Value > 0 ? request.Binding.Value : 5);
+                    seconds = Math.Clamp(seconds, 0.5, 120);
+                    ReplayStepBack(seconds);
+                    return $"Replay back {seconds:0.##} s";
+                }
+                case SwitcherCommandKind.SetReplayCamera:
+                    if (SetReplayCamera is null) return "Replay Switch not attached";
+                    SetReplayCamera(target, request.Target2 ?? "");
+                    break;
+                case SwitcherCommandKind.SetCameraSwitchCamera:
+                    if (SetCameraSwitchCamera is null) return "Camera Switch not attached";
+                    SetCameraSwitchCamera(target, request.Target2 ?? "");
+                    break;
+                case SwitcherCommandKind.SetLayoutState:
+                    if (SetLayoutState is null) return "Layout states not attached";
+                    SetLayoutState(target, request.Target2 ?? "");
                     break;
                 case SwitcherCommandKind.CutLayout:
                     CutLayout?.Invoke(target);
@@ -227,6 +262,10 @@ public sealed class SwitcherConsoleActions
             }
             var label = SwitcherCommands.Label(request.Command);
             if (target.Length > 0) label += $" · {target}";
+            var second = request.Target2 ?? "";
+            if (second.Length > 0 && request.Command is SwitcherCommandKind.SetReplayCamera
+                    or SwitcherCommandKind.SetCameraSwitchCamera or SwitcherCommandKind.SetLayoutState)
+                label += $" · {second}";
             if (request.Command == SwitcherCommandKind.SetTransitionSeconds)
                 label = $"Transition {ParseSeconds(request, target):0.##} s";
             if (request.Command == SwitcherCommandKind.CrossfadeLayout)
@@ -268,6 +307,10 @@ public sealed class SwitcherConsoleService : IDisposable
     TcpListener? _listener;
     CancellationTokenSource? _networkCancel;
     SerialPort? _serial;
+    SwitcherNativeNetwork? _native;
+    readonly List<StreamDeckHid> _decks = new();
+    readonly List<TcpClient> _lineClients = new();
+    readonly object _clientsGate = new();
     bool _started;
     bool _disposed;
 
@@ -314,7 +357,20 @@ public sealed class SwitcherConsoleService : IDisposable
         }
         if (Document.EnableNetwork) notes.Add(StartNetworkListener());
         if (Document.EnableSerial) notes.Add(StartSerial());
+        if (Document.NativeDevice != SwitcherNativeDevice.None)
+        {
+            if (string.IsNullOrWhiteSpace(Document.NativeHost))
+                notes.Add("Native network host not set");
+            else
+                notes.Add(StartNativeNetwork());
+        }
+        if (Document.EnableStreamDeck)
+        {
+            var deckNote = StartStreamDecks();
+            if (deckNote.Length > 0) notes.Add(deckNote);
+        }
         SetConnection(notes.Count == 0 ? "No input enabled — use the on-screen console." : string.Join(" · ", notes));
+        PublishLabels();
     }
 
     public void Stop()
@@ -328,6 +384,8 @@ public sealed class SwitcherConsoleService : IDisposable
         try { _hub.CloseMidiInputs(); } catch { }
         StopNetworkListener();
         StopSerial();
+        StopNativeNetwork();
+        StopStreamDecks();
         SetConnection("Stopped.");
     }
 
@@ -350,11 +408,135 @@ public sealed class SwitcherConsoleService : IDisposable
         return Document;
     }
 
-    /// <summary>Saves the current document without reconnecting inputs.</summary>
+    /// <summary>Saves the current document without reconnecting inputs, and sends the LED labels to hardware.</summary>
     public void SaveDocument()
     {
         try { SwitcherConsoleStore.Save(Document); }
         catch (Exception ex) { SetStatus($"Could not save switcher settings: {ex.Message}"); }
+        PublishLabels();
+    }
+
+    /// <summary>
+    /// Sends every LED label to the connected hardware: LABEL lines to line-protocol clients and
+    /// serial panels, and input source names to an ATEM switcher.
+    /// </summary>
+    public void PublishLabels()
+    {
+        if (_disposed || !Document.LabelOutput) return;
+        var serial = _serial;
+        if (serial is { IsOpen: true })
+        {
+            var text = LabelLines();
+            if (text.Length > 0)
+                try { serial.Write(text); } catch { }
+        }
+        List<TcpClient> clients;
+        lock (_clientsGate) clients = _lineClients.ToList();
+        foreach (var client in clients) SendLabels(client);
+        if (Document.MidiLabelDeviceIndex >= 0)
+        {
+            var entries = SwitcherLabels.MidiLabelEntries(Document);
+            if (entries.Count > 0)
+            {
+                var deviceName = DeviceHub.MidiOutputDevices()
+                    .FirstOrDefault(device => device.Index == Document.MidiLabelDeviceIndex)?.Name;
+                var messages = SwitcherLabels.MidiMessages(Document.MidiLabelFormat, deviceName, entries);
+                if (!_hub.SendMidiSysEx(Document.MidiLabelDeviceIndex, messages, out var midiError)
+                    && midiError.Length > 0)
+                    LastStatus = $"MIDI labels: {midiError}";
+            }
+        }
+        if (_decks.Count > 0)
+        {
+            var deckEntries = LabelEntries().ToList();
+            foreach (var deck in _decks)
+            {
+                try
+                {
+                    for (var key = 0; key < deck.KeyCount; key++)
+                        deck.SetKeyLabel(key, key < deckEntries.Count ? deckEntries[key].Label : "");
+                }
+                catch { }
+            }
+        }
+        var native = _native;
+        if (native is null || Document.NativeDevice != SwitcherNativeDevice.BlackmagicAtem) return;
+        foreach (var (controlId, label) in LabelEntries())
+            if (SwitcherLabels.AtemInputSource(controlId, out var source))
+                native.SetInputName(source, SwitcherLabels.AtemName(label), SwitcherLabels.AtemShortName(label));
+    }
+
+    /// <summary>Opens every connected Stream Deck panel and starts its key events.</summary>
+    string StartStreamDecks()
+    {
+        StopStreamDecks();
+        IReadOnlyList<StreamDeckHid> found;
+        try { found = StreamDeckHid.Discover(); }
+        catch { return ""; }
+        if (found.Count == 0) return "";
+        for (var index = 0; index < found.Count; index++)
+        {
+            var deck = found[index];
+            var deckNumber = index;
+            deck.KeyChanged += (key, pressed) => OnDeckKey(deckNumber, key, pressed);
+            _decks.Add(deck);
+        }
+        return "Stream Deck USB: " + string.Join(", ", _decks.Select(deck => deck.Name));
+    }
+
+    void StopStreamDecks()
+    {
+        foreach (var deck in _decks)
+        {
+            try { deck.Dispose(); } catch { }
+        }
+        _decks.Clear();
+    }
+
+    void OnDeckKey(int deckIndex, int key, bool pressed)
+    {
+        if (_disposed) return;
+        var id = deckIndex == 0 ? $"deck:key:{key + 1}" : $"deck:{deckIndex + 1}:key:{key + 1}";
+        ProcessControl(id, pressed ? 1 : 0, "streamdeck");
+    }
+
+    IEnumerable<(string ControlId, string Label)> LabelEntries()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var control in Document.Profile.Controls)
+        {
+            if (!seen.Add(control.Id)) continue;
+            yield return (control.Id, SwitcherLabels.TextFor(Document, control.Id));
+        }
+        // Learned controls outside the loaded panel profile have no on-screen plate; send them
+        // only when the operator typed an LED label for them.
+        foreach (var binding in Document.Bindings)
+        {
+            if (!seen.Add(binding.ControlId) || binding.LedLabel.Length == 0) continue;
+            yield return (binding.ControlId, binding.LedLabel);
+        }
+    }
+
+    string LabelLines()
+    {
+        if (!Document.LabelOutput) return "";
+        var builder = new StringBuilder();
+        foreach (var (controlId, label) in LabelEntries())
+            builder.Append(SwitcherLabels.Line(controlId, label)).Append('\n');
+        return builder.ToString();
+    }
+
+    void SendLabels(TcpClient client)
+    {
+        try
+        {
+            var text = LabelLines();
+            if (text.Length == 0) return;
+            var stream = client.GetStream();
+            var bytes = Encoding.UTF8.GetBytes(text);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+        catch { }
     }
 
     /// <summary>Replaces the document, saves it and applies new input settings at once.</summary>
@@ -365,7 +547,8 @@ public sealed class SwitcherConsoleService : IDisposable
         Router.Reset();
         SaveDocument();
         DocumentChanged?.Invoke();
-        if (IsStarted || Document.EnableNetwork || Document.EnableSerial) RestartInputs();
+        if (IsStarted || Document.EnableNetwork || Document.EnableSerial || Document.EnableStreamDeck
+            || Document.NativeDevice != SwitcherNativeDevice.None) RestartInputs();
     }
 
     /// <summary>Runs one request directly (used by the quick macro and show strip on the console).</summary>
@@ -419,6 +602,40 @@ public sealed class SwitcherConsoleService : IDisposable
             ProcessControl(controlId, value, "MIDI");
     }
 
+    string StartNativeNetwork()
+    {
+        try
+        {
+            StopNativeNetwork();
+            var client = new SwitcherNativeNetwork(Document.NativeDevice, Document.NativeHost, Document.NativePort);
+            client.Control += OnNativeControl;
+            _native = client;
+            var text = client.Start();
+            return string.IsNullOrWhiteSpace(text) ? $"Native {Document.NativeDevice} control" : text;
+        }
+        catch (Exception ex)
+        {
+            StopNativeNetwork();
+            return $"Native network could not start: {ex.Message}";
+        }
+    }
+
+    void StopNativeNetwork()
+    {
+        var client = _native;
+        _native = null;
+        if (client is null) return;
+        try { client.Control -= OnNativeControl; } catch { }
+        try { client.Stop(); } catch { }
+        try { client.Dispose(); } catch { }
+    }
+
+    void OnNativeControl(string controlId, double value)
+    {
+        if (_disposed) return;
+        ProcessControl(controlId, value, "native");
+    }
+
     string StartNetworkListener()
     {
         try
@@ -459,6 +676,9 @@ public sealed class SwitcherConsoleService : IDisposable
 
     async Task ReadClientAsync(TcpClient client, CancellationToken cancel)
     {
+        lock (_clientsGate) _lineClients.Add(client);
+        // A panel that connects gets every LED label at once so its display matches the console.
+        SendLabels(client);
         try
         {
             using var stream = client.GetStream();
@@ -472,13 +692,24 @@ public sealed class SwitcherConsoleService : IDisposable
             }
         }
         catch { }
-        finally { try { client.Close(); } catch { } }
+        finally
+        {
+            lock (_clientsGate) _lineClients.Remove(client);
+            try { client.Close(); } catch { }
+        }
     }
 
     void StopNetworkListener()
     {
         try { _networkCancel?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
+        List<TcpClient> clients;
+        lock (_clientsGate)
+        {
+            clients = _lineClients.ToList();
+            _lineClients.Clear();
+        }
+        foreach (var client in clients) { try { client.Close(); } catch { } }
         _networkCancel?.Dispose();
         _networkCancel = null;
         _listener = null;

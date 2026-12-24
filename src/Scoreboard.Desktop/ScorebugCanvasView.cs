@@ -27,8 +27,10 @@ public sealed class ScorebugCanvasView : Grid
     // Everything the view draws sits on this stage, so a layout hand-over can hold the outgoing
     // artwork on top of the incoming one while it slides or dissolves away.
     readonly Grid _stage = new() { ClipToBounds = true };
-    // Which display this view is a feed of; null means the display being edited.
-    readonly string? _displayId;
+    // Which display this view is a feed of; null means the display being edited. A preview view
+    // follows the operator's display picker, so this can change with SetDisplay without rebuilding
+    // the whole window.
+    string? _displayId;
     string? _drawnLayoutId;
     ScorebugLayout? _drawnLayout;
     // What the last audience build drew, so a studio-only change cannot replay its entrance
@@ -215,6 +217,30 @@ public sealed class ScorebugCanvasView : Grid
     /// <summary>The artwork this view is drawing: the design being previewed, or the published one.</summary>
     public ScorebugLayout Layout => _automation?.Effective(_displayId,_layoutProvider()) ?? _layoutProvider();
 
+    /// <summary>The display this feed belongs to, or null for the display being edited.</summary>
+    public string? DisplayId => _displayId;
+
+    /// <summary>
+    /// Points a preview feed at another display without closing the window. The display owns the
+    /// full-screen MASTER A/B switch and layout-conditionals scope, so a stale display id made the
+    /// preview paint the wrong display's master layers. A display change is not a take: the redraw
+    /// skips the hand-over animation and keeps the running video surfaces.
+    /// </summary>
+    public void SetDisplay(string? displayId)
+    {
+        displayId = string.IsNullOrWhiteSpace(displayId) ? null : displayId.Trim();
+        if (string.Equals(_displayId, displayId, StringComparison.OrdinalIgnoreCase)) return;
+        _displayId = displayId;
+        RemoveLiveMixView();
+        // Force the artwork pass even when the layout signature is unchanged, and clear the drawn
+        // ids so Rebuild sees no hand-over to play for a plain display switch.
+        _drawnLayoutId = null;
+        _drawnLayout = null;
+        _drawnSignature = null;
+        _drawnSerial = -1;
+        Rebuild();
+    }
+
     /// <summary>
     /// Opens this layout's hand-over video ahead of time. Preloading takes the media stack's startup
     /// cost out of the cut, and the player prepared here is consumed by the next video swap.
@@ -293,13 +319,20 @@ public sealed class ScorebugCanvasView : Grid
         }
         var width = Math.Max(1, layout.Width);
         var height = Math.Max(1, layout.Height);
+        var orders = new int[MediaLibrary.MasterTags.Length];
+        for (var index = 0; index < orders.Length; index++)
+            orders[index] = _playback.MasterOrder(MediaLibrary.MasterTags[index], preview: _muteVideo && !_onAirVideo);
+        // On a full-screen display only the newest master channel stays on video: taking MASTER A
+        // takes MASTER B off video, and the other way round. With the toggle off, layout boxes
+        // tagged MASTER A and MASTER B can show both masters at the same time.
+        var keep = ScorebugDisplay.FullFrameMasterIndex(masterDisplay?.MasterFullFrame ?? true, orders);
         for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)
         {
             var tag = MediaLibrary.MasterTags[index];
             // Only build a full-display layer while a clip for that master channel is cued, so an
             // ordinary show keeps exactly the video surfaces its layout defines.
-            var order = _playback.MasterOrder(tag, preview: _muteVideo && !_onAirVideo);
-            if (order <= 0)
+            var order = orders[index];
+            if (order <= 0 || index != keep)
             {
                 if (_masterLayers.Remove(tag, out var stale))
                 {

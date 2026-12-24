@@ -39,9 +39,49 @@ public sealed class SwitcherConsoleWindow : Window
     };
     readonly CheckBox _networkToggle = new() { Content = "Network port", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) };
     readonly TextBox _networkPortBox = new() { Width = 64, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center };
+    readonly ComboBox _nativeDeviceBox = new()
+    {
+        MinWidth = 170, MinHeight = 28, Margin = new Thickness(0, 0, 8, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "Native network control: connect to a Blackmagic ATEM or Grass Valley switcher over its own protocol so its program, preview and T-bar changes drive this console."
+    };
+    readonly TextBox _nativeHostBox = new()
+    {
+        Width = 120, MinHeight = 28, Margin = new Thickness(0, 0, 4, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "IP address or host name of the ATEM or Grass Valley switcher"
+    };
+    readonly TextBox _nativePortBox = new()
+    {
+        Width = 64, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "Native network port (0 uses the protocol default: 9910 for ATEM, 12345 for Grass Valley)"
+    };
     readonly CheckBox _serialToggle = new() { Content = "Serial", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) };
     readonly TextBox _serialPortBox = new() { Width = 78, MinHeight = 28, Margin = new Thickness(0, 0, 4, 6), VerticalContentAlignment = VerticalAlignment.Center };
     readonly TextBox _serialBaudBox = new() { Width = 64, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center };
+    readonly CheckBox _labelOutputToggle = new()
+    {
+        Content = "LED labels to hardware", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Send every LED label to the connected hardware: LABEL lines to line-protocol and serial panels, input source names to an ATEM switcher, and key screens on Stream Deck panels."
+    };
+    readonly CheckBox _streamDeckToggle = new()
+    {
+        Content = "Stream Deck USB", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Use connected Elgato Stream Deck panels directly over USB: keys run bindings and their screens show the LED labels. No Stream Deck software is needed; apply connections again after plugging one in."
+    };
+    readonly CheckBox _midiLabelToggle = new()
+    {
+        Content = "MIDI labels", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6),
+        ToolTip = "Send every LED label to the LCD strips of a MIDI console (X-Touch/X-Touch Extender in Xctl mode, or Mackie MCU). Turn LED labels to hardware on and pick the output device."
+    };
+    readonly ComboBox _midiLabelDeviceBox = new()
+    {
+        MinWidth = 200, MinHeight = 28, Margin = new Thickness(0, 0, 8, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "MIDI output device whose LCD strips show the LED labels. Off turns MIDI label output off."
+    };
+    readonly ComboBox _midiLabelFormatBox = new()
+    {
+        MinWidth = 130, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "MIDI display protocol: Auto uses X-Touch Xctl for X-Touch/Behringer devices and Mackie MCU for everything else."
+    };
     readonly Button _applyConnections = new() { Content = "Apply connections", MinHeight = 28, Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 6, 6) };
     readonly Button _learnButton = new() { Content = "Learn…", MinHeight = 28, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 6, 6) };
     readonly Button _resetButton = new() { Content = "Reset defaults", MinHeight = 28, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 6, 6) };
@@ -123,10 +163,33 @@ public sealed class SwitcherConsoleWindow : Window
         _midiDeviceBox.SelectionChanged += (_, _) => MidiDeviceChanged();
         connectionRow.Children.Add(_networkToggle);
         connectionRow.Children.Add(_networkPortBox);
+        connectionRow.Children.Add(Caption("NATIVE"));
+        _nativeDeviceBox.ItemsSource = new[]
+        {
+            new NativeDeviceChoice(SwitcherNativeDevice.None, "None"),
+            new NativeDeviceChoice(SwitcherNativeDevice.BlackmagicAtem, "Blackmagic ATEM"),
+            new NativeDeviceChoice(SwitcherNativeDevice.GrassValley, "Grass Valley")
+        };
+        _nativeDeviceBox.SelectedIndex = 0;
+        connectionRow.Children.Add(_nativeDeviceBox);
+        connectionRow.Children.Add(_nativeHostBox);
+        connectionRow.Children.Add(_nativePortBox);
         connectionRow.Children.Add(_serialToggle);
         connectionRow.Children.Add(_serialPortBox);
         connectionRow.Children.Add(Caption("BAUD"));
         connectionRow.Children.Add(_serialBaudBox);
+        connectionRow.Children.Add(_streamDeckToggle);
+        connectionRow.Children.Add(_labelOutputToggle);
+        _midiLabelFormatBox.ItemsSource = new[]
+        {
+            new MidiLabelFormatChoice(SwitcherMidiLabelFormat.Auto, "Auto"),
+            new MidiLabelFormatChoice(SwitcherMidiLabelFormat.XTouchXctl, "X-Touch Xctl"),
+            new MidiLabelFormatChoice(SwitcherMidiLabelFormat.MackieMcu, "Mackie MCU")
+        };
+        _midiLabelFormatBox.SelectedIndex = 0;
+        connectionRow.Children.Add(_midiLabelToggle);
+        connectionRow.Children.Add(_midiLabelDeviceBox);
+        connectionRow.Children.Add(_midiLabelFormatBox);
         _applyConnections.Click += (_, _) => ApplyConnections();
         connectionRow.Children.Add(_applyConnections);
         top.Children.Add(connectionRow);
@@ -231,7 +294,7 @@ public sealed class SwitcherConsoleWindow : Window
         // Footer hint.
         var footer = new TextBlock
         {
-            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. A T-bar or fader bound to a layout take is a live crossfade while the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap. Other take faders fire once past the halfway point.",
+            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. Native network connects to a Blackmagic ATEM or Grass Valley switcher over its own protocol so its program, preview and T-bar changes drive learnable controls. Learned CC faders can sweep with Continuous sweep and Sweep max. A T-bar or fader bound to a layout take is a live crossfade while the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap. Other take faders fire once past the halfway point.",
             FontSize = 10, TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0)
         };
         Grid.SetRow(footer, 3);
@@ -302,11 +365,23 @@ public sealed class SwitcherConsoleWindow : Window
             _profileBox.SelectedItem = SwitcherProfiles.Find(_service.Document.ActiveProfileId);
             _midiToggle.IsChecked = _service.Document.EnableMidi;
             RefreshMidiDevices();
+            RefreshMidiLabelDevices();
             _networkToggle.IsChecked = _service.Document.EnableNetwork;
             _networkPortBox.Text = _service.Document.NetworkPort.ToString(CultureInfo.InvariantCulture);
+            var nativeChoices = _nativeDeviceBox.ItemsSource as IEnumerable<NativeDeviceChoice>;
+            _nativeDeviceBox.SelectedItem = nativeChoices?.FirstOrDefault(choice => choice.Device == _service.Document.NativeDevice)
+                ?? nativeChoices?.FirstOrDefault();
+            _nativeHostBox.Text = _service.Document.NativeHost ?? "";
+            _nativePortBox.Text = _service.Document.NativePort.ToString(CultureInfo.InvariantCulture);
             _serialToggle.IsChecked = _service.Document.EnableSerial;
             _serialPortBox.Text = _service.Document.SerialPort;
             _serialBaudBox.Text = _service.Document.BaudRate.ToString(CultureInfo.InvariantCulture);
+            _labelOutputToggle.IsChecked = _service.Document.LabelOutput;
+            _streamDeckToggle.IsChecked = _service.Document.EnableStreamDeck;
+            _midiLabelToggle.IsChecked = _service.Document.MidiLabelDeviceIndex >= 0;
+            var labelFormats = _midiLabelFormatBox.ItemsSource as IEnumerable<MidiLabelFormatChoice>;
+            _midiLabelFormatBox.SelectedItem = labelFormats?.FirstOrDefault(choice => choice.Format == _service.Document.MidiLabelFormat)
+                ?? labelFormats?.FirstOrDefault();
             _connection.Text = _service.ConnectionText;
         }
         finally { _building = false; }
@@ -335,6 +410,21 @@ public sealed class SwitcherConsoleWindow : Window
         public override string ToString() => Label;
     }
 
+    sealed record NativeDeviceChoice(SwitcherNativeDevice Device, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record MidiLabelDeviceChoice(int Index, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record MidiLabelFormatChoice(SwitcherMidiLabelFormat Format, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     /// <summary>Fills the MIDI device picker from the winmm device list, always offering All MIDI inputs.</summary>
     void RefreshMidiDevices()
     {
@@ -354,6 +444,24 @@ public sealed class SwitcherConsoleWindow : Window
         _midiDeviceBox.SelectedItem = selected ?? choices[0];
     }
 
+    /// <summary>Fills the MIDI label output list, always offering Off and keeping a missing saved device listed.</summary>
+    void RefreshMidiLabelDevices()
+    {
+        var choices = new List<MidiLabelDeviceChoice> { new(-1, "Off") };
+        foreach (var device in DeviceHub.MidiOutputDevices())
+            choices.Add(new MidiLabelDeviceChoice(device.Index, $"{device.Index}: {device.Name}"));
+        var wanted = _service.Document.MidiLabelDeviceIndex;
+        var selected = choices.FirstOrDefault(choice => choice.Index == wanted);
+        if (selected is null)
+        {
+            selected = new MidiLabelDeviceChoice(wanted, $"{wanted}: Device not connected");
+            choices.Add(selected);
+        }
+        _midiLabelDeviceBox.ItemsSource = null;
+        _midiLabelDeviceBox.ItemsSource = choices;
+        _midiLabelDeviceBox.SelectedItem = selected;
+    }
+
     void MidiDeviceChanged()
     {
         if (_building || _midiDeviceBox.SelectedItem is not MidiDeviceChoice choice) return;
@@ -370,9 +478,20 @@ public sealed class SwitcherConsoleWindow : Window
         document.MidiDeviceIndex = (_midiDeviceBox.SelectedItem as MidiDeviceChoice)?.Index ?? -1;
         document.EnableNetwork = _networkToggle.IsChecked == true;
         document.NetworkPort = int.TryParse(_networkPortBox.Text.Trim(), out var port) ? Math.Clamp(port, 1, 65535) : 8795;
+        document.NativeDevice = (_nativeDeviceBox.SelectedItem as NativeDeviceChoice)?.Device ?? SwitcherNativeDevice.None;
+        document.NativeHost = _nativeHostBox.Text.Trim();
+        document.NativePort = int.TryParse(_nativePortBox.Text.Trim(), out var nativePort) ? Math.Clamp(nativePort, 0, 65535) : 0;
         document.EnableSerial = _serialToggle.IsChecked == true;
         document.SerialPort = _serialPortBox.Text.Trim();
         document.BaudRate = int.TryParse(_serialBaudBox.Text.Trim(), out var baud) ? Math.Clamp(baud, 300, 921600) : 9600;
+        document.LabelOutput = _labelOutputToggle.IsChecked == true;
+        document.EnableStreamDeck = _streamDeckToggle.IsChecked == true;
+        document.MidiLabelDeviceIndex = _midiLabelToggle.IsChecked == true
+            ? (_midiLabelDeviceBox.SelectedItem as MidiLabelDeviceChoice)?.Index ?? -1
+            : -1;
+        document.MidiLabelFormat = (_midiLabelFormatBox.SelectedItem as MidiLabelFormatChoice)?.Format ?? SwitcherMidiLabelFormat.Auto;
+        RefreshMidiLabelDevices();
+        _midiLabelToggle.IsChecked = document.MidiLabelDeviceIndex >= 0;
         _service.ApplyDocument(document);
     }
 
@@ -711,7 +830,7 @@ public sealed class SwitcherConsoleWindow : Window
         {
             MaxLength = 24, MinHeight = 26, FontSize = 11, VerticalContentAlignment = VerticalAlignment.Center,
             Text = binding?.LedLabel ?? "",
-            ToolTip = "The text on the small LED/LCD display above this button (source mnemonic). Empty shows the panel label."
+            ToolTip = "The text on the small LED/LCD display above this button (source mnemonic) and the label sent to connected hardware (LINE protocol, serial, ATEM input name, MIDI LCD strips, Stream Deck keys). Empty shows the panel label."
         };
         ledPanel.Children.Add(ledBox);
         stack.Children.Add(ledPanel);
@@ -752,6 +871,19 @@ public sealed class SwitcherConsoleWindow : Window
         targetPanel.Children.Add(targetBox);
         stack.Children.Add(targetPanel);
 
+        // Optional second target (a fill for the camera commands, or a layout for the state command).
+        var target2Panel = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed };
+        var target2Label = new TextBlock
+        {
+            Text = "Second target", FontSize = 10, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0), Opacity = 0.75
+        };
+        DockPanel.SetDock(target2Label, Dock.Left);
+        target2Panel.Children.Add(target2Label);
+        var target2Box = new ComboBox { IsEditable = true, MinHeight = 28, FontSize = 11 };
+        target2Panel.Children.Add(target2Box);
+        stack.Children.Add(target2Panel);
+
         // Bypass / invert / sweep row.
         var options = new WrapPanel();
         var bypass = new CheckBox
@@ -768,26 +900,41 @@ public sealed class SwitcherConsoleWindow : Window
         };
         options.Children.Add(bypass);
         options.Children.Add(invert);
-        if (control.Kind == SwitcherControlKind.Fader)
+        var isFaderControl = control.Kind == SwitcherControlKind.Fader
+            || control.Id.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase);
+        var continuousBox = new CheckBox
         {
-            options.Children.Add(new TextBlock { Text = "Sweep max", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 4), Opacity = 0.75 });
-            var sweepBox = new TextBox
-            {
-                Width = 46, MinHeight = 24, FontSize = 10, Margin = new Thickness(0, 0, 0, 4),
-                Text = (binding?.ScaleMax ?? 0).ToString("0.##", CultureInfo.InvariantCulture),
-                ToolTip = "For Set transition seconds: the fader sweeps from the fixed value up to this many seconds"
-            };
-            sweepBox.TextChanged += (_, _) =>
-            {
-                if (_building) return;
-                var target = EnsureBinding(control.Id);
-                target.ScaleMax = double.TryParse(sweepBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var scale)
-                    ? Math.Clamp(scale, 0, 3600) : 0;
-                _service.SaveDocument();
-            };
-            options.Children.Add(sweepBox);
-        }
+            Content = "Continuous sweep", FontSize = 10, Margin = new Thickness(0, 0, 12, 4),
+            IsChecked = binding?.Continuous == true,
+            ToolTip = "Fire on every fader movement instead of once past halfway, so the lever sweeps the command with its CC value.",
+            Visibility = isFaderControl ? Visibility.Visible : Visibility.Collapsed
+        };
+        var sweepCaption = new TextBlock { Text = "Sweep max", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 4), Opacity = 0.75 };
+        var sweepBox = new TextBox
+        {
+            Width = 46, MinHeight = 24, FontSize = 10, Margin = new Thickness(0, 0, 12, 4),
+            Text = (binding?.ScaleMax ?? 0).ToString("0.##", CultureInfo.InvariantCulture),
+            ToolTip = "For Set transition seconds: the fader sweeps from the fixed value up to this many seconds"
+        };
+        sweepBox.TextChanged += (_, _) =>
+        {
+            if (_building) return;
+            var target = EnsureBinding(control.Id);
+            target.ScaleMax = double.TryParse(sweepBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var scale)
+                ? Math.Clamp(scale, 0, 3600) : 0;
+            _service.SaveDocument();
+        };
+        options.Children.Add(continuousBox);
+        options.Children.Add(sweepCaption);
+        options.Children.Add(sweepBox);
         stack.Children.Add(options);
+        void UpdateSweepVisibility(SwitcherCommandKind command)
+        {
+            var showSweep = isFaderControl || command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel;
+            sweepCaption.Visibility = sweepBox.Visibility = showSweep ? Visibility.Visible : Visibility.Collapsed;
+            continuousBox.Visibility = isFaderControl || showSweep ? Visibility.Visible : Visibility.Collapsed;
+            if (isFaderControl) continuousBox.IsEnabled = true;
+        }
 
         // Populate targets by command kind.
         void FillTargets()
@@ -815,12 +962,41 @@ public sealed class SwitcherConsoleWindow : Window
                     "devices" => SafeList(_actions.Devices),
                     "clips" => SafeList(_actions.Clips),
                     "takeovers" => SafeList(_actions.Takeovers),
+                    "layout-states" => SafeList(_actions.LayoutStates),
                     _ => []
                 };
                 targetBox.ItemsSource = items;
                 targetBox.Text = current?.Target ?? "";
                 targetBox.IsEnabled = info.TargetKind.Length > 0 || command is SwitcherCommandKind.RunMacro or SwitcherCommandKind.SetTransition or SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel;
                 targetBox.ToolTip = info.Hint;
+                var secondKind = info.Target2Kind ?? "";
+                IReadOnlyList<string> secondItems = secondKind switch
+                {
+                    "replay-fills" => SafeList(_actions.ReplayFills),
+                    "camera-fills" => SafeList(_actions.CameraSwitchFills),
+                    "layouts" => SafeList(_actions.Layouts),
+                    _ => []
+                };
+                if (secondItems.Count == 0 && secondKind is "replay-fills" or "camera-fills")
+                    secondItems = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
+                target2Panel.Visibility = secondKind.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                target2Label.Text = secondKind switch
+                {
+                    "replay-fills" or "camera-fills" => "Fill",
+                    "layouts" => "Layout",
+                    "layout-states" => "State",
+                    _ => "Second target"
+                };
+                target2Box.ItemsSource = secondItems;
+                target2Box.Text = current?.Target2 ?? "";
+                target2Box.IsEnabled = secondKind.Length > 0;
+                target2Box.ToolTip = secondKind switch
+                {
+                    "replay-fills" or "camera-fills" => "Fill letter A–L to load the camera into (empty uses the selected fill)",
+                    "layouts" => "Layout id, name or number (empty uses the preview layout)",
+                    _ => "Optional second target"
+                };
+                UpdateSweepVisibility(command);
             }
             finally { _building = wasBuilding; }
         }
@@ -855,6 +1031,20 @@ public sealed class SwitcherConsoleWindow : Window
             if (_building) return;
             ApplyBinding(target => target.Target = targetBox.Text ?? "");
         };
+        target2Box.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+        {
+            if (_building) return;
+            var text = target2Box.Text ?? "";
+            if ((_service.Document.BindingFor(control.Id)?.Target2 ?? "") == text) return;
+            ApplyBinding(target => target.Target2 = text);
+        }));
+        target2Box.SelectionChanged += (_, _) =>
+        {
+            if (_building) return;
+            ApplyBinding(target => target.Target2 = target2Box.Text ?? "");
+        };
+        continuousBox.Checked += (_, _) => ApplyBinding(target => target.Continuous = true);
+        continuousBox.Unchecked += (_, _) => ApplyBinding(target => target.Continuous = false);
         bypass.Checked += (_, _) => ApplyBinding(target => target.BypassPreview = true);
         bypass.Unchecked += (_, _) => ApplyBinding(target => target.BypassPreview = false);
         invert.Checked += (_, _) => ApplyBinding(target => target.Invert = true);

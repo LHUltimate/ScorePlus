@@ -7,8 +7,9 @@ namespace Scoreboard.Desktop;
 /// <summary>
 /// The shared window state Work Together carries in its <c>windows</c> section. Only operator
 /// window values travel here: walls, replay fills, talkback pages, Live Switch choices, Live Clips
-/// fills and the Stage 5 House operations state. Personal preferences (theme, interface colors,
-/// keybinds, local device bindings, Work Together identity and credentials) are never included.
+/// fills, the Camera Switch and Replay Switch pages and the Stage 5 House operations state. Personal
+/// preferences (theme, interface colors, keybinds, local device bindings, Work Together identity
+/// and credentials) are never included.
 /// </summary>
 public sealed class WindowSyncState
 {
@@ -16,6 +17,8 @@ public sealed class WindowSyncState
     public string Talkback { get; set; } = "";
     public string LiveSwitch { get; set; } = "";
     public string LiveClips { get; set; } = "";
+    public string CameraSwitch { get; set; } = "";
+    public string ReplaySwitch { get; set; } = "";
     public string House { get; set; } = "";
 }
 
@@ -39,6 +42,9 @@ public static class WindowSync
         // Local changes to these windows travel at once; periodic exchange catches the rest.
         MultiviewWindow.WallChanged += _ => RaiseChanged();
         TalkbackWindow.SharedChanged += RaiseChanged;
+        LiveClipsWindow.SharedChanged += RaiseChanged;
+        CameraSwitchWindow.SharedChanged += RaiseChanged;
+        ReplaySwitchWindow.SharedChanged += RaiseChanged;
     }
 
     /// <summary>Raised after a local window change that should be sent to peers.</summary>
@@ -58,6 +64,8 @@ public static class WindowSync
             Talkback = TalkbackWindow.CaptureSharedJson(),
             LiveSwitch = LiveSwitchWindow.CaptureSharedJson(),
             LiveClips = LiveClipsWindow.CaptureSharedJson(),
+            CameraSwitch = CameraSwitchWindow.CaptureSharedJson(),
+            ReplaySwitch = ReplaySwitchWindow.CaptureSharedJson(),
             House = operations is null ? "" : JsonSerializer.Serialize(operations.State.House, JsonOptions)
         };
         return JsonSerializer.Serialize(state, JsonOptions);
@@ -83,6 +91,10 @@ public static class WindowSync
             applied |= LiveSwitchWindow.ApplySharedJson(incoming.LiveSwitch);
         if (!string.IsNullOrWhiteSpace(incoming.LiveClips))
             applied |= LiveClipsWindow.ApplySharedJson(incoming.LiveClips);
+        if (!string.IsNullOrWhiteSpace(incoming.CameraSwitch))
+            applied |= CameraSwitchWindow.ApplySharedJson(incoming.CameraSwitch);
+        if (!string.IsNullOrWhiteSpace(incoming.ReplaySwitch))
+            applied |= ReplaySwitchWindow.ApplySharedJson(incoming.ReplaySwitch);
         if (operations is not null && !string.IsNullOrWhiteSpace(incoming.House))
         {
             HouseState? house = null;

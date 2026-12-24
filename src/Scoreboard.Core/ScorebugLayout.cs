@@ -1541,6 +1541,27 @@ public sealed class ScorebugDisplay
     /// layout video boxes tagged MASTER A or MASTER B.</summary>
     public bool MasterFullFrame { get; set; } = true;
 
+    /// <summary>
+    /// The index of the full-screen MASTER channel this display keeps on video, or -1 for none.
+    /// When full-frame is on only the newest cued channel (the highest order) covers the display,
+    /// so taking one master takes the other off video. When it is off no channel covers the
+    /// screen and layout video boxes tagged MASTER A or MASTER B show each channel.
+    /// </summary>
+    public static int FullFrameMasterIndex(bool masterFullFrame, IReadOnlyList<int> orders)
+    {
+        if (!masterFullFrame || orders is null || orders.Count == 0) return -1;
+        var best = -1;
+        var bestOrder = 0;
+        for (var index = 0; index < orders.Count; index++)
+        {
+            if (orders[index] <= 0 || orders[index] < bestOrder) continue;
+            if (orders[index] == bestOrder && best >= 0) continue;
+            best = index;
+            bestOrder = orders[index];
+        }
+        return best;
+    }
+
     public List<ScorebugLayout> Layouts { get; set; } = [];
 
     /// <summary>The layout last open for editing on this display.</summary>

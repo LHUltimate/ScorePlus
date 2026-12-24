@@ -22,9 +22,12 @@ public sealed class LiveClipsWindow : Window
 {
     static readonly List<LiveClipsWindow> OpenWindows = [];
     bool _applyingShared;
+    /// <summary>Raised after a local fill, page or target change so Work Together sends it at once.</summary>
+    public static event Action? SharedChanged;
 
-    /// <summary>The fill values Work Together shares: loaded/staged clips, cameras, mark-in and selected fill.
-    /// The A/B fields stay for older peers; the indexed lists carry every fill (A..H) on every page.</summary>
+    /// <summary>The fill values Work Together shares: loaded/staged clips, cameras, mark-in, selected fill
+    /// and how many fill pages are open. The A/B fields stay for older peers; the indexed lists carry
+    /// every fill (A..L) on every open page.</summary>
     public sealed class LiveClipsSharedState
     {
         public string EntryA { get; set; } = "";
@@ -41,11 +44,16 @@ public sealed class LiveClipsWindow : Window
         public List<int?> Cameras { get; set; } = [];
         public List<double> MarkIns { get; set; } = [];
         public int FillPage { get; set; }
+        /// <summary>Number of open fill pages (1 = A/B only, up to MaxPages = 6 for A..L). Zero in an older peer means infer.</summary>
+        public int PageCount { get; set; }
     }
 
-    public const int FillCount = 8;
+    public const int FillCount = 12;
     public const int FillsPerPage = 2;
-    public const int FillPages = FillCount / FillsPerPage;
+    public const int MaxPages = FillCount / FillsPerPage;
+    /// <summary>Maximum fill pages (A..L = six pairs). Kept for older callers that expect the old constant.</summary>
+    public const int FillPages = MaxPages;
+    int _fillPageCount = 1;
     static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
 
     readonly MediaSession? _session;
@@ -226,7 +234,13 @@ public sealed class LiveClipsWindow : Window
     public int CameraTileCount => _cameraPanel.Children.Count;
     public string? TargetChannel => FillLetter(_target);
     public int FillPageNumber => _fillPage + 1;
-    public int FillPageCount => FillPages;
+    public int FillPageCount => _fillPageCount;
+
+    void NotifyShared()
+    {
+        if (_applyingShared) return;
+        try { SharedChanged?.Invoke(); } catch { }
+    }
 
     UIElement BuildFillPageStrip()
     {
@@ -245,7 +259,7 @@ public sealed class LiveClipsWindow : Window
     void RebuildFillPageStrip()
     {
         _fillPageStrip.Children.Clear();
-        for (var page = 0; page < FillPages; page++)
+        for (var page = 0; page < _fillPageCount; page++)
         {
             var number = page;
             var first = page * FillsPerPage;
@@ -263,20 +277,50 @@ public sealed class LiveClipsWindow : Window
             button.Click += (_, _) => SelectFillPage(number);
             _fillPageStrip.Children.Add(button);
         }
+        // The '+' opens the next fill pair (C/D, then E/F, ... up to K/L = 12 fills).
+        var add = new Button
+        {
+            Content = "+", FontSize = 11, FontWeight = FontWeights.Bold, MinHeight = 26, MinWidth = 28,
+            Padding = new Thickness(7, 1, 7, 1), Margin = new Thickness(0, 0, 4, 0),
+            Background = Solid("#1A1A1A"), Foreground = Solid("#8DEBCB"), BorderBrush = Solid("#38D7A3"),
+            IsEnabled = _fillPageCount < MaxPages,
+            ToolTip = _fillPageCount < MaxPages
+                ? $"Open the next fill pair ({FillLetter(_fillPageCount * FillsPerPage)}/{FillLetter(_fillPageCount * FillsPerPage + 1)})"
+                : "All fill pairs A–L are open (maximum 12 fills)"
+        };
+        ThemeManager.SetSkipTheme(add, true);
+        add.Click += (_, _) => AddFillPage();
+        _fillPageStrip.Children.Add(add);
     }
 
-    /// <summary>Shows another pair of fills (A/B, C/D, E/F, G/H). Nothing is taken or cleared.</summary>
+    /// <summary>Adds the next pair of fills (up to 12 = A..L) and shows it. Nothing is taken or cleared.</summary>
+    public void AddFillPage()
+    {
+        if (_fillPageCount >= MaxPages)
+        {
+            _status.Text = $"All {MaxPages} fill pairs are open · A through L (maximum {FillCount} fills)";
+            return;
+        }
+        _fillPageCount++;
+        ShowFillPage(_fillPageCount - 1, true);
+        var first = _fillPage * FillsPerPage;
+        _status.Text = $"FILL PAGE {_fillPage + 1} opened · {FillLetter(first)}/{FillLetter(first + 1)} ready · nothing went to air";
+        NotifyShared();
+    }
+
+    /// <summary>Shows another open pair of fills (A/B, C/D, ...). Nothing is taken or cleared.</summary>
     public void SelectFillPage(int page)
     {
-        var next = Math.Clamp(page, 0, FillPages - 1);
+        var next = Math.Clamp(page, 0, _fillPageCount - 1);
         if (next == _fillPage) return;
         ShowFillPage(next, true);
         _status.Text = $"FILL PAGE {_fillPage + 1} · {FillLetter(_fillPage * FillsPerPage)}/{FillLetter(_fillPage * FillsPerPage + 1)} on the desk · nothing went to air";
+        NotifyShared();
     }
 
     void ShowFillPage(int page, bool selectTarget)
     {
-        _fillPage = Math.Clamp(page, 0, FillPages - 1);
+        _fillPage = Math.Clamp(page, 0, _fillPageCount - 1);
         _cardsHost.Children.Clear();
         _cardsHost.Children.Add(_cards[_fillPage * FillsPerPage]);
         _cardsHost.Children.Add(_cards[_fillPage * FillsPerPage + 1]);
@@ -288,12 +332,8 @@ public sealed class LiveClipsWindow : Window
 
     void HighlightTarget()
     {
-        for (var page = 0; page < FillPages; page++)
-            for (var slot = 0; slot < FillsPerPage; slot++)
-            {
-                var fill = page * FillsPerPage + slot;
-                _cards[fill].BorderBrush = fill == _target ? Solid("#38D7A3") : Brushes.Transparent;
-            }
+        for (var fill = 0; fill < FillCount; fill++)
+            _cards[fill].BorderBrush = fill == _target ? Solid("#38D7A3") : Brushes.Transparent;
     }
 
     UIElement BuildChrome()
@@ -316,20 +356,30 @@ public sealed class LiveClipsWindow : Window
             _status.Text = "PROGRAMME · returned to the published layout";
         };
         actions.Children.Add(returnLive);
-        // CLEAR takes the replay off the audience output and starts nothing in its place, so the
-        // published layout is what the audience sees.
+        // CLEAR takes every clip and replay off the audience output and starts nothing in its place,
+        // so the published layout is what the audience sees.
         var clear = new Button
         {
             Content = "CLEAR", MinHeight = 32, MinWidth = 84, Margin = new Thickness(0, 0, 6, 0),
-            ToolTip = "Clear the replay from the audience output and leave the published layout on screen"
+            ToolTip = "Stop clips and replays on the audience output and leave the published layout on screen"
         };
         clear.Click += (_, _) =>
         {
             _session?.LeaveReplay();
+            if (_onAirFill >= 0) StopCueForFill(_onAirFill);
+            if (_session?.Current is { } currentCue && !currentCue.IsCamera) _session.StopCue(currentCue);
+            for (var fill = 0; fill < FillCount; fill++)
+            {
+                if (FillIsLive(fill)) continue;
+                SetBadge(fill, _entries[fill] is null ? "CLEAR" : "PREVIEW",
+                    _entries[fill] is null ? "#93A0B2" : "#8DEBCB",
+                    _entries[fill] is null ? "#0B0B0B" : "#10231D");
+            }
             _onAirFill = -1;
             _onAir.Text = "PROGRAMME · layout";
             LiveClipsBus.Shared.SetLive("Layout", null);
-            _status.Text = "PROGRAMME · replay cleared, published layout on screen";
+            _playback?.SetPreview(null);
+            _status.Text = "PROGRAMME · clips and replays cleared, published layout on screen";
         };
         actions.Children.Add(clear);
         var close = new Button { Content = "Close", MinHeight = 32, MinWidth = 68 };
@@ -1012,6 +1062,7 @@ public sealed class LiveClipsWindow : Window
         _markSlider[channel] = mark;
         _markLabel[channel] = markLabel;
         _markLength[channel] = markLength;
+        mark.ValueChanged += (_, _) => { if (!_markSyncing) NotifyShared(); };
         player.Changed += () =>
         {
             if (_markSyncing || player.Duration <= 0) return;
@@ -1055,14 +1106,7 @@ public sealed class LiveClipsWindow : Window
         });
         _pauseButtons[channel] = pause;
         transport.Children.Add(pause);
-        transport.Children.Add(SmallButton("STOP", () =>
-        {
-            Player(player, channel, camera).Stop();
-            _cameraIndex[channel] = null;
-            camera.Visibility = Visibility.Collapsed;
-            player.Visual.Visibility = Visibility.Visible;
-            _status.Text = $"FILL {FillLetter(channel)} · stopped";
-        }));
+        transport.Children.Add(SmallButton("STOP", () => StopFill(channel)));
         transport.Children.Add(SmallButton("TAKE", () => Take(channel)));
         transport.Children.Add(SmallButton("CLEAR", () => Clear(channel)));
         stack.Children.Add(transport);
@@ -1126,8 +1170,10 @@ public sealed class LiveClipsWindow : Window
     void SelectTarget(int channel)
     {
         _target = Math.Clamp(channel, 0, FillCount - 1);
+        if (_target / FillsPerPage >= _fillPageCount) _fillPageCount = Math.Min(MaxPages, _target / FillsPerPage + 1);
         if (_target / FillsPerPage != _fillPage) ShowFillPage(_target / FillsPerPage, false);
         HighlightTarget();
+        NotifyShared();
         _status.Text = $"FILL {FillLetter(_target)} selected";
     }
 
@@ -1441,6 +1487,7 @@ public sealed class LiveClipsWindow : Window
             _staged[channel] = entry;
             SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
             RefreshTagBox(channel);
+            NotifyShared();
             _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} staged · press TAKE to cut to it";
             return;
         }
@@ -1462,6 +1509,7 @@ public sealed class LiveClipsWindow : Window
         RefreshTagBox(channel);
         SyncTransport(channel);
         UpdateDrawSurface();
+        NotifyShared();
         _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
@@ -1474,6 +1522,7 @@ public sealed class LiveClipsWindow : Window
             _staged[channel] = entry;
             SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
             RefreshTagBox(channel);
+            NotifyShared();
             _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} staged · press TAKE to cut to it";
             return;
         }
@@ -1508,6 +1557,7 @@ public sealed class LiveClipsWindow : Window
         SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
+        NotifyShared();
         _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
     }
 
@@ -1525,11 +1575,59 @@ public sealed class LiveClipsWindow : Window
         }
     }
 
+    /// <summary>Stops whatever this fill put on the programme and clears its camera route.</summary>
+    void StopCueForFill(int channel)
+    {
+        var entry = _entries[channel] ?? _channels[channel].Entry;
+        if (entry is not null) _session?.StopCue(entry);
+        if (_onAirFill == channel)
+        {
+            // A clip taken with no entry record (for example from a macro) still belongs to the
+            // programme; make sure the transport stops instead of leaving its last frame up.
+            if (entry is null && _session?.Current is { } current) _session.StopCue(current);
+            CameraRouting.Clear();
+            _onAirFill = -1;
+            _onAir.Text = "PROGRAMME · layout";
+            LiveClipsBus.Shared.SetLive("Layout", null);
+        }
+    }
+
+    /// <summary>STOP stops the fill's preview clip and, if that fill is on air, stops its cue too.</summary>
+    void StopFill(int channel)
+    {
+        ClearStillPreview();
+        var player = _channels[channel];
+        var wasLive = FillIsLive(channel) || _onAirFill == channel;
+        if (wasLive) StopCueForFill(channel);
+        if (_playback?.PreviewEntry is { } previewEntry && player.Entry is { } previewClip
+            && SameClip(previewEntry, previewClip)) _playback.SetPreview(null);
+        Player(player, channel, _cameraImages[channel]).Stop();
+        // Stop the preview picture as well: the card holds a black frame at the start of the clip,
+        // and the shared bus (Multiview) must stop showing the moving clip.
+        if (_cameraIndex[channel] is null)
+        {
+            player.Pause();
+            player.PreviewAt(0);
+        }
+        LiveClipsBus.Shared.SetChannelPicture(channel, null);
+        SyncTransport(channel);
+        NotifyShared();
+        _status.Text = $"FILL {FillLetter(channel)} · stopped" + (wasLive ? " · removed from the programme" : "");
+    }
+
     void Clear(int channel)
     {
         ClearStillPreview();
         var player = _channels[channel];
         var camera = _cameraImages[channel];
+        var wasLive = FillIsLive(channel) || _onAirFill == channel;
+        // CLEAR is not only a preview clear: a fill that is on air must stop its cue and let the
+        // published layout show again.
+        if (wasLive)
+        {
+            if (_session?.IsReplaying == true) _session.LeaveReplay();
+            StopCueForFill(channel);
+        }
         player.Open(null);
         player.Visual.Visibility = Visibility.Visible;
         camera.Visibility = Visibility.Collapsed;
@@ -1548,7 +1646,9 @@ public sealed class LiveClipsWindow : Window
             CameraRouting.Clear();
             _onAir.Text = "PROGRAMME · layout";
         }
-        _status.Text = $"FILL {FillLetter(channel)} · cleared";
+        SyncTransport(channel);
+        NotifyShared();
+        _status.Text = $"FILL {FillLetter(channel)} · cleared" + (wasLive ? " · removed from the programme" : "");
     }
 
     void Take(int channel)
@@ -1603,6 +1703,7 @@ public sealed class LiveClipsWindow : Window
             ? $"ON AIR · FILL {FillLetter(channel)} · {routed.Label} · tag {routed.Tag}"
             : $"NOT ON AIR · FILL {FillLetter(channel)} · the programme refused {routed.Label}";
         LiveClipsBus.Shared.SetLive($"{routed.Label} · {routed.KindLabel}", _session?.Thumbnail(entry));
+        NotifyShared();
         _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {FillLetter(channel)} is on the programme bus";
     }
 
@@ -1679,7 +1780,8 @@ public sealed class LiveClipsWindow : Window
             Staged = Enumerable.Range(0, FillCount).Select(fill => PathOf(_staged[fill])).ToList(),
             Cameras = Enumerable.Range(0, FillCount).Select(fill => CameraOf(_entries[fill], _cameraIndex[fill])).ToList(),
             MarkIns = Enumerable.Range(0, FillCount).Select(fill => _markIn[fill]).ToList(),
-            FillPage = _fillPage
+            FillPage = _fillPage,
+            PageCount = _fillPageCount
         });
     }
 
@@ -1744,7 +1846,10 @@ public sealed class LiveClipsWindow : Window
         try
         {
             var indexed = state.Entries is { Count: > 0 };
-            var page = indexed ? Math.Clamp(state.FillPage, 0, FillPages - 1) : 0;
+            var pageCount = state.PageCount > 0 ? Math.Clamp(state.PageCount, 1, MaxPages) : 1;
+            if (state.PageCount <= 0 && state.FillPage > 0) pageCount = Math.Min(MaxPages, state.FillPage + 1);
+            _fillPageCount = pageCount;
+            var page = indexed ? Math.Clamp(state.FillPage, 0, _fillPageCount - 1) : 0;
             ShowFillPage(page, false);
             var first = page * FillsPerPage;
             var target = indexed ? Math.Clamp(state.Target, 0, FillCount - 1) : (state.Target == 1 ? 1 : 0);
@@ -1840,6 +1945,7 @@ public sealed class LiveClipsWindow : Window
     {
         OpenWindows.Remove(this);
         WriteSharedState(CaptureSharedWindowJson());
+        NotifyShared();
         _watch.Stop();
         _fillWatch.Stop();
         _drawWatch.Stop();

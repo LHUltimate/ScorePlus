@@ -4,14 +4,14 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// The Replay Switch fill previews, published so a Multiview tile can show the same picture
-/// the replay desk is preparing in its fills (A..H, two per page). The window owns the pictures
+/// the replay desk is preparing in its fills (A..L, two per page). The window owns the pictures
 /// and labels; the bus is the one shared place other surfaces read without owning the desk.
 /// FillA/FillB properties stay for the Multiview tiles and older callers.
 /// </summary>
 public sealed class ReplaySwitchBus
 {
     public static ReplaySwitchBus Shared { get; } = new();
-    public const int FillCount = 8;
+    public const int FillCount = 12;
     const string Empty = "No replay loaded";
 
     public event Action? Changed;

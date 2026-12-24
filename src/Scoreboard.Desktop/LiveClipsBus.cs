@@ -3,7 +3,7 @@ using System.Windows.Media;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// The shared monitor pictures for the clip desk: every fill A..H plus the live programme and
+/// The shared monitor pictures for the clip desk: every fill A..L plus the live programme and
 /// the staged preview. Live Clips owns the fills, the macro board owns preview and live, and this
 /// shared bus is how the two windows agree without either one owning the other. The FillA/FillB
 /// properties stay for the Multiview tiles and older callers.
@@ -11,7 +11,7 @@ namespace Scoreboard.Desktop;
 public sealed class LiveClipsBus
 {
     public static LiveClipsBus Shared { get; } = new();
-    public const int FillCount = 8;
+    public const int FillCount = 12;
 
     public event Action? Changed;
     /// <summary>Raised when only a fill's picture changes, so live video does not repaint every

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -328,7 +329,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // The preview is the staging desk: it must show the values the operator is about to put on
         // air, including the Yards/Goal/PAT choice, while the monitor below stays on the published
         // copy. Reading the published engine here made the preview lag one Update Output behind.
-        _preview = new ScorebugCanvasView(_scorebug, _engine, stateProvider: () => _engine.State, playback: _playback, layoutProvider: () => _program.Layout, displayId: _program.DisplayId, automation: _automation);
+        _preview = new ScorebugCanvasView(_scorebug, _engine, stateProvider: () => _engine.State, playback: _playback, layoutProvider: () => _program.Layout, displayId: _program.DisplayId, automation: _automation, liveValues: true);
         PreviewHost.Content = _preview;
         // The monitor reads the published engine and the published layout, so it is a real
         // reflection of the audience window rather than another staged preview.
@@ -627,7 +628,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     {
         if (string.IsNullOrWhiteSpace(displayId)) return;
         _program.SelectDisplay(displayId);
-        _preview?.Rebuild();
+        RebuildPreview();
         SyncDisplayPicker();
         RefreshLayoutIndicators();
         _panel.Refresh();
@@ -638,7 +639,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     {
         var target = string.IsNullOrWhiteSpace(displayId) ? _program.DisplayId : displayId;
         _program.ShiftFor(target, delta);
-        _preview?.Rebuild();
+        RebuildPreview();
         RefreshLayoutIndicators();
         var display = _scorebug.FindDisplay(target);
         StatusText.Text = $"REMOTE LAYOUT · {display?.Name ?? "Display"} · {_program.LabelFor(target)} · preview only";
@@ -879,7 +880,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     public void ShiftLayout(int delta)
     {
         _program.Shift(delta);
-        _preview?.Rebuild();
+        RebuildPreview();
         RefreshLayoutIndicators();
         StatusText.Text = _program.HasStagedChanges
             ? _program.OutputFollowsPreview
@@ -888,6 +889,18 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             : $"LAYOUT · {LayoutLabel} · ON AIR";
         _panel.Refresh();
         foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
+    }
+
+    /// <summary>
+    /// Redraws the program preview with the display it is showing now. The view is built once, so
+    /// its display id has to follow the preview picker; otherwise it kept painting the startup
+    /// display's master layers and layout-data scope after the operator switched displays.
+    /// </summary>
+    void RebuildPreview()
+    {
+        if (_preview is null) return;
+        _preview.SetDisplay(_program.DisplayId);
+        _preview.Rebuild();
     }
 
     void ProgramChanged()
@@ -901,7 +914,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // three-second black gap. The preview is armed before its own rebuild so its swap can
         // consume the prepared player too.
         PrepareTransitionForStagedLayout();
-        _preview?.Rebuild();
+        RebuildPreview();
         if (!PreviewSync.Updating && _preview is not null)
             PreviewSync.Update(() => PreviewSync.CaptureMain(_program));
     }
@@ -929,7 +942,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _audience?.SelectDisplay(_program.OutputDisplayId);
         RefreshLayoutIndicators();
         PrepareTransitionForStagedLayout();
-        _preview?.Rebuild();
+        RebuildPreview();
         _audience?.Refresh();
         _panel?.Refresh();
     }
@@ -963,7 +976,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     {
         if (_displaySync || DisplaySelector.SelectedIndex < 0 || DisplaySelector.SelectedIndex >= _scorebug.Displays.Count) return;
         _program.SelectDisplay(_scorebug.Displays[DisplaySelector.SelectedIndex].Id);
-        _preview?.Rebuild();
+        RebuildPreview();
         SyncDisplayPicker();
         RefreshLayoutIndicators();
         StatusText.Text = _program.OutputFollowsPreview
@@ -1246,6 +1259,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             SwitcherPublishLayout(index, direct: true);
         },
         StepLayoutPreview = delta => ShiftLayout(delta == 0 ? 1 : delta),
+        ReplayStepBack = SwitcherReplayStepBack,
+        SetReplayCamera = SwitcherSetReplayCamera,
+        SetCameraSwitchCamera = SwitcherSetCameraSwitchCamera,
+        SetLayoutState = SwitcherSetLayoutState,
         CrossfadeLayout = SwitcherCrossfadeLayout,
         SetTransition = SwitcherSetTransition,
         SetTransitionSeconds = seconds =>
@@ -1282,6 +1299,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             return display.Layouts.Select((layout, index) => $"{index + 1} · {layout.Name}").ToArray();
         },
         Macros = () => _engine.State.Macros.Select((macro, index) => $"{index + 1} · {macro.Label}").ToArray(),
+        LayoutStates = SwitcherLayoutStates,
+        ReplayFills = SwitcherFillNames,
+        CameraSwitchFills = SwitcherFillNames,
         Transitions = () => SwitcherTransitionNames(),
         TalkbackToggle = target => TalkbackWindow.ToggleLine(SwitcherTalkbackLine(target)),
         TalkbackStart = target => TalkbackWindow.StartLine(SwitcherTalkbackLine(target)),
@@ -1413,6 +1433,171 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         if (entry is null) { StatusText.Text = $"SWITCHER · clip '{target}' not found"; return; }
         _session.Play(entry);
         StatusText.Text = $"SWITCHER · CLIP · {entry.Label}";
+    }
+
+    /// <summary>The fill names both the replay and camera switch desks offer: A through L (twelve fills).</summary>
+    static IReadOnlyList<string> SwitcherFillNames() =>
+        new[] { "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L" };
+
+    /// <summary>The states of the layout currently staged in the main preview (Main first).</summary>
+    IReadOnlyList<string> SwitcherLayoutStates()
+    {
+        var names = new List<string> { "Main" };
+        var layouts = _program.Display.Layouts;
+        var layout = layouts.Count == 0 ? null : layouts[Math.Clamp(_program.LayoutIndex, 0, layouts.Count - 1)];
+        if (layout?.States is { } states) names.AddRange(states.Select(state => state.Name));
+        return names;
+    }
+
+    /// <summary>Finds an open Replay Switch desk or opens one, so a physical button works from cold.</summary>
+    ReplaySwitchWindow EnsureReplaySwitchDesk()
+    {
+        if (Application.Current?.Windows.OfType<ReplaySwitchWindow>().FirstOrDefault() is { } existing)
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            return existing;
+        }
+        var window = new ReplaySwitchWindow(_session, _playback, _booth, _scorebug) { Owner = this };
+        App.ShowQuiet(window);
+        return window;
+    }
+
+    /// <summary>Finds an open Camera Switch desk or opens one, so a physical button works from cold.</summary>
+    CameraSwitchWindow EnsureCameraSwitchDesk()
+    {
+        if (Application.Current?.Windows.OfType<CameraSwitchWindow>().FirstOrDefault() is { } existing)
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            return existing;
+        }
+        var window = new CameraSwitchWindow(_session, _playback, _scorebug, _venue.Store) { Owner = this };
+        App.ShowQuiet(window);
+        return window;
+    }
+
+    /// <summary>Moves the replay start further back by one step (default five seconds) each press.</summary>
+    void SwitcherReplayStepBack(double seconds)
+    {
+        var step = double.IsFinite(seconds) && seconds > 0 ? seconds : 5;
+        try
+        {
+            var desk = EnsureReplaySwitchDesk();
+            var message = desk.StepReplayBack(step);
+            StatusText.Text = string.IsNullOrWhiteSpace(message) ? $"SWITCHER · replay {step:0.#} s back" : $"SWITCHER · {message}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay step failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Loads a camera into a Replay Switch fill (empty fill uses the desk's current fill).</summary>
+    void SwitcherSetReplayCamera(string cameraTarget, string fillTarget)
+    {
+        var camera = (cameraTarget ?? "").Trim();
+        if (camera.Length == 0)
+        {
+            StatusText.Text = "SWITCHER · Replay camera needs a camera target";
+            return;
+        }
+        try
+        {
+            var desk = EnsureReplaySwitchDesk();
+            var fill = (fillTarget ?? "").Trim();
+            if (desk.AssignCamera(camera, fill))
+                StatusText.Text = $"SWITCHER · REPLAY CAMERA · {camera}" + (fill.Length > 0 ? $" · FILL {fill.ToUpperInvariant()}" : "");
+            else
+                StatusText.Text = $"SWITCHER · replay camera '{camera}' not found";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay camera failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Loads a camera into a Camera Switch fill (empty fill uses the desk's current fill).</summary>
+    void SwitcherSetCameraSwitchCamera(string cameraTarget, string fillTarget)
+    {
+        var camera = (cameraTarget ?? "").Trim();
+        if (camera.Length == 0)
+        {
+            StatusText.Text = "SWITCHER · Camera Switch camera needs a camera target";
+            return;
+        }
+        try
+        {
+            var desk = EnsureCameraSwitchDesk();
+            var fill = (fillTarget ?? "").Trim();
+            if (desk.AssignCamera(camera, fill))
+                StatusText.Text = $"SWITCHER · CAMERA SWITCH · {camera}" + (fill.Length > 0 ? $" · FILL {fill.ToUpperInvariant()}" : "");
+            else
+                StatusText.Text = $"SWITCHER · camera switch camera '{camera}' not found";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · camera switch failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Takes a layout state to air. Target is the state; Target2 is an optional layout name/number.</summary>
+    void SwitcherSetLayoutState(string stateTarget, string layoutTarget)
+    {
+        var display = _program.Display;
+        var layouts = display.Layouts;
+        if (layouts.Count == 0)
+        {
+            StatusText.Text = $"SWITCHER · {display.Name} has no layouts";
+            return;
+        }
+        var index = string.IsNullOrWhiteSpace(layoutTarget) ? _program.LayoutIndex : FindSwitcherLayout(layoutTarget) ?? _program.LayoutIndex;
+        var layout = layouts[Math.Clamp(index, 0, layouts.Count - 1)];
+        var stateId = ResolveSwitcherLayoutState(layout, stateTarget);
+        if (stateId is null)
+        {
+            StatusText.Text = $"SWITCHER · layout state '{stateTarget}' not found in {layout.Name}";
+            return;
+        }
+        if (!_scorebug.ApplyLayoutState(layout.Id, stateId))
+        {
+            StatusText.Text = $"SWITCHER · layout state '{stateTarget}' could not be taken";
+            return;
+        }
+        var stateName = string.Equals(stateId, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase)
+            ? "Main"
+            : layout.States.FirstOrDefault(state => string.Equals(state.Id, stateId, StringComparison.OrdinalIgnoreCase))?.Name ?? stateId;
+        RebuildPreview();
+        RefreshLayoutIndicators();
+        _panel?.Refresh();
+        foreach (var panel in _controlPanels.Where(panel => panel.IsVisible)) panel.Panel.Refresh();
+        StatusText.Text = $"SWITCHER · STATE · {display.Name} · {layout.Name} · {stateName}";
+    }
+
+    /// <summary>Resolves a state by Main, id, name, "1 · Name" or 1-based state number.</summary>
+    static string? ResolveSwitcherLayoutState(ScorebugLayout layout, string? target)
+    {
+        var clean = (target ?? "").Trim();
+        if (clean.Length == 0) return ScorebugLayout.MainStateId;
+        var tail = clean;
+        var separator = clean.LastIndexOf(" · ", StringComparison.Ordinal);
+        if (separator >= 0) tail = clean[(separator + 3)..].Trim();
+        if (string.Equals(clean, "main", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tail, "main", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tail, "main state", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(clean, ScorebugLayout.MainStateId, StringComparison.OrdinalIgnoreCase))
+            return ScorebugLayout.MainStateId;
+        var head = clean.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        if (int.TryParse(head, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+            && number >= 1 && number <= layout.States.Count)
+            return layout.States[number - 1].Id;
+        var exact = layout.States.FirstOrDefault(state =>
+            string.Equals(state.Id, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state.Id, tail, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state.Name, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state.Name, tail, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact.Id;
+        var partial = layout.States.FirstOrDefault(state =>
+            state.Name.Contains(tail, StringComparison.OrdinalIgnoreCase));
+        return partial?.Id;
     }
 
     void SwitcherOpenWindow(string target)
@@ -1938,7 +2123,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 _publishedEngine.LoadFromState(_engine.CloneState());
                 _program.Sync();
                 SyncDisplayPicker();
-                _preview?.Rebuild();
+                RebuildPreview();
                 _audience?.Refresh();
                 foreach (var output in _outputs) { output.Publish(); output.Rebuild(); }
                 _macroDock?.RefreshView(force: true);
@@ -1954,7 +2139,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 _scorebug.ApplyDocument(design);
                 _program.Sync();
                 SyncDisplayPicker();
-                _preview?.Rebuild();
+                RebuildPreview();
                 _audience?.Refresh();
                 foreach (var output in _outputs) output.Rebuild();
                 RefreshLayoutIndicators();
@@ -2728,7 +2913,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _publishedEngine.LoadFromState(_engine.CloneState());
         // Rebuild, not refresh: a new game gets brand-new visuals, so no score, down, possession
         // or last video frame can be carried over from the game before it.
-        _preview?.Rebuild();
+        RebuildPreview();
         _audience?.Refresh();
         foreach (var output in _outputs) { output.Publish(); output.Rebuild(); }
         _panel.Refresh();
@@ -2774,7 +2959,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             SyncDisplayPicker();
             // Rebuild, not refresh: visuals made before this game was read (for example a logo
             // element built while the teams had no crests) must take the loaded values.
-            _preview?.Rebuild();
+            RebuildPreview();
             foreach (var output in _outputs) output.Rebuild();
             _macroDock?.RefreshView(force: true);
             _savedStateJson = _engine.ExportJson();

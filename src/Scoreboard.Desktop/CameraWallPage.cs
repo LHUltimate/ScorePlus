@@ -101,8 +101,10 @@ public static class CameraWallPage
           function fontCss(name){var clean=String(name||'').replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
           function isBottomText(item){return !!item&&item.kind==='text'&&item.textBottom===true;}
           function styleText(el,item,autoSize){el.textContent=item.text||item.label||'';el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');}
+          function isFillSource(kind){return /^(clips|replay|camera)-[a-l]$/.test(String(kind||''));}
           function imageFor(item,live){
             if(!item)return '';
+            if(isFillSource(item.kind))return '';
             if(item.kind==='camera')return frame(item.camera,false,cameraVersion(item.camera));
             if(item.kind==='replay'){
               var camera=state.selected>=0?state.selected:(item.camera>=0?item.camera:0);
@@ -134,7 +136,8 @@ public static class CameraWallPage
                   tile.style.background=cssColor(item.textBackground,'#000000');
                   tile.appendChild(textDiv);
                 }
-                if(!isText&&item.kind!=='blank'){img=document.createElement('img');img.alt=item.label||'';incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';tile.appendChild(img);tile.appendChild(incoming);}
+                if(!isText&&item.kind!=='blank'&&!isFillSource(item.kind)){img=document.createElement('img');img.alt=item.label||'';incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';tile.appendChild(img);tile.appendChild(incoming);}
+                if(!isText&&isFillSource(item.kind)){tile.classList.add('blank');var fillHint=document.createElement('div');fillHint.className='empty';fillHint.textContent=item.label||'Fill preview';tile.appendChild(fillHint);}
                 var name=document.createElement('div');name.className='name';name.textContent=item.kind==='text'?'':(item.label||'');tile.appendChild(name);
                 tile.addEventListener('click',function(){
                   if(useTiles()){tileIndex=index;renderWall();}
@@ -185,6 +188,8 @@ public static class CameraWallPage
               bigimg.style.display='none';
               bigempty.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;white-space:pre-wrap;line-height:1.1;';
               styleText(bigempty,item,'clamp(20px,7vmin,84px)');
+            }else if(item&&isFillSource(item.kind)){
+              bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent=(item.label||'Fill preview')+' — open Multiview on the show machine to see this fill live.';bigempty.style.display='block';
             }else if(src){bigimg.getAttribute('src')!==src&&(bigimg.src=src);bigimg.style.display='block';bigempty.style.display='none';}
             else{bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent='Select a tile, then press Enter.';bigempty.style.display='block';}
             if(!supportsReplay)return;

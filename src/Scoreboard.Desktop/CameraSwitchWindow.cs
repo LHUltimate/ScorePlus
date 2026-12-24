@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -17,6 +19,21 @@ namespace Scoreboard.Desktop;
 /// </summary>
 public sealed class CameraSwitchWindow : Window
 {
+    /// <summary>Raised after a local fill or page change so Work Together sends it at once.</summary>
+    public static event Action? SharedChanged;
+    bool _applyingShared;
+
+    /// <summary>The fill values Work Together shares for Camera Switch: loaded cameras, target,
+    /// current page and how many pages are open.</summary>
+    public sealed class CameraSwitchSharedState
+    {
+        public int Target { get; set; }
+        public int FillPage { get; set; }
+        public int PageCount { get; set; }
+        public List<string> Entries { get; set; } = [];
+        public List<string> Labels { get; set; } = [];
+    }
+
     readonly MediaSession? _session;
     readonly MediaPlayback? _playback;
     readonly ScorebugCatalog? _catalog;
@@ -25,9 +42,12 @@ public sealed class CameraSwitchWindow : Window
     readonly UniformGrid _multiview = new() { Rows = 2, Columns = 4 };
     readonly WrapPanel _cameraPanel = new() { Margin = new Thickness(0, 2, 0, 0) };
     readonly TextBlock _status = new() { FontSize = 11, Foreground = Solid("#B8C4D4"), TextWrapping = TextWrapping.Wrap };
-    public const int FillCount = 8;
+    public const int FillCount = 12;
     public const int FillsPerPage = 2;
-    public const int FillPages = FillCount / FillsPerPage;
+    public const int MaxPages = FillCount / FillsPerPage;
+    /// <summary>Maximum fill pages (A..L = six pairs). Kept for older callers that expect the old constant.</summary>
+    public const int FillPages = MaxPages;
+    int _fillPageCount = 1;
     static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
     readonly TextBlock[] _fillStates = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis }).ToArray();
@@ -177,6 +197,13 @@ public sealed class CameraSwitchWindow : Window
         RefreshCameraTransitions();
         ShowFillPage(0, false);
         SelectTarget(0);
+        ApplySavedSharedState();
+    }
+
+    void NotifyShared()
+    {
+        if (_applyingShared) return;
+        try { SharedChanged?.Invoke(); } catch { }
     }
 
     public ComboBox OutputTagBox => _fillTagBoxes[Math.Clamp(_target, 0, FillCount - 1)];
@@ -195,20 +222,36 @@ public sealed class CameraSwitchWindow : Window
     public string? FillDLabel => _entries[3]?.Label;
     public string? FillLabelFor(int fill) => _entries[Math.Clamp(fill, 0, FillCount - 1)]?.Label;
     public int FillPageNumber => _fillPage + 1;
-    public int FillPageCount => FillPages;
+    public int FillPageCount => _fillPageCount;
 
-    /// <summary>Shows another pair of fills (A/B, C/D, E/F, G/H). Nothing is taken or cleared.</summary>
+    /// <summary>Shows another open pair of fills (A/B, C/D, ...). Nothing is taken or cleared.</summary>
     public void SelectFillPage(int page)
     {
-        var next = Math.Clamp(page, 0, FillPages - 1);
+        var next = Math.Clamp(page, 0, _fillPageCount - 1);
         if (next == _fillPage) return;
         ShowFillPage(next, true);
+        NotifyShared();
         _status.Text = $"FILL PAGE {_fillPage + 1} · {FillLetter(_fillPage * FillsPerPage)}/{FillLetter(_fillPage * FillsPerPage + 1)} on the desk · nothing went to air";
+    }
+
+    /// <summary>Opens the next fill pair (up to 12 = A..L) and shows it. Nothing is taken or cleared.</summary>
+    public void AddFillPage()
+    {
+        if (_fillPageCount >= MaxPages)
+        {
+            _status.Text = $"All {MaxPages} fill pairs are open · A through L (maximum {FillCount} fills)";
+            return;
+        }
+        _fillPageCount++;
+        ShowFillPage(_fillPageCount - 1, true);
+        var first = _fillPage * FillsPerPage;
+        _status.Text = $"FILL PAGE {_fillPage + 1} opened · {FillLetter(first)}/{FillLetter(first + 1)} ready · nothing went to air";
+        NotifyShared();
     }
 
     void ShowFillPage(int page, bool selectTarget)
     {
-        _fillPage = Math.Clamp(page, 0, FillPages - 1);
+        _fillPage = Math.Clamp(page, 0, _fillPageCount - 1);
         var first = _fillPage * FillsPerPage;
         _fillMonitors.Children.Clear();
         _fillCards[first].Margin = new Thickness(0, 0, 5, 0);
@@ -233,7 +276,7 @@ public sealed class CameraSwitchWindow : Window
     void RebuildFillPageStrip()
     {
         _fillPageStrip.Children.Clear();
-        for (var page = 0; page < FillPages; page++)
+        for (var page = 0; page < _fillPageCount; page++)
         {
             var number = page;
             var first = page * FillsPerPage;
@@ -251,6 +294,20 @@ public sealed class CameraSwitchWindow : Window
             button.Click += (_, _) => SelectFillPage(number);
             _fillPageStrip.Children.Add(button);
         }
+        // '+' opens the next fill pair (C/D, then E/F, ... up to K/L = 12 fills).
+        var add = new Button
+        {
+            Content = "+", FontSize = 11, FontWeight = FontWeights.Bold, MinHeight = 26, MinWidth = 28,
+            Padding = new Thickness(7, 1, 7, 1), Margin = new Thickness(0, 0, 4, 0),
+            Background = Solid("#1A1A1A"), Foreground = Solid("#8DEBCB"), BorderBrush = Solid("#38D7A3"),
+            IsEnabled = _fillPageCount < MaxPages,
+            ToolTip = _fillPageCount < MaxPages
+                ? $"Open the next fill pair ({FillLetter(_fillPageCount * FillsPerPage)}/{FillLetter(_fillPageCount * FillsPerPage + 1)})"
+                : "All fill pairs A–L are open (maximum 12 fills)"
+        };
+        ThemeManager.SetSkipTheme(add, true);
+        add.Click += (_, _) => AddFillPage();
+        _fillPageStrip.Children.Add(add);
     }
 
     UIElement BuildFillPageStrip()
@@ -511,10 +568,12 @@ public sealed class CameraSwitchWindow : Window
     void SelectTarget(int fill)
     {
         _target = Math.Clamp(fill, 0, FillCount - 1);
+        if (_target / FillsPerPage >= _fillPageCount) _fillPageCount = Math.Min(MaxPages, _target / FillsPerPage + 1);
         if (_target / FillsPerPage != _fillPage) ShowFillPage(_target / FillsPerPage, false);
         RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTags();
+        NotifyShared();
         _status.Text = $"Loading cameras into FILL {FillLetter(_target)}. Click a camera, or double-click to take it straight to programme.";
     }
 
@@ -894,21 +953,23 @@ public sealed class CameraSwitchWindow : Window
         _entries[fill] = entry;
         _fillStates[fill].Text = $"{entry.Label} · CAMERA · loaded";
         _fillStates[fill].Foreground = Solid("#8DEBCB");
-        _fillFeeds[fill] = AttachFill(_fillImages[fill], feed);
+        _fillFeeds[fill] = AttachFill(fill, _fillImages[fill], feed);
         _fillImages[fill].Source = feed.LastFrame;
-        LiveClipsBus.Shared.SetChannel(fill, $"{entry.Label} · CAMERA", feed.LastFrame);
+        CameraSwitchBus.Shared.SetFill(fill, $"{entry.Label} · CAMERA", feed.LastFrame);
         RefreshTileBadges();
         RefreshRouteSummary();
         RefreshOutputTags();
+        NotifyShared();
         _status.Text = $"FILL {FillLetter(fill)} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
     }
 
-    (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(Image image, CameraFeed feed)
+    (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(int fill, Image image, CameraFeed feed)
     {
         Action<BitmapSource> handler = frame =>
         {
-            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => image.Source = frame); return; }
+            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => { image.Source = frame; CameraSwitchBus.Shared.SetFillPicture(fill, frame); }); return; }
             image.Source = frame;
+            CameraSwitchBus.Shared.SetFillPicture(fill, frame);
         };
         feed.FrameReady += handler;
         return (feed, handler);
@@ -1177,21 +1238,25 @@ public sealed class CameraSwitchWindow : Window
     void Clear(int fill)
     {
         fill = Math.Clamp(fill, 0, FillCount - 1);
+        var previous = _entries[fill];
+        if (_onAirFill == fill && previous is not null) _session?.StopCue(previous);
         DetachFill(fill);
         _entries[fill] = null;
         _fillStates[fill].Text = "No camera loaded";
         _fillStates[fill].Foreground = Solid("#8DEBCB");
         _fillImages[fill].Source = null;
-        LiveClipsBus.Shared.SetChannel(fill, "", null);
+        CameraSwitchBus.Shared.SetFill(fill, "", null);
         if (_onAirFill == fill)
         {
             _onAirFill = -1;
             CameraRouting.Clear();
+            _onAir.Text = "PROGRAMME · layout";
         }
         RefreshTileBadges();
         RefreshFillChrome();
         RefreshRouteSummary();
         RefreshOutputTags();
+        NotifyShared();
         _status.Text = $"FILL {FillLetter(fill)} cleared.";
     }
 
@@ -1318,6 +1383,158 @@ public sealed class CameraSwitchWindow : Window
         }
     }
 
+    static string SharedStatePath => AppPaths.Combine("camera-switch.json");
+
+    /// <summary>This window's own shared fill values as JSON.</summary>
+    public string CaptureSharedWindowJson() => JsonSerializer.Serialize(new CameraSwitchSharedState
+    {
+        Target = _target,
+        FillPage = _fillPage,
+        PageCount = _fillPageCount,
+        Entries = Enumerable.Range(0, FillCount).Select(fill => _entries[fill]?.Path ?? "").ToList(),
+        Labels = Enumerable.Range(0, FillCount).Select(fill => _entries[fill]?.Label ?? "").ToList()
+    });
+
+    public static string CaptureSharedJson()
+    {
+        var open = Application.Current?.Windows.OfType<CameraSwitchWindow>().FirstOrDefault(window => window.IsLoaded)
+            ?? Application.Current?.Windows.OfType<CameraSwitchWindow>().FirstOrDefault();
+        if (open is not null) return open.CaptureSharedWindowJson();
+        try { return File.Exists(SharedStatePath) ? File.ReadAllText(SharedStatePath) : ""; }
+        catch { return ""; }
+    }
+
+    /// <summary>Applies shared Camera Switch values to every open window and saves them for the next one.</summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        CameraSwitchSharedState? state;
+        try { state = JsonSerializer.Deserialize<CameraSwitchSharedState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+        catch { return false; }
+        if (state is null) return false;
+        foreach (var window in Application.Current?.Windows.OfType<CameraSwitchWindow>().ToArray() ?? [])
+            window.ApplySharedState(state);
+        return WriteSharedState(json);
+    }
+
+    void ApplySavedSharedState()
+    {
+        try
+        {
+            if (!File.Exists(SharedStatePath)) return;
+            var state = JsonSerializer.Deserialize<CameraSwitchSharedState>(File.ReadAllText(SharedStatePath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (state is not null) ApplySharedState(state);
+        }
+        catch { }
+    }
+
+    static bool WriteSharedState(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            var folder = Path.GetDirectoryName(SharedStatePath);
+            if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
+            var temp = SharedStatePath + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, SharedStatePath, true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    MediaEntry? ResolveSharedEntry(string path, string label)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var fromLibrary = _session?.Library.FirstOrDefault(entry => entry.IsCamera && SamePathText(entry.Path, path));
+        if (fromLibrary is not null) return fromLibrary;
+        var fromOrder = _cameraOrder.FirstOrDefault(entry => SamePathText(entry.Path, path));
+        if (fromOrder is not null) return fromOrder;
+        if (path.StartsWith("camera:", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(path[7..], out var cameraIndex))
+            return new MediaEntry(path, "Camera", Name: string.IsNullOrWhiteSpace(label) ? CameraFeed.CameraName(cameraIndex) : label,
+                CameraDevice: cameraIndex);
+        return null;
+    }
+
+    void ApplySharedState(CameraSwitchSharedState state)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ApplySharedState(state))); return; }
+        if (_applyingShared) return;
+        _applyingShared = true;
+        try
+        {
+            _fillPageCount = state.PageCount > 0 ? Math.Clamp(state.PageCount, 1, MaxPages) : 1;
+            if (state.PageCount <= 0 && state.FillPage > 0) _fillPageCount = Math.Min(MaxPages, state.FillPage + 1);
+            var page = Math.Clamp(state.FillPage, 0, _fillPageCount - 1);
+            ShowFillPage(page, false);
+            for (var fill = 0; fill < FillCount; fill++)
+            {
+                var path = fill < state.Entries.Count ? state.Entries[fill] ?? "" : "";
+                var label = fill < state.Labels.Count ? state.Labels[fill] ?? "" : "";
+                var currentPath = _entries[fill]?.Path ?? "";
+                if (string.Equals(currentPath, path, StringComparison.OrdinalIgnoreCase)) continue;
+                if (path.Length == 0)
+                {
+                    if (_entries[fill] is not null) Clear(fill);
+                    continue;
+                }
+                var entry = ResolveSharedEntry(path, label);
+                if (entry is not null) Load(entry, fill);
+            }
+            var target = Math.Clamp(state.Target, 0, _fillPageCount * FillsPerPage - 1);
+            SelectTarget(target / FillsPerPage == _fillPage ? target : page * FillsPerPage);
+            RefreshTileBadges();
+            RefreshFillChrome();
+            RefreshRouteSummary();
+            RefreshOutputTags();
+        }
+        finally { _applyingShared = false; }
+    }
+
+    /// <summary>
+    /// Loads a camera into a Camera Switch fill for the production switcher. The target is a camera
+    /// number/name/label; the fill is A..L or 1..12 (empty uses the current target). Returns false
+    /// when no camera or fill matches.
+    /// </summary>
+    public bool AssignCamera(string cameraTarget, string fillTarget = "")
+    {
+        var clean = (cameraTarget ?? "").Trim();
+        var cameras = _cameraOrder.Count > 0
+            ? _cameraOrder.ToList()
+            : _session?.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex).ToList() ?? [];
+        if (cameras.Count == 0) return false;
+        MediaEntry? entry = null;
+        if (clean.Length == 0) entry = _entries[_target] ?? cameras[0];
+        else
+        {
+            var first = clean.Split([' ', '·', '.', ':'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
+            if (int.TryParse(first, out var number))
+            {
+                if (number >= 1 && number <= cameras.Count) entry = cameras[number - 1];
+                entry ??= cameras.FirstOrDefault(camera => camera.CameraIndex == Math.Max(0, number - 1));
+            }
+            entry ??= cameras.FirstOrDefault(camera => string.Equals(camera.Label, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(camera.Path, clean, StringComparison.OrdinalIgnoreCase)
+                || camera.Label.Contains(clean, StringComparison.OrdinalIgnoreCase)
+                || clean.Contains(camera.Label, StringComparison.OrdinalIgnoreCase));
+        }
+        if (entry is null) return false;
+        var fill = _target;
+        var fillText = (fillTarget ?? "").Trim();
+        if (fillText.Length > 0)
+        {
+            if (fillText.Length == 1 && char.IsLetter(fillText[0])) fill = char.ToUpperInvariant(fillText[0]) - 'A';
+            else if (int.TryParse(fillText, out var slot) && slot >= 1 && slot <= FillCount) fill = slot - 1;
+            else return false;
+            if (fill < 0 || fill >= FillCount) return false;
+        }
+        SelectTarget(fill);
+        Load(entry, fill);
+        return true;
+    }
+
     void SessionChanged()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SessionChanged); return; }
@@ -1333,6 +1550,9 @@ public sealed class CameraSwitchWindow : Window
     void Shutdown()
     {
         ClearCameraTransition();
+        try { WriteSharedState(CaptureSharedWindowJson()); } catch { }
+        NotifyShared();
+        CameraSwitchBus.Shared.Clear();
         // Only a take made in this window belongs to this window. Closing it must not clear a
         // camera that another Work Together machine put on air.
         if (_onAirFill >= 0) CameraRouting.Clear();

@@ -20,6 +20,18 @@ namespace Scoreboard.Desktop;
 /// </summary>
 public sealed class ReplaySwitchWindow : Window
 {
+    /// <summary>Raised after a local page, fill or target change so Work Together sends it at once.</summary>
+    public static event Action? SharedChanged;
+    bool _applyingShared;
+    ReplaySwitchSharedState? _pendingWindowState;
+
+    /// <summary>The Replay Switch desk values Work Together shares: the saved pages and the target fill.</summary>
+    public sealed class ReplaySwitchSharedState
+    {
+        public string Desk { get; set; } = "";
+        public int Target { get; set; }
+    }
+
     readonly MediaSession? _session;
     readonly ReplayBoothController? _booth;
     readonly ScorebugCatalog? _catalog;
@@ -60,13 +72,15 @@ public sealed class ReplaySwitchWindow : Window
 
     CutupsWindow? _reviewWindow;
 
-    // Pages: two fills per page. Page 1 holds FILL A and FILL B, page 2 holds FILL C and FILL D,
-    // page 3 holds E/F and page 4 holds G/H. A page is only what is being prepared — switching it
-    // never takes anything to air and never stops a replay that is already rolling.
-    public const int FillCount = 8;
+    // Pages: two fills per page. The desk starts with one page (A/B) and '+' opens the next pair
+    // (C/D, E/F, G/H, I/J, K/L) up to 12 fills. A page is only what is being prepared — switching
+    // it never takes anything to air and never stops a replay that is already rolling.
+    public const int FillCount = 12;
     public const int FillsPerPage = 2;
-    public const int FillPages = FillCount / FillsPerPage;
-    const int MaxPages = FillPages;
+    public const int MaxPages = FillCount / FillsPerPage;
+    /// <summary>Maximum fill pages (A..L = six pairs). Kept for older callers that expect the old constant.</summary>
+    public const int FillPages = MaxPages;
+    public int FillPageCount => Math.Max(1, _pages.Count);
     static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
     readonly List<SavedPage> _pages = [];
     readonly WrapPanel _pageStrip = new() { VerticalAlignment = VerticalAlignment.Center };
@@ -300,6 +314,178 @@ public sealed class ReplaySwitchWindow : Window
 
     public int WallTileCount => _wall.Children.Count;
     public IReadOnlyList<string> CameraLabels => _fills.Select(fill => fill.CameraLabel).ToArray();
+
+    void NotifyShared()
+    {
+        if (_applyingShared) return;
+        try { SharedChanged?.Invoke(); } catch { }
+    }
+
+    /// <summary>This window's shared desk state as JSON: its saved pages and target fill.</summary>
+    public string CaptureSharedWindowJson()
+    {
+        SavePage(_page);
+        var saved = new SavedDesk { Page = _page, Pages = _pages };
+        return JsonSerializer.Serialize(new ReplaySwitchSharedState
+        {
+            Desk = JsonSerializer.Serialize(saved),
+            Target = _target
+        });
+    }
+
+    public static string CaptureSharedJson()
+    {
+        var open = Application.Current?.Windows.OfType<ReplaySwitchWindow>().FirstOrDefault(window => window.IsLoaded)
+            ?? Application.Current?.Windows.OfType<ReplaySwitchWindow>().FirstOrDefault();
+        if (open is not null) return open.CaptureSharedWindowJson();
+        try
+        {
+            return File.Exists(DeskPath)
+                ? JsonSerializer.Serialize(new ReplaySwitchSharedState { Desk = File.ReadAllText(DeskPath) })
+                : "";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>Applies shared Replay Switch pages to every open window and saves them for the next one.</summary>
+    public static bool ApplySharedJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        ReplaySwitchSharedState? state;
+        try { state = JsonSerializer.Deserialize<ReplaySwitchSharedState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+        catch { return false; }
+        if (state is null || string.IsNullOrWhiteSpace(state.Desk)) return false;
+        var applied = false;
+        foreach (var window in Application.Current?.Windows.OfType<ReplaySwitchWindow>().ToArray() ?? [])
+            applied |= window.ApplySharedState(state);
+        try
+        {
+            var saved = JsonSerializer.Deserialize<SavedDesk>(state.Desk);
+            if (saved?.Pages is { Count: > 0 })
+            {
+                ReplayLiveReload.SuppressLocalWrites();
+                Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
+                File.WriteAllText(DeskPath, state.Desk);
+                applied = true;
+            }
+        }
+        catch { }
+        return applied;
+    }
+
+    bool ApplySharedState(ReplaySwitchSharedState state)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => ApplySharedState(state))); return false; }
+        if (_disposed || string.IsNullOrWhiteSpace(state.Desk)) return false;
+        // Never replace the pages under a replay that is on air; apply when it is cleared.
+        if (_loaded && ReplayOnAir)
+        {
+            _pendingWindowState = state;
+            return true;
+        }
+        SavedDesk? saved;
+        try { saved = JsonSerializer.Deserialize<SavedDesk>(state.Desk); }
+        catch { return false; }
+        if (saved?.Pages is not { Count: > 0 }) return false;
+        _applyingShared = true;
+        try
+        {
+            _pages.Clear();
+            foreach (var stored in saved.Pages.Take(MaxPages))
+            {
+                if (stored is null) continue;
+                stored.Fills ??= [];
+                while (stored.Fills.Count < FillsPerPage) stored.Fills.Add(new SavedFill());
+                _pages.Add(stored);
+            }
+            if (_pages.Count == 0) _pages.Add(NewPage());
+            _page = Math.Clamp(saved.Page, 0, _pages.Count - 1);
+            LoadPage(_page);
+            RebuildPageStrip();
+            RefreshFills();
+            SavePage(_page);
+            SaveDesk();
+            _status.Text = "WORK TOGETHER · replay desk synced from another machine";
+        }
+        finally { _applyingShared = false; }
+        return true;
+    }
+
+    ReplayBoothCamera? ResolveReplayCamera(string cameraTarget)
+    {
+        var cameras = Cameras();
+        if (cameras.Count == 0) return null;
+        var clean = (cameraTarget ?? "").Trim();
+        if (clean.Length == 0) return null;
+        var first = clean.Split([' ', '·', '.', ':'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
+        if (int.TryParse(first, out var number))
+        {
+            if (number >= 1 && number <= cameras.Count) return cameras[number - 1];
+            var byIndex = cameras.FirstOrDefault(camera => camera.Index == Math.Max(0, number - 1));
+            if (byIndex is not null) return byIndex;
+        }
+        return cameras.FirstOrDefault(camera => string.Equals(camera.Label, clean, StringComparison.OrdinalIgnoreCase)
+                   || camera.Label.Contains(clean, StringComparison.OrdinalIgnoreCase)
+                   || clean.Contains(camera.Label, StringComparison.OrdinalIgnoreCase))
+            ?? (cameras.Count == 1 ? cameras[0] : null);
+    }
+
+    /// <summary>
+    /// Loads a replay camera into a Replay Switch fill for the production switcher. The target is a
+    /// camera number or name; the fill is A..L or 1..12 (empty uses the current target).
+    /// </summary>
+    public bool AssignCamera(string cameraTarget, string fillTarget = "")
+    {
+        var fill = _target;
+        var fillText = (fillTarget ?? "").Trim();
+        if (fillText.Length > 0)
+        {
+            if (fillText.Length == 1 && char.IsLetter(fillText[0])) fill = char.ToUpperInvariant(fillText[0]) - 'A';
+            else if (int.TryParse(fillText, out var slot) && slot >= 1 && slot <= FillCount) fill = slot - 1;
+            else return false;
+            if (fill < 0 || fill >= FillCount) return false;
+        }
+        var camera = ResolveReplayCamera(cameraTarget);
+        if (camera is null) return false;
+        while (_pages.Count <= fill / FillsPerPage && _pages.Count < MaxPages) _pages.Add(NewPage());
+        if (_pages.Count == 0) _pages.Add(NewPage());
+        SelectTarget(fill);
+        PickCamera(camera.Index, camera.Label);
+        SavePage(_page);
+        SaveDesk();
+        return true;
+    }
+
+    /// <summary>
+    /// Steps the target fill's replay start further back from live by <paramref name="seconds"/>.
+    /// Each press adds another step: 5 s, then 10 s, then 15 s, and so on (capped to the recorded
+    /// depth). Returns a one-line status, or a message when the fill has no camera.
+    /// </summary>
+    public string StepReplayBack(double seconds = 5)
+    {
+        if (!double.IsFinite(seconds) || seconds <= 0) seconds = 5;
+        var fill = _fills.ElementAtOrDefault(_target);
+        if (fill is null || !fill.Ready)
+        {
+            var missing = $"FILL {FillLetter(_target)} · pick a replay camera first";
+            _status.Text = missing;
+            return missing;
+        }
+        var depth = Math.Max(1, Depth(fill.CameraIndex));
+        fill.Rewind.Maximum = Math.Max(fill.Rewind.Maximum, depth);
+        fill.RewindSeconds = Math.Clamp(fill.RewindSeconds + seconds, 0, fill.Rewind.Maximum);
+        _syncingFills = true;
+        try { fill.Rewind.Value = fill.RewindSeconds; }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        ShowRewound(fill);
+        SavePage(_page);
+        SaveDesk();
+        var status = $"FILL {fill.Name} · {fill.RewindSeconds:0.0}s back";
+        _status.Text = status;
+        return status;
+    }
 
     /// <summary>
     /// Work Together applied replay data or the shared replay files changed on disk. An open desk
@@ -727,7 +913,10 @@ public sealed class ReplaySwitchWindow : Window
     void SelectTarget(int index)
     {
         var next = Math.Clamp(index, 0, FillCount - 1);
-        if (next / FillsPerPage != _page)
+        // A fill on a page that is not open yet opens its page, up to the 12-fill cap.
+        while (_pages.Count <= next / FillsPerPage && _pages.Count < MaxPages) _pages.Add(NewPage());
+        if (_pages.Count == 0) _pages.Add(NewPage());
+        if (next / FillsPerPage != _page && next / FillsPerPage < _pages.Count)
         {
             SavePage(_page);
             CloseOtherPagePreviews(next / FillsPerPage);
@@ -741,6 +930,7 @@ public sealed class ReplaySwitchWindow : Window
             _fills[step].Badge.Visibility = step == _target ? Visibility.Visible : Visibility.Collapsed;
         _targetLabel.Text = $"Cameras load into FILL {FillLetter(_target)}.";
         RefreshFills();
+        NotifyShared();
     }
 
     /// <summary>Shows the two fill cards of the current page (A/B, C/D, E/F or G/H).</summary>
@@ -908,6 +1098,7 @@ public sealed class ReplaySwitchWindow : Window
         _status.Text = $"FILL {fill.Name} · {camera.Label} · rewind up to {depth:0}s · TAKE to go to air.";
         ShowRewound(fill);
         PublishFill(fill);
+        NotifyShared();
     }
 
     /// <summary>
@@ -984,6 +1175,11 @@ public sealed class ReplaySwitchWindow : Window
     {
         if (_disposed) return;
         if (_pendingSharedReload && !ReplayOnAir) ApplyPendingSharedReload();
+        if (_pendingWindowState is { } pendingWindowState && !ReplayOnAir)
+        {
+            _pendingWindowState = null;
+            ApplySharedState(pendingWindowState);
+        }
         // New footage arrives only when the operator asks for it. The timed update is a setting and
         // ships off, so the fills keep the footage they were given until REFRESH is pressed.
         if (_preferences.ReplaySwitchAutoUpdate)
@@ -1120,6 +1316,7 @@ public sealed class ReplaySwitchWindow : Window
         fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
         // The picture follows the new start, so a jog shows the moment it moved to.
         ShowRewound(fill);
+        NotifyShared();
         _status.Text = $"FILL {fill.Name} · {RewindLabel(fill)}";
     }
 
@@ -1206,7 +1403,8 @@ public sealed class ReplaySwitchWindow : Window
     void RebuildPageStrip()
     {
         _pageStrip.Children.Clear();
-        for (var index = 0; index < FillPages; index++)
+        var pages = Math.Max(1, _pages.Count);
+        for (var index = 0; index < pages; index++)
         {
             var number = index;
             var first = index * FillsPerPage;
@@ -1226,6 +1424,21 @@ public sealed class ReplaySwitchWindow : Window
             button.Click += (_, _) => SwitchPage(number);
             _pageStrip.Children.Add(button);
         }
+        // '+' opens the next fill pair (C/D, then E/F, ... up to K/L = 12 fills).
+        var add = new Button
+        {
+            Content = "+", MinWidth = 30, MinHeight = 26, FontSize = 11, FontWeight = FontWeights.Bold,
+            Padding = new Thickness(7, 1, 7, 1), Margin = new Thickness(0, 0, 4, 0),
+            IsEnabled = pages < MaxPages,
+            ToolTip = pages < MaxPages
+                ? $"Open the next fill pair ({FillLetter(pages * FillsPerPage)}/{FillLetter(pages * FillsPerPage + 1)})"
+                : "All fill pairs A–L are open (maximum 12 fills)"
+        };
+        add.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        add.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        add.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        add.Click += (_, _) => AddPage();
+        _pageStrip.Children.Add(add);
     }
 
     /// <summary>
@@ -1237,7 +1450,7 @@ public sealed class ReplaySwitchWindow : Window
 
     void SwitchPage(int index)
     {
-        if (index < 0 || index >= FillPages || index == _page) return;
+        if (index < 0 || index >= Math.Max(1, _pages.Count) || index == _page) return;
         SavePage(_page);
         // A replay already on air stays on air; only the pages being prepared change places.
         CloseOtherPagePreviews(index);
@@ -1252,7 +1465,7 @@ public sealed class ReplaySwitchWindow : Window
     {
         if (_pages.Count >= MaxPages)
         {
-            _status.Text = $"The desk holds {MaxPages} pages. Remove one before adding another.";
+            _status.Text = $"The desk holds {MaxPages} pages · fills A through L (maximum {FillCount} fills).";
             return;
         }
         if (ReplayOnAir)
@@ -1295,7 +1508,7 @@ public sealed class ReplaySwitchWindow : Window
     /// <summary>Copies the two fills of a page into that page's saved slot, so a switch keeps what was set.</summary>
     void SavePage(int index)
     {
-        if (index < 0 || index >= FillPages || _fills.Count == 0) return;
+        if (index < 0 || index >= Math.Max(1, _pages.Count) || _fills.Count == 0) return;
         while (_pages.Count <= index) _pages.Add(NewPage());
         var page = _pages[index];
         var first = index * FillsPerPage;
@@ -1319,8 +1532,9 @@ public sealed class ReplaySwitchWindow : Window
     /// </summary>
     void LoadPage(int index)
     {
-        while (_pages.Count < FillPages) _pages.Add(NewPage());
-        index = Math.Clamp(index, 0, FillPages - 1);
+        if (_pages.Count == 0) _pages.Add(NewPage());
+        while (_pages.Count <= index && _pages.Count < MaxPages) _pages.Add(NewPage());
+        index = Math.Clamp(index, 0, _pages.Count - 1);
         var page = _pages[index];
         var first = index * FillsPerPage;
         _syncingFills = true;
@@ -1373,6 +1587,7 @@ public sealed class ReplaySwitchWindow : Window
             File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages }));
         }
         catch { }
+        NotifyShared();
     }
 
     void LoadDesk()
@@ -1398,9 +1613,10 @@ public sealed class ReplaySwitchWindow : Window
             }
         }
         catch { }
-        while (_pages.Count < FillPages) _pages.Add(NewPage());
+        // A new desk starts with only page 1 (A/B); old files keep however many pages they saved.
+        if (_pages.Count == 0) _pages.Add(NewPage());
         // A file that names a page the desk no longer has falls back to the first page.
-        _page = Math.Clamp(page, 0, FillPages - 1);
+        _page = Math.Clamp(page, 0, _pages.Count - 1);
     }
 
     /// <summary>
@@ -1448,6 +1664,7 @@ public sealed class ReplaySwitchWindow : Window
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {fill.CameraLabel} is replaying {fill.RewindSeconds:0.0}s back · "
             + $"{TransitionLabel(key)} · tag {fill.Tag}.";
         RefreshFills();
+        NotifyShared();
     }
 
     int _transportFill = -1;

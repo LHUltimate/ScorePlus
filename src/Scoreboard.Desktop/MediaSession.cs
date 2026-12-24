@@ -2809,6 +2809,43 @@ public sealed class MediaSession
         if (!silent) Status?.Invoke(label is null ? "AUDIO OFF" : $"AUDIO OFF · {label}");
     }
 
+    /// <summary>
+    /// Stops one specific cue from the programme (a clip, camera or replay fill) without disturbing
+    /// the other tags or live sources still on air. Used by Live Clips STOP/CLEAR and the switcher.
+    /// </summary>
+    public bool StopCue(MediaEntry? entry)
+    {
+        if (entry is null) return false;
+        if (entry.IsCamera)
+        {
+            if (!IsCameraOnAir(entry)) return false;
+            StopCameraEntry(entry);
+            return true;
+        }
+        if (entry.IsMicrophone)
+        {
+            if (!IsMicrophoneOnAir(entry)) return false;
+            StopMicrophoneEntry(entry);
+            return true;
+        }
+        if (entry.IsSpeaker) return false;
+        var sameCurrent = SameClip(Current, entry) || (Current is not null && SameAiringCue(Current, entry));
+        var active = Playback.ActiveFiles
+            .Where(file => SameClip(file, entry) || SameAiringCue(file, entry)).ToList();
+        if (!sameCurrent && active.Count == 0) return false;
+        if (sameCurrent)
+        {
+            // StopFileOnly also resets any replay and marks the cue off air.
+            StopFileOnly($"STOPPED · {entry.Label}");
+            return true;
+        }
+        foreach (var file in active) Playback.Stop(file);
+        PruneClipRouters();
+        StateChanged?.Invoke();
+        Status?.Invoke($"STOPPED · {entry.Label}");
+        return true;
+    }
+
     /// <summary>Stops the transport file but leaves every live camera and microphone alone.</summary>
     void StopFileOnly(string? status = null)
     {

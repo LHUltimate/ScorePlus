@@ -1,9 +1,29 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Scoreboard.Core;
+
+/// <summary>Native network switcher a controller session can listen to.</summary>
+public enum SwitcherNativeDevice
+{
+    None,
+    BlackmagicAtem,
+    GrassValley
+}
+
+/// <summary>Which MIDI display protocol carries LED labels to a physical console.</summary>
+public enum SwitcherMidiLabelFormat
+{
+    /// <summary>Pick X-Touch Xctl for X-Touch/Behringer devices, otherwise Mackie MCU.</summary>
+    Auto,
+    /// <summary>Behringer X-Touch / X-Touch Extender in Xctl (Ctrl) mode: SysEx LCD strips.</summary>
+    XTouchXctl,
+    /// <summary>Mackie MCU-style 7-character display strips over SysEx (best effort).</summary>
+    MackieMcu
+}
 
 /// <summary>Who built the production switcher panel or console the operator attached.</summary>
 public enum SwitcherVendor
@@ -124,7 +144,15 @@ public enum SwitcherCommandKind
     PlayClip,
     StopMedia,
     StreamStart,
-    StreamStop
+    StreamStop,
+    /// <summary>Step a Replay Switch fill further back from live by Value seconds (default 5) on each press.</summary>
+    ReplayStepBack,
+    /// <summary>Load a camera into a Replay Switch fill. Target is the camera; Target2 is the fill letter/number.</summary>
+    SetReplayCamera,
+    /// <summary>Load a camera into a Camera Switch fill. Target is the camera; Target2 is the fill letter/number.</summary>
+    SetCameraSwitchCamera,
+    /// <summary>Change/take a layout state. Target is the state; Target2 is the layout (empty = preview/on-air display layout).</summary>
+    SetLayoutState
 }
 
 /// <summary>One binding: what a single control does.</summary>
@@ -169,6 +197,9 @@ public sealed class SwitcherBinding
         if (!double.IsFinite(Value)) Value = 0;
         if (!double.IsFinite(ScaleMax) || ScaleMax < 0) ScaleMax = 0;
         if (Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel) Continuous = true;
+        // A MIDI controller or a sweep command is a fader sweep even when someone learned a raw CC.
+        if (ControlId.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase)
+            && Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel) Continuous = true;
     }
 
     public override string ToString() =>
@@ -176,7 +207,8 @@ public sealed class SwitcherBinding
 }
 
 /// <summary>Human wording and metadata for every switcher command, shared by the editor and the status line.</summary>
-public sealed record SwitcherCommandChoice(SwitcherCommandKind Kind, string Label, string TargetKind, string Hint)
+public sealed record SwitcherCommandChoice(SwitcherCommandKind Kind, string Label, string TargetKind, string Hint,
+    string Target2Kind = "")
 {
     public override string ToString() => Label;
 }
@@ -217,7 +249,11 @@ public static class SwitcherCommands
         new(SwitcherCommandKind.PlayClip, "Put clip on air", "clips", "Put a media library clip on air by name or id"),
         new(SwitcherCommandKind.StopMedia, "Stop media", "", "Stop the clip or replay on air"),
         new(SwitcherCommandKind.StreamStart, "Start stream", "", "Start the configured stream"),
-        new(SwitcherCommandKind.StreamStop, "Stop stream", "", "Stop the configured stream")
+        new(SwitcherCommandKind.StreamStop, "Stop stream", "", "Stop the configured stream"),
+        new(SwitcherCommandKind.ReplayStepBack, "Step replay back", "", "Each press moves the Replay Switch fill further back from live by the step in seconds (default 5). Two presses = 10 s back, four presses = 20 s back."),
+        new(SwitcherCommandKind.SetReplayCamera, "Replay camera", "cameras", "Load a camera into a Replay Switch fill (second target picks A–L; empty uses the fill on the desk)", "replay-fills"),
+        new(SwitcherCommandKind.SetCameraSwitchCamera, "Camera Switch camera", "cameras", "Load a camera into a Camera Switch fill (second target picks A–L; empty uses the fill on the desk)", "camera-fills"),
+        new(SwitcherCommandKind.SetLayoutState, "Change layout state", "layout-states", "Take a saved layout state on air (second target picks the layout; empty uses the display's layout)", "layouts")
     ];
 
     public static SwitcherCommandChoice Info(SwitcherCommandKind kind) =>
@@ -231,9 +267,12 @@ public static class SwitcherCommands
         var text = Label(binding.Command);
         var target = binding.Target.Length > 0 ? binding.Target : "";
         if (target.Length > 0) text += $" · {target}";
+        if (binding.Target2.Length > 0) text += $" · {binding.Target2}";
         if (binding.LedLabel.Length > 0) text = $"[{binding.LedLabel}] " + text;
         if (binding.Command == SwitcherCommandKind.SetTransitionSeconds && binding.ScaleMax > 0)
             text += $" ({binding.ScaleMax:0.##} s sweep)";
+        if (binding.Command == SwitcherCommandKind.ReplayStepBack)
+            text += $" ({(binding.Value > 0 ? binding.Value : 5):0.##} s per press)";
         if (binding.BypassPreview) text += " · direct (skip preview)";
         if (binding.Invert) text += " · inverted";
         return text;
@@ -280,6 +319,26 @@ public sealed class SwitcherConsoleDocument
     public string SerialPort { get; set; } = "";
     public int BaudRate { get; set; } = 9600;
 
+    /// <summary>Native network switcher to listen to (ATEM UDP 9910 or Grass Valley TCP 12345).</summary>
+    public SwitcherNativeDevice NativeDevice { get; set; } = SwitcherNativeDevice.None;
+    /// <summary>IP address or host name of the native network switcher.</summary>
+    public string NativeHost { get; set; } = "";
+    /// <summary>Native network port; 0 uses the protocol default (ATEM 9910, Grass Valley 12345).</summary>
+    public int NativePort { get; set; }
+
+    /// <summary>Send every LED label to the connected hardware: LABEL lines to line-protocol and
+    /// serial panels, and input source names to an ATEM switcher.</summary>
+    public bool LabelOutput { get; set; } = true;
+
+    /// <summary>Use connected Elgato Stream Deck panels directly over USB HID: keys run bindings
+    /// and their LCD keys show the LED labels, with no Stream Deck software needed.</summary>
+    public bool EnableStreamDeck { get; set; } = true;
+
+    /// <summary>MIDI output device index that shows LED labels on its LCD strips; -1 turns it off.</summary>
+    public int MidiLabelDeviceIndex { get; set; } = -1;
+    /// <summary>MIDI label display protocol; Auto chooses X-Touch Xctl or Mackie MCU from the device name.</summary>
+    public SwitcherMidiLabelFormat MidiLabelFormat { get; set; } = SwitcherMidiLabelFormat.Auto;
+
     public double TransitionSeconds { get; set; } = 0.5;
 
     public SwitcherProfile Profile => SwitcherProfiles.Find(ActiveProfileId);
@@ -311,6 +370,11 @@ public sealed class SwitcherConsoleDocument
         SerialPort = (SerialPort ?? "").Trim();
         MidiDevice = (MidiDevice ?? "").Trim();
         MidiDeviceIndex = Math.Clamp(MidiDeviceIndex, -1, 63);
+        if (!Enum.IsDefined(NativeDevice)) NativeDevice = SwitcherNativeDevice.None;
+        NativeHost = (NativeHost ?? "").Trim();
+        NativePort = NativePort is > 0 and <= 65535 ? NativePort : 0;
+        MidiLabelDeviceIndex = Math.Clamp(MidiLabelDeviceIndex, -1, 63);
+        if (!Enum.IsDefined(MidiLabelFormat)) MidiLabelFormat = SwitcherMidiLabelFormat.Auto;
     }
 
     public SwitcherBinding? BindingFor(string? controlId) =>
@@ -335,6 +399,8 @@ public sealed class SwitcherConsoleDocument
             EnableMidi = EnableMidi, MidiDevice = MidiDevice, MidiDeviceIndex = MidiDeviceIndex,
             EnableNetwork = EnableNetwork, NetworkPort = NetworkPort,
             EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
+            NativeDevice = NativeDevice, NativeHost = NativeHost, NativePort = NativePort,
+            LabelOutput = LabelOutput, EnableStreamDeck = EnableStreamDeck, MidiLabelDeviceIndex = MidiLabelDeviceIndex, MidiLabelFormat = MidiLabelFormat,
             TransitionSeconds = TransitionSeconds
         };
         return copy;
@@ -542,6 +608,30 @@ public static class SwitcherProfiles
         return profile;
     }
 
+    static SwitcherProfile StreamDeckUsbProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "stream-deck-usb",
+            Name = "Elgato Stream Deck · USB HID",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "A connected Stream Deck over USB HID (no Stream Deck software needed): the first 15 keys preview cameras, run cut/auto/clear, step layouts and run macros. The key screens show each binding's LED label. A Stream Deck XL shows the same labels on its keys; keys above 15 stay available for Learn."
+        };
+        for (var key = 1; key <= 15; key++)
+        {
+            var id = $"deck:key:{key}";
+            profile.Controls.Add(Button(id, $"KEY {key}", (key - 1) / 5, (key - 1) % 5, $"Stream Deck key {key}"));
+            if (key <= 8) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, key.ToString(CultureInfo.InvariantCulture)));
+            else if (key == 9) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.CutCamera, "", true));
+            else if (key == 10) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.TakeCamera));
+            else if (key == 11) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.ClearPreview));
+            else if (key == 12) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "+1"));
+            else if (key == 13) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
+            else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, (key - 13).ToString(CultureInfo.InvariantCulture)));
+        }
+        return profile;
+    }
+
     static SwitcherProfile KeyboardProfile()
     {
         var profile = new SwitcherProfile
@@ -745,6 +835,7 @@ public static class SwitcherProfiles
         LaunchpadProfile(),
         NanoKontrolProfile(),
         ApcMiniProfile(),
+        StreamDeckUsbProfile(),
         KeyboardProfile()
     ];
 
@@ -874,15 +965,26 @@ public sealed class SwitcherConsoleRouter
             return results;
         }
         var profileControl = document.Profile.Control(key);
-        var kind = profileControl?.Kind ?? SwitcherControlKind.Button;
+        var isRawMidiCc = profileControl is null
+            && key.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase);
+        // A learned MIDI controller is a fader, not a button, so a continuous command can sweep on
+        // every movement. Learned pads/notes stay on the button press edge.
+        var kind = profileControl?.Kind ?? (isRawMidiCc ? SwitcherControlKind.Fader : SwitcherControlKind.Button);
         var normalized = profileControl is not null ? profileControl.Normalize(value) : Math.Clamp(value, 0, 1);
-        // The numeric keypad and text boxes never use MIDI ranges; if a value arrives above 1 for a
-        // learned control with no profile entry, treat 0..127 and 0..16383 as common MIDI ranges.
+        // Accept raw 0..127 and 0..16383 values from a MIDI callback or line protocol as well as an
+        // already normalized 0..1 lever position. A profile fader whose declared range is 0..1 must
+        // still scale a raw CC value instead of clamping every movement to 1.
         if (profileControl is null)
         {
             if (value > 16383) normalized = Math.Clamp(value / 16383.0, 0, 1);
             else if (value > 127) normalized = Math.Clamp(value / 16383.0, 0, 1);
             else if (value > 1) normalized = Math.Clamp(value / 127.0, 0, 1);
+        }
+        else if (value > 1 && profileControl.Max <= 1.0001)
+        {
+            normalized = string.Equals(key, SwitcherMidi.PitchBendId, StringComparison.OrdinalIgnoreCase)
+                ? Math.Clamp(value / 16383.0, 0, 1)
+                : Math.Clamp(value / 127.0, 0, 1);
         }
         var previous = _last.TryGetValue(key, out var last) ? last : 0;
         _last[key] = normalized;
@@ -911,7 +1013,11 @@ public sealed class SwitcherConsoleRouter
             }
 
             // A fader-bound command fires continuously for continuous actions (transition sweep).
-            if (kind == SwitcherControlKind.Fader && binding.Continuous)
+            // SetTransitionSeconds and SetDeviceLevel are always sweeps, even on a learned CC fader
+            // that was saved before the continuous flag was added.
+            var sweepCommand = binding.Command is SwitcherCommandKind.SetTransitionSeconds
+                or SwitcherCommandKind.SetDeviceLevel;
+            if (kind == SwitcherControlKind.Fader && (binding.Continuous || sweepCommand))
             {
                 var swept = binding.Value + effective * (binding.ScaleMax > 0 ? binding.ScaleMax : 0);
                 results.Add(Build(binding, effective, swept, source, key));
@@ -1082,4 +1188,166 @@ public static class SwitcherLineProtocol
         || text.Equals("up", StringComparison.OrdinalIgnoreCase)
         || text.Equals("release", StringComparison.OrdinalIgnoreCase)
         || text.Equals("false", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Turns a binding's LED label into the text a physical console shows. The on-screen plate, the
+/// LABEL line protocol, the serial panel and the ATEM input source name all use the same text.
+/// </summary>
+public static class SwitcherLabels
+{
+    /// <summary>The label for one control: the binding's LED label, else the panel control label, else its id.</summary>
+    public static string TextFor(SwitcherConsoleDocument? document, string controlId)
+    {
+        var id = (controlId ?? "").Trim();
+        var binding = document?.BindingFor(id);
+        if (binding is { LedLabel.Length: > 0 }) return binding.LedLabel;
+        var label = document?.Profile.Control(id)?.Label;
+        return string.IsNullOrWhiteSpace(label) ? id : label.Trim();
+    }
+
+    /// <summary>One output line for a text-capable panel or bridge: <c>LABEL &lt;controlId&gt; &lt;text&gt;</c>.</summary>
+    public static string Line(string controlId, string label)
+    {
+        var id = CleanText(controlId);
+        var text = CleanText(label);
+        if (text.Length == 0) text = id;
+        return $"LABEL {id} {text}";
+    }
+
+    /// <summary>Maps a panel input control id (input-1 .. input-20) to its ATEM video source number.</summary>
+    public static bool AtemInputSource(string? controlId, out int source)
+    {
+        source = 0;
+        var text = (controlId ?? "").Trim();
+        const string prefix = "input-";
+        if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!int.TryParse(text[prefix.Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)) return false;
+        if (number is < 1 or > 20) return false;
+        source = number;
+        return true;
+    }
+
+    /// <summary>The ATEM long source name: printable ASCII, at most 20 bytes.</summary>
+    public static string AtemName(string? label)
+    {
+        var builder = new StringBuilder();
+        foreach (var rune in CleanText(label))
+        {
+            if (builder.Length >= 20) break;
+            builder.Append(rune is >= ' ' and <= '~' ? rune : '?');
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>The ATEM short source name: at most 4 characters. Longer names keep the first two and last two.</summary>
+    public static string AtemShortName(string? label)
+    {
+        var name = new string(CleanText(label).Where(character => character is >= ' ' and <= '~' && character != ' ').ToArray());
+        if (name.Length <= 4) return name;
+        return name[..2] + name[^2..];
+    }
+
+    /// <summary>
+    /// Labels for up to eight MIDI display strips: the first profile controls in panel order, then
+    /// learned bindings with an LED label fill the remaining slots.
+    /// </summary>
+    public static IReadOnlyList<(int Slot, string Label)> MidiLabelEntries(SwitcherConsoleDocument? document, int slots = 8)
+    {
+        var result = new List<(int, string)>();
+        if (document is null || slots <= 0) return result;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var control in document.Profile.Controls)
+        {
+            if (result.Count >= slots) break;
+            if (!seen.Add(control.Id)) continue;
+            result.Add((result.Count, TextFor(document, control.Id)));
+        }
+        foreach (var binding in document.Bindings)
+        {
+            if (result.Count >= slots) break;
+            if (binding.LedLabel.Length == 0 || !seen.Add(binding.ControlId)) continue;
+            result.Add((result.Count, binding.LedLabel));
+        }
+        return result;
+    }
+
+    /// <summary>Picks the MIDI display protocol: Auto uses Xctl for X-Touch/Behringer devices, otherwise Mackie MCU.</summary>
+    public static SwitcherMidiLabelFormat ResolveMidiLabelFormat(SwitcherMidiLabelFormat format, string? deviceName)
+    {
+        if (format != SwitcherMidiLabelFormat.Auto) return format;
+        var name = (deviceName ?? "").ToUpperInvariant();
+        return name.Contains("X-TOUCH", StringComparison.Ordinal) || name.Contains("XTOUCH", StringComparison.Ordinal)
+            || name.Contains("BEHRINGER", StringComparison.Ordinal) || name.Contains("XCTL", StringComparison.Ordinal)
+            ? SwitcherMidiLabelFormat.XTouchXctl
+            : SwitcherMidiLabelFormat.MackieMcu;
+    }
+
+    /// <summary>Builds the SysEx messages that write the labels to a MIDI console's character displays.</summary>
+    public static IReadOnlyList<byte[]> MidiMessages(SwitcherMidiLabelFormat format, string? deviceName,
+        IEnumerable<(int Slot, string Label)> entries)
+    {
+        var resolved = ResolveMidiLabelFormat(format, deviceName);
+        var messages = new List<byte[]>();
+        if (entries is null) return messages;
+        foreach (var (slot, label) in entries)
+        {
+            var index = Math.Clamp(slot, 0, 7);
+            messages.Add(resolved == SwitcherMidiLabelFormat.XTouchXctl
+                ? XTouchXctlSysEx(index, label)
+                : MackieMcuSysEx(index, label));
+        }
+        return messages;
+    }
+
+    /// <summary>The Xctl LCD message for one strip: black backlight, 7 upper + 7 lower characters.</summary>
+    public static byte[] XTouchXctlSysEx(int slot, string? label)
+    {
+        var text = MidiText(label, 14);
+        var message = new byte[8 + 14 + 1];
+        var index = 0;
+        message[index++] = 0xF0;
+        message[index++] = 0x00;
+        message[index++] = 0x20;
+        message[index++] = 0x32;
+        message[index++] = 0x14; // X-Touch device id
+        message[index++] = 0x4C; // LCD write
+        message[index++] = (byte)Math.Clamp(slot, 0, 7);
+        message[index++] = 0x00; // black backlight, normal text orientation
+        foreach (var character in text) message[index++] = (byte)character;
+        message[index] = 0xF7;
+        return message;
+    }
+
+    /// <summary>The Mackie MCU-style SysEx message for one 7-character display strip (best effort, untested).</summary>
+    public static byte[] MackieMcuSysEx(int slot, string? label)
+    {
+        var text = MidiText(label, 7);
+        var message = new byte[15];
+        var index = 0;
+        message[index++] = 0xF0;
+        message[index++] = 0x00;
+        message[index++] = 0x00;
+        message[index++] = 0x66;
+        message[index++] = 0x14;
+        message[index++] = 0x12;
+        message[index++] = (byte)Math.Clamp(slot, 0, 7);
+        foreach (var character in text) message[index++] = (byte)character;
+        message[index] = 0xF7;
+        return message;
+    }
+
+    static string MidiText(string? label, int length)
+    {
+        var builder = new StringBuilder(length);
+        foreach (var character in CleanText(label))
+        {
+            if (builder.Length >= length) break;
+            builder.Append(character is >= ' ' and <= '~' ? character : '?');
+        }
+        return builder.ToString().PadRight(length, ' ');
+    }
+
+    static string CleanText(string? text) =>
+        string.Join(" ", (text ?? "").Replace('\r', ' ').Replace('\n', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries)).Trim();
 }

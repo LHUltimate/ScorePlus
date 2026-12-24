@@ -103,26 +103,31 @@ public sealed class UserPreferences
     /// <summary>The output tag Camera Switch Fill B sends to (empty follows the camera's own tag).</summary>
     public string CameraFillBTag { get; set; } = "";
 
-    /// <summary>Output tags for Camera Switch fills C through H (empty follows the camera's own tag).</summary>
+    /// <summary>Output tags for Camera Switch fills C through L (empty follows the camera's own tag).</summary>
     public string CameraFillCTag { get; set; } = "";
     public string CameraFillDTag { get; set; } = "";
     public string CameraFillETag { get; set; } = "";
     public string CameraFillFTag { get; set; } = "";
     public string CameraFillGTag { get; set; } = "";
     public string CameraFillHTag { get; set; } = "";
+    public string CameraFillITag { get; set; } = "";
+    public string CameraFillJTag { get; set; } = "";
+    public string CameraFillKTag { get; set; } = "";
+    public string CameraFillLTag { get; set; } = "";
 
-    /// <summary>The saved output tag for a Camera Switch fill 0..7 (A..H), or blank for Default.</summary>
-    public string GetCameraFillTag(int fill) => Math.Clamp(fill, 0, 7) switch
+    /// <summary>The saved output tag for a Camera Switch fill 0..11 (A..L), or blank for Default.</summary>
+    public string GetCameraFillTag(int fill) => Math.Clamp(fill, 0, 11) switch
     {
         0 => CameraFillATag, 1 => CameraFillBTag, 2 => CameraFillCTag, 3 => CameraFillDTag,
-        4 => CameraFillETag, 5 => CameraFillFTag, 6 => CameraFillGTag, _ => CameraFillHTag
+        4 => CameraFillETag, 5 => CameraFillFTag, 6 => CameraFillGTag, 7 => CameraFillHTag,
+        8 => CameraFillITag, 9 => CameraFillJTag, 10 => CameraFillKTag, _ => CameraFillLTag
     };
 
-    /// <summary>Stores the output tag for a Camera Switch fill 0..7 (A..H). Blank means Default.</summary>
+    /// <summary>Stores the output tag for a Camera Switch fill 0..11 (A..L). Blank means Default.</summary>
     public void SetCameraFillTag(int fill, string value)
     {
         var tag = string.IsNullOrWhiteSpace(value) ? "" : MediaLibrary.NormalizeTag(value);
-        switch (Math.Clamp(fill, 0, 7))
+        switch (Math.Clamp(fill, 0, 11))
         {
             case 0: CameraFillATag = tag; break;
             case 1: CameraFillBTag = tag; break;
@@ -131,7 +136,11 @@ public sealed class UserPreferences
             case 4: CameraFillETag = tag; break;
             case 5: CameraFillFTag = tag; break;
             case 6: CameraFillGTag = tag; break;
-            default: CameraFillHTag = tag; break;
+            case 7: CameraFillHTag = tag; break;
+            case 8: CameraFillITag = tag; break;
+            case 9: CameraFillJTag = tag; break;
+            case 10: CameraFillKTag = tag; break;
+            default: CameraFillLTag = tag; break;
         }
     }
 

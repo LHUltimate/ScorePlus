@@ -136,7 +136,11 @@ public sealed class AudiencePreview : Grid
             var index = _catalog.Displays.IndexOf(resolved);
             if (_displayPicker.SelectedIndex != index) _displayPicker.SelectedIndex = index;
             if (_view is null || !_host.Content.Equals(_view)) BuildView();
-            else _view.Rebuild();
+            else
+            {
+                _view.SetDisplay(_displayId);
+                _view.Rebuild();
+            }
             RefreshLayoutLabel();
         }
         finally { _sync = false; }
@@ -169,6 +173,7 @@ public sealed class AudiencePreview : Grid
     {
         if (_sync || _displayPicker.SelectedIndex < 0 || _displayPicker.SelectedIndex >= _catalog.Displays.Count) return;
         _displayId = _catalog.Displays[_displayPicker.SelectedIndex].Id;
+        _view?.SetDisplay(_displayId);
         _view?.Rebuild();
         RefreshLayoutLabel();
     }

@@ -3522,6 +3522,12 @@ finally
         "the LED label saves and reloads with the switcher document");
     Check(new ScorebugDisplay().MasterFullFrame && !new ScorebugDisplay { MasterFullFrame = false }.MasterFullFrame,
         "a display turns full-screen MASTER A/B on by default and can turn it off");
+    Check(ScorebugDisplay.FullFrameMasterIndex(true, [1, 2]) == 1
+        && ScorebugDisplay.FullFrameMasterIndex(true, [2, 1]) == 0
+        && ScorebugDisplay.FullFrameMasterIndex(true, [0, 3]) == 1
+        && ScorebugDisplay.FullFrameMasterIndex(true, [0, 0]) == -1
+        && ScorebugDisplay.FullFrameMasterIndex(false, [1, 2]) == -1,
+        "a full-screen display keeps only the newest master on video and keeps both off when turned off");
     var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true, TextBackground = "#112233", TextFont = "Segoe UI", TextBottom = true };
     Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold
         && textTile.TextBackground == "#112233" && textTile.TextFont == "Segoe UI" && textTile.TextBottom,
@@ -3551,6 +3557,92 @@ finally
     var midiDeviceRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(midiDeviceDoc));
     Check(midiDeviceRound is not null && midiDeviceRound.MidiDeviceIndex == 2 && new SwitcherConsoleDocument().MidiDeviceIndex == -1,
         "the switcher document remembers the chosen MIDI device");
+    var ccSweepDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = "midi:cc:20", Command = SwitcherCommandKind.SetTransitionSeconds, ScaleMax = 5 } ]
+    };
+    ccSweepDoc.Normalize();
+    var ccSweepRouter = new SwitcherConsoleRouter();
+    var ccSweepLow = ccSweepRouter.Process(ccSweepDoc, "midi:cc:20", 64);
+    var ccSweepHigh = ccSweepRouter.Process(ccSweepDoc, "midi:cc:20", 127);
+    Check(ccSweepLow.Count == 1 && ccSweepLow[0].Command == SwitcherCommandKind.SetTransitionSeconds
+        && Math.Abs(ccSweepLow[0].Value - 64 / 127.0 * 5) < 0.01
+        && ccSweepHigh.Count == 1 && Math.Abs(ccSweepHigh[0].Value - 5) < 0.01,
+        "a learned MIDI CC fader sweeps transition seconds from raw controller values");
+    Check(Enum.TryParse<SwitcherCommandKind>("ReplayStepBack", out _) && Enum.TryParse<SwitcherCommandKind>("SetReplayCamera", out _)
+        && Enum.TryParse<SwitcherCommandKind>("SetCameraSwitchCamera", out _) && Enum.TryParse<SwitcherCommandKind>("SetLayoutState", out _)
+        && SwitcherCommands.Info(SwitcherCommandKind.SetReplayCamera).Target2Kind == "replay-fills"
+        && SwitcherCommands.Info(SwitcherCommandKind.SetCameraSwitchCamera).Target2Kind == "camera-fills"
+        && SwitcherCommands.Info(SwitcherCommandKind.SetLayoutState).Target2Kind == "layouts",
+        "switcher commands cover replay step, replay camera, camera switch camera and layout state");
+    var nativeDoc = new SwitcherConsoleDocument
+    {
+        NativeDevice = SwitcherNativeDevice.BlackmagicAtem, NativeHost = " 10.0.0.5 ", NativePort = 9910
+    };
+    nativeDoc.Normalize();
+    var nativeRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(nativeDoc));
+    Check(nativeRound is not null && nativeRound.NativeDevice == SwitcherNativeDevice.BlackmagicAtem
+        && nativeRound.NativeHost == "10.0.0.5" && nativeRound.NativePort == 9910
+        && SwitcherNativeNetwork.DefaultAtemPort == 9910 && SwitcherNativeNetwork.DefaultGrassValleyPort == 12345,
+        "the switcher document remembers its native network device and default ports");
+    var labelDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = "input-1", Command = SwitcherCommandKind.PreviewCamera, Target = "1", LedLabel = "CAM 1" } ]
+    };
+    labelDoc.Normalize();
+    var labelRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(labelDoc));
+    Check(labelDoc.LabelOutput && labelRound is not null && labelRound.LabelOutput
+        && SwitcherLabels.TextFor(labelDoc, "input-1") == "CAM 1"
+        && SwitcherLabels.TextFor(labelDoc, "input-2") == "INPUT 2"
+        && SwitcherLabels.Line("input-1", "CAM 1") == "LABEL input-1 CAM 1"
+        && SwitcherLabels.Line("input-1", "A\nB") == "LABEL input-1 A B"
+        && SwitcherLabels.AtemInputSource("input-3", out var atemSource) && atemSource == 3
+        && !SwitcherLabels.AtemInputSource("cut", out _) && !SwitcherLabels.AtemInputSource("input-21", out _)
+        && SwitcherLabels.AtemName("WIDE CAMERA 12345678901234567890").Length == 20
+        && SwitcherLabels.AtemShortName("CAMERA 1") == "CAA1"
+        && SwitcherLabels.AtemShortName("WIDE") == "WIDE",
+        "LED labels reach hardware panels and tie to ATEM input source names");
+    var atemNameBlock = SwitcherNativeNetwork.AtemInputNameBlock(2, "CAM 2", "CAMERA 2");
+    Check(atemNameBlock.Length == 40 && System.Text.Encoding.ASCII.GetString(atemNameBlock, 4, 4) == "CInL"
+        && atemNameBlock[0] == 0 && atemNameBlock[1] == 40 && atemNameBlock[8] == 0x03
+        && atemNameBlock[10] == 0 && atemNameBlock[11] == 2
+        && System.Text.Encoding.ASCII.GetString(atemNameBlock, 12, 5) == "CAM 2"
+        && System.Text.Encoding.ASCII.GetString(atemNameBlock, 32, 4) == "CAA2",
+        "the ATEM input name command carries the LED label as long and short source names");
+    var midiLabelDoc = new SwitcherConsoleDocument
+    {
+        ActiveProfileId = SwitcherProfiles.Default.Id,
+        Bindings = [ new SwitcherBinding { ControlId = "input-1", Command = SwitcherCommandKind.PreviewCamera, Target = "1", LedLabel = "CAM 1" } ]
+    };
+    midiLabelDoc.Normalize();
+    var midiLabelEntries = SwitcherLabels.MidiLabelEntries(midiLabelDoc);
+    var xctl = SwitcherLabels.XTouchXctlSysEx(0, "CAM 1");
+    var mcu = SwitcherLabels.MackieMcuSysEx(1, "CAM 2");
+    var xctlAuto = SwitcherLabels.ResolveMidiLabelFormat(SwitcherMidiLabelFormat.Auto, "Behringer X-TOUCH");
+    var mcuAuto = SwitcherLabels.ResolveMidiLabelFormat(SwitcherMidiLabelFormat.Auto, "Generic MIDI Port");
+    var midiMessages = SwitcherLabels.MidiMessages(SwitcherMidiLabelFormat.XTouchXctl, null, midiLabelEntries.Take(2));
+    Check(midiLabelEntries.Count == 8 && midiLabelEntries[0].Slot == 0 && midiLabelEntries[0].Label == "CAM 1"
+        && midiLabelEntries[1].Label == "INPUT 2"
+        && xctl.Length == 23 && xctl[0] == 0xF0 && xctl[1] == 0x00 && xctl[2] == 0x20 && xctl[3] == 0x32
+        && xctl[4] == 0x14 && xctl[5] == 0x4C && xctl[6] == 0 && xctl[7] == 0 && xctl[^1] == 0xF7
+        && System.Text.Encoding.ASCII.GetString(xctl, 8, 5) == "CAM 1"
+        && mcu.Length == 15 && mcu[0] == 0xF0 && mcu[6] == 1 && System.Text.Encoding.ASCII.GetString(mcu, 7, 5) == "CAM 2" && mcu[^1] == 0xF7
+        && xctlAuto == SwitcherMidiLabelFormat.XTouchXctl && mcuAuto == SwitcherMidiLabelFormat.MackieMcu
+        && midiMessages.Count == 2 && midiMessages[0][6] == 0 && midiMessages[1][6] == 1,
+        "LED labels build X-Touch Xctl and Mackie MCU display messages for MIDI consoles");
+    var midiLabelSettings = new SwitcherConsoleDocument { MidiLabelDeviceIndex = 3, MidiLabelFormat = SwitcherMidiLabelFormat.MackieMcu };
+    midiLabelSettings.Normalize();
+    var midiLabelSettingsRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(midiLabelSettings));
+    Check(midiLabelSettingsRound is not null && midiLabelSettingsRound.MidiLabelDeviceIndex == 3
+        && midiLabelSettingsRound.MidiLabelFormat == SwitcherMidiLabelFormat.MackieMcu
+        && new SwitcherConsoleDocument().MidiLabelDeviceIndex == -1
+        && new SwitcherConsoleDocument().MidiLabelFormat == SwitcherMidiLabelFormat.Auto,
+        "the switcher document remembers the MIDI label output device and format");
+    Check(new SwitcherConsoleDocument().EnableStreamDeck
+        && SwitcherProfiles.All.Any(profile => profile.Id == "stream-deck-usb" && profile.Control("deck:key:1") is not null),
+        "a Stream Deck USB profile offers key controls and USB Stream Deck use is on by default");
     var mixPath = Path.Combine(Path.GetTempPath(), "scoreplus-livemix-" + Guid.NewGuid().ToString("N") + ".json");
     var mixCatalog = new ScorebugCatalog(mixPath);
     var mixLayoutId = mixCatalog.Layout.Id;

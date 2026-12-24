@@ -117,7 +117,7 @@
           <CheckBox x:Name="MasterFullFrameInput" Content="MASTER A/B fills this display's whole screen"
                     FontSize="10" Foreground="{DynamicResource OperatorTextBrush}" HorizontalAlignment="Left"
                     Margin="10,6,0,0" Checked="MasterFullFrame_Changed" Unchecked="MasterFullFrame_Changed"
-                    ToolTip="On: videos tagged MASTER A or MASTER B cover this display's whole screen behind the artwork. Off: put a video box tagged MASTER A or MASTER B in the layout instead."/>
+                    ToolTip="On: videos tagged MASTER A or MASTER B cover this display's whole screen behind the artwork; taking one master takes the other off video. Off: put video boxes tagged MASTER A or MASTER B in the layout instead, and both masters can show."/>
           <!-- One thumbnail per display, the way a production switcher shows its outputs: what is
                on air, which display is being edited, and a click to move the studio there. -->
           <ScrollViewer Margin="0,7,0,0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
