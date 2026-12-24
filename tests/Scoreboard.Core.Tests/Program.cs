@@ -3643,6 +3643,21 @@ finally
     Check(new SwitcherConsoleDocument().EnableStreamDeck
         && SwitcherProfiles.All.Any(profile => profile.Id == "stream-deck-usb" && profile.Control("deck:key:1") is not null),
         "a Stream Deck USB profile offers key controls and USB Stream Deck use is on by default");
+    Check(new SwitcherConsoleDocument().EnableMidiLights && new SwitcherConsoleDocument().MidiLedDeviceIndex == -1
+        && SwitcherMidi.TryParseControlId("midi:note:36", out var ledNote, out var ledNumber) && ledNote && ledNumber == 36
+        && SwitcherMidi.TryParseControlId("midi:cc:7", out var ledCc, out var ledCcNumber) && !ledCc && ledCcNumber == 7
+        && !SwitcherMidi.TryParseControlId("deck:key:1", out _, out _),
+        "MIDI LED feedback reads note and CC control ids and is on by default");
+    var lightDoc = new SwitcherConsoleDocument { EnableMidiLights = true, MidiLedDeviceIndex = 2 };
+    lightDoc.Normalize();
+    var lightRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(lightDoc));
+    Check(lightRound is not null && lightRound.EnableMidiLights && lightRound.MidiLedDeviceIndex == 2,
+        "the switcher document remembers the MIDI lights output device");
+    Check(new SwitcherConsoleDocument().EnableLoupedeck
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:btn:1") is not null
+        && SwitcherProfiles.Find("loupedeck-live").DefaultBindings.Any(binding => binding.ControlId == "loup:btn:9"
+            && binding.Command == SwitcherCommandKind.CutCamera),
+        "a Loupedeck USB profile offers button controls and USB Loupedeck use is on by default");
     var mixPath = Path.Combine(Path.GetTempPath(), "scoreplus-livemix-" + Guid.NewGuid().ToString("N") + ".json");
     var mixCatalog = new ScorebugCatalog(mixPath);
     var mixLayoutId = mixCatalog.Layout.Id;

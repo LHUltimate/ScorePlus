@@ -98,7 +98,8 @@ public static class CameraWallPage
           // A colour is #AARRGGBB (WPF) or #RRGGBB. CSS uses #RRGGBB or rgba(), so convert it here
           // instead of pasting eight hex digits into a style where CSS would read the wrong end.
           function cssColor(value,fallback){var h=String(value||'').trim();if(!/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(h))return fallback;if(h.length===9){var a=parseInt(h.substring(1,3),16)/255,r=parseInt(h.substring(3,5),16),g=parseInt(h.substring(5,7),16),b=parseInt(h.substring(7,9),16);return 'rgba('+r+','+g+','+b+','+a.toFixed(3)+')';}return h;}
-          function fontCss(name){var clean=String(name||'').replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
+          // Only a family name reaches CSS: a stored file-backed font source is reduced to its family.
+          function fontCss(name){var raw=String(name||'');var hash=raw.lastIndexOf('#');if(hash>=0&&hash<raw.length-1)raw=raw.substring(hash+1);else if(/^file:/i.test(raw.trim()))raw='';var clean=raw.replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
           function isBottomText(item){return !!item&&item.kind==='text'&&item.textBottom===true;}
           function styleText(el,item,autoSize){el.textContent=item.text||item.label||'';el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');}
           function isFillSource(kind){return /^(clips|replay|camera)-[a-l]$/.test(String(kind||''));}

@@ -95,6 +95,11 @@ public sealed class MediaSession
     bool _scrubbing;
     string _deferredSharedPlayback = "";
     bool _applyingSharedPlayback;
+    // A peer's shared playhead, kept in the snapshot until this machine's decoder catches up so a
+    // slow seek never reports the old position back and pulls the peer backwards.
+    double? _sharedSeekTarget;
+    DateTime _sharedSeekUntil;
+    const double SharedSeekTolerance = 0.5;
     // A peer's original media path for a file that landed in this machine's media folder. It keeps
     // the shared on-air cue and file manifest stable across machines with different user folders.
     readonly Dictionary<string, string> _sharedPathAliases = new(StringComparer.OrdinalIgnoreCase);
@@ -3481,12 +3486,33 @@ public sealed class MediaSession
         var current = Current;
         var fileCue = current is not null && !IsReplaying && !_replayOnAir
             && !current.IsCamera && !current.IsMicrophone && !current.IsSpeaker && !current.IsScreen;
+        var position = 0.0;
+        if (fileCue)
+        {
+            position = Position;
+            if (_sharedSeekTarget is double target)
+            {
+                if (Math.Abs(position - target) <= SharedSeekTolerance || DateTime.UtcNow > _sharedSeekUntil)
+                    _sharedSeekTarget = null;
+                else
+                    position = target;
+            }
+        }
         return JsonSerializer.Serialize(new MediaPlaybackShare
         {
             CuePath = fileCue ? SharedPath(current!.Path) : "",
             CueTag = fileCue ? MediaLibrary.NormalizeTag(current!.Tag) : "",
-            Playing = fileCue && _playing
+            Playing = fileCue && _playing,
+            PositionSeconds = fileCue ? QuantizeSharedPosition(position) : 0
         });
+    }
+
+    /// <summary>The playhead travels in half-second steps, so it reaches peers about twice a second
+    /// while a clip is playing and stops sending at all when the transport is held or idle.</summary>
+    static double QuantizeSharedPosition(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds <= 0) return 0;
+        return Math.Round(seconds * 2, MidpointRounding.AwayFromZero) / 2;
     }
 
     /// <summary>Applies another machine's media cue. Missing files are held until their transfer finishes.</summary>
@@ -3517,7 +3543,11 @@ public sealed class MediaSession
             && (string.Equals(item.Path, desiredPath, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(item.Path, mapped, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(SharedPath(item.Path), desiredPath, StringComparison.OrdinalIgnoreCase)));
-        MediaPlaybackShare Held() => new() { CuePath = desiredPath, CueTag = desiredTag, Playing = incoming.Playing };
+        MediaPlaybackShare Held() => new()
+        {
+            CuePath = desiredPath, CueTag = desiredTag, Playing = incoming.Playing,
+            PositionSeconds = incoming.PositionSeconds > 0 ? incoming.PositionSeconds : 0
+        };
         if (entry is null || !File.Exists(entry.Path))
         {
             // Keep reporting the peer's cue while the library entry or file finishes arriving.
@@ -3546,6 +3576,20 @@ public sealed class MediaSession
             }
             if (incoming.Playing && !_playing) ResumeVideoBoxes();
             else if (!incoming.Playing && _playing) PauseVideoBoxes();
+            var localPosition = Position;
+            var wantedPosition = double.IsFinite(incoming.PositionSeconds) ? Math.Max(0, incoming.PositionSeconds) : 0;
+            if (Math.Abs(localPosition - wantedPosition) > SharedSeekTolerance)
+            {
+                // Another machine moved the playhead or started this clip part-way in. Seek without
+                // restarting the cue and hold the reported position until the decoder gets there.
+                _sharedSeekTarget = wantedPosition;
+                _sharedSeekUntil = DateTime.UtcNow.AddSeconds(2);
+                Seek(wantedPosition);
+            }
+            else if (_sharedSeekTarget is not null)
+            {
+                _sharedSeekTarget = null;
+            }
             _deferredSharedPlayback = "";
             return true;
         }
@@ -3714,6 +3758,9 @@ public sealed class MediaPlaybackShare
     public string CuePath { get; set; } = "";
     public string CueTag { get; set; } = "";
     public bool Playing { get; set; }
+    /// <summary>The playhead in seconds, rounded to half-second steps so Work Together carries it
+    /// without sending a new version on every tick. Zero when no file cue is on air.</summary>
+    public double PositionSeconds { get; set; }
 }
 
 /// <summary>The shared media and camera routing part of a Work Together show.</summary>

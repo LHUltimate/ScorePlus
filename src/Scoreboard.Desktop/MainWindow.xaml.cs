@@ -323,6 +323,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _program = new ProgramSelection(_scorebug);
         _program.Changed += ProgramChanged;
         _program.Changed += _collab.NotifyLocalChange;
+        CameraRouting.Changed += RefreshSwitcherLights;
+        Closed += (_, _) => CameraRouting.Changed -= RefreshSwitcherLights;
         // A drag or resize in the Display Studio moves the artwork before it is saved. The preview
         // follows the box under the mouse instead of waiting for the mouse button to come up.
         _scorebug.LivePreview += PreviewLiveEdit;
@@ -383,6 +385,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             else Dispatcher.BeginInvoke(() => StatusText.Text = message);
         };
         _switcherConsole.Start();
+        RefreshSwitcherLights();
         Closed += (_, _) =>
         {
             try { _scorebug.SetLiveMix(null, 0); } catch { }
@@ -905,6 +908,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
     void ProgramChanged()
     {
+        RefreshSwitcherLights();
         SyncDisplayPicker();
         // A deleted output display falls back to the preview, so the monitor follows it there.
         _audience?.SelectDisplay(_program.OutputDisplayId);
@@ -1277,12 +1281,14 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _switcherPreviewCamera = null;
             _playback?.SetPreview(null);
             StatusText.Text = "SWITCHER · preview cleared";
+            RefreshSwitcherLights();
         },
         ReturnToLive = () =>
         {
             CameraRouting.Clear();
             _session.LeaveReplay();
             StatusText.Text = "SWITCHER · returned to the layout";
+            RefreshSwitcherLights();
         },
         TogglePreviewMode = () =>
         {
@@ -1654,6 +1660,68 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         StatusText.Text = $"SWITCHER · window {key}";
     }
 
+    /// <summary>Camera index a switcher binding target names, or null when it names no camera.</summary>
+    int? SwitcherCameraTargetIndex(string? target)
+    {
+        var clean = (target ?? "").Trim();
+        if (clean.Length == 0) return null;
+        var cameras = _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex).ToList();
+        if (cameras.Count == 0) return null;
+        if (int.TryParse(clean, out var number))
+        {
+            if (number >= 1 && number <= cameras.Count) return cameras[number - 1].CameraIndex;
+            var byIndex = cameras.FirstOrDefault(entry => entry.CameraIndex == Math.Max(0, number - 1));
+            if (byIndex is not null) return byIndex.CameraIndex;
+        }
+        return cameras.FirstOrDefault(entry => string.Equals(entry.Label, clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(entry.Path, clean, StringComparison.OrdinalIgnoreCase))?.CameraIndex;
+    }
+
+    /// <summary>Tells the switcher service which panel buttons should be lit: the staged preview
+    /// camera and layout, and the camera and layout on air. MIDI panels use this for LED feedback.</summary>
+    void RefreshSwitcherLights()
+    {
+        var service = _switcherConsole;
+        if (service is null) return;
+        try
+        {
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var display = _program.Display;
+            var count = display.Layouts.Count;
+            var liveLayout = Math.Clamp(display.PublishedIndex, 0, Math.Max(0, count - 1));
+            var previewLayout = Math.Clamp(_program.LayoutIndex, 0, Math.Max(0, count - 1));
+            var previewCamera = _switcherPreviewCamera?.CameraIndex;
+            var programCamera = CameraRouting.HasAny ? CameraRouting.Active.Values.First() : (int?)null;
+            foreach (var binding in service.Document.Bindings)
+            {
+                if (string.IsNullOrWhiteSpace(binding.ControlId)) continue;
+                switch (binding.Command)
+                {
+                    case SwitcherCommandKind.PreviewCamera:
+                        if (previewCamera is int pc && SwitcherCameraTargetIndex(binding.Target) == pc)
+                            ids.Add(binding.ControlId);
+                        break;
+                    case SwitcherCommandKind.CutCamera:
+                    case SwitcherCommandKind.TakeCamera when binding.BypassPreview:
+                        if (programCamera is int gc && SwitcherCameraTargetIndex(binding.Target) == gc)
+                            ids.Add(binding.ControlId);
+                        break;
+                    case SwitcherCommandKind.PreviewLayout:
+                    case SwitcherCommandKind.SelectLayoutPreview:
+                        if (count > 0 && binding.Target.Trim().Length > 0 && FindSwitcherLayout(binding.Target) == previewLayout)
+                            ids.Add(binding.ControlId);
+                        break;
+                    case SwitcherCommandKind.CutLayout:
+                        if (count > 0 && binding.Target.Trim().Length > 0 && FindSwitcherLayout(binding.Target) == liveLayout)
+                            ids.Add(binding.ControlId);
+                        break;
+                }
+            }
+            service.SetActiveControls(ids);
+        }
+        catch { /* LED feedback must never stop a take */ }
+    }
+
     string SwitcherSummary()
     {
         var display = _program.Display;
@@ -1817,6 +1885,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _playback?.SetPreview(entry);
         _switcherPreviewCamera = entry;
         StatusText.Text = $"SWITCHER · PREVIEW CAMERA {entry.CameraIndex + 1} · {entry.Label}";
+        RefreshSwitcherLights();
     }
 
     void SwitcherTakeCamera(MediaEntry? entry, bool direct)
@@ -1840,6 +1909,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", feed.LastFrame);
         _playback?.SetPreview(null);
         StatusText.Text = $"SWITCHER · {(direct ? "CUT" : "TAKE")} CAMERA {entry.CameraIndex + 1} · {entry.Label} · tag {tag}";
+        RefreshSwitcherLights();
     }
 
     int? FindSwitcherLayout(string target)
@@ -1897,6 +1967,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         }
         CueSounds.Play(display.Layouts[index].SwitchSoundPath);
         StatusText.Text = $"SWITCHER · {(direct ? "CUT" : "TAKE")} TO {display.Name} · {display.Layouts[index].Name}";
+        RefreshSwitcherLights();
     }
 
     void SwitcherSetTransition(string target)

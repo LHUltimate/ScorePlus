@@ -67,6 +67,11 @@ public sealed class SwitcherConsoleWindow : Window
         Content = "Stream Deck USB", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
         ToolTip = "Use connected Elgato Stream Deck panels directly over USB: keys run bindings and their screens show the LED labels. No Stream Deck software is needed; apply connections again after plugging one in."
     };
+    readonly CheckBox _loupDeckToggle = new()
+    {
+        Content = "Loupedeck USB", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Use connected Loupedeck Live/Live S/CT or Razer Stream Controller panels directly over USB: buttons run bindings and their RGB LEDs light for the active cameras. No vendor software is needed; apply connections again after plugging one in."
+    };
     readonly CheckBox _midiLabelToggle = new()
     {
         Content = "MIDI labels", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6),
@@ -81,6 +86,16 @@ public sealed class SwitcherConsoleWindow : Window
     {
         MinWidth = 130, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
         ToolTip = "MIDI display protocol: Auto uses X-Touch Xctl for X-Touch/Behringer devices and Mackie MCU for everything else."
+    };
+    readonly CheckBox _midiLightsToggle = new()
+    {
+        Content = "MIDI lights", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6),
+        ToolTip = "Light the pad and button LEDs on a MIDI panel for the active cameras and layout, so a Launchpad, APC Mini, nanoKONTROL or X-Touch Mini is not dark. Best effort; some boards have no LED output."
+    };
+    readonly ComboBox _midiLightsDeviceBox = new()
+    {
+        MinWidth = 190, MinHeight = 28, Margin = new Thickness(0, 0, 10, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "MIDI output device that receives pad/button LED feedback. Auto uses the MIDI label device when set, otherwise the first MIDI output."
     };
     readonly Button _applyConnections = new() { Content = "Apply connections", MinHeight = 28, Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 6, 6) };
     readonly Button _learnButton = new() { Content = "Learn…", MinHeight = 28, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 6, 6) };
@@ -179,6 +194,7 @@ public sealed class SwitcherConsoleWindow : Window
         connectionRow.Children.Add(Caption("BAUD"));
         connectionRow.Children.Add(_serialBaudBox);
         connectionRow.Children.Add(_streamDeckToggle);
+        connectionRow.Children.Add(_loupDeckToggle);
         connectionRow.Children.Add(_labelOutputToggle);
         _midiLabelFormatBox.ItemsSource = new[]
         {
@@ -190,6 +206,8 @@ public sealed class SwitcherConsoleWindow : Window
         connectionRow.Children.Add(_midiLabelToggle);
         connectionRow.Children.Add(_midiLabelDeviceBox);
         connectionRow.Children.Add(_midiLabelFormatBox);
+        connectionRow.Children.Add(_midiLightsToggle);
+        connectionRow.Children.Add(_midiLightsDeviceBox);
         _applyConnections.Click += (_, _) => ApplyConnections();
         connectionRow.Children.Add(_applyConnections);
         top.Children.Add(connectionRow);
@@ -378,7 +396,10 @@ public sealed class SwitcherConsoleWindow : Window
             _serialBaudBox.Text = _service.Document.BaudRate.ToString(CultureInfo.InvariantCulture);
             _labelOutputToggle.IsChecked = _service.Document.LabelOutput;
             _streamDeckToggle.IsChecked = _service.Document.EnableStreamDeck;
+            _loupDeckToggle.IsChecked = _service.Document.EnableLoupedeck;
             _midiLabelToggle.IsChecked = _service.Document.MidiLabelDeviceIndex >= 0;
+            _midiLightsToggle.IsChecked = _service.Document.EnableMidiLights;
+            RefreshMidiLightsDevices();
             var labelFormats = _midiLabelFormatBox.ItemsSource as IEnumerable<MidiLabelFormatChoice>;
             _midiLabelFormatBox.SelectedItem = labelFormats?.FirstOrDefault(choice => choice.Format == _service.Document.MidiLabelFormat)
                 ?? labelFormats?.FirstOrDefault();
@@ -425,6 +446,11 @@ public sealed class SwitcherConsoleWindow : Window
         public override string ToString() => Label;
     }
 
+    sealed record MidiLightsDeviceChoice(int Index, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     /// <summary>Fills the MIDI device picker from the winmm device list, always offering All MIDI inputs.</summary>
     void RefreshMidiDevices()
     {
@@ -462,6 +488,24 @@ public sealed class SwitcherConsoleWindow : Window
         _midiLabelDeviceBox.SelectedItem = selected;
     }
 
+    /// <summary>Fills the MIDI lights output list: Auto first, then every MIDI output; keeps a missing saved device listed.</summary>
+    void RefreshMidiLightsDevices()
+    {
+        var choices = new List<MidiLightsDeviceChoice> { new(-1, "Auto (MIDI out)") };
+        foreach (var device in DeviceHub.MidiOutputDevices())
+            choices.Add(new MidiLightsDeviceChoice(device.Index, $"{device.Index}: {device.Name}"));
+        var wanted = _service.Document.MidiLedDeviceIndex;
+        var selected = choices.FirstOrDefault(choice => choice.Index == wanted);
+        if (selected is null && wanted >= 0)
+        {
+            selected = new MidiLightsDeviceChoice(wanted, $"{wanted}: Device not connected");
+            choices.Add(selected);
+        }
+        _midiLightsDeviceBox.ItemsSource = null;
+        _midiLightsDeviceBox.ItemsSource = choices;
+        _midiLightsDeviceBox.SelectedItem = selected ?? choices[0];
+    }
+
     void MidiDeviceChanged()
     {
         if (_building || _midiDeviceBox.SelectedItem is not MidiDeviceChoice choice) return;
@@ -486,12 +530,17 @@ public sealed class SwitcherConsoleWindow : Window
         document.BaudRate = int.TryParse(_serialBaudBox.Text.Trim(), out var baud) ? Math.Clamp(baud, 300, 921600) : 9600;
         document.LabelOutput = _labelOutputToggle.IsChecked == true;
         document.EnableStreamDeck = _streamDeckToggle.IsChecked == true;
+        document.EnableLoupedeck = _loupDeckToggle.IsChecked == true;
         document.MidiLabelDeviceIndex = _midiLabelToggle.IsChecked == true
             ? (_midiLabelDeviceBox.SelectedItem as MidiLabelDeviceChoice)?.Index ?? -1
             : -1;
         document.MidiLabelFormat = (_midiLabelFormatBox.SelectedItem as MidiLabelFormatChoice)?.Format ?? SwitcherMidiLabelFormat.Auto;
+        document.EnableMidiLights = _midiLightsToggle.IsChecked == true;
+        document.MidiLedDeviceIndex = (_midiLightsDeviceBox.SelectedItem as MidiLightsDeviceChoice)?.Index ?? -1;
         RefreshMidiLabelDevices();
         _midiLabelToggle.IsChecked = document.MidiLabelDeviceIndex >= 0;
+        RefreshMidiLightsDevices();
+        _midiLightsToggle.IsChecked = document.EnableMidiLights;
         _service.ApplyDocument(document);
     }
 

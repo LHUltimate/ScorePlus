@@ -899,7 +899,8 @@ public sealed class MultiviewWindow : Window
                     ? Math.Clamp(binding.TextSize, 0, 400) : 0,
                 kind == MultiviewSourceKind.Text && binding.TextBold,
                 kind == MultiviewSourceKind.Text ? NormalizeTextColor(binding.TextBackground) : "",
-                kind == MultiviewSourceKind.Text ? NormalizeFontName(binding.TextFont) : "",
+                // The browser wall can only name an installed family, never a local font file URI.
+                kind == MultiviewSourceKind.Text ? NormalizeFontName(FontCatalog.FamilyName(binding.TextFont)) : "",
                 kind == MultiviewSourceKind.Text && binding.TextBottom));
         }
         if (tiles.Count == 0)
@@ -1726,12 +1727,13 @@ public sealed class MultiviewWindow : Window
             : $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
     }
 
-    /// <summary>A saved font family name, trimmed. Quotes and control characters are refused so a
-    /// name can travel safely into the browser wall's stylesheet.</summary>
+    /// <summary>A saved font source, trimmed: a family name or a file-backed font URI (longer than a
+    /// plain name). Quotes and control characters are refused so a value can travel safely into the
+    /// browser wall's stylesheet.</summary>
     static string NormalizeFontName(string? text)
     {
         var clean = (text ?? "").Trim();
-        if (clean.Length == 0 || clean.Length > 100) return "";
+        if (clean.Length == 0 || clean.Length > 512) return "";
         if (clean.Any(c => char.IsControl(c) || c is ';' or '"' or '\\' or '<' or '>')) return "";
         return clean;
     }
@@ -1829,21 +1831,60 @@ public sealed class MultiviewWindow : Window
             RefreshTextBody(bodyContent, tile);
             SaveTiles();
         };
-        var colorBox = new TextBox
+        // Text colour: a colour chooser button with a live swatch (no hex box). Empty means the
+        // default light text; the quick swatches and the 'A' reset dot change it at once.
+        var textChip = new Border
         {
-            Width = 76,
-            FontSize = 11,
-            MinHeight = 26,
-            Text = tile.TextColor ?? "",
-            VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "Text colour as #RRGGBB or #AARRGGBB. Empty uses light text."
+            Width = 16,
+            Height = 16,
+            CornerRadius = new CornerRadius(3),
+            BorderBrush = _borderBrush,
+            BorderThickness = new Thickness(1),
+            Background = Solid("#808080")
         };
-        colorBox.TextChanged += (_, _) =>
+        ThemeManager.SetSkipTheme(textChip, true);
+        var textCaption = new TextBlock
         {
-            if (_rendering) return;
-            tile.TextColor = colorBox.Text.Trim();
+            Text = "Auto",
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(5, 0, 0, 0)
+        };
+        void RefreshTextSwatch()
+        {
+            var hasColor = TrySolidColor(tile.TextColor, out var preview);
+            textChip.Background = hasColor ? new SolidColorBrush(preview) : Solid("#808080");
+            textCaption.Text = hasColor ? "Color" : "Auto";
+        }
+        void SetTextColor(string color)
+        {
+            tile.TextColor = color;
+            RefreshTextSwatch();
             RefreshTextBody(bodyContent, tile);
+            BuildBottomBanner();
             SaveTiles();
+        }
+        RefreshTextSwatch();
+        var textPick = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { textChip, textCaption }
+            },
+            MinHeight = 26,
+            MinWidth = 66,
+            Padding = new Thickness(6, 0, 8, 0),
+            FontSize = 10,
+            Margin = new Thickness(0, 0, 4, 0),
+            ToolTip = "Choose color… opens the color chooser for the text"
+        };
+        textPick.Click += (_, _) =>
+        {
+            var initial = NormalizeTextColor(tile.TextColor);
+            if (ColorPickerWindow.Pick(this, initial.Length > 0 ? initial : "#F4F7FB") is not string picked) return;
+            SetTextColor(NormalizeTextColor(picked));
         };
         var sizeBox = new TextBox
         {
@@ -1895,7 +1936,7 @@ public sealed class MultiviewWindow : Window
             };
             ThemeManager.SetSkipTheme(dot, true);
             if (color.Length == 0) dot.Foreground = Brushes.White;
-            dot.Click += (_, _) => colorBox.Text = color;
+            dot.Click += (_, _) => SetTextColor(NormalizeTextColor(color));
             swatches.Children.Add(dot);
         }
         var colorRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
@@ -1904,7 +1945,7 @@ public sealed class MultiviewWindow : Window
             Text = "COLOR", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
         });
-        colorRow.Children.Add(colorBox);
+        colorRow.Children.Add(textPick);
         colorRow.Children.Add(swatches);
         colorRow.Children.Add(bold);
         var sizeRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
@@ -1919,45 +1960,61 @@ public sealed class MultiviewWindow : Window
             Text = "px · 0 fits the tile", FontSize = 10, Foreground = _mutedBrush,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
         });
-        // Background colour: empty is solid black, like the original text tile. A picker button
-        // opens the app colour dialog; the hex box and swatches change the tile at once.
-        var bgBox = new TextBox
+        // Background colour: empty is solid black, like the original text tile. A colour chooser
+        // button with a live swatch (no hex box) opens the app colour dialog; the quick swatches
+        // change the tile at once.
+        var bgChip = new Border
         {
-            Width = 86,
-            FontSize = 11,
-            MinHeight = 26,
-            Text = NormalizeTextColor(tile.TextBackground),
-            VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "Background colour behind the text as #RRGGBB or #AARRGGBB. Empty is solid black."
+            Width = 16,
+            Height = 16,
+            CornerRadius = new CornerRadius(3),
+            BorderBrush = _borderBrush,
+            BorderThickness = new Thickness(1),
+            Background = Solid("#000000")
         };
-        bgBox.TextChanged += (_, _) =>
+        ThemeManager.SetSkipTheme(bgChip, true);
+        var bgCaption = new TextBlock
         {
-            if (_rendering) return;
-            tile.TextBackground = NormalizeTextColor(bgBox.Text);
+            Text = "Default",
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(5, 0, 0, 0)
+        };
+        void RefreshBgSwatch()
+        {
+            var custom = NormalizeTextColor(tile.TextBackground);
+            bgChip.Background = custom.Length > 0 ? Solid(custom) : Solid("#000000");
+            bgCaption.Text = custom.Length > 0 ? "Color" : "Default";
+        }
+        void SetBgColor(string color)
+        {
+            tile.TextBackground = NormalizeTextColor(color);
+            RefreshBgSwatch();
             RefreshTextBody(bodyContent, tile);
             BuildBottomBanner();
             SaveTiles();
-        };
+        }
+        RefreshBgSwatch();
         var bgPick = new Button
         {
-            Content = "BG…",
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { bgChip, bgCaption }
+            },
             MinHeight = 26,
-            MinWidth = 42,
-            Padding = new Thickness(6, 0, 6, 0),
+            MinWidth = 66,
+            Padding = new Thickness(6, 0, 8, 0),
             FontSize = 10,
             Margin = new Thickness(0, 0, 4, 0),
-            ToolTip = "Pick the background colour behind this text"
+            ToolTip = "Choose color… opens the color chooser for the background behind this text"
         };
         bgPick.Click += (_, _) =>
         {
             var initial = NormalizeTextColor(tile.TextBackground);
             if (ColorPickerWindow.Pick(this, initial.Length > 0 ? initial : "#000000") is not string picked) return;
-            var normalized = NormalizeTextColor(picked);
-            tile.TextBackground = normalized;
-            bgBox.Text = normalized;
-            RefreshTextBody(bodyContent, tile);
-            BuildBottomBanner();
-            SaveTiles();
+            SetBgColor(picked);
         };
         var bgSwatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
         foreach (var swatch in new[] { "", "#000000", "#101820", "#1D3C50", "#17634D", "#7A1E1E", "#FFD166" })
@@ -1978,7 +2035,7 @@ public sealed class MultiviewWindow : Window
             };
             ThemeManager.SetSkipTheme(dot, true);
             if (color.Length == 0) dot.Foreground = Brushes.White;
-            dot.Click += (_, _) => bgBox.Text = color;
+            dot.Click += (_, _) => SetBgColor(color);
             bgSwatches.Children.Add(dot);
         }
         var bgRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
@@ -1988,26 +2045,46 @@ public sealed class MultiviewWindow : Window
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
         });
         bgRow.Children.Add(bgPick);
-        bgRow.Children.Add(bgBox);
         bgRow.Children.Add(bgSwatches);
 
-        // Font family: an editable list of installed and imported fonts. Typing a name and pressing
-        // Enter or leaving the box applies it; choosing from the list applies it at once.
+        // Font family: an editable list of installed and imported fonts, shown by NAME only (an
+        // imported font's file URI is never printed in the box). Choosing a row stores the choice's
+        // source (family name or file-backed URI); typing a name resolves to the same source.
+        var savedFont = NormalizeFontName(tile.TextFont);
         var fontBox = new ComboBox
         {
             IsEditable = true,
             FontSize = 11,
             MinHeight = 26,
             VerticalContentAlignment = VerticalAlignment.Center,
-            ItemsSource = FontCatalog.All.Select(choice => choice.Source).ToArray(),
-            Text = NormalizeFontName(tile.TextFont),
+            ItemsSource = FontCatalog.All,
+            Text = savedFont.Length > 0 ? FontCatalog.ChoiceFor(savedFont).Label : "",
             ToolTip = "Font family for this text. Empty uses Segoe UI."
         };
+        string ResolveTypedFont(string? typed)
+        {
+            var clean = (typed ?? "").Trim();
+            if (clean.Length == 0) return "";
+            var byDisplay = FontCatalog.All.FirstOrDefault(choice =>
+                string.Equals(choice.ToString(), clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(choice.Label, clean, StringComparison.OrdinalIgnoreCase));
+            if (byDisplay is not null) return byDisplay.Source;
+            var family = FontCatalog.FamilyName(clean);
+            var imported = FontCatalog.All.FirstOrDefault(choice => choice.Imported
+                && string.Equals(choice.Label, family, StringComparison.OrdinalIgnoreCase));
+            if (imported is not null) return imported.Source;
+            return NormalizeFontName(clean);
+        }
         void ApplyFont()
         {
             if (_rendering) return;
-            var value = NormalizeFontName(fontBox.Text);
-            if (string.Equals(value, tile.TextFont ?? "", StringComparison.Ordinal)) return;
+            var typedText = fontBox.Text ?? "";
+            var value = fontBox.SelectedItem is FontChoice selected
+                && (typedText.Trim().Length == 0 || string.Equals(typedText.Trim(), selected.ToString(), StringComparison.OrdinalIgnoreCase))
+                ? selected.Source
+                : ResolveTypedFont(typedText);
+            value = NormalizeFontName(value);
+            if (string.Equals(value, NormalizeFontName(tile.TextFont), StringComparison.Ordinal)) return;
             tile.TextFont = value;
             RefreshTextBody(bodyContent, tile);
             BuildBottomBanner();

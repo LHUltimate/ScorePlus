@@ -309,8 +309,15 @@ public sealed class SwitcherConsoleService : IDisposable
     SerialPort? _serial;
     SwitcherNativeNetwork? _native;
     readonly List<StreamDeckHid> _decks = new();
+    readonly List<LoupedeckHid> _loupedecks = new();
+    readonly object _loupGate = new();
     readonly List<TcpClient> _lineClients = new();
     readonly object _clientsGate = new();
+    // Active controls for MIDI pad/button LED feedback, and the output device the lights went to.
+    readonly HashSet<string> _activeControls = new(StringComparer.OrdinalIgnoreCase);
+    readonly object _activeGate = new();
+    readonly object _lightGate = new();
+    int _midiLightDevice = int.MinValue;
     bool _started;
     bool _disposed;
 
@@ -369,8 +376,14 @@ public sealed class SwitcherConsoleService : IDisposable
             var deckNote = StartStreamDecks();
             if (deckNote.Length > 0) notes.Add(deckNote);
         }
+        if (Document.EnableLoupedeck)
+        {
+            var loupNote = StartLoupedecks();
+            if (loupNote.Length > 0) notes.Add(loupNote);
+        }
         SetConnection(notes.Count == 0 ? "No input enabled — use the on-screen console." : string.Join(" · ", notes));
         PublishLabels();
+        PublishMidiLights();
     }
 
     public void Stop()
@@ -386,6 +399,8 @@ public sealed class SwitcherConsoleService : IDisposable
         StopSerial();
         StopNativeNetwork();
         StopStreamDecks();
+        StopLoupedecks();
+        ClearMidiLights();
         SetConnection("Stopped.");
     }
 
@@ -414,6 +429,205 @@ public sealed class SwitcherConsoleService : IDisposable
         try { SwitcherConsoleStore.Save(Document); }
         catch (Exception ex) { SetStatus($"Could not save switcher settings: {ex.Message}"); }
         PublishLabels();
+        PublishMidiLights();
+    }
+
+    /// <summary>
+    /// The profile control ids that should light on a MIDI panel's pad or button LEDs. The host
+    /// calls this when the live program camera, the staged preview camera or the live layout moves.
+    /// A plain id lights the control; the optional prefixes <c>program:</c> and <c>preview:</c>
+    /// let a Launchpad show the live source in red and the staged source in amber.
+    /// </summary>
+    public void SetActiveControls(IEnumerable<string>? controlIds)
+    {
+        if (_disposed) return;
+        lock (_activeGate)
+        {
+            _activeControls.Clear();
+            foreach (var raw in controlIds ?? [])
+            {
+                var clean = (raw ?? "").Trim();
+                if (clean.Length > 0) _activeControls.Add(clean);
+            }
+        }
+        PublishMidiLights();
+    }
+
+    /// <summary>The current active control ids, for tests and the host.</summary>
+    public IReadOnlyCollection<string> ActiveControls
+    {
+        get { lock (_activeGate) return _activeControls.ToArray(); }
+    }
+
+    /// <summary>
+    /// Sends pad/button LED feedback to the MIDI output that drives the panel's lights: active
+    /// controls are lit and every other known MIDI control is turned off. The panel model is read
+    /// from the output device name (Launchpad, APC, nanoKONTROL, X-Touch) and the active profile,
+    /// and the messages are best effort: untested on real hardware, and boards with no LED output
+    /// simply ignore them.
+    /// </summary>
+    public void PublishMidiLights()
+    {
+        if (_disposed) return;
+        lock (_lightGate)
+        {
+            var device = MidiLightDevice();
+            var old = _midiLightDevice;
+            if (old != int.MinValue && old != device && old >= 0)
+            {
+                // The lights moved to another output or were turned off: darken the old panel first.
+                var offMessages = MidiLightMessages(old, null);
+                if (offMessages.Count > 0) _hub.SendMidiShort(old, offMessages, out _);
+                _hub.CloseMidiOutput(old);
+            }
+            _midiLightDevice = device;
+            if (!IsStarted || !Document.EnableMidiLights || device < 0) return;
+            HashSet<string> active;
+            lock (_activeGate) active = new HashSet<string>(_activeControls, StringComparer.OrdinalIgnoreCase);
+            var messages = MidiLightMessages(device, active);
+            if (messages.Count > 0 && !_hub.SendMidiShort(device, messages, out var error) && error.Length > 0)
+                LastStatus = $"MIDI lights: {error}";
+        }
+        PublishLoupedeckLights();
+    }
+
+    /// <summary>Opens every connected Loupedeck-type panel and starts its button events.</summary>
+    string StartLoupedecks()
+    {
+        StopLoupedecks();
+        IReadOnlyList<LoupedeckHid> found;
+        try { found = LoupedeckHid.Discover(); }
+        catch { return ""; }
+        if (found.Count == 0) return "";
+        lock (_loupGate)
+        {
+            for (var index = 0; index < found.Count; index++)
+            {
+                var panel = found[index];
+                var panelNumber = index;
+                panel.ButtonChanged += (button, pressed) => OnLoupButton(panelNumber, button, pressed);
+                _loupedecks.Add(panel);
+            }
+        }
+        PublishLoupedeckLights();
+        return "Loupedeck USB: " + string.Join(", ", found.Select(panel => panel.Model));
+    }
+
+    void StopLoupedecks()
+    {
+        List<LoupedeckHid> panels;
+        lock (_loupGate)
+        {
+            panels = _loupedecks.ToList();
+            _loupedecks.Clear();
+        }
+        foreach (var panel in panels)
+        {
+            try { panel.SetAllOff(); } catch { }
+            try { panel.Dispose(); } catch { }
+        }
+    }
+
+    void OnLoupButton(int panelIndex, int button, bool pressed)
+    {
+        if (_disposed) return;
+        var id = panelIndex == 0 ? $"loup:btn:{button + 1}" : $"loup:{panelIndex + 1}:btn:{button + 1}";
+        ProcessControl(id, pressed ? 1 : 0, "loupedeck");
+    }
+
+    /// <summary>
+    /// Lights the RGB buttons of connected Loupedeck-type panels: the live (program) source red,
+    /// the staged preview source amber, and any other active control green. Buttons past a panel's
+    /// LED count are left alone (only the first eight buttons on a Live/CT/RSC have colours).
+    /// </summary>
+    void PublishLoupedeckLights()
+    {
+        if (_disposed) return;
+        List<LoupedeckHid> panels;
+        lock (_loupGate) panels = _loupedecks.ToList();
+        if (panels.Count == 0) return;
+        HashSet<string> active;
+        lock (_activeGate) active = new HashSet<string>(_activeControls, StringComparer.OrdinalIgnoreCase);
+        for (var panelIndex = 0; panelIndex < panels.Count; panelIndex++)
+        {
+            var panel = panels[panelIndex];
+            for (var button = 0; button < panel.LedCount; button++)
+            {
+                var id = panelIndex == 0 ? $"loup:btn:{button + 1}" : $"loup:{panelIndex + 1}:btn:{button + 1}";
+                string? color = null;
+                if (active.Contains("program:" + id)) color = "#FF3B30";
+                else if (active.Contains(id) || active.Contains("preview:" + id)) color = "#38D7A3";
+                try { panel.SetButtonColor(button, color); } catch { }
+            }
+        }
+    }
+
+    /// <summary>Turns every LED off and closes the MIDI output used for lights.</summary>
+    void ClearMidiLights()
+    {
+        lock (_lightGate)
+        {
+            var device = _midiLightDevice;
+            _midiLightDevice = int.MinValue;
+            if (device < 0) return;
+            var messages = MidiLightMessages(device, null);
+            if (messages.Count > 0) _hub.SendMidiShort(device, messages, out _);
+            _hub.CloseMidiOutput(device);
+        }
+    }
+
+    /// <summary>Which MIDI output gets LED feedback: an explicit device, else the MIDI label output,
+    /// else the first MIDI output on this machine. -1 when lights are off or no output exists.</summary>
+    int MidiLightDevice()
+    {
+        if (!Document.EnableMidiLights) return -1;
+        var outputs = DeviceHub.MidiOutputDevices();
+        if (outputs.Count == 0) return -1;
+        if (Document.MidiLedDeviceIndex >= 0)
+            return outputs.Any(device => device.Index == Document.MidiLedDeviceIndex) ? Document.MidiLedDeviceIndex : -1;
+        if (Document.MidiLabelDeviceIndex >= 0 && outputs.Any(device => device.Index == Document.MidiLabelDeviceIndex))
+            return Document.MidiLabelDeviceIndex;
+        return outputs[0].Index;
+    }
+
+    /// <summary>Builds the note-on/note-off and CC messages that light or darken every known MIDI control.</summary>
+    List<(byte Status, byte Data1, byte Data2)> MidiLightMessages(int device, HashSet<string>? active)
+    {
+        var outputName = DeviceHub.MidiOutputDevices().FirstOrDefault(item => item.Index == device)?.Name
+            ?.ToUpperInvariant() ?? "";
+        var profileId = (Document.ActiveProfileId ?? "").ToUpperInvariant();
+        var launchpad = outputName.Contains("LAUNCHPAD", StringComparison.Ordinal)
+            || profileId.Contains("LAUNCHPAD", StringComparison.Ordinal);
+        var messages = new List<(byte Status, byte Data1, byte Data2)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var control in Document.Profile.Controls) seen.Add(control.Id);
+        foreach (var binding in Document.Bindings) seen.Add(binding.ControlId);
+        foreach (var id in seen)
+        {
+            if (!SwitcherMidi.TryParseControlId(id, out var isNote, out var number)) continue;
+            var lit = false;
+            var program = false;
+            if (active is not null)
+            {
+                if (active.Contains("program:" + id)) { lit = true; program = true; }
+                else lit = active.Contains(id) || active.Contains("preview:" + id);
+            }
+            if (isNote)
+            {
+                // Note on channel 1; velocity 0 is the standard "LED off".
+                // Launchpad lit = red for the live (program) source, amber for preview or plain ids;
+                // APC Mini, nanoKONTROL, X-Touch and generic pads: 127 = on, 0 = off.
+                byte velocity = 0;
+                if (lit) velocity = launchpad ? (program ? (byte)127 : (byte)60) : (byte)127;
+                messages.Add((0x90, (byte)number, velocity));
+            }
+            else
+            {
+                // CC buttons and LED rings: 127 lights, 0 turns off.
+                messages.Add((0xB0, (byte)number, lit ? (byte)127 : (byte)0));
+            }
+        }
+        return messages;
     }
 
     /// <summary>
@@ -548,7 +762,7 @@ public sealed class SwitcherConsoleService : IDisposable
         SaveDocument();
         DocumentChanged?.Invoke();
         if (IsStarted || Document.EnableNetwork || Document.EnableSerial || Document.EnableStreamDeck
-            || Document.NativeDevice != SwitcherNativeDevice.None) RestartInputs();
+            || Document.EnableLoupedeck || Document.NativeDevice != SwitcherNativeDevice.None) RestartInputs();
     }
 
     /// <summary>Runs one request directly (used by the quick macro and show strip on the console).</summary>

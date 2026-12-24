@@ -42,6 +42,9 @@ public sealed class DeviceHub : IDisposable
     readonly Dictionary<int, UdpClient> _listeners = new();
     readonly Dictionary<string, SerialPort> _serial = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<uint, IntPtr> _midiOuts = new();
+    // MIDI short messages arrive from the MIDI input thread while the UI thread sends LED feedback,
+    // so every open, send and close of an output handle goes through one lock.
+    readonly object _midiOutGate = new();
     // One open handle per MIDI input device, keyed by its winmm index. Every device can be open at
     // once so a Stream Deck, a pad controller and a mixer all drive the show together.
     readonly Dictionary<uint, IntPtr> _midiIns = new();
@@ -158,24 +161,83 @@ public sealed class DeviceHub : IDisposable
     {
         message = "";
         var index = uint.TryParse(device.Path, out var parsed) ? parsed : 0;
-        if (!_midiOuts.TryGetValue(index, out var handle))
-        {
-            var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
-            if (result != 0)
-            {
-                message = $"MIDI output {index} could not be opened (code {result}).";
-                return false;
-            }
-            _midiOuts[index] = handle;
-        }
         var channel = Math.Clamp(device.Channel, 1, 16);
         var bytes = device.Profile.Equals("cc", StringComparison.OrdinalIgnoreCase)
             ? ControlPackets.MidiController(device.Controller, (int)Math.Clamp(value, 0, 127), channel)
             : ControlPackets.MidiNote(device.Note, (int)Math.Clamp(value <= 0 ? 0 : value, 0, 127), channel);
-        var packed = (uint)(bytes[0] | (bytes[1] << 8) | (bytes[2] << 16));
-        var sent = MidiOutShortMsg(handle, packed);
-        if (sent != 0) { message = $"MIDI send failed (code {sent})."; return false; }
+        lock (_midiOutGate)
+        {
+            if (!_midiOuts.TryGetValue(index, out var handle))
+            {
+                var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
+                if (result != 0)
+                {
+                    message = $"MIDI output {index} could not be opened (code {result}).";
+                    return false;
+                }
+                _midiOuts[index] = handle;
+            }
+            var packed = (uint)(bytes[0] | (bytes[1] << 8) | (bytes[2] << 16));
+            var sent = MidiOutShortMsg(handle, packed);
+            if (sent != 0) { message = $"MIDI send failed (code {sent})."; return false; }
+        }
         return true;
+    }
+
+    /// <summary>
+    /// Sends short MIDI messages (note on/off and controller changes) to one output device, for
+    /// example pad LED feedback on a Launchpad or APC Mini. The handle is reused until closed with
+    /// <see cref="CloseMidiOutput"/> or the hub is disposed. Never throws.
+    /// </summary>
+    public bool SendMidiShort(int deviceIndex, IReadOnlyList<(byte Status, byte Data1, byte Data2)> messages, out string message)
+    {
+        message = "";
+        if (_disposed) { message = "The device hub is closed."; return false; }
+        if (messages is null || messages.Count == 0) return true;
+        try
+        {
+            var index = (uint)Math.Max(0, deviceIndex);
+            lock (_midiOutGate)
+            {
+                if (!_midiOuts.TryGetValue(index, out var handle))
+                {
+                    var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
+                    if (result != 0)
+                    {
+                        message = $"MIDI output {index} could not be opened (code {result}).";
+                        return false;
+                    }
+                    _midiOuts[index] = handle;
+                }
+                foreach (var (status, data1, data2) in messages)
+                {
+                    var packed = (uint)(status | (data1 << 8) | (data2 << 16));
+                    var sent = MidiOutShortMsg(handle, packed);
+                    if (sent != 0)
+                    {
+                        message = $"MIDI send failed (code {sent}).";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"MIDI send failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>Closes and forgets one open MIDI output handle. Safe to call when it is not open.</summary>
+    public void CloseMidiOutput(int deviceIndex)
+    {
+        var index = (uint)Math.Max(0, deviceIndex);
+        lock (_midiOutGate)
+        {
+            if (!_midiOuts.Remove(index, out var handle)) return;
+            try { MidiOutClose(handle); } catch { }
+        }
     }
 
     /// <summary>
@@ -190,15 +252,19 @@ public sealed class DeviceHub : IDisposable
         try
         {
             var index = (uint)Math.Max(0, deviceIndex);
-            if (!_midiOuts.TryGetValue(index, out var handle))
+            IntPtr handle;
+            lock (_midiOutGate)
             {
-                var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
-                if (result != 0)
+                if (!_midiOuts.TryGetValue(index, out handle))
                 {
-                    message = $"MIDI output {index} could not be opened (code {result}).";
-                    return false;
+                    var result = MidiOutOpen(out handle, index, IntPtr.Zero, IntPtr.Zero, 0);
+                    if (result != 0)
+                    {
+                        message = $"MIDI output {index} could not be opened (code {result}).";
+                        return false;
+                    }
+                    _midiOuts[index] = handle;
                 }
-                _midiOuts[index] = handle;
             }
             var headerSize = (uint)Marshal.SizeOf<MidiHeader>();
             foreach (var bytes in messages)
@@ -534,8 +600,11 @@ public sealed class DeviceHub : IDisposable
         _listeners.Clear();
         foreach (var port in _serial.Values) { try { port.Close(); port.Dispose(); } catch { } }
         _serial.Clear();
-        foreach (var handle in _midiOuts.Values) { try { MidiOutClose(handle); } catch { } }
-        _midiOuts.Clear();
+        lock (_midiOutGate)
+        {
+            foreach (var handle in _midiOuts.Values) { try { MidiOutClose(handle); } catch { } }
+            _midiOuts.Clear();
+        }
         CloseMidiInputs();
         _udp.Dispose();
         _http.Dispose();

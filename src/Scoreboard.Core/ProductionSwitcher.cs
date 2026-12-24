@@ -334,10 +334,21 @@ public sealed class SwitcherConsoleDocument
     /// and their LCD keys show the LED labels, with no Stream Deck software needed.</summary>
     public bool EnableStreamDeck { get; set; } = true;
 
+    /// <summary>Use connected Loupedeck-type control surfaces (Loupedeck Live/Live S/CT, Razer
+    /// Stream Controller) directly over USB: buttons run bindings and their LEDs light, with no
+    /// vendor software needed.</summary>
+    public bool EnableLoupedeck { get; set; } = true;
+
     /// <summary>MIDI output device index that shows LED labels on its LCD strips; -1 turns it off.</summary>
     public int MidiLabelDeviceIndex { get; set; } = -1;
     /// <summary>MIDI label display protocol; Auto chooses X-Touch Xctl or Mackie MCU from the device name.</summary>
     public SwitcherMidiLabelFormat MidiLabelFormat { get; set; } = SwitcherMidiLabelFormat.Auto;
+    /// <summary>Light the pad and button LEDs on a MIDI panel for the active controls (the live and
+    /// preview cameras and the live layout) so a Launchpad, APC Mini or nanoKONTROL is not dark.</summary>
+    public bool EnableMidiLights { get; set; } = true;
+    /// <summary>MIDI output device index that lights pad and button LEDs; -1 = auto (the MIDI label
+    /// device when set, otherwise the first MIDI output on this machine).</summary>
+    public int MidiLedDeviceIndex { get; set; } = -1;
 
     public double TransitionSeconds { get; set; } = 0.5;
 
@@ -375,6 +386,7 @@ public sealed class SwitcherConsoleDocument
         NativePort = NativePort is > 0 and <= 65535 ? NativePort : 0;
         MidiLabelDeviceIndex = Math.Clamp(MidiLabelDeviceIndex, -1, 63);
         if (!Enum.IsDefined(MidiLabelFormat)) MidiLabelFormat = SwitcherMidiLabelFormat.Auto;
+        MidiLedDeviceIndex = Math.Clamp(MidiLedDeviceIndex, -1, 63);
     }
 
     public SwitcherBinding? BindingFor(string? controlId) =>
@@ -400,7 +412,9 @@ public sealed class SwitcherConsoleDocument
             EnableNetwork = EnableNetwork, NetworkPort = NetworkPort,
             EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
             NativeDevice = NativeDevice, NativeHost = NativeHost, NativePort = NativePort,
-            LabelOutput = LabelOutput, EnableStreamDeck = EnableStreamDeck, MidiLabelDeviceIndex = MidiLabelDeviceIndex, MidiLabelFormat = MidiLabelFormat,
+            LabelOutput = LabelOutput, EnableStreamDeck = EnableStreamDeck, EnableLoupedeck = EnableLoupedeck,
+            MidiLabelDeviceIndex = MidiLabelDeviceIndex, MidiLabelFormat = MidiLabelFormat,
+            EnableMidiLights = EnableMidiLights, MidiLedDeviceIndex = MidiLedDeviceIndex,
             TransitionSeconds = TransitionSeconds
         };
         return copy;
@@ -632,6 +646,30 @@ public static class SwitcherProfiles
         return profile;
     }
 
+    static SwitcherProfile LoupedeckProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "loupedeck-live",
+            Name = "Loupedeck / Razer Stream Controller · USB",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "A connected Loupedeck Live, Live S, CT or Razer Stream Controller driven directly over USB (no vendor software): buttons 1-8 preview cameras 1-8, buttons 9-14 run cut, auto, clear, layout step and macro, and the RGB button LEDs light for the active cameras. Touch screens, dial turns and the Stream Controller X (no LEDs) only expose their buttons."
+        };
+        for (var button = 1; button <= 14; button++)
+        {
+            var id = $"loup:btn:{button}";
+            profile.Controls.Add(Button(id, $"BUTTON {button}", (button - 1) / 7, (button - 1) % 7, $"Loupedeck button {button}"));
+            if (button <= 8) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, button.ToString(CultureInfo.InvariantCulture)));
+            else if (button == 9) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.CutCamera, "", true));
+            else if (button == 10) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.TakeCamera));
+            else if (button == 11) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.ClearPreview));
+            else if (button == 12) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "+1"));
+            else if (button == 13) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
+            else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, "1"));
+        }
+        return profile;
+    }
+
     static SwitcherProfile KeyboardProfile()
     {
         var profile = new SwitcherProfile
@@ -836,6 +874,7 @@ public static class SwitcherProfiles
         NanoKontrolProfile(),
         ApcMiniProfile(),
         StreamDeckUsbProfile(),
+        LoupedeckProfile(),
         KeyboardProfile()
     ];
 
@@ -1123,6 +1162,39 @@ public static class SwitcherMidi
     /// <summary>Builds a control id for a MIDI note or controller for bindings and presets.</summary>
     public static string NoteId(int note) => "midi:note:" + Math.Clamp(note, 0, 127);
     public static string ControllerId(int controller) => "midi:cc:" + Math.Clamp(controller, 0, 127);
+
+    /// <summary>Reads a MIDI control id back into its kind and number, for LED feedback. Returns
+    /// false when the id is not a MIDI note or controller (a key id, line id or label).</summary>
+    public static bool TryParseControlId(string? controlId, out bool isNote, out int number)
+    {
+        isNote = false;
+        number = 0;
+        var text = (controlId ?? "").Trim();
+        const string notePrefix = "midi:note:";
+        const string ccPrefix = "midi:cc:";
+        if (text.StartsWith(notePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            if (int.TryParse(text[notePrefix.Length..], System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var note) && note is >= 0 and <= 127)
+            {
+                isNote = true;
+                number = note;
+                return true;
+            }
+            return false;
+        }
+        if (text.StartsWith(ccPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            if (int.TryParse(text[ccPrefix.Length..], System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var cc) && cc is >= 0 and <= 127)
+            {
+                isNote = false;
+                number = cc;
+                return true;
+            }
+        }
+        return false;
+    }
 }
 
 /// <summary>
