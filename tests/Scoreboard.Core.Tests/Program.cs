@@ -3658,6 +3658,13 @@ finally
         && SwitcherProfiles.Find("loupedeck-live").DefaultBindings.Any(binding => binding.ControlId == "loup:btn:9"
             && binding.Command == SwitcherCommandKind.CutCamera),
         "a Loupedeck USB profile offers button controls and USB Loupedeck use is on by default");
+    Check(new SwitcherConsoleDocument().EnableUsbHid && new SwitcherConsoleDocument().EnableGlobalKeys
+        && SwitcherProfiles.Find("generic-hid").Control("hid:btn:1") is not null
+        && SwitcherProfiles.Find("generic-hid").Control("hid:axis:1") is not null
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:touch:1") is not null
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:dial:1:cw") is not null
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:dial:1:ccw") is not null,
+        "the USB HID and Loupedeck profiles offer buttons, axes, touch zones and dials by default");
     var mixPath = Path.Combine(Path.GetTempPath(), "scoreplus-livemix-" + Guid.NewGuid().ToString("N") + ".json");
     var mixCatalog = new ScorebugCatalog(mixPath);
     var mixLayoutId = mixCatalog.Layout.Id;

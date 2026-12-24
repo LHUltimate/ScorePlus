@@ -70,7 +70,17 @@ public sealed class SwitcherConsoleWindow : Window
     readonly CheckBox _loupDeckToggle = new()
     {
         Content = "Loupedeck USB", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
-        ToolTip = "Use connected Loupedeck Live/Live S/CT or Razer Stream Controller panels directly over USB: buttons run bindings and their RGB LEDs light for the active cameras. No vendor software is needed; apply connections again after plugging one in."
+        ToolTip = "Use connected Loupedeck Live/Live S/CT or Razer Stream Controller panels directly over USB: buttons, touch zones and dial turns run bindings, the touch screens show the zone LED labels and the RGB LEDs light for the active cameras. No vendor software is needed; apply connections again after plugging one in."
+    };
+    readonly CheckBox _usbHidToggle = new()
+    {
+        Content = "USB HID panels", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Use connected generic USB HID button boxes, foot pedals, gamepads and joystick-style controllers: buttons become hid:btn:<n> and axes hid:axis:<n>. Pick the Generic USB HID controller profile to map them. Apply connections again after plugging one in."
+    };
+    readonly CheckBox _globalKeysToggle = new()
+    {
+        Content = "Global keys", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Catch the bound key: controls from any ScorePlus window in front (not only the console), so an X-Keys style USB keypad or macro pad works while ScorePlus is focused. Keys typed in other apps and text fields are ignored."
     };
     readonly CheckBox _midiLabelToggle = new()
     {
@@ -195,6 +205,8 @@ public sealed class SwitcherConsoleWindow : Window
         connectionRow.Children.Add(_serialBaudBox);
         connectionRow.Children.Add(_streamDeckToggle);
         connectionRow.Children.Add(_loupDeckToggle);
+        connectionRow.Children.Add(_usbHidToggle);
+        connectionRow.Children.Add(_globalKeysToggle);
         connectionRow.Children.Add(_labelOutputToggle);
         _midiLabelFormatBox.ItemsSource = new[]
         {
@@ -397,6 +409,8 @@ public sealed class SwitcherConsoleWindow : Window
             _labelOutputToggle.IsChecked = _service.Document.LabelOutput;
             _streamDeckToggle.IsChecked = _service.Document.EnableStreamDeck;
             _loupDeckToggle.IsChecked = _service.Document.EnableLoupedeck;
+            _usbHidToggle.IsChecked = _service.Document.EnableUsbHid;
+            _globalKeysToggle.IsChecked = _service.Document.EnableGlobalKeys;
             _midiLabelToggle.IsChecked = _service.Document.MidiLabelDeviceIndex >= 0;
             _midiLightsToggle.IsChecked = _service.Document.EnableMidiLights;
             RefreshMidiLightsDevices();
@@ -531,6 +545,8 @@ public sealed class SwitcherConsoleWindow : Window
         document.LabelOutput = _labelOutputToggle.IsChecked == true;
         document.EnableStreamDeck = _streamDeckToggle.IsChecked == true;
         document.EnableLoupedeck = _loupDeckToggle.IsChecked == true;
+        document.EnableUsbHid = _usbHidToggle.IsChecked == true;
+        document.EnableGlobalKeys = _globalKeysToggle.IsChecked == true;
         document.MidiLabelDeviceIndex = _midiLabelToggle.IsChecked == true
             ? (_midiLabelDeviceBox.SelectedItem as MidiLabelDeviceChoice)?.Index ?? -1
             : -1;

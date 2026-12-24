@@ -311,6 +311,9 @@ public sealed class SwitcherConsoleService : IDisposable
     readonly List<StreamDeckHid> _decks = new();
     readonly List<LoupedeckHid> _loupedecks = new();
     readonly object _loupGate = new();
+    readonly List<UsbHidController> _usbHid = new();
+    readonly object _usbHidGate = new();
+    GlobalKeyCapture? _keyCapture;
     readonly List<TcpClient> _lineClients = new();
     readonly object _clientsGate = new();
     // Active controls for MIDI pad/button LED feedback, and the output device the lights went to.
@@ -381,6 +384,12 @@ public sealed class SwitcherConsoleService : IDisposable
             var loupNote = StartLoupedecks();
             if (loupNote.Length > 0) notes.Add(loupNote);
         }
+        if (Document.EnableUsbHid)
+        {
+            var usbNote = StartUsbHid();
+            if (usbNote.Length > 0) notes.Add(usbNote);
+        }
+        if (Document.EnableGlobalKeys) StartGlobalKeys();
         SetConnection(notes.Count == 0 ? "No input enabled — use the on-screen console." : string.Join(" · ", notes));
         PublishLabels();
         PublishMidiLights();
@@ -400,6 +409,8 @@ public sealed class SwitcherConsoleService : IDisposable
         StopNativeNetwork();
         StopStreamDecks();
         StopLoupedecks();
+        StopUsbHid();
+        StopGlobalKeys();
         ClearMidiLights();
         SetConnection("Stopped.");
     }
@@ -506,6 +517,8 @@ public sealed class SwitcherConsoleService : IDisposable
                 var panel = found[index];
                 var panelNumber = index;
                 panel.ButtonChanged += (button, pressed) => OnLoupButton(panelNumber, button, pressed);
+                panel.DialTurned += (dial, delta) => OnLoupDial(panelNumber, dial, delta);
+                panel.TouchChanged += (zone, pressed) => OnLoupTouch(panelNumber, zone, pressed);
                 _loupedecks.Add(panel);
             }
         }
@@ -535,6 +548,122 @@ public sealed class SwitcherConsoleService : IDisposable
         ProcessControl(id, pressed ? 1 : 0, "loupedeck");
     }
 
+    /// <summary>A dial turned: each detent pulses the clockwise (cw) or counter-clockwise (ccw) control.</summary>
+    void OnLoupDial(int panelIndex, int dial, int delta)
+    {
+        if (_disposed || delta == 0) return;
+        var steps = Math.Clamp(Math.Abs(delta), 1, 3);
+        var direction = delta > 0 ? "cw" : "ccw";
+        var id = panelIndex == 0 ? $"loup:dial:{dial + 1}:{direction}" : $"loup:{panelIndex + 1}:dial:{dial + 1}:{direction}";
+        for (var step = 0; step < steps; step++)
+        {
+            ProcessControl(id, 1, "loupedeck");
+            ProcessControl(id, 0, "loupedeck");
+        }
+    }
+
+    void OnLoupTouch(int panelIndex, int zone, bool pressed)
+    {
+        if (_disposed) return;
+        var id = panelIndex == 0 ? $"loup:touch:{zone + 1}" : $"loup:{panelIndex + 1}:touch:{zone + 1}";
+        ProcessControl(id, pressed ? 1 : 0, "loupedeck");
+    }
+
+    /// <summary>Draws the LED labels on each Loupedeck touch screen: one label per touch zone from the profile's loup:touch controls.</summary>
+    void PublishLoupedeckLabels()
+    {
+        List<LoupedeckHid> panels;
+        lock (_loupGate) panels = _loupedecks.ToList();
+        foreach (var panel in panels)
+        {
+            var labels = new List<string>();
+            for (var zone = 1; zone <= panel.TouchZoneCount; zone++)
+                labels.Add(SwitcherLabels.TextFor(Document, $"loup:touch:{zone}"));
+            try { panel.SetLabels(labels); } catch { }
+        }
+    }
+
+    /// <summary>Opens every connected generic USB HID button box, pedal, gamepad or joystick.</summary>
+    string StartUsbHid()
+    {
+        StopUsbHid();
+        IReadOnlyList<UsbHidController> found;
+        try { found = UsbHidController.Discover(); }
+        catch { return ""; }
+        if (found.Count == 0) return "";
+        lock (_usbHidGate)
+        {
+            for (var index = 0; index < found.Count; index++)
+            {
+                var controller = found[index];
+                var controllerNumber = index;
+                controller.ButtonChanged += (button, pressed) => OnUsbHidButton(controllerNumber, button, pressed);
+                controller.AxisChanged += (axis, value) => OnUsbHidAxis(controllerNumber, axis, value);
+                _usbHid.Add(controller);
+            }
+        }
+        return "USB HID: " + string.Join(", ", found.Select(controller => controller.Name));
+    }
+
+    void StopUsbHid()
+    {
+        List<UsbHidController> controllers;
+        lock (_usbHidGate)
+        {
+            controllers = _usbHid.ToList();
+            _usbHid.Clear();
+        }
+        foreach (var controller in controllers)
+        {
+            try { controller.Dispose(); } catch { }
+        }
+    }
+
+    void OnUsbHidButton(int controllerIndex, int button, bool pressed)
+    {
+        if (_disposed) return;
+        var id = controllerIndex == 0 ? $"hid:btn:{button + 1}" : $"hid:{controllerIndex + 1}:btn:{button + 1}";
+        ProcessControl(id, pressed ? 1 : 0, "usbhid");
+    }
+
+    void OnUsbHidAxis(int controllerIndex, int axis, double value)
+    {
+        if (_disposed) return;
+        var id = controllerIndex == 0 ? $"hid:axis:{axis + 1}" : $"hid:{controllerIndex + 1}:axis:{axis + 1}";
+        ProcessControl(id, Math.Clamp(value, 0, 1), "usbhid");
+    }
+
+    /// <summary>Catches bound keyboard keys from any ScorePlus window in front (X-Keys style panels).</summary>
+    void StartGlobalKeys()
+    {
+        StopGlobalKeys();
+        try
+        {
+            _keyCapture = new GlobalKeyCapture();
+            _keyCapture.KeyChanged += OnGlobalKey;
+            _keyCapture.Start();
+        }
+        catch { StopGlobalKeys(); }
+    }
+
+    void StopGlobalKeys()
+    {
+        var capture = _keyCapture;
+        _keyCapture = null;
+        if (capture is null) return;
+        try { capture.KeyChanged -= OnGlobalKey; } catch { }
+        try { capture.Dispose(); } catch { }
+    }
+
+    void OnGlobalKey(string name, bool pressed)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(name)) return;
+        // The console window handles its own keys when it has focus, so do not fire twice.
+        var consoleActive = Application.Current?.Windows.OfType<SwitcherConsoleWindow>().Any(window => window.IsActive) == true;
+        if (consoleActive) return;
+        ProcessControl("key:" + name, pressed ? 1 : 0, "keyboard");
+    }
+
     /// <summary>
     /// Lights the RGB buttons of connected Loupedeck-type panels: the live (program) source red,
     /// the staged preview source amber, and any other active control green. Buttons past a panel's
@@ -560,6 +689,7 @@ public sealed class SwitcherConsoleService : IDisposable
                 try { panel.SetButtonColor(button, color); } catch { }
             }
         }
+        PublishLoupedeckLabels();
     }
 
     /// <summary>Turns every LED off and closes the MIDI output used for lights.</summary>
@@ -762,7 +892,8 @@ public sealed class SwitcherConsoleService : IDisposable
         SaveDocument();
         DocumentChanged?.Invoke();
         if (IsStarted || Document.EnableNetwork || Document.EnableSerial || Document.EnableStreamDeck
-            || Document.EnableLoupedeck || Document.NativeDevice != SwitcherNativeDevice.None) RestartInputs();
+            || Document.EnableLoupedeck || Document.EnableUsbHid || Document.EnableGlobalKeys
+            || Document.NativeDevice != SwitcherNativeDevice.None) RestartInputs();
     }
 
     /// <summary>Runs one request directly (used by the quick macro and show strip on the console).</summary>

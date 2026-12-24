@@ -11,19 +11,27 @@ namespace Scoreboard.Desktop;
 /// Loupedeck Live S, Loupedeck CT, Razer Stream Controller and Razer Stream Controller X.
 /// <para>
 /// Despite the historical "HID" name in this class, current firmware (0.2.x) presents these panels
-/// as a USB CDC serial port (not a HID collection). The host opens the COM port at 256000 baud,
-/// sends a short HTTP WebSocket upgrade request and then exchanges WebSocket-style binary frames:
+/// as a USB CDC serial port (not a HID collection). The host opens the COM port at 256000 or 9600
+/// baud (whichever answers first), sends a short HTTP WebSocket upgrade request and then exchanges
+/// WebSocket-style binary frames:
 /// host frames are masked with a zero mask, device frames are unmasked and begin with 0x82 and a
 /// length byte. Inside each frame the message is [length][command][transaction][data...].
-/// Press and release events arrive as command 0x00 with data [button id, state] (state 0 = press).
+/// Press and release events arrive as command 0x00 with data [button id, state] (state 0 = press),
+/// dial turns as command 0x01 with data [dial id, signed delta], and touchscreen touches as
+/// commands 0x4d/0x6d (0x52/0x72 on the CT wheel) with [x hi/lo, y hi/lo, finger id].
 /// Button LEDs are set with command 0x02 and data [led id, red, green, blue].
+/// Touchscreens are drawn with command 0x10 (framebuffer: screen id, x, y, width, height as big-endian
+/// 16-bit fields, then little-endian RGB565 pixels) followed by command 0x0f (show the screen).
+/// Two label APIs exist: <see cref="SetLabels"/> places one label per touch zone and
+/// <see cref="SetScreenText"/> draws wrapped, centred text on a whole screen.
 /// </para>
 /// <para>
 /// Protocol details come from public community reverse engineering (foxxyz/loupedeck constants and
-/// serial connection, and the Razer Stream Controller protocol notes from ShoelessTim/RazerStream).
-/// Touch-screen tiles, the small text screens, knob rotation and firmware 0.1.x network WebSockets
-/// are not handled here. Nothing in this class has been tested on real hardware; every method is
-/// defensive and a missing, unplugged or foreign device simply does nothing.
+/// serial connection, scottlaird/loupedeck display and input handling, and the Razer Stream
+/// Controller protocol notes from ShoelessTim/RazerStream). Firmware 0.1.x network WebSockets are
+/// not handled here, and the CT dial-wheel screen uses its own big-endian pixel order which the
+/// text labels do not draw to. Nothing in this class has been tested on real hardware; every
+/// method is defensive and a missing, unplugged or foreign device simply does nothing.
 /// </para>
 /// </summary>
 public sealed class LoupedeckHid : IDisposable
@@ -34,23 +42,37 @@ public sealed class LoupedeckHid : IDisposable
     /// One supported model. <c>LedCount</c> is the number of RGB buttons (the eight buttons below the
     /// display on Live/CT/RSC, four on Live S, none on RSC X). <c>ButtonCount</c> is the number of
     /// 0-based button indices reported by <see cref="ButtonChanged"/>: the LED buttons first, then the
-    /// named CT keys (if any), then the pressable dials.
+    /// named CT keys (if any), then the pressable dials. <c>TouchZones</c> is the number of 0-based
+    /// touchscreen zones reported by <see cref="TouchChanged"/> and drawn by <see cref="SetLabels"/>.
+    /// <c>Unified</c> is true when all displays are one 480x270 panel (Live S, RSC X and newer CT);
+    /// otherwise the left (60x270), main (360x270) and right (60x270) screens are separate.
     /// </summary>
-    sealed record ModelInfo(string Name, ushort VendorId, ushort ProductId, PanelKind Kind, int LedCount, int ButtonCount);
+    sealed record ModelInfo(string Name, ushort VendorId, ushort ProductId, PanelKind Kind, int LedCount,
+        int ButtonCount, int TouchZones, bool Unified);
 
     static readonly ModelInfo[] Models =
     [
-        new("Loupedeck Live", 0x2EC2, 0x0004, PanelKind.Live, 8, 14),
-        new("Loupedeck Live S", 0x2EC2, 0x0006, PanelKind.LiveS, 4, 10),
-        new("Loupedeck CT", 0x2EC2, 0x0003, PanelKind.Ct, 8, 26),
-        new("Loupedeck CT", 0x2EC2, 0x0007, PanelKind.Ct, 8, 26),
-        new("Razer Stream Controller", 0x1532, 0x0D06, PanelKind.Rsc, 8, 14),
-        new("Razer Stream Controller X", 0x1532, 0x0D09, PanelKind.RscX, 0, 15)
+        new("Loupedeck Live", 0x2EC2, 0x0004, PanelKind.Live, 8, 14, 14, false),
+        new("Loupedeck Live S", 0x2EC2, 0x0006, PanelKind.LiveS, 4, 10, 15, true),
+        new("Loupedeck CT", 0x2EC2, 0x0003, PanelKind.Ct, 8, 26, 15, false),
+        new("Loupedeck CT", 0x2EC2, 0x0007, PanelKind.Ct, 8, 26, 16, true),
+        new("Razer Stream Controller", 0x1532, 0x0D06, PanelKind.Rsc, 8, 14, 14, false),
+        new("Razer Stream Controller X", 0x1532, 0x0D09, PanelKind.RscX, 0, 15, 15, true)
     ];
 
     const byte CommandButton = 0x00;
+    const byte CommandKnob = 0x01;
     const byte CommandSetColor = 0x02;
-    const int BaudRate = 256000;
+    const byte CommandDraw = 0x0F;
+    const byte CommandFramebuffer = 0x10;
+    const byte CommandTouch = 0x4D;
+    const byte CommandTouchCt = 0x52;
+    const byte CommandTouchEnd = 0x6D;
+    const byte CommandTouchEndCt = 0x72;
+    // Baud rates tried in order during the handshake: the protocol notes disagree (256000 on
+    // Live/CT, 9600 on the Razer Stream Controller) and USB CDC ignores the rate on the wire, so
+    // the first rate the device answers the upgrade request on wins.
+    static readonly int[] BaudRates = [256000, 9600];
 
     readonly ModelInfo _model;
     readonly string _portName;
@@ -58,6 +80,20 @@ public sealed class LoupedeckHid : IDisposable
     readonly object _writeLock = new();
     readonly object _colorLock = new();
     readonly Dictionary<int, int> _colors = new();
+    // Active touch zone by slot, so a sliding finger releases the old zone before pressing
+    // the new one and a lifted finger always releases its zone.
+    readonly Dictionary<int, int> _touches = new();
+    readonly object _touchLock = new();
+    // Whole-screen text labels (SetScreenText): newest text per screen, sent by a background task.
+    readonly Dictionary<int, (string Text, string Background)> _pendingScreenTexts = new();
+    readonly Dictionary<int, string> _sentScreenTexts = new();
+    bool _screenTextWorker;
+    // Touchscreen labels are drawn on a background worker: one pending list is coalesced so a
+    // burst of label publishes sends only the newest set.
+    readonly object _labelLock = new();
+    List<string>? _pendingLabels;
+    bool _labelWorker;
+    string _labelSignature = "\u0000";
     readonly Thread _readThread;
     byte _transaction;
     volatile bool _open;
@@ -88,8 +124,30 @@ public sealed class LoupedeckHid : IDisposable
     /// <summary>True while the panel port is open and its input reader is running.</summary>
     public bool IsOpen => _open && !_disposed;
 
+    /// <summary>Number of 0-based touchscreen zones this panel reports (0 when it has no touchscreen).</summary>
+    public int TouchZoneCount => _model.TouchZones;
+
+    /// <summary>Alias of <see cref="TouchZoneCount"/>: number of 0-based touch zones.</summary>
+    public int TouchCount => _model.TouchZones;
+
+    /// <summary>Number of separate displays on this panel: one unified 480x270 panel, or three
+    /// screens. Screen 0 is the main/centre screen, 1 the left strip, 2 the right strip.</summary>
+    public int ScreenCount => _model.Unified ? 1 : 3;
+
     /// <summary>Raised on the input reader thread: 0-based button index and whether it is now pressed.</summary>
     public event Action<int, bool>? ButtonChanged;
+
+    /// <summary>Raised on the input reader thread when a dial turns: 0-based dial index (0..5 are the
+    /// six outer dials left top/middle/bottom then right; 6 is the CT centre dial) and the signed
+    /// delta (+1 clockwise, -1 counter-clockwise, or the raw step the panel sent).</summary>
+    public event Action<int, int>? DialTurned;
+
+    /// <summary>Raised on the input reader thread when a touchscreen zone is touched or released:
+    /// 0-based zone index and true for press, false for release. Zone order matches
+    /// <see cref="SetLabels"/>: on a three-screen panel zone 0 is the left screen, zone 1 the right
+    /// screen and zones 2..13 the main screen grid left to right, top to bottom; on a unified panel
+    /// the zones are a 5-column, 3-row grid over the 480x270 screen.</summary>
+    public event Action<int, bool>? TouchChanged;
 
     /// <summary>
     /// Finds every connected supported Loupedeck or Razer Stream Controller COM port, opens it and
@@ -115,23 +173,8 @@ public sealed class LoupedeckHid : IDisposable
             SerialPort? serial = null;
             try
             {
-                serial = new SerialPort(port, BaudRate, Parity.None, 8, StopBits.One)
-                {
-                    Handshake = System.IO.Ports.Handshake.None,
-                    DtrEnable = true,
-                    RtsEnable = true,
-                    ReadTimeout = 250,
-                    WriteTimeout = 500
-                };
-                serial.Open();
-                serial.DiscardInBuffer();
-                serial.DiscardOutBuffer();
-                if (!Handshake(serial))
-                {
-                    try { serial.Close(); } catch { }
-                    try { serial.Dispose(); } catch { }
-                    continue;
-                }
+                serial = OpenAndHandshake(port);
+                if (serial is null) continue;
                 found.Add(new LoupedeckHid(model, port, serial));
                 serial = null;
             }
@@ -145,6 +188,38 @@ public sealed class LoupedeckHid : IDisposable
             }
         }
         return found;
+    }
+
+    /// <summary>Tries each known serial setting for the port and returns the open port once the
+    /// WebSocket upgrade is answered; a long write timeout leaves room for a full framebuffer.</summary>
+    static SerialPort? OpenAndHandshake(string port)
+    {
+        foreach (var baud in BaudRates)
+        {
+            SerialPort? serial = null;
+            try
+            {
+                serial = new SerialPort(port, baud, Parity.None, 8, StopBits.One)
+                {
+                    Handshake = System.IO.Ports.Handshake.None,
+                    DtrEnable = true,
+                    RtsEnable = true,
+                    ReadTimeout = 250,
+                    WriteTimeout = 8000
+                };
+                serial.Open();
+                serial.DiscardInBuffer();
+                serial.DiscardOutBuffer();
+                if (Handshake(serial)) return serial;
+            }
+            catch { }
+            if (serial is not null)
+            {
+                try { serial.Close(); } catch { }
+                try { serial.Dispose(); } catch { }
+            }
+        }
+        return null;
     }
 
     /// <summary>
@@ -181,6 +256,393 @@ public sealed class LoupedeckHid : IDisposable
         }
         catch { }
     }
+
+    /// <summary>
+    /// Draws short text labels on the touchscreen zones: entry <c>i</c> goes on zone <c>i</c>
+    /// (see <see cref="TouchChanged"/>), empty or missing entries clear the zone. Labels are drawn
+    /// white on black with a built-in 5x7 font on a background worker, so this returns at once and
+    /// never blocks the caller; a newer call replaces an undrawn older one. Never throws.
+    /// </summary>
+    public void SetLabels(IReadOnlyList<string>? labels)
+    {
+        try
+        {
+            if (_disposed || _model.TouchZones <= 0) return;
+            var copy = new List<string>();
+            for (var index = 0; index < _model.TouchZones; index++)
+                copy.Add(labels is not null && index < labels.Count ? CleanLabel(labels[index]) : "");
+            lock (_labelLock)
+            {
+                _pendingLabels = copy;
+                if (_labelWorker) return;
+                _labelWorker = true;
+            }
+            Task.Run(LabelWorker);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Draws wrapped, centred text on one whole screen (screen 0 = main/centre, 1 = left strip,
+    /// 2 = right strip; see <see cref="ScreenCount"/>) with the built-in 5x7 bitmap font: white text
+    /// on black or on <paramref name="backgroundHex"/>. Rendered and sent on a background task
+    /// (framebuffer write 0x10 then draw 0x0f), so this returns at once and never throws. Returns
+    /// false when the model has no such screen, the port is closed, or nothing changed for that screen.
+    /// </summary>
+    public bool SetScreenText(int screen, string? text, string? backgroundHex = null)
+    {
+        try
+        {
+            if (_disposed || !_open || screen < 0 || screen >= ScreenCount) return false;
+            var clean = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            var background = TryParseColor(backgroundHex, out var red, out var green, out var blue)
+                ? $"#{red:X2}{green:X2}{blue:X2}" : "#000000";
+            var signature = clean + "\u0001" + background;
+            lock (_labelLock)
+            {
+                if (_sentScreenTexts.TryGetValue(screen, out var sent) && sent == signature
+                    && !_pendingScreenTexts.ContainsKey(screen)) return false;
+                _pendingScreenTexts[screen] = (clean, background);
+                if (_screenTextWorker) return true;
+                _screenTextWorker = true;
+            }
+            Task.Run(ScreenTextWorker);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    void ScreenTextWorker()
+    {
+        while (true)
+        {
+            int screen;
+            string text;
+            string background;
+            lock (_labelLock)
+            {
+                if (_disposed || _pendingScreenTexts.Count == 0)
+                {
+                    _screenTextWorker = false;
+                    return;
+                }
+                var first = _pendingScreenTexts.First();
+                screen = first.Key;
+                (text, background) = first.Value;
+                _pendingScreenTexts.Remove(screen);
+            }
+            try
+            {
+                if (_disposed || !_open || screen < 0 || screen >= ScreenCount) continue;
+                byte screenId;
+                int width, height;
+                if (_model.Unified) { screenId = (byte)'M'; width = 480; height = 270; }
+                else if (screen == 0) { screenId = (byte)'A'; width = 360; height = 270; }
+                else if (screen == 1) { screenId = (byte)'L'; width = 60; height = 270; }
+                else { screenId = (byte)'R'; width = 60; height = 270; }
+                var pixels = RenderScreenText(width, height, text, background);
+                SendScreen(screenId, width, height, pixels);
+                lock (_labelLock) _sentScreenTexts[screen] = text + "\u0001" + background;
+                Thread.Sleep(60);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>Renders wrapped, centred white text on a background color into a little-endian
+    /// RGB565 framebuffer using <see cref="LoupedeckBitmapFont"/>.</summary>
+    static byte[] RenderScreenText(int width, int height, string text, string background)
+    {
+        var pixels = NewScreen(width, height);
+        TryParseColor(background, out var br, out var bg, out var bb);
+        var back = (ushort)(((br >> 3) << 11) | ((bg >> 2) << 5) | (bb >> 3));
+        if (back != 0)
+        {
+            var low = (byte)(back & 0xFF);
+            var high = (byte)(back >> 8);
+            for (var index = 0; index + 1 < pixels.Length; index += 2)
+            {
+                pixels[index] = low;
+                pixels[index + 1] = high;
+            }
+        }
+        const int glyphW = LoupedeckBitmapFont.Width;
+        const int glyphH = LoupedeckBitmapFont.Height;
+        const int gap = 1;
+        const int lineGap = 1;
+        var marginX = width >= 240 ? 6 : 2;
+        var marginY = 4;
+        var clean = new string((text ?? "").Select(c => c == '\n' || c == '\t' || (c >= ' ' && c <= '~') ? c : '?').ToArray()).Replace('\t', ' ');
+        var lines = new List<string>();
+        var scale = 1;
+        for (scale = 8; scale >= 1; scale--)
+        {
+            var maxChars = Math.Max(1, (width - 2 * marginX + gap * scale) / ((glyphW + gap) * scale));
+            var wrapped = WrapText(clean, maxChars);
+            var blockW = wrapped.Count == 0 ? 0 : wrapped.Max(line => line.Length) * (glyphW + gap) * scale - gap * scale;
+            var blockH = wrapped.Count == 0 ? 0 : wrapped.Count * (glyphH + lineGap) * scale - lineGap * scale;
+            if (blockW <= width - 2 * marginX && blockH <= height - 2 * marginY)
+            {
+                lines = wrapped;
+                break;
+            }
+        }
+        if (lines.Count == 0)
+        {
+            scale = 1;
+            var maxChars = Math.Max(1, (width - 2 * marginX + gap) / (glyphW + gap));
+            lines = WrapText(clean, maxChars);
+            var maxLines = Math.Max(1, (height - 2 * marginY + lineGap) / (glyphH + lineGap));
+            if (lines.Count > maxLines) lines = lines.Take(maxLines).ToList();
+        }
+        if (lines.Count == 0) return pixels;
+        var textH = lines.Count * (glyphH + lineGap) * scale - lineGap * scale;
+        var top = Math.Max(0, (height - textH) / 2);
+        for (var rowIndex = 0; rowIndex < lines.Count; rowIndex++)
+        {
+            var line = lines[rowIndex];
+            var lineW = line.Length * (glyphW + gap) * scale - gap * scale;
+            var startX = Math.Max(0, (width - lineW) / 2);
+            var startY = top + rowIndex * (glyphH + lineGap) * scale;
+            for (var charIndex = 0; charIndex < line.Length; charIndex++)
+            {
+                var c = line[charIndex];
+                if (c == ' ') continue;
+                for (var gy = 0; gy < glyphH; gy++)
+                for (var gx = 0; gx < glyphW; gx++)
+                {
+                    if (!LoupedeckBitmapFont.Pixel(c, gy, gx)) continue;
+                    for (var sy = 0; sy < scale; sy++)
+                    for (var sx = 0; sx < scale; sx++)
+                        SetPixel(pixels, width,
+                            startX + (charIndex * (glyphW + gap) + gx) * scale + sx,
+                            startY + gy * scale + sy);
+                }
+            }
+        }
+        return pixels;
+    }
+
+    /// <summary>Word-wraps text to maxChars per line; newlines start a new line and long words split.</summary>
+    static List<string> WrapText(string text, int maxChars)
+    {
+        var lines = new List<string>();
+        maxChars = Math.Max(1, maxChars);
+        foreach (var paragraph in (text ?? "").Split('\n'))
+        {
+            var current = new StringBuilder();
+            foreach (var word in paragraph.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var remaining = word;
+                while (remaining.Length > maxChars)
+                {
+                    if (current.Length > 0) { lines.Add(current.ToString()); current.Clear(); }
+                    lines.Add(remaining[..maxChars]);
+                    remaining = remaining[maxChars..];
+                }
+                if (remaining.Length == 0) continue;
+                if (current.Length == 0) current.Append(remaining);
+                else if (current.Length + 1 + remaining.Length <= maxChars) current.Append(' ').Append(remaining);
+                else { lines.Add(current.ToString()); current.Clear(); current.Append(remaining); }
+            }
+            lines.Add(current.ToString());
+            current.Clear();
+        }
+        return lines;
+    }
+
+    static string CleanLabel(string? text)
+    {
+        var builder = new StringBuilder(24);
+        foreach (var raw in (text ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim())
+        {
+            if (builder.Length >= 24) break;
+            builder.Append(raw is >= ' ' and <= '~' ? char.ToUpperInvariant(raw) : ' ');
+        }
+        return builder.ToString().Trim();
+    }
+
+    void LabelWorker()
+    {
+        while (true)
+        {
+            List<string> labels;
+            lock (_labelLock)
+            {
+                if (_disposed || _pendingLabels is null)
+                {
+                    _labelWorker = false;
+                    return;
+                }
+                labels = _pendingLabels;
+                _pendingLabels = null;
+            }
+            try { DrawLabels(labels); } catch { }
+        }
+    }
+
+    void DrawLabels(List<string> labels)
+    {
+        if (_disposed || !_open || labels.Count == 0) return;
+        var signature = string.Join("|", labels);
+        if (string.Equals(signature, _labelSignature, StringComparison.Ordinal)) return;
+        if (_model.Unified)
+        {
+            // One 480x270 display (Live S, RSC X, newer CT): 5 columns x 3 rows of 96x90 zones.
+            var screen = NewScreen(480, 270);
+            for (var zone = 0; zone < _model.TouchZones && zone < labels.Count; zone++)
+            {
+                var col = zone % 5;
+                var row = zone / 5;
+                if (row >= 3) break;
+                DrawLabel(screen, 480, col * 96, row * 90, 96, 90, labels[zone]);
+            }
+            SendScreen((byte)'M', 480, 270, screen);
+        }
+        else
+        {
+            // Three separate displays on Live / RSC / older CT: left 60x270 (zone 0), right 60x270
+            // (zone 1), main 360x270 split into a 4x3 grid of 90x90 zones (zones 2..13).
+            var left = NewScreen(60, 270);
+            var right = NewScreen(60, 270);
+            var main = NewScreen(360, 270);
+            DrawLabel(left, 60, 0, 0, 60, 270, labels.Count > 0 ? labels[0] : "");
+            if (labels.Count > 1) DrawLabel(right, 60, 0, 0, 60, 270, labels[1]);
+            for (var slot = 0; slot < 12; slot++)
+            {
+                var zone = 2 + slot;
+                if (zone >= _model.TouchZones || zone >= labels.Count) break;
+                var col = slot % 4;
+                var row = slot / 4;
+                DrawLabel(main, 360, col * 90, row * 90, 90, 90, labels[zone]);
+            }
+            SendScreen((byte)'L', 60, 270, left);
+            SendScreen((byte)'A', 360, 270, main);
+            SendScreen((byte)'R', 60, 270, right);
+        }
+        _labelSignature = signature;
+    }
+
+    static byte[] NewScreen(int width, int height) => new byte[width * height * 2];
+
+    /// <summary>Writes one text label centred in a zone with a 5x7 bitmap font, white on black.</summary>
+    static void DrawLabel(byte[] pixels, int screenWidth, int x, int y, int width, int height, string? text)
+    {
+        var clean = (text ?? "").Trim();
+        if (clean.Length == 0) return;
+        var columns = clean.Length * 6 - 1;
+        var scale = Math.Max(1, Math.Min((width - 6) / Math.Max(1, columns), (height - 8) / 7));
+        scale = Math.Min(scale, 6);
+        var textWidth = columns * scale;
+        var textHeight = 7 * scale;
+        var startX = x + Math.Max(0, (width - textWidth) / 2);
+        var startY = y + Math.Max(0, (height - textHeight) / 2);
+        for (var letter = 0; letter < clean.Length; letter++)
+        {
+            var glyph = Glyph(clean[letter]);
+            for (var row = 0; row < 7; row++)
+            {
+                var bits = glyph[row];
+                for (var col = 0; col < 5; col++)
+                {
+                    if ((bits & (1 << (4 - col))) == 0) continue;
+                    var pixelX = startX + (letter * 6 + col) * scale;
+                    var pixelY = startY + row * scale;
+                    for (var dy = 0; dy < scale; dy++)
+                        for (var dx = 0; dx < scale; dx++)
+                            SetPixel(pixels, screenWidth, pixelX + dx, pixelY + dy);
+                }
+            }
+        }
+    }
+
+    /// <summary>Sets one white pixel in a little-endian RGB565 framebuffer (clipped).</summary>
+    static void SetPixel(byte[] pixels, int screenWidth, int px, int py)
+    {
+        var height = pixels.Length / 2 / Math.Max(1, screenWidth);
+        if (px < 0 || py < 0 || px >= screenWidth || py >= height) return;
+        var index = (py * screenWidth + px) * 2;
+        if (index < 0 || index + 1 >= pixels.Length) return;
+        pixels[index] = 0xFF; // 0xFFFF = white; low byte first
+        pixels[index + 1] = 0xFF;
+    }
+
+    /// <summary>Sends one whole screen: framebuffer write (0x10) then show (0x0f).</summary>
+    void SendScreen(byte screenId, int width, int height, byte[] pixels)
+    {
+        if (_disposed || !_open) return;
+        var data = new byte[10 + pixels.Length];
+        data[0] = 0; data[1] = screenId;
+        data[2] = 0; data[3] = 0;          // x
+        data[4] = 0; data[5] = 0;          // y
+        data[6] = (byte)(width >> 8); data[7] = (byte)width;
+        data[8] = (byte)(height >> 8); data[9] = (byte)height;
+        Array.Copy(pixels, 0, data, 10, pixels.Length);
+        Send(CommandFramebuffer, data);
+        Thread.Sleep(20);
+        Send(CommandDraw, [0, screenId]);
+    }
+
+    // 5x7 bitmap font: seven rows per glyph, five bits per row (bit 4 = left column).
+    // Lowercase letters are folded to uppercase by CleanLabel; unknown characters show '?'.
+    static readonly Dictionary<char, byte[]> Font = new()
+    {
+        ['A'] = [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        ['B'] = [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        ['C'] = [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        ['D'] = [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        ['E'] = [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        ['F'] = [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        ['G'] = [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E],
+        ['H'] = [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        ['I'] = [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        ['J'] = [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        ['K'] = [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        ['L'] = [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        ['M'] = [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        ['N'] = [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        ['O'] = [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        ['P'] = [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        ['Q'] = [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        ['R'] = [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        ['S'] = [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        ['T'] = [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        ['U'] = [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        ['V'] = [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        ['W'] = [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+        ['X'] = [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        ['Y'] = [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        ['Z'] = [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        ['0'] = [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        ['1'] = [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        ['2'] = [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        ['3'] = [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        ['4'] = [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        ['5'] = [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        ['6'] = [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        ['7'] = [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        ['8'] = [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        ['9'] = [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        [' '] = [0, 0, 0, 0, 0, 0, 0],
+        ['-'] = [0, 0, 0, 0x1F, 0, 0, 0],
+        ['.'] = [0, 0, 0, 0, 0, 0x06, 0x06],
+        ['_'] = [0, 0, 0, 0, 0, 0, 0x1F],
+        ['/'] = [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        [':'] = [0, 0x04, 0x04, 0, 0x04, 0x04, 0],
+        ['+'] = [0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0],
+        ['='] = [0, 0, 0x1F, 0, 0x1F, 0, 0],
+        ['\''] = [0x04, 0x04, 0x08, 0, 0, 0, 0],
+        ['!'] = [0x04, 0x04, 0x04, 0x04, 0x04, 0, 0x04],
+        ['?'] = [0x0E, 0x11, 0x01, 0x02, 0x04, 0, 0x04],
+        ['#'] = [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        ['&'] = [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        ['%'] = [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        ['*'] = [0, 0x04, 0x15, 0x0E, 0x15, 0x04, 0],
+        ['<'] = [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        ['>'] = [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08]
+    };
+
+    static byte[] Glyph(char character) => Font.TryGetValue(character, out var rows) ? rows : Font['?'];
 
     /// <summary>Closes the port and stops the input reader. Safe to call more than once.</summary>
     public void Dispose()
@@ -274,7 +736,13 @@ public sealed class LoupedeckHid : IDisposable
                 frame[9] = (byte)length;
                 Array.Copy(payload, 0, frame, 14, payload.Length);
             }
-            try { _port.Write(frame, 0, frame.Length); }
+            try
+            {
+                // A framebuffer write can be a few hundred kilobytes; give the serial port enough
+                // time to drain it instead of the short timeout used for button messages.
+                if (frame.Length > 2048) _port.WriteTimeout = Math.Max(500, frame.Length / 32 + 2000);
+                _port.Write(frame, 0, frame.Length);
+            }
             catch { _open = false; }
         }
     }
@@ -333,13 +801,113 @@ public sealed class LoupedeckHid : IDisposable
         if (payload.Length < 3) return;
         var messageLength = Math.Min(payload[0] == 0 ? payload.Length : payload[0], payload.Length);
         var command = payload[1];
-        if (command != CommandButton || messageLength < 5) return;
-        // Button/knob press data: [button id, state]. State 0 is press, nonzero is release.
-        var id = payload[3];
-        var pressed = payload[4] == 0x00;
-        var index = MapButtonIndex(id);
-        if (index < 0) return;
-        try { ButtonChanged?.Invoke(index, pressed); } catch { }
+        if (command == CommandButton && messageLength >= 5)
+        {
+            // Button/knob press data: [button id, state]. State 0 is press, nonzero is release.
+            var id = payload[3];
+            var pressed = payload[4] == 0x00;
+            var index = MapButtonIndex(id);
+            if (index < 0) return;
+            try { ButtonChanged?.Invoke(index, pressed); } catch { }
+            return;
+        }
+        if (command == CommandKnob && messageLength >= 5)
+        {
+            // Dial turn data: [dial id, signed delta] (0xFF = -1 counter-clockwise).
+            var dial = MapDialIndex(payload[3]);
+            if (dial < 0) return;
+            var delta = (sbyte)payload[4];
+            if (delta == 0) return;
+            try { DialTurned?.Invoke(dial, delta); } catch { }
+            return;
+        }
+        if (command is CommandTouch or CommandTouchEnd or CommandTouchCt or CommandTouchEndCt)
+        {
+            if (messageLength < 9) return;
+            // Data is [multitouch flag, x hi/lo, y hi/lo, pressure]. The last byte is pressure, not a
+            // finger id, so one touch slot is tracked (a second finger moves the active zone).
+            var x = (payload[4] << 8) | payload[5];
+            var y = (payload[6] << 8) | payload[7];
+            var press = command is CommandTouch or CommandTouchCt;
+            HandleTouch(press, x, y, command is CommandTouchCt or CommandTouchEndCt);
+        }
+    }
+
+    /// <summary>Turns a touchscreen point into a zone and raises press/release for it.</summary>
+    void HandleTouch(bool press, int x, int y, bool dialWheel)
+    {
+        int zone;
+        if (dialWheel)
+        {
+            // The CT has a round touch wheel below its centre dial: one extra zone after the screens
+            // (zone 14 on the three-screen CT V1, zone 15 on the unified CT V2).
+            if (_model.Kind != PanelKind.Ct) return;
+            zone = _model.TouchZones - 1;
+        }
+        else if (_model.Unified)
+        {
+            // 5 columns x 3 rows over the 480x270 screen (Live S, RSC X, newer CT).
+            var col = Math.Clamp(x * 5 / 480, 0, 4);
+            var row = Math.Clamp(y * 3 / 270, 0, 2);
+            zone = col + row * 5;
+        }
+        else
+        {
+            // Left 60 px strip (zone 0), right 60 px strip (zone 1), then a 4x3 grid of 90x90
+            // zones across the 360 px main screen (zones 2..13).
+            if (x < 60) zone = 0;
+            else if (x >= 420) zone = 1;
+            else
+            {
+                var col = Math.Clamp((x - 60) / 90, 0, 3);
+                var row = Math.Clamp(y / 90, 0, 2);
+                zone = 2 + col + row * 4;
+            }
+        }
+        if (zone < 0 || zone >= _model.TouchZones) return;
+        if (dialWheel)
+        {
+            // The wheel reports 3 columns x 2 rows across its 240x240 screen, but with one slot the
+            // wheel stays a single pressable zone.
+        }
+        const int slot = 0;
+        int? previous = null;
+        lock (_touchLock)
+        {
+            if (press)
+            {
+                if (_touches.TryGetValue(slot, out var old) && old == zone) return;
+                if (_touches.TryGetValue(slot, out var tracked)) previous = tracked;
+                _touches[slot] = zone;
+            }
+            else
+            {
+                if (!_touches.TryGetValue(slot, out var tracked)) return;
+                _touches.Remove(slot);
+                previous = tracked;
+            }
+        }
+        if (previous is int oldZone && oldZone != zone)
+            try { TouchChanged?.Invoke(oldZone, false); } catch { }
+        try { TouchChanged?.Invoke(zone, press); } catch { }
+    }
+
+    /// <summary>Maps a protocol dial id to the 0-based dial index shared by turns and presses.</summary>
+    int MapDialIndex(byte id)
+    {
+        switch (_model.Kind)
+        {
+            case PanelKind.Live:
+            case PanelKind.Rsc:
+                return id is >= 1 and <= 6 ? id - 1 : -1;
+            case PanelKind.LiveS:
+                return id is 1 or 2 ? id - 1 : -1;
+            case PanelKind.Ct:
+                if (id == 0) return 6; // centre dial
+                return id is >= 1 and <= 6 ? id - 1 : -1;
+            default:
+                return -1;
+        }
     }
 
     /// <summary>

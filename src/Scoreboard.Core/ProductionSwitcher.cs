@@ -339,6 +339,14 @@ public sealed class SwitcherConsoleDocument
     /// vendor software needed.</summary>
     public bool EnableLoupedeck { get; set; } = true;
 
+    /// <summary>Use generic USB HID button boxes, gamepads and joysticks (buttons and axes) as
+    /// switcher controls. Stream Deck, Loupedeck and mice/keyboards are handled elsewhere.</summary>
+    public bool EnableUsbHid { get; set; } = true;
+
+    /// <summary>Catch bound keyboard keys from any ScorePlus window in front (while no text field has
+    /// focus), so keyboard-class button panels such as X-Keys boxes work without focusing the console.</summary>
+    public bool EnableGlobalKeys { get; set; } = true;
+
     /// <summary>MIDI output device index that shows LED labels on its LCD strips; -1 turns it off.</summary>
     public int MidiLabelDeviceIndex { get; set; } = -1;
     /// <summary>MIDI label display protocol; Auto chooses X-Touch Xctl or Mackie MCU from the device name.</summary>
@@ -413,6 +421,7 @@ public sealed class SwitcherConsoleDocument
             EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
             NativeDevice = NativeDevice, NativeHost = NativeHost, NativePort = NativePort,
             LabelOutput = LabelOutput, EnableStreamDeck = EnableStreamDeck, EnableLoupedeck = EnableLoupedeck,
+            EnableUsbHid = EnableUsbHid, EnableGlobalKeys = EnableGlobalKeys,
             MidiLabelDeviceIndex = MidiLabelDeviceIndex, MidiLabelFormat = MidiLabelFormat,
             EnableMidiLights = EnableMidiLights, MidiLedDeviceIndex = MidiLedDeviceIndex,
             TransitionSeconds = TransitionSeconds
@@ -653,7 +662,7 @@ public static class SwitcherProfiles
             Id = "loupedeck-live",
             Name = "Loupedeck / Razer Stream Controller · USB",
             Vendor = SwitcherVendor.GenericMidi,
-            Description = "A connected Loupedeck Live, Live S, CT or Razer Stream Controller driven directly over USB (no vendor software): buttons 1-8 preview cameras 1-8, buttons 9-14 run cut, auto, clear, layout step and macro, and the RGB button LEDs light for the active cameras. Touch screens, dial turns and the Stream Controller X (no LEDs) only expose their buttons."
+            Description = "A connected Loupedeck Live, Live S, CT or Razer Stream Controller driven directly over USB (no vendor software): buttons 1-8 preview cameras 1-8, buttons 9-14 run cut/auto/clear/layout step/macro, the touch zones (loup:touch:1-14) mirror those commands, dial 1 steps the layout (loup:dial:1:ccw / :cw), the touch screens show the zone LED labels and the RGB button LEDs light for the active cameras. The CT wheel, vibration and brightness are not handled. Apply connections again after plugging one in."
         };
         for (var button = 1; button <= 14; button++)
         {
@@ -667,6 +676,50 @@ public static class SwitcherProfiles
             else if (button == 13) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
             else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, "1"));
         }
+        for (var zone = 1; zone <= 14; zone++)
+        {
+            var id = $"loup:touch:{zone}";
+            profile.Controls.Add(Button(id, $"TOUCH {zone}", 2 + (zone - 1) / 7, (zone - 1) % 7, $"Loupedeck touch zone {zone}"));
+            if (zone <= 8) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, zone.ToString(CultureInfo.InvariantCulture)));
+            else if (zone == 9) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.CutCamera, "", true));
+            else if (zone == 10) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.TakeCamera));
+            else if (zone == 11) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.ClearPreview));
+            else if (zone == 12) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "+1"));
+            else if (zone == 13) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
+            else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, "1"));
+        }
+        profile.Controls.Add(Button("loup:dial:1:ccw", "DIAL 1 ◀", 4, 0, "Turn dial 1 counter-clockwise"));
+        profile.Controls.Add(Button("loup:dial:1:cw", "DIAL 1 ▶", 4, 1, "Turn dial 1 clockwise"));
+        profile.DefaultBindings.Add(Bind("loup:dial:1:ccw", SwitcherCommandKind.StepLayout, "-1"));
+        profile.DefaultBindings.Add(Bind("loup:dial:1:cw", SwitcherCommandKind.StepLayout, "+1"));
+        return profile;
+    }
+
+    static SwitcherProfile GenericHidProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "generic-hid",
+            Name = "Generic USB HID controller · buttons + axes",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "Any USB HID button box, foot pedal, gamepad or joystick-style switcher panel: buttons 1-8 preview cameras 1-8, buttons 9-16 run cut, auto, clear, layout step and macros, axis 1 is the T-bar and axis 2 sweeps the transition time. Every button (hid:btn:<n>) and axis (hid:axis:<n>) can be learned or rebound."
+        };
+        for (var button = 1; button <= 16; button++)
+        {
+            var id = $"hid:btn:{button}";
+            profile.Controls.Add(Button(id, $"BUTTON {button}", (button - 1) / 8, (button - 1) % 8, $"HID button {button}"));
+            if (button <= 8) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, button.ToString(CultureInfo.InvariantCulture)));
+            else if (button == 9) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.CutCamera, "", true));
+            else if (button == 10) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.TakeCamera));
+            else if (button == 11) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.ClearPreview));
+            else if (button == 12) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "+1"));
+            else if (button == 13) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
+            else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.RunMacro, (button - 13).ToString(CultureInfo.InvariantCulture)));
+        }
+        profile.Controls.Add(Fader("hid:axis:1", "AXIS 1 · T-BAR", 2, 0, "HID axis 1 (0-1) takes the previewed camera past halfway"));
+        profile.Controls.Add(Fader("hid:axis:2", "AXIS 2 · TRANS SEC", 2, 1, "HID axis 2 sweeps the transition time 0-5 seconds"));
+        profile.DefaultBindings.Add(Bind("hid:axis:1", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("hid:axis:2", SwitcherCommandKind.SetTransitionSeconds, scaleMax: 5));
         return profile;
     }
 
@@ -875,6 +928,7 @@ public static class SwitcherProfiles
         ApcMiniProfile(),
         StreamDeckUsbProfile(),
         LoupedeckProfile(),
+        GenericHidProfile(),
         KeyboardProfile()
     ];
 
