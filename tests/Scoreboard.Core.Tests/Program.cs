@@ -3667,8 +3667,38 @@ finally
         && SwitcherProfiles.Find("generic-hid").Control("hid:axis:1") is not null
         && SwitcherProfiles.Find("loupedeck-live").Control("loup:touch:1") is not null
         && SwitcherProfiles.Find("loupedeck-live").Control("loup:dial:1:cw") is not null
-        && SwitcherProfiles.Find("loupedeck-live").Control("loup:dial:1:ccw") is not null,
-        "the USB HID and Loupedeck profiles offer buttons, axes, touch zones and dials by default");
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:dial:1:ccw") is not null
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:touch:15") is not null
+        && SwitcherProfiles.Find("loupedeck-live").Control("loup:touch:16") is not null,
+        "the USB HID and Loupedeck profiles offer buttons, axes, touch zones, dials and CT wheel zones by default");
+    var loupExtraDefaults = new SwitcherConsoleDocument();
+    var loupExtraDoc = new SwitcherConsoleDocument
+    {
+        LoupedeckHost = "  ws://100.127.1.1  ", LoupedeckBrightness = 2.5, LoupedeckVibration = false
+    };
+    loupExtraDoc.Normalize();
+    var loupExtraRound = SwitcherConsoleStore.Deserialize(SwitcherConsoleStore.Serialize(loupExtraDoc));
+    var loupLow = new SwitcherConsoleDocument { LoupedeckBrightness = -3 };
+    loupLow.Normalize();
+    var loupNotFinite = new SwitcherConsoleDocument { LoupedeckBrightness = double.NaN };
+    loupNotFinite.Normalize();
+    Check(loupExtraDefaults.LoupedeckHost == "" && loupExtraDefaults.LoupedeckBrightness == 1.0
+        && loupExtraDefaults.LoupedeckVibration
+        && loupExtraDoc.LoupedeckHost == "ws://100.127.1.1" && loupExtraDoc.LoupedeckBrightness == 1.0
+        && !loupExtraDoc.LoupedeckVibration
+        && loupExtraRound is not null && loupExtraRound.LoupedeckHost == "ws://100.127.1.1"
+        && loupExtraRound.LoupedeckBrightness == 1.0 && !loupExtraRound.LoupedeckVibration
+        && loupLow.LoupedeckBrightness == 0 && loupNotFinite.LoupedeckBrightness == 1.0,
+        "the switcher document remembers the Loupedeck network host, brightness and vibration options");
+    var plusProfile = SwitcherProfiles.Find("stream-deck-plus");
+    Check(plusProfile is not null
+        && plusProfile.Control("deck:key:1") is not null
+        && plusProfile.Control("deck:dial:1:cw") is not null && plusProfile.Control("deck:dial:1:ccw") is not null
+        && plusProfile.Control("deck:dial:1:push") is not null && plusProfile.Control("deck:dial:4:push") is not null
+        && plusProfile.Control("deck:touch:1") is not null && plusProfile.Control("deck:touch:4") is not null
+        && plusProfile.DefaultBindings.Any(binding => binding.ControlId == "deck:dial:1:push")
+        && plusProfile.DefaultBindings.Any(binding => binding.ControlId == "deck:touch:2"),
+        "a Stream Deck + profile offers keys, dial turns, dial presses and touch strip zones");
     var mixPath = Path.Combine(Path.GetTempPath(), "scoreplus-livemix-" + Guid.NewGuid().ToString("N") + ".json");
     var mixCatalog = new ScorebugCatalog(mixPath);
     var mixLayoutId = mixCatalog.Layout.Id;

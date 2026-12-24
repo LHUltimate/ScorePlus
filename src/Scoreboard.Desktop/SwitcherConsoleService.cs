@@ -502,12 +502,14 @@ public sealed class SwitcherConsoleService : IDisposable
         PublishLoupedeckLights();
     }
 
-    /// <summary>Opens every connected Loupedeck-type panel and starts its button events.</summary>
+    /// <summary>Opens every connected Loupedeck-type panel and starts its button events.
+    /// <see cref="SwitcherConsoleDocument.LoupedeckHost"/> adds a panel on old 0.1.x network firmware.
+    /// </summary>
     string StartLoupedecks()
     {
         StopLoupedecks();
         IReadOnlyList<LoupedeckHid> found;
-        try { found = LoupedeckHid.Discover(); }
+        try { found = LoupedeckHid.Discover(Document.LoupedeckHost ?? ""); }
         catch { return ""; }
         if (found.Count == 0) return "";
         lock (_loupGate)
@@ -519,6 +521,7 @@ public sealed class SwitcherConsoleService : IDisposable
                 panel.ButtonChanged += (button, pressed) => OnLoupButton(panelNumber, button, pressed);
                 panel.DialTurned += (dial, delta) => OnLoupDial(panelNumber, dial, delta);
                 panel.TouchChanged += (zone, pressed) => OnLoupTouch(panelNumber, zone, pressed);
+                try { panel.SetBrightness(Document.LoupedeckBrightness); } catch { }
                 _loupedecks.Add(panel);
             }
         }
@@ -546,6 +549,11 @@ public sealed class SwitcherConsoleService : IDisposable
         if (_disposed) return;
         var id = panelIndex == 0 ? $"loup:btn:{button + 1}" : $"loup:{panelIndex + 1}:btn:{button + 1}";
         ProcessControl(id, pressed ? 1 : 0, "loupedeck");
+        if (!pressed || !Document.LoupedeckVibration) return;
+        // Pulse the vibration motor on a button press only: buzzing on every touch or dial detent would be constant.
+        LoupedeckHid? panel;
+        lock (_loupGate) panel = panelIndex >= 0 && panelIndex < _loupedecks.Count ? _loupedecks[panelIndex] : null;
+        try { panel?.Vibrate(); } catch { }
     }
 
     /// <summary>A dial turned: each detent pulses the clockwise (cw) or counter-clockwise (ccw) control.</summary>
@@ -799,6 +807,13 @@ public sealed class SwitcherConsoleService : IDisposable
                 {
                     for (var key = 0; key < deck.KeyCount; key++)
                         deck.SetKeyLabel(key, key < deckEntries.Count ? deckEntries[key].Label : "");
+                    if (deck.HasTouchStrip)
+                    {
+                        var stripLabels = new List<string>();
+                        for (var zone = 1; zone <= deck.TouchZoneCount; zone++)
+                            stripLabels.Add(SwitcherLabels.TextFor(Document, $"deck:touch:{zone}"));
+                        deck.SetStripLabels(stripLabels);
+                    }
                 }
                 catch { }
             }
@@ -823,6 +838,9 @@ public sealed class SwitcherConsoleService : IDisposable
             var deck = found[index];
             var deckNumber = index;
             deck.KeyChanged += (key, pressed) => OnDeckKey(deckNumber, key, pressed);
+            deck.DialTurned += (dial, delta) => OnDeckDial(deckNumber, dial, delta);
+            deck.DialPressed += (dial, pressed) => OnDeckDialPress(deckNumber, dial, pressed);
+            deck.TouchChanged += (zone, pressed) => OnDeckTouch(deckNumber, zone, pressed);
             _decks.Add(deck);
         }
         return "Stream Deck USB: " + string.Join(", ", _decks.Select(deck => deck.Name));
@@ -841,6 +859,36 @@ public sealed class SwitcherConsoleService : IDisposable
     {
         if (_disposed) return;
         var id = deckIndex == 0 ? $"deck:key:{key + 1}" : $"deck:{deckIndex + 1}:key:{key + 1}";
+        ProcessControl(id, pressed ? 1 : 0, "streamdeck");
+    }
+
+    /// <summary>A Stream Deck Plus dial turned: each step pulses the clockwise (cw) or counter-clockwise (ccw) control.</summary>
+    void OnDeckDial(int deckIndex, int dial, int delta)
+    {
+        if (_disposed || delta == 0) return;
+        var steps = Math.Clamp(Math.Abs(delta), 1, 3);
+        var direction = delta > 0 ? "cw" : "ccw";
+        var id = deckIndex == 0 ? $"deck:dial:{dial + 1}:{direction}" : $"deck:{deckIndex + 1}:dial:{dial + 1}:{direction}";
+        for (var step = 0; step < steps; step++)
+        {
+            ProcessControl(id, 1, "streamdeck");
+            ProcessControl(id, 0, "streamdeck");
+        }
+    }
+
+    /// <summary>A Stream Deck Plus dial pressed or released.</summary>
+    void OnDeckDialPress(int deckIndex, int dial, bool pressed)
+    {
+        if (_disposed) return;
+        var id = deckIndex == 0 ? $"deck:dial:{dial + 1}:push" : $"deck:{deckIndex + 1}:dial:{dial + 1}:push";
+        ProcessControl(id, pressed ? 1 : 0, "streamdeck");
+    }
+
+    /// <summary>A Stream Deck Plus touch strip zone tapped (or dragged to).</summary>
+    void OnDeckTouch(int deckIndex, int zone, bool pressed)
+    {
+        if (_disposed) return;
+        var id = deckIndex == 0 ? $"deck:touch:{zone + 1}" : $"deck:{deckIndex + 1}:touch:{zone + 1}";
         ProcessControl(id, pressed ? 1 : 0, "streamdeck");
     }
 

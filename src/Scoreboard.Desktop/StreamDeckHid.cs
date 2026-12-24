@@ -17,12 +17,25 @@ namespace Scoreboard.Desktop;
 /// 24-bit BMP on the Original and Mini and baseline JPEG on the main-protocol models. Hardware
 /// image orientation differs per model and is applied before upload.
 /// </para>
-/// Never throws out of Discover, SetKeyLabel or Dispose; a missing or unplugged panel simply stops
-/// working quietly. Stream Deck hardware has not been tested on real devices.
+/// <para>
+/// Stream Deck Plus also reports its four dials and the touch strip: dial turns arrive on input
+/// report command 0x03 (subtype 0x01, one signed tick count per dial) and dial presses on subtype
+/// 0x00 (0 released, 1 pressed); touch strip taps, long presses and drags arrive on command 0x02
+/// with the touch point in the 800x100 strip image. The strip is drawn with output report command
+/// 0x0c (16-byte header, 1008-byte chunks), one label per 200 px zone.
+/// </para>
+/// Never throws out of Discover, SetKeyLabel, SetStripLabels or Dispose; a missing or unplugged
+/// panel simply stops working quietly. Stream Deck hardware has not been tested on real devices;
+/// the Plus dials, touch strip events and strip drawing are untested as well.
 /// </summary>
 public sealed class StreamDeckHid : IDisposable
 {
     public const ushort VendorId = 0x0FD9;
+
+    // Stream Deck Plus touch strip: 800x100 pixels, drawn as four 200 px zones.
+    const int StripWidth = 800;
+    const int StripHeight = 100;
+    const int StripZones = 4;
 
     enum DeckFamily
     {
@@ -37,24 +50,25 @@ public sealed class StreamDeckHid : IDisposable
     enum ImageEncoding { Bmp, Jpeg }
 
     sealed record ModelInfo(string Name, ushort ProductId, int KeyCount, int Columns, int ImageSize,
-        ImageEncoding Image, DeckFamily Family, bool Rotate180, bool Rotate90Clockwise, bool MirrorRows);
+        ImageEncoding Image, DeckFamily Family, bool Rotate180, bool Rotate90Clockwise, bool MirrorRows,
+        int DialCount, bool HasTouchStrip);
 
     static readonly ModelInfo[] Models =
     [
-        new("Stream Deck Original", 0x0060, 15, 5, 72, ImageEncoding.Bmp, DeckFamily.Original, true, false, true),
-        new("Stream Deck MK.2", 0x006D, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck MK.2", 0x0080, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck MK.2", 0x00A5, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck MK.2", 0x00B9, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck Mini", 0x0063, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false),
-        new("Stream Deck Mini", 0x0090, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false),
-        new("Stream Deck Mini", 0x00B3, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false),
-        new("Stream Deck Mini", 0x00B8, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false),
-        new("Stream Deck XL", 0x006C, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck XL", 0x008F, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck XL", 0x00BA, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false),
-        new("Stream Deck Plus", 0x0084, 8, 4, 120, ImageEncoding.Jpeg, DeckFamily.Main, false, false, false),
-        new("Stream Deck Neo", 0x009A, 8, 4, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false)
+        new("Stream Deck Original", 0x0060, 15, 5, 72, ImageEncoding.Bmp, DeckFamily.Original, true, false, true, 0, false),
+        new("Stream Deck MK.2", 0x006D, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck MK.2", 0x0080, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck MK.2", 0x00A5, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck MK.2", 0x00B9, 15, 5, 72, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck Mini", 0x0063, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false, 0, false),
+        new("Stream Deck Mini", 0x0090, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false, 0, false),
+        new("Stream Deck Mini", 0x00B3, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false, 0, false),
+        new("Stream Deck Mini", 0x00B8, 6, 3, 80, ImageEncoding.Bmp, DeckFamily.Mini, false, true, false, 0, false),
+        new("Stream Deck XL", 0x006C, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck XL", 0x008F, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck XL", 0x00BA, 32, 8, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false),
+        new("Stream Deck Plus", 0x0084, 8, 4, 120, ImageEncoding.Jpeg, DeckFamily.Main, false, false, false, 4, true),
+        new("Stream Deck Neo", 0x009A, 8, 4, 96, ImageEncoding.Jpeg, DeckFamily.Main, true, false, false, 0, false)
     ];
 
     readonly ModelInfo _model;
@@ -64,6 +78,12 @@ public sealed class StreamDeckHid : IDisposable
     readonly object _writeLock = new();
     readonly Dictionary<int, (string Label, byte[] Bytes)> _imageCache = new();
     readonly Dictionary<int, bool> _keyStates = new();
+    // Dial press states (Stream Deck Plus), so DialPressed fires only on a change.
+    readonly Dictionary<int, bool> _dialStates = new();
+    // Last touch strip zone pulsed by a drag, so a drag fires once per zone change.
+    int _lastTouchZone = -1;
+    string _stripSignature = "\u0000";
+    bool _stripUploaded;
     readonly byte[] _previousInput;
     readonly Thread _readThread;
     volatile bool _open;
@@ -90,11 +110,34 @@ public sealed class StreamDeckHid : IDisposable
     /// <summary>Logical key count: 15 classic/MK.2, 32 XL, 6 Mini, 8 Plus/Neo.</summary>
     public int KeyCount => _model.KeyCount;
 
+    /// <summary>Number of rotary dials: 4 on the Stream Deck Plus, 0 on every other model.</summary>
+    public int DialCount => _model.DialCount;
+
+    /// <summary>True on the Stream Deck Plus, which has an 800x100 touch strip above its dials.</summary>
+    public bool HasTouchStrip => _model.HasTouchStrip;
+
+    /// <summary>Number of 0-based touch strip zones (4 on the Stream Deck Plus, 0 elsewhere); each
+    /// zone is 200 px wide and zone 0 starts at the left edge of the strip.</summary>
+    public int TouchZoneCount => _model.HasTouchStrip ? StripZones : 0;
+
     /// <summary>True while the panel handle is open and its key reader is running.</summary>
     public bool IsOpen => _open && !_disposed;
 
     /// <summary>Raised on the key reader thread: logical 0-based key index and whether it is now pressed.</summary>
     public event Action<int, bool>? KeyChanged;
+
+    /// <summary>Raised on the key reader thread when a Stream Deck Plus dial turns: 0-based dial index
+    /// (0..3, left to right) and the signed tick delta (positive clockwise, negative counter-clockwise).</summary>
+    public event Action<int, int>? DialTurned;
+
+    /// <summary>Raised on the key reader thread when a Stream Deck Plus dial is pushed or let go:
+    /// 0-based dial index and true when pressed.</summary>
+    public event Action<int, bool>? DialPressed;
+
+    /// <summary>Raised on the key reader thread when the Stream Deck Plus touch strip is tapped,
+    /// pressed and held or dragged across: 0-based zone index (0..3) and true for press, false for
+    /// release. A tap or hold arrives as one paired press and release.</summary>
+    public event Action<int, bool>? TouchChanged;
 
     /// <summary>
     /// Finds and opens every connected Stream Deck. Each opened panel starts its own key reader.
@@ -179,6 +222,43 @@ public sealed class StreamDeckHid : IDisposable
         catch { return false; }
     }
 
+    /// <summary>
+    /// Draws zone labels on the Stream Deck Plus touch strip: up to four entries, entry 0 at the
+    /// left edge, each drawn bold white on a dark background in its 200x100 zone with the text
+    /// shrunk to fit. The strip image is rendered on a background STA thread and uploaded as JPEG
+    /// with output report command 0x0c. Returns false on panels without a touch strip, when the
+    /// panel is closed, or when the upload fails; never throws. Identical labels are not re-uploaded.
+    /// </summary>
+    public bool SetStripLabels(IReadOnlyList<string>? labels)
+    {
+        if (_disposed || !_open || !_model.HasTouchStrip) return false;
+        var texts = new List<string>(StripZones);
+        for (var zone = 0; zone < StripZones; zone++)
+            texts.Add(TextForDeck(labels is not null && zone < labels.Count ? labels[zone] : ""));
+        var signature = string.Join("\u0001", texts);
+        lock (_imageCache)
+        {
+            if (_stripUploaded && _stripSignature == signature) return true;
+        }
+        try
+        {
+            var bytes = RenderStripImage(texts);
+            if (bytes is null || bytes.Length == 0) return false;
+            lock (_writeLock)
+            {
+                if (_disposed || !_open) return false;
+                if (!UploadStrip(bytes)) return false;
+            }
+            lock (_imageCache)
+            {
+                _stripSignature = signature;
+                _stripUploaded = true;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Closes the panel handle and stops its key reader. Safe to call more than once.</summary>
     public void Dispose()
     {
@@ -228,6 +308,38 @@ public sealed class StreamDeckHid : IDisposable
             report[5] = (byte)(count >> 8);
             report[6] = (byte)(page & 0xFF);
             report[7] = (byte)(page >> 8);
+            Buffer.BlockCopy(image, offset, report, headerSize, count);
+            if (!WriteReport(report)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Stream Deck Plus touch strip: output report 0x02, command 0x0c (update partial
+    /// window image), 16-byte header, 1008-byte chunks.</summary>
+    bool UploadStrip(byte[] image)
+    {
+        const int headerSize = 16;
+        const int chunkSize = 1008;
+        var length = Math.Max(1024, _outputLength);
+        var chunks = Math.Max(1, (image.Length + chunkSize - 1) / chunkSize);
+        for (var page = 0; page < chunks; page++)
+        {
+            var offset = page * chunkSize;
+            var count = Math.Min(chunkSize, Math.Max(0, image.Length - offset));
+            var report = new byte[length];
+            report[0] = 0x02; // output report id
+            report[1] = 0x0C; // update partial window image (touch strip)
+            // x = 0 and y = 0 at [2..5]
+            report[6] = (byte)(StripWidth & 0xFF);
+            report[7] = (byte)(StripWidth >> 8);
+            report[8] = (byte)(StripHeight & 0xFF);
+            report[9] = (byte)(StripHeight >> 8);
+            report[10] = (byte)(page == chunks - 1 ? 1 : 0); // transfer done on the last chunk
+            report[11] = (byte)(page & 0xFF);
+            report[12] = (byte)(page >> 8);
+            report[13] = (byte)(count & 0xFF);
+            report[14] = (byte)(count >> 8);
+            report[15] = 0;
             Buffer.BlockCopy(image, offset, report, headerSize, count);
             if (!WriteReport(report)) return false;
         }
@@ -341,13 +453,24 @@ public sealed class StreamDeckHid : IDisposable
         switch (_model.Family)
         {
             case DeckFamily.Main:
-                // [0]=0x01, [1]=0x00 key state command, [2..3]=payload length LE, [4..]=key states.
-                if (length < 4 || report[1] != 0x00) return;
-                for (var key = 0; key < _model.KeyCount; key++)
+                // [0]=0x01, [1]=command: 0x00 key states, 0x02 touch strip, 0x03 dials.
+                if (report[1] == 0x00)
                 {
-                    var index = 4 + key;
-                    if (index >= length) break;
-                    NotifyKey(key, report[index] != 0);
+                    // [2..3]=payload length LE, [4..]=key states.
+                    for (var key = 0; key < _model.KeyCount; key++)
+                    {
+                        var index = 4 + key;
+                        if (index >= length) break;
+                        NotifyKey(key, report[index] != 0);
+                    }
+                }
+                else if (report[1] == 0x02)
+                {
+                    ParseTouchStrip(report, length);
+                }
+                else if (report[1] == 0x03)
+                {
+                    ParseDials(report, length);
                 }
                 break;
             case DeckFamily.Mini:
@@ -377,6 +500,68 @@ public sealed class StreamDeckHid : IDisposable
         if (_keyStates.TryGetValue(logicalKey, out var previous) && previous == pressed) return;
         _keyStates[logicalKey] = pressed;
         try { KeyChanged?.Invoke(logicalKey, pressed); } catch { }
+    }
+
+    /// <summary>
+    /// Stream Deck Plus dial report: [0]=0x01, [1]=0x03, [2]=payload length, [3]=reserved,
+    /// [4]=subtype (0x01 turn, 0x00 push), [5..]=one byte per dial (raw tick delta for a turn,
+    /// 0 released / 1 pressed for a push).
+    /// </summary>
+    void ParseDials(byte[] report, int length)
+    {
+        var dials = _model.DialCount;
+        if (dials <= 0 || length < 5 + dials) return;
+        var subtype = report[4];
+        if (subtype == 0x01)
+        {
+            for (var dial = 0; dial < dials; dial++)
+            {
+                var raw = report[5 + dial];
+                if (raw == 0) continue;
+                var delta = raw >= 0x80 ? raw - 256 : raw;
+                if (delta == 0) continue;
+                if (_disposed || !_open) return;
+                try { DialTurned?.Invoke(dial, delta); } catch { }
+            }
+        }
+        else if (subtype == 0x00)
+        {
+            for (var dial = 0; dial < dials; dial++)
+            {
+                var pressed = report[5 + dial] != 0;
+                if (_dialStates.TryGetValue(dial, out var previous) && previous == pressed) continue;
+                _dialStates[dial] = pressed;
+                if (_disposed || !_open) return;
+                try { DialPressed?.Invoke(dial, pressed); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stream Deck Plus touch strip report: [0]=0x01, [1]=0x02, [2]=payload length, [3]=reserved,
+    /// [4]=subtype (1 tap, 2 long press, 3 drag), [5]=finger flag, [6..7]=x LE, [8..9]=y LE.
+    /// A tap, hold or drag zone change arrives as one paired press and release.
+    /// </summary>
+    void ParseTouchStrip(byte[] report, int length)
+    {
+        if (!_model.HasTouchStrip || length < 10) return;
+        var subtype = report[4];
+        if (subtype != 1 && subtype != 2 && subtype != 3) return;
+        var x = report[6] | (report[7] << 8);
+        var zone = Math.Clamp(x * StripZones / StripWidth, 0, StripZones - 1);
+        if (subtype == 3)
+        {
+            // A drag reports the fingers moving across the strip: fire the new zone once.
+            if (zone == _lastTouchZone) return;
+            _lastTouchZone = zone;
+        }
+        else
+        {
+            _lastTouchZone = -1;
+        }
+        if (_disposed || !_open) return;
+        try { TouchChanged?.Invoke(zone, true); } catch { }
+        try { TouchChanged?.Invoke(zone, false); } catch { }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -437,6 +622,60 @@ public sealed class StreamDeckHid : IDisposable
         });
     }
 
+    /// <summary>Renders the four touch strip zone labels into an 800x100 JPEG for the Stream Deck Plus.</summary>
+    static byte[]? RenderStripImage(IReadOnlyList<string> labels)
+    {
+        return OnSta(() =>
+        {
+            const int width = StripWidth;
+            const int height = StripHeight;
+            const int cell = width / StripZones;
+            var background = Color.FromRgb(17, 19, 23);
+            var separator = Color.FromRgb(51, 51, 51);
+            var visual = new DrawingVisual();
+            using (var context = visual.RenderOpen())
+            {
+                context.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, width, height));
+                var typeface = new Typeface(new FontFamily("Segoe UI, Arial"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+                for (var zone = 0; zone < StripZones; zone++)
+                {
+                    var left = zone * cell;
+                    if (zone > 0)
+                        context.DrawRectangle(new SolidColorBrush(separator), null, new Rect(left, 8, 1, height - 16));
+                    var label = zone < labels.Count ? labels[zone] ?? "" : "";
+                    if (label.Length == 0) continue;
+                    var maxWidth = cell * 0.86;
+                    var maxHeight = height * 0.8;
+                    FormattedText? fitted = null;
+                    for (var point = 30.0; point >= 6.0; point -= 0.75)
+                    {
+                        var candidate = new FormattedText(label, System.Globalization.CultureInfo.InvariantCulture,
+                            FlowDirection.LeftToRight, typeface, point, Brushes.White, 1.0)
+                        {
+                            MaxTextWidth = maxWidth,
+                            TextAlignment = TextAlignment.Center,
+                            Trimming = TextTrimming.CharacterEllipsis
+                        };
+                        fitted = candidate;
+                        if (candidate.Height <= maxHeight && candidate.Width <= maxWidth + 0.5) break;
+                    }
+                    if (fitted is not null)
+                    {
+                        var x = left + (cell - Math.Min(fitted.Width, maxWidth)) / 2;
+                        var y = Math.Max(2, (height - fitted.Height) / 2);
+                        context.DrawText(fitted, new Point(x, y));
+                    }
+                }
+            }
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            var stride = width * 4;
+            var pixels = new byte[stride * height];
+            bitmap.CopyPixels(pixels, stride, 0);
+            return EncodeJpeg(pixels, width, height);
+        });
+    }
+
     static T OnSta<T>(Func<T> work)
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) return work();
@@ -493,9 +732,12 @@ public sealed class StreamDeckHid : IDisposable
     }
 
     /// <summary>Baseline JPEG for the main-protocol models.</summary>
-    static byte[] EncodeJpeg(byte[] bgra, int size)
+    static byte[] EncodeJpeg(byte[] bgra, int size) => EncodeJpeg(bgra, size, size);
+
+    /// <summary>Baseline JPEG of any size from top-down BGRA pixels (the touch strip is 800x100).</summary>
+    static byte[] EncodeJpeg(byte[] bgra, int width, int height)
     {
-        var source = BitmapSource.Create(size, size, 96, 96, PixelFormats.Bgra32, null, bgra, size * 4);
+        var source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
         source.Freeze();
         var encoder = new JpegBitmapEncoder { QualityLevel = 92 };
         encoder.Frames.Add(BitmapFrame.Create(source));

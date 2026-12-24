@@ -70,7 +70,24 @@ public sealed class SwitcherConsoleWindow : Window
     readonly CheckBox _loupDeckToggle = new()
     {
         Content = "Loupedeck USB", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
-        ToolTip = "Use connected Loupedeck Live/Live S/CT or Razer Stream Controller panels directly over USB: buttons, touch zones and dial turns run bindings, the touch screens show the zone LED labels and the RGB LEDs light for the active cameras. No vendor software is needed; apply connections again after plugging one in."
+        ToolTip = "Use connected Loupedeck Live/Live S/CT or Razer Stream Controller panels directly over USB: buttons, touch zones and dial turns run bindings, the touch screens (including the CT wheel screen) show the zone LED labels and the RGB LEDs light for the active cameras. Brightness, vibration and an old 0.1.x network panel can be set beside this box. No vendor software is needed; apply connections again after plugging one in."
+    };
+    readonly TextBox _loupHostBox = new()
+    {
+        Width = 110, MinHeight = 28, Margin = new Thickness(0, 0, 6, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = "Optional network address for a Loupedeck on old 0.1.x network firmware (for example 100.127.1.1 or ws://host:port). Leave empty to find panels automatically over USB."
+    };
+    readonly ComboBox _loupBrightnessBox = new()
+    {
+        MinWidth = 96, MinHeight = 28, Margin = new Thickness(0, 0, 6, 6), VerticalContentAlignment = VerticalAlignment.Center,
+        ItemsSource = new[] { "100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "0%" },
+        SelectedIndex = 0,
+        ToolTip = "Screen brightness for connected Loupedeck panels. 0% turns the screens off."
+    };
+    readonly CheckBox _loupVibrationToggle = new()
+    {
+        Content = "Loupedeck vibration", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
+        ToolTip = "Vibrate the Loupedeck when a button is pressed."
     };
     readonly CheckBox _usbHidToggle = new()
     {
@@ -205,6 +222,9 @@ public sealed class SwitcherConsoleWindow : Window
         connectionRow.Children.Add(_serialBaudBox);
         connectionRow.Children.Add(_streamDeckToggle);
         connectionRow.Children.Add(_loupDeckToggle);
+        connectionRow.Children.Add(_loupHostBox);
+        connectionRow.Children.Add(_loupBrightnessBox);
+        connectionRow.Children.Add(_loupVibrationToggle);
         connectionRow.Children.Add(_usbHidToggle);
         connectionRow.Children.Add(_globalKeysToggle);
         connectionRow.Children.Add(_labelOutputToggle);
@@ -409,6 +429,11 @@ public sealed class SwitcherConsoleWindow : Window
             _labelOutputToggle.IsChecked = _service.Document.LabelOutput;
             _streamDeckToggle.IsChecked = _service.Document.EnableStreamDeck;
             _loupDeckToggle.IsChecked = _service.Document.EnableLoupedeck;
+            _loupHostBox.Text = _service.Document.LoupedeckHost ?? "";
+            var loupPercent = (int)Math.Round(Math.Clamp(_service.Document.LoupedeckBrightness, 0, 1) * 10) * 10;
+            var loupBrightnessItems = _loupBrightnessBox.ItemsSource as IEnumerable<string>;
+            _loupBrightnessBox.SelectedItem = loupBrightnessItems?.FirstOrDefault(item => item == $"{loupPercent}%") ?? "100%";
+            _loupVibrationToggle.IsChecked = _service.Document.LoupedeckVibration;
             _usbHidToggle.IsChecked = _service.Document.EnableUsbHid;
             _globalKeysToggle.IsChecked = _service.Document.EnableGlobalKeys;
             _midiLabelToggle.IsChecked = _service.Document.MidiLabelDeviceIndex >= 0;
@@ -545,6 +570,10 @@ public sealed class SwitcherConsoleWindow : Window
         document.LabelOutput = _labelOutputToggle.IsChecked == true;
         document.EnableStreamDeck = _streamDeckToggle.IsChecked == true;
         document.EnableLoupedeck = _loupDeckToggle.IsChecked == true;
+        document.LoupedeckHost = _loupHostBox.Text.Trim();
+        document.LoupedeckBrightness = int.TryParse((_loupBrightnessBox.SelectedItem as string ?? "100%").TrimEnd('%'), out var loupBrightness)
+            ? Math.Clamp(loupBrightness, 0, 100) / 100.0 : 1.0;
+        document.LoupedeckVibration = _loupVibrationToggle.IsChecked == true;
         document.EnableUsbHid = _usbHidToggle.IsChecked == true;
         document.EnableGlobalKeys = _globalKeysToggle.IsChecked == true;
         document.MidiLabelDeviceIndex = _midiLabelToggle.IsChecked == true

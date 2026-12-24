@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Ports;
+using System.Net.NetworkInformation;
+using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -26,12 +28,22 @@ namespace Scoreboard.Desktop;
 /// <see cref="SetScreenText"/> draws wrapped, centred text on a whole screen.
 /// </para>
 /// <para>
-/// Protocol details come from public community reverse engineering (foxxyz/loupedeck constants and
-/// serial connection, scottlaird/loupedeck display and input handling, and the Razer Stream
-/// Controller protocol notes from ShoelessTim/RazerStream). Firmware 0.1.x network WebSockets are
-/// not handled here, and the CT dial-wheel screen uses its own big-endian pixel order which the
-/// text labels do not draw to. Nothing in this class has been tested on real hardware; every
-/// method is defensive and a missing, unplugged or foreign device simply does nothing.
+/// Pictures and text are sent as little-endian RGB565 framebuffers on every screen except the
+/// CT's round touch-wheel display (<c>W</c>, 240x240), which takes big-endian pixels; use
+/// <see cref="WheelScreenIndex"/> with <see cref="SetScreenText"/> or <see cref="SetLabels"/> to
+/// draw on it. Screen brightness uses command 0x09 with a level 0..10 (<see cref="SetBrightness"/>)
+/// and vibration uses command 0x1B with one haptic pattern (<see cref="Vibrate"/>; the Razer
+/// Stream Controller X has no motor). Firmware 0.1.x panels appear as a USB network adapter
+/// (this PC gets an address like 100.127.x.2 and the panel answers on 100.127.x.1) and speak the
+/// same messages over a plain WebSocket (<c>ws://host</c>, binary messages, no serial framing);
+/// <see cref="Discover"/> connects to them automatically or to the host passed to it.
+/// </para>
+/// <para>
+/// Protocol details come from public community reverse engineering (foxxyz/loupedeck constants,
+/// connections and device handling, scottlaird/loupedeck display and input handling, and the
+/// Razer Stream Controller protocol notes from ShoelessTim/RazerStream). Nothing in this class has
+/// been tested on real hardware; every method is defensive and a missing, unplugged or foreign
+/// device simply does nothing.
 /// </para>
 /// </summary>
 public sealed class LoupedeckHid : IDisposable
@@ -60,11 +72,20 @@ public sealed class LoupedeckHid : IDisposable
         new("Razer Stream Controller X", 0x1532, 0x0D09, PanelKind.RscX, 0, 15, 15, true)
     ];
 
+    /// <summary>Short vibration pulse (the default for <see cref="Vibrate"/>).</summary>
+    public const byte HapticShort = 0x01;
+    /// <summary>Medium vibration pulse.</summary>
+    public const byte HapticMedium = 0x0A;
+    /// <summary>Long vibration pulse.</summary>
+    public const byte HapticLong = 0x0F;
+
     const byte CommandButton = 0x00;
     const byte CommandKnob = 0x01;
     const byte CommandSetColor = 0x02;
+    const byte CommandBrightness = 0x09;
     const byte CommandDraw = 0x0F;
     const byte CommandFramebuffer = 0x10;
+    const byte CommandVibration = 0x1B;
     const byte CommandTouch = 0x4D;
     const byte CommandTouchCt = 0x52;
     const byte CommandTouchEnd = 0x6D;
@@ -76,7 +97,9 @@ public sealed class LoupedeckHid : IDisposable
 
     readonly ModelInfo _model;
     readonly string _portName;
-    readonly SerialPort _port;
+    readonly SerialPort? _port;
+    readonly ClientWebSocket? _socket;
+    readonly CancellationTokenSource _socketCancel = new();
     readonly object _writeLock = new();
     readonly object _colorLock = new();
     readonly Dictionary<int, int> _colors = new();
@@ -109,11 +132,30 @@ public sealed class LoupedeckHid : IDisposable
         _readThread.Start();
     }
 
+    LoupedeckHid(ModelInfo model, Uri uri, ClientWebSocket socket)
+    {
+        _model = model;
+        _portName = uri.ToString();
+        _socket = socket;
+        _open = true;
+        _readThread = new Thread(ReadSocketLoop) { IsBackground = true, Name = $"Loupedeck {model.Name} network input" };
+        _readThread.Start();
+    }
+
     /// <summary>The model name, for example "Loupedeck Live".</summary>
     public string Model => _model.Name;
 
-    /// <summary>The COM port the panel is connected on.</summary>
+    /// <summary>The COM port the panel is connected on, or the ws:// address for a network panel.</summary>
     public string PortName => _portName;
+
+    /// <summary>True when the panel was reached over the network WebSocket transport (firmware 0.1.x)
+    /// instead of a USB serial port.</summary>
+    public bool IsNetwork => _socket is not null;
+
+    /// <summary>Screen index of the CT's round touch-wheel display (240x240, big-endian RGB565);
+    /// -1 on models with no wheel screen. It sits after the regular screens and is accepted by
+    /// <see cref="SetScreenText"/> and <see cref="SetLabels"/> without changing <see cref="ScreenCount"/>.</summary>
+    public int WheelScreenIndex => _model.Kind == PanelKind.Ct ? 3 : -1;
 
     /// <summary>Number of 0-based button indices this panel reports: physical buttons, then named keys, then dials.</summary>
     public int ButtonCount => _model.ButtonCount;
@@ -151,10 +193,13 @@ public sealed class LoupedeckHid : IDisposable
 
     /// <summary>
     /// Finds every connected supported Loupedeck or Razer Stream Controller COM port, opens it and
-    /// completes the WebSocket upgrade handshake. Never throws; panels that fail to open are skipped.
-    /// The caller owns the returned devices and must dispose them.
+    /// completes the WebSocket upgrade handshake. Also connects to firmware 0.1.x network panels:
+    /// when <paramref name="networkHost"/> is set ("host", "host:port" or "ws://host[:port][/path]") it
+    /// opens that address, otherwise it looks for the USB network adapter address (100.127.x.2 ->
+    /// 100.127.x.1). A network panel is reported as a Loupedeck Live. Never throws; panels that
+    /// fail to open are skipped. The caller owns the returned devices and must dispose them.
     /// </summary>
-    public static IReadOnlyList<LoupedeckHid> Discover()
+    public static IReadOnlyList<LoupedeckHid> Discover(string? networkHost = null)
     {
         var found = new List<LoupedeckHid>();
         var candidates = new List<(string Port, ModelInfo Model)>();
@@ -187,7 +232,101 @@ public sealed class LoupedeckHid : IDisposable
                 }
             }
         }
+        try
+        {
+            var networkModel = Models.First(model => model.Kind == PanelKind.Live);
+            foreach (var uri in NetworkPanelUris(networkHost))
+            {
+                ClientWebSocket? socket = null;
+                try
+                {
+                    socket = ConnectSocket(uri);
+                    if (socket is null) continue;
+                    found.Add(new LoupedeckHid(networkModel, uri, socket));
+                    socket = null;
+                }
+                catch
+                {
+                    if (socket is not null)
+                    {
+                        try { socket.Abort(); } catch { }
+                        try { socket.Dispose(); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
         return found;
+    }
+
+    /// <summary>Addresses of firmware 0.1.x network panels: the explicit host when given, else
+    /// every 100.127.x.2 USB network adapter address with its last octet changed to .1.</summary>
+    static List<Uri> NetworkPanelUris(string? networkHost)
+    {
+        var hosts = new List<string>();
+        var explicitHost = (networkHost ?? "").Trim();
+        if (explicitHost.Length > 0) hosts.Add(explicitHost);
+        else
+        {
+            try
+            {
+                foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+                    if (adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+                    {
+                        if (unicast.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        var address = unicast.Address.ToString();
+                        if (!address.StartsWith("100.127.", StringComparison.Ordinal)) continue;
+                        if (!address.EndsWith(".2", StringComparison.Ordinal)) continue;
+                        hosts.Add(address[..^2] + ".1");
+                    }
+                }
+            }
+            catch { }
+        }
+        var uris = new List<Uri>();
+        foreach (var raw in hosts)
+        {
+            if (!TryNetworkUri(raw, out var uri)) continue;
+            if (uris.Contains(uri)) continue;
+            uris.Add(uri);
+        }
+        return uris;
+    }
+
+    static bool TryNetworkUri(string host, out Uri uri)
+    {
+        uri = null!;
+        var text = (host ?? "").Trim();
+        if (text.Length == 0) return false;
+        if (!text.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) text = "ws://" + text;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var parsed)) return false;
+        if (!string.Equals(parsed.Scheme, "ws", StringComparison.OrdinalIgnoreCase)) return false;
+        uri = parsed;
+        return true;
+    }
+
+    /// <summary>Opens one WebSocket to a firmware 0.1.x panel and completes the upgrade; returns
+    /// null when the host does not answer within about 1.5 seconds.</summary>
+    static ClientWebSocket? ConnectSocket(Uri uri)
+    {
+        ClientWebSocket? socket = null;
+        try
+        {
+            socket = new ClientWebSocket();
+            using var timeout = new CancellationTokenSource(1500);
+            socket.ConnectAsync(uri, timeout.Token).GetAwaiter().GetResult();
+            if (socket.State == WebSocketState.Open) return socket;
+        }
+        catch { }
+        if (socket is not null)
+        {
+            try { socket.Abort(); } catch { }
+            try { socket.Dispose(); } catch { }
+        }
+        return null;
     }
 
     /// <summary>Tries each known serial setting for the port and returns the open port once the
@@ -258,6 +397,39 @@ public sealed class LoupedeckHid : IDisposable
     }
 
     /// <summary>
+    /// Sets the screen brightness, clamped from 0 (screens off) to 1 (full). Uses command 0x09 with
+    /// a level from 0 to 10. Safe from any thread; never throws.
+    /// </summary>
+    public void SetBrightness(double brightness)
+    {
+        try
+        {
+            if (_disposed || !_open) return;
+            if (!double.IsFinite(brightness)) brightness = 1.0;
+            brightness = Math.Clamp(brightness, 0, 1);
+            var level = (byte)Math.Round(brightness * 10);
+            Send(CommandBrightness, [level]);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Pulses the vibration motor with one haptic pattern (<see cref="HapticShort"/> by default,
+    /// <see cref="HapticMedium"/>, <see cref="HapticLong"/> or any protocol pattern byte). Uses command
+    /// 0x1B. The Razer Stream Controller X has no motor, so this does nothing on it. Never throws.
+    /// </summary>
+    public void Vibrate(byte pattern = HapticShort)
+    {
+        try
+        {
+            if (_disposed || !_open) return;
+            if (_model.Kind == PanelKind.RscX) return;
+            Send(CommandVibration, [pattern]);
+        }
+        catch { }
+    }
+
+    /// <summary>
     /// Draws short text labels on the touchscreen zones: entry <c>i</c> goes on zone <c>i</c>
     /// (see <see cref="TouchChanged"/>), empty or missing entries clear the zone. Labels are drawn
     /// white on black with a built-in 5x7 font on a background worker, so this returns at once and
@@ -284,16 +456,18 @@ public sealed class LoupedeckHid : IDisposable
 
     /// <summary>
     /// Draws wrapped, centred text on one whole screen (screen 0 = main/centre, 1 = left strip,
-    /// 2 = right strip; see <see cref="ScreenCount"/>) with the built-in 5x7 bitmap font: white text
-    /// on black or on <paramref name="backgroundHex"/>. Rendered and sent on a background task
-    /// (framebuffer write 0x10 then draw 0x0f), so this returns at once and never throws. Returns
-    /// false when the model has no such screen, the port is closed, or nothing changed for that screen.
+    /// 2 = right strip; see <see cref="ScreenCount"/>; on the CT also the wheel screen at
+    /// <see cref="WheelScreenIndex"/>) with the built-in 5x7 bitmap font: white text on black or on
+    /// <paramref name="backgroundHex"/>. Rendered and sent on a background task (framebuffer write
+    /// 0x10 then draw 0x0f), so this returns at once and never throws. Returns false when the model
+    /// has no such screen, the device is closed, or nothing changed for that screen.
     /// </summary>
     public bool SetScreenText(int screen, string? text, string? backgroundHex = null)
     {
         try
         {
-            if (_disposed || !_open || screen < 0 || screen >= ScreenCount) return false;
+            if (_disposed || !_open || screen < 0) return false;
+            if (screen >= ScreenCount && screen != WheelScreenIndex) return false;
             var clean = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
             var background = TryParseColor(backgroundHex, out var red, out var green, out var blue)
                 ? $"#{red:X2}{green:X2}{blue:X2}" : "#000000";
@@ -333,20 +507,47 @@ public sealed class LoupedeckHid : IDisposable
             }
             try
             {
-                if (_disposed || !_open || screen < 0 || screen >= ScreenCount) continue;
-                byte screenId;
-                int width, height;
-                if (_model.Unified) { screenId = (byte)'M'; width = 480; height = 270; }
-                else if (screen == 0) { screenId = (byte)'A'; width = 360; height = 270; }
-                else if (screen == 1) { screenId = (byte)'L'; width = 60; height = 270; }
-                else { screenId = (byte)'R'; width = 60; height = 270; }
+                if (_disposed || !_open) continue;
+                if (!TryScreenSpec(screen, out var screenId, out var width, out var height, out var bigEndian)) continue;
                 var pixels = RenderScreenText(width, height, text, background);
+                if (bigEndian) SwapPixelBytes(pixels);
                 SendScreen(screenId, width, height, pixels);
                 lock (_labelLock) _sentScreenTexts[screen] = text + "\u0001" + background;
                 Thread.Sleep(60);
             }
             catch { }
         }
+    }
+
+    /// <summary>Maps a screen index to its display id, size and pixel byte order. Non-unified
+    /// panels have screen 0 main, 1 left and 2 right; the CT adds its wheel screen at index 3
+    /// (display 'W', 240x240, big-endian RGB565).</summary>
+    bool TryScreenSpec(int screen, out byte screenId, out int width, out int height, out bool bigEndian)
+    {
+        screenId = 0; width = 0; height = 0; bigEndian = false;
+        if (_model.Unified)
+        {
+            if (screen != 0) return false;
+            screenId = (byte)'M'; width = 480; height = 270;
+            return true;
+        }
+        switch (screen)
+        {
+            case 0: screenId = (byte)'A'; width = 360; height = 270; return true;
+            case 1: screenId = (byte)'L'; width = 60; height = 270; return true;
+            case 2: screenId = (byte)'R'; width = 60; height = 270; return true;
+            case 3 when _model.Kind == PanelKind.Ct:
+                screenId = (byte)'W'; width = 240; height = 240; bigEndian = true;
+                return true;
+            default: return false;
+        }
+    }
+
+    /// <summary>Reverses every two-byte RGB565 pixel in place: little-endian to big-endian and back.</summary>
+    static void SwapPixelBytes(byte[] pixels)
+    {
+        for (var index = 0; index + 1 < pixels.Length; index += 2)
+            (pixels[index], pixels[index + 1]) = (pixels[index + 1], pixels[index]);
     }
 
     /// <summary>Renders wrapped, centred white text on a background color into a little-endian
@@ -520,6 +721,17 @@ public sealed class LoupedeckHid : IDisposable
             SendScreen((byte)'A', 360, 270, main);
             SendScreen((byte)'R', 60, 270, right);
         }
+        if (WheelScreenIndex >= 0)
+        {
+            // The CT has a round touch wheel whose 240x240 screen uses big-endian RGB565. Its touch
+            // zone is the last label; draw it centred on the wheel.
+            var wheel = NewScreen(240, 240);
+            var wheelZone = _model.TouchZones - 1;
+            var wheelText = wheelZone >= 0 && wheelZone < labels.Count ? labels[wheelZone] : "";
+            DrawLabel(wheel, 240, 0, 0, 240, 240, wheelText);
+            SwapPixelBytes(wheel);
+            SendScreen((byte)'W', 240, 240, wheel);
+        }
         _labelSignature = signature;
     }
 
@@ -650,19 +862,41 @@ public sealed class LoupedeckHid : IDisposable
         if (_disposed) return;
         _disposed = true;
         _open = false;
-        try
+        if (_socket is not null)
         {
-            // WebSocket close frame masked with a zero mask key (raw, not wrapped by Send).
-            var close = new byte[] { 0x88, 0x80, 0x00, 0x00, 0x00, 0x00 };
-            lock (_writeLock)
+            try
             {
-                if (_port.IsOpen) _port.Write(close, 0, close.Length);
+                lock (_writeLock)
+                {
+                    if (_socket.State == WebSocketState.Open)
+                    {
+                        using var timeout = new CancellationTokenSource(400);
+                        _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", timeout.Token).GetAwaiter().GetResult();
+                    }
+                }
             }
+            catch { }
+            try { _socketCancel.Cancel(); } catch { }
+            try { _socket.Abort(); } catch { }
+            try { _socket.Dispose(); } catch { }
         }
-        catch { }
-        try { if (_port.IsOpen) _port.Close(); } catch { }
-        try { _port.Dispose(); } catch { }
+        if (_port is not null)
+        {
+            try
+            {
+                // WebSocket close frame masked with a zero mask key (raw, not wrapped by Send).
+                var close = new byte[] { 0x88, 0x80, 0x00, 0x00, 0x00, 0x00 };
+                lock (_writeLock)
+                {
+                    if (_port.IsOpen) _port.Write(close, 0, close.Length);
+                }
+            }
+            catch { }
+            try { if (_port.IsOpen) _port.Close(); } catch { }
+            try { _port.Dispose(); } catch { }
+        }
         try { if (_readThread.IsAlive && Thread.CurrentThread != _readThread) _readThread.Join(700); } catch { }
+        try { _socketCancel.Dispose(); } catch { }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -701,12 +935,13 @@ public sealed class LoupedeckHid : IDisposable
         catch { return false; }
     }
 
-    /// <summary>Sends one protocol message inside a masked WebSocket binary frame.</summary>
+    /// <summary>Sends one protocol message: over a network panel the inner payload packet as one
+    /// binary WebSocket message, over a serial panel inside a masked WebSocket binary frame.</summary>
     void Send(byte command, byte[] data)
     {
         lock (_writeLock)
         {
-            if (_disposed || !_open || !_port.IsOpen) return;
+            if (_disposed || !_open) return;
             var payload = new byte[3 + data.Length];
             payload[0] = (byte)Math.Min(3 + data.Length, 255);
             payload[1] = command;
@@ -714,6 +949,18 @@ public sealed class LoupedeckHid : IDisposable
             if (_transaction == 0) _transaction = 1;
             payload[2] = _transaction;
             if (data.Length > 0) Array.Copy(data, 0, payload, 3, data.Length);
+            if (_socket is not null)
+            {
+                try
+                {
+                    _socket.SendAsync(new ArraySegment<byte>(payload, 0, payload.Length), WebSocketMessageType.Binary, true, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                }
+                catch { _open = false; }
+                return;
+            }
+            var port = _port;
+            if (port is null || !port.IsOpen) return;
             byte[] frame;
             if (payload.Length <= 255)
             {
@@ -740,8 +987,8 @@ public sealed class LoupedeckHid : IDisposable
             {
                 // A framebuffer write can be a few hundred kilobytes; give the serial port enough
                 // time to drain it instead of the short timeout used for button messages.
-                if (frame.Length > 2048) _port.WriteTimeout = Math.Max(500, frame.Length / 32 + 2000);
-                _port.Write(frame, 0, frame.Length);
+                if (frame.Length > 2048) port.WriteTimeout = Math.Max(500, frame.Length / 32 + 2000);
+                port.Write(frame, 0, frame.Length);
             }
             catch { _open = false; }
         }
@@ -749,12 +996,14 @@ public sealed class LoupedeckHid : IDisposable
 
     void ReadLoop()
     {
+        var port = _port;
+        if (port is null) { _open = false; return; }
         var buffer = new byte[512];
         var pending = new List<byte>(1024);
         while (!_disposed && _open)
         {
             int count;
-            try { count = _port.Read(buffer, 0, buffer.Length); }
+            try { count = port.Read(buffer, 0, buffer.Length); }
             catch (TimeoutException) { continue; }
             catch { break; }
             if (count <= 0) continue;
@@ -762,6 +1011,46 @@ public sealed class LoupedeckHid : IDisposable
             try { ParseFrames(pending); }
             catch { pending.Clear(); }
             if (pending.Count > 65536) pending.Clear();
+        }
+        _open = false;
+    }
+
+    /// <summary>Reads complete binary WebSocket messages from a network panel (firmware 0.1.x).
+    /// Each message is the inner payload packet [length][command][transaction][data...] and goes
+    /// straight to <see cref="HandleMessage"/>; there is no 0x82 serial framing here.</summary>
+    void ReadSocketLoop()
+    {
+        var socket = _socket;
+        if (socket is null) { _open = false; return; }
+        var buffer = new byte[4096];
+        var message = new List<byte>(1024);
+        while (!_disposed && _open)
+        {
+            WebSocketReceiveResult result;
+            try
+            {
+                result = socket.ReceiveAsync(new ArraySegment<byte>(buffer), _socketCancel.Token).GetAwaiter().GetResult();
+            }
+            catch { break; }
+            if (result.MessageType == WebSocketMessageType.Close) break;
+            if (result.MessageType != WebSocketMessageType.Binary)
+            {
+                message.Clear();
+                continue;
+            }
+            for (var index = 0; index < result.Count; index++) message.Add(buffer[index]);
+            if (message.Count > 65536)
+            {
+                message.Clear();
+                continue;
+            }
+            if (!result.EndOfMessage) continue;
+            if (message.Count > 0)
+            {
+                var payload = message.ToArray();
+                try { HandleMessage(payload); } catch { }
+            }
+            message.Clear();
         }
         _open = false;
     }

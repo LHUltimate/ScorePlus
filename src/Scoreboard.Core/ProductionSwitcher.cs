@@ -339,6 +339,14 @@ public sealed class SwitcherConsoleDocument
     /// vendor software needed.</summary>
     public bool EnableLoupedeck { get; set; } = true;
 
+    /// <summary>Optional network address of a Loupedeck panel on old 0.1.x network firmware
+    /// (for example "100.127.1.1" or "ws://host:port"). Empty finds panels automatically.</summary>
+    public string LoupedeckHost { get; set; } = "";
+    /// <summary>Screen brightness for connected Loupedeck panels: 0 = screens off, 1 = full.</summary>
+    public double LoupedeckBrightness { get; set; } = 1.0;
+    /// <summary>Pulse the vibration motor when a Loupedeck button is pressed.</summary>
+    public bool LoupedeckVibration { get; set; } = true;
+
     /// <summary>Use generic USB HID button boxes, gamepads and joysticks (buttons and axes) as
     /// switcher controls. Stream Deck, Loupedeck and mice/keyboards are handled elsewhere.</summary>
     public bool EnableUsbHid { get; set; } = true;
@@ -395,6 +403,9 @@ public sealed class SwitcherConsoleDocument
         MidiLabelDeviceIndex = Math.Clamp(MidiLabelDeviceIndex, -1, 63);
         if (!Enum.IsDefined(MidiLabelFormat)) MidiLabelFormat = SwitcherMidiLabelFormat.Auto;
         MidiLedDeviceIndex = Math.Clamp(MidiLedDeviceIndex, -1, 63);
+        LoupedeckHost = (LoupedeckHost ?? "").Trim();
+        if (!double.IsFinite(LoupedeckBrightness)) LoupedeckBrightness = 1.0;
+        LoupedeckBrightness = Math.Clamp(LoupedeckBrightness, 0, 1);
     }
 
     public SwitcherBinding? BindingFor(string? controlId) =>
@@ -421,6 +432,8 @@ public sealed class SwitcherConsoleDocument
             EnableSerial = EnableSerial, SerialPort = SerialPort, BaudRate = BaudRate,
             NativeDevice = NativeDevice, NativeHost = NativeHost, NativePort = NativePort,
             LabelOutput = LabelOutput, EnableStreamDeck = EnableStreamDeck, EnableLoupedeck = EnableLoupedeck,
+            LoupedeckHost = LoupedeckHost, LoupedeckBrightness = LoupedeckBrightness,
+            LoupedeckVibration = LoupedeckVibration,
             EnableUsbHid = EnableUsbHid, EnableGlobalKeys = EnableGlobalKeys,
             MidiLabelDeviceIndex = MidiLabelDeviceIndex, MidiLabelFormat = MidiLabelFormat,
             EnableMidiLights = EnableMidiLights, MidiLedDeviceIndex = MidiLedDeviceIndex,
@@ -662,7 +675,7 @@ public static class SwitcherProfiles
             Id = "loupedeck-live",
             Name = "Loupedeck / Razer Stream Controller · USB",
             Vendor = SwitcherVendor.GenericMidi,
-            Description = "A connected Loupedeck Live, Live S, CT or Razer Stream Controller driven directly over USB (no vendor software): buttons 1-8 preview cameras 1-8, buttons 9-14 run cut/auto/clear/layout step/macro, the touch zones (loup:touch:1-14) mirror those commands, dial 1 steps the layout (loup:dial:1:ccw / :cw), the touch screens show the zone LED labels and the RGB button LEDs light for the active cameras. The CT wheel, vibration and brightness are not handled. Apply connections again after plugging one in."
+            Description = "A connected Loupedeck Live, Live S, CT or Razer Stream Controller driven directly over USB or, for old 0.1.x firmware, over its network WebSocket (no vendor software): buttons 1-8 preview cameras 1-8, buttons 9-14 run cut/auto/clear/layout step/macro, the touch zones (loup:touch:1-14) mirror those commands, dial 1 steps the layout (loup:dial:1:ccw / :cw), the touch screens show the zone LED labels, the CT wheel screen shows its wheel label, the RGB button LEDs light for the active cameras, and brightness and button vibration are options in the console. Apply connections again after plugging one in."
         };
         for (var button = 1; button <= 14; button++)
         {
@@ -692,6 +705,53 @@ public static class SwitcherProfiles
         profile.Controls.Add(Button("loup:dial:1:cw", "DIAL 1 ▶", 4, 1, "Turn dial 1 clockwise"));
         profile.DefaultBindings.Add(Bind("loup:dial:1:ccw", SwitcherCommandKind.StepLayout, "-1"));
         profile.DefaultBindings.Add(Bind("loup:dial:1:cw", SwitcherCommandKind.StepLayout, "+1"));
+        // CT touch wheel: zone 15 on the three-screen CT V1, zone 16 on the unified CT V2.
+        profile.Controls.Add(Button("loup:touch:15", "WHEEL V1", 4, 2, "Loupedeck CT touch wheel (CT V1)"));
+        profile.Controls.Add(Button("loup:touch:16", "WHEEL V2", 4, 3, "Loupedeck CT touch wheel (CT V2)"));
+        profile.DefaultBindings.Add(Bind("loup:touch:15", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("loup:touch:16", SwitcherCommandKind.TakeCamera));
+        return profile;
+    }
+
+    static SwitcherProfile StreamDeckPlusProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "stream-deck-plus",
+            Name = "Elgato Stream Deck + · USB HID",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "A connected Stream Deck + (Plus) over USB HID (no Stream Deck software needed): keys 1-8 preview cameras 1-8, the four dials turn (deck:dial:<n>:cw / :ccw) and press (deck:dial:<n>:push), and the touch strip has four zones (deck:touch:1-4). The key screens and the touch strip show the LED labels. Apply connections again after plugging one in."
+        };
+        for (var key = 1; key <= 8; key++)
+        {
+            var id = $"deck:key:{key}";
+            profile.Controls.Add(Button(id, $"KEY {key}", (key - 1) / 4, (key - 1) % 4, $"Stream Deck + key {key}"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.PreviewCamera, key.ToString(CultureInfo.InvariantCulture)));
+        }
+        for (var dial = 1; dial <= 4; dial++)
+        {
+            var cw = $"deck:dial:{dial}:cw";
+            var ccw = $"deck:dial:{dial}:ccw";
+            var push = $"deck:dial:{dial}:push";
+            profile.Controls.Add(Button(cw, $"DIAL {dial} ▶", 2, dial - 1, $"Turn Stream Deck + dial {dial} clockwise"));
+            profile.Controls.Add(Button(ccw, $"DIAL {dial} ◀", 3, dial - 1, $"Turn Stream Deck + dial {dial} counter-clockwise"));
+            profile.Controls.Add(Button(push, $"DIAL {dial} PRESS", 4, dial - 1, $"Press Stream Deck + dial {dial}"));
+        }
+        profile.DefaultBindings.Add(Bind("deck:dial:1:cw", SwitcherCommandKind.StepLayout, "+1"));
+        profile.DefaultBindings.Add(Bind("deck:dial:1:ccw", SwitcherCommandKind.StepLayout, "-1"));
+        profile.DefaultBindings.Add(Bind("deck:dial:1:push", SwitcherCommandKind.TakeCamera));
+        profile.DefaultBindings.Add(Bind("deck:dial:2:push", SwitcherCommandKind.ClearPreview));
+        profile.DefaultBindings.Add(Bind("deck:dial:3:push", SwitcherCommandKind.CutCamera, "", true));
+        profile.DefaultBindings.Add(Bind("deck:dial:4:push", SwitcherCommandKind.PublishOutput));
+        for (var zone = 1; zone <= 4; zone++)
+        {
+            var id = $"deck:touch:{zone}";
+            profile.Controls.Add(Button(id, $"STRIP {zone}", 5, zone - 1, $"Stream Deck + touch strip zone {zone}"));
+            if (zone == 1) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.CutCamera, "", true));
+            else if (zone == 2) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.TakeCamera));
+            else if (zone == 3) profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "+1"));
+            else profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.StepLayout, "-1"));
+        }
         return profile;
     }
 
@@ -927,6 +987,7 @@ public static class SwitcherProfiles
         NanoKontrolProfile(),
         ApcMiniProfile(),
         StreamDeckUsbProfile(),
+        StreamDeckPlusProfile(),
         LoupedeckProfile(),
         GenericHidProfile(),
         KeyboardProfile()
