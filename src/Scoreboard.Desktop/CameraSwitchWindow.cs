@@ -51,6 +51,22 @@ public sealed class CameraSwitchWindow : Window
     static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
     readonly TextBlock[] _fillStates = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis }).ToArray();
+    readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    const string TimecodePlaceholder = "--:--:--:--";
+    readonly TextBlock[] _fillTimecodes = Enumerable.Range(0, FillCount)
+        .Select(_ => new TextBlock
+        {
+            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#8DEBCB"), Margin = new Thickness(0, 2, 0, 0),
+            ToolTip = "The live clock time of the camera frame this fill is showing"
+        }).ToArray();
+    readonly TextBlock[] _fillTagTimecodes = Enumerable.Range(0, FillCount)
+        .Select(_ => new TextBlock
+        {
+            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 11, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, -3, 0, 6),
+            ToolTip = "The live clock time of the camera frame this fill is showing"
+        }).ToArray();
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
     readonly TextBlock _multiviewPage = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _routeLabel = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis };
@@ -175,6 +191,8 @@ public sealed class CameraSwitchWindow : Window
         ThemeManager.SetSkipTheme(this, true);
         // Every fill action is on the keyboard too, and each one can be rebound in Settings · Keybinds.
         WindowKeybinds.Attach(this, WindowKeys.CameraSwitch, RunShortcut);
+        _timecodeWatch.Tick += (_, _) => UpdateTimecodes();
+        _timecodeWatch.Start();
 
         _onAir.Text = "PROGRAMME · layout";
         _session?.StateChanged += SessionChanged;
@@ -470,6 +488,7 @@ public sealed class CameraSwitchWindow : Window
             Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
         });
         stack.Children.Add(box);
+        stack.Children.Add(_fillTagTimecodes[fill]);
     }
 
     (Border Card, Border Target, Button Take) BuildFillCard(int fill)
@@ -508,6 +527,7 @@ public sealed class CameraSwitchWindow : Window
         stack.Children.Add(picture);
         state.Text = "No camera loaded";
         stack.Children.Add(state);
+        stack.Children.Add(_fillTimecodes[fill]);
         var take = new Button { Content = $"TAKE {title}", MinHeight = 30, Margin = new Thickness(0, 6, 0, 0) };
         take.Click += (_, _) => Take(fill);
         stack.Children.Add(take);
@@ -1547,8 +1567,21 @@ public sealed class CameraSwitchWindow : Window
         }
     }
 
+    /// <summary>Updates only the timecode lines, and only when a line's text changed.</summary>
+    void UpdateTimecodes()
+    {
+        var now = ScoreboardTemplates.TimecodeNow("");
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            var text = _entries[fill] is null ? TimecodePlaceholder : now;
+            if (!string.Equals(_fillTimecodes[fill].Text, text, StringComparison.Ordinal)) _fillTimecodes[fill].Text = text;
+            if (!string.Equals(_fillTagTimecodes[fill].Text, text, StringComparison.Ordinal)) _fillTagTimecodes[fill].Text = text;
+        }
+    }
+
     void Shutdown()
     {
+        _timecodeWatch.Stop();
         ClearCameraTransition();
         try { WriteSharedState(CaptureSharedWindowJson()); } catch { }
         NotifyShared();

@@ -33,6 +33,11 @@ public partial class LiveSwitchWindow : Window
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     readonly DispatcherTimer _colorWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer _visionWatch = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    // The timecode line under each layout tag follows the frame at 50 ms and only touches the
+    // text block whose value changed, so a rolling replay stays smooth.
+    readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly List<TextBlock> _tileTimecodes = [];
+    const string TimecodePlaceholder = "--:--:--:--";
     // The program and preview monitors are built once per display and kept. Recreating them on
     // every click disposed each video and HTML surface and drew the new layout statically, which is
     // why a take never animated here and why selecting a layout took about a second.
@@ -141,6 +146,8 @@ public partial class LiveSwitchWindow : Window
         _colorWatch.Start();
         _visionWatch.Tick += (_, _) => RefreshProductionStatus();
         _visionWatch.Start();
+        _timecodeWatch.Tick += (_, _) => UpdateTimecodes();
+        _timecodeWatch.Start();
         WindowOwnerGuard.Attach(this);
         BuildProductionTabs();
         WindowKeybinds.Attach(this, WindowKeys.LiveSwitch, RunWindowShortcut);
@@ -163,6 +170,7 @@ public partial class LiveSwitchWindow : Window
             if (_automation is not null) _automation.Changed -= AutomationChanged;
             _colorWatch.Stop();
             _visionWatch.Stop();
+            _timecodeWatch.Stop();
             DisposeViews();
         };
     }
@@ -267,6 +275,7 @@ public partial class LiveSwitchWindow : Window
             _programView?.Rebuild();
             _previewView?.Rebuild();
             BuildMultiview(layouts, publishedIndex);
+            UpdateTimecodes();
             BuildSources(layouts, publishedIndex);
             BuildLayers(preview);
             RefreshProfile();
@@ -679,6 +688,7 @@ public partial class LiveSwitchWindow : Window
         _multiviewPage = Math.Clamp(_multiviewPage, 0, pages - 1);
         MultiviewPageLabel.Text = $"{_multiviewPage + 1} / {pages}";
         MultiviewGrid.Children.Clear();
+        _tileTimecodes.Clear();
         for (var offset = 0; offset < pageSize; offset++)
         {
             var index = _multiviewPage * pageSize + offset;
@@ -721,7 +731,7 @@ public partial class LiveSwitchWindow : Window
             var strip = new Border
             {
                 Background = new SolidColorBrush(Color.FromArgb(0xD8, 0x05, 0x08, 0x0C)),
-                VerticalAlignment = VerticalAlignment.Bottom, Height = 23, Padding = new Thickness(5, 0, 5, 0)
+                VerticalAlignment = VerticalAlignment.Bottom, MinHeight = 23, Padding = new Thickness(5, 1, 5, 2)
             };
             var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
             var tally = new TextBlock
@@ -735,7 +745,16 @@ public partial class LiveSwitchWindow : Window
             DockPanel.SetDock(tally, Dock.Left);
             row.Children.Add(tally);
             row.Children.Add(new TextBlock { Text = layout.Name, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis });
-            strip.Child = row;
+            var timecode = new TextBlock
+            {
+                Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9F, 0xB3, 0xC8)), Margin = new Thickness(0, 1, 0, 0)
+            };
+            _tileTimecodes.Add(timecode);
+            var stripStack = new StackPanel();
+            stripStack.Children.Add(row);
+            stripStack.Children.Add(timecode);
+            strip.Child = stripStack;
             picture.Children.Add(strip);
             var framed = new Border
             {
@@ -761,6 +780,29 @@ public partial class LiveSwitchWindow : Window
             tile.MouseDoubleClick += (_, _) => Take(target);
             MultiviewGrid.Children.Add(tile);
         }
+    }
+
+    /// <summary>Updates only the layout tile timecode lines, and only when the text changed.</summary>
+    void UpdateTimecodes()
+    {
+        if (_closed) return;
+        var text = CurrentTimecode();
+        foreach (var block in _tileTimecodes)
+        {
+            if (!string.Equals(block.Text, text, StringComparison.Ordinal)) block.Text = text;
+        }
+    }
+
+    /// <summary>The clock time of the frame showing: the on-air replay's recording moment while a
+    /// replay is on air, otherwise the live time of day.</summary>
+    string CurrentTimecode()
+    {
+        if (_session is { IsReplaying: true, ReplayOnAir: true } replaying
+            && _booth is not null
+            && replaying.OnAirReplayEntry is { } entry
+            && _booth.MomentAt(entry.CameraIndex, Math.Max(0, replaying.ReplayBack)) is { } moment)
+            return ScoreboardTemplates.TimecodeAt(moment, "");
+        return ScoreboardTemplates.TimecodeNow("");
     }
 
     void BuildSources(IReadOnlyList<ScorebugLayout> layouts, int programIndex)

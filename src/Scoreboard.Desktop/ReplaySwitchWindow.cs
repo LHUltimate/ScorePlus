@@ -61,6 +61,10 @@ public sealed class ReplaySwitchWindow : Window
     // the pictures must keep moving without the operator touching anything. One timer paints the
     // fills and the depth labels ten times a second, the same rate the booth's own monitor runs.
     readonly DispatcherTimer _live = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    // The timecode readout under each fill's tag follows the frame at 50 ms and only touches the
+    // text block whose value changed, so a rolling replay stays smooth.
+    readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    const string TimecodePlaceholder = "--:--:--:--";
     readonly List<(int Index, TextBlock Depth)> _tileDepths = [];
     // When the timed update is on, this is when the cameras were last read.
     DateTime _autoUpdateAt;
@@ -108,6 +112,7 @@ public sealed class ReplaySwitchWindow : Window
         public required TextBlock TransportText { get; init; }
         public required ComboBox Transition { get; init; }
         public required ComboBox TagBox { get; init; }
+        public required TextBlock Timecode { get; init; }
         public required Button Take { get; init; }
         public required TextBlock State { get; init; }
         public int CameraIndex { get; set; } = -1;
@@ -300,10 +305,13 @@ public sealed class ReplaySwitchWindow : Window
             _rewindPreview.Stop();
             _markJournal.Stop();
             _live.Stop();
+            _timecodeWatch.Stop();
             if (_catalog is not null) _catalog.Changed -= CatalogChanged;
         };
         _live.Tick += (_, _) => LiveTick();
         _live.Start();
+        _timecodeWatch.Tick += (_, _) => UpdateTimecodes();
+        _timecodeWatch.Start();
         _autoUpdateAt = DateTime.UtcNow;
         _rewindPreview.Tick += (_, _) =>
         {
@@ -776,6 +784,15 @@ public sealed class ReplaySwitchWindow : Window
         var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The tag this replay goes out on" };
         stack.Children.Add(tag);
 
+        // The real clock time of the frame this fill is showing, right under the tag.
+        var timecode = new TextBlock
+        {
+            Text = TimecodePlaceholder, FontFamily = new FontFamily("Consolas"), FontSize = 13, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, 0, 0, 6),
+            ToolTip = "The real clock time of the replay frame this fill is showing"
+        };
+        stack.Children.Add(timecode);
+
         var buttons = new Grid();
         buttons.ColumnDefinitions.Add(new ColumnDefinition());
         buttons.ColumnDefinitions.Add(new ColumnDefinition());
@@ -799,7 +816,7 @@ public sealed class ReplaySwitchWindow : Window
             PictureHost = pictureHost,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
             Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
-            Transition = transition, TagBox = tag, Take = take, State = state
+            Transition = transition, TagBox = tag, Timecode = timecode, Take = take, State = state
         };
         _fills.Add(fill);
 
@@ -1331,6 +1348,25 @@ public sealed class ReplaySwitchWindow : Window
         _status.Text = live > 0
             ? $"Refreshed · {live} fill{(live == 1 ? "" : "s")} now rolling the newest footage."
             : "Camera list refreshed from the capture devices. Pick a camera to load its replay.";
+    }
+
+    /// <summary>Updates only the timecode lines, and only when a line's text changed.</summary>
+    void UpdateTimecodes()
+    {
+        if (_disposed) return;
+        foreach (var fill in _fills)
+        {
+            var text = FillTimecode(fill);
+            if (!string.Equals(fill.Timecode.Text, text, StringComparison.Ordinal)) fill.Timecode.Text = text;
+        }
+    }
+
+    string FillTimecode(Fill fill)
+    {
+        if (!fill.Ready) return TimecodePlaceholder;
+        return FillMoment(fill) is { } moment
+            ? ScoreboardTemplates.TimecodeAt(moment, "")
+            : TimecodePlaceholder;
     }
 
     double Depth(int cameraIndex) =>
