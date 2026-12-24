@@ -440,7 +440,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             textBold = tile.TextBold,
                             textBackground = tile.TextBackground,
                             textFont = tile.TextFont,
-                            textBottom = tile.TextBottom
+                            textBottom = tile.TextBottom,
+                            textTimecode = tile.TextTimecode,
+                            textTimecodeFormat = tile.TextTimecodeFormat,
+                            showTimecode = tile.ShowTimecode
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 node["tilesVersion"] = _watchVersion;

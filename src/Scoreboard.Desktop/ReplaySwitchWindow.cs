@@ -121,6 +121,11 @@ public sealed class ReplaySwitchWindow : Window
         // A fill never rolls on its own: the operator presses play, or takes it. Adding a camera
         // starts on a held frame.
         public bool Playing { get; set; }
+        // The real recording time of the moment the fill has backed up to. MomentAtStart is the
+        // wall-clock time of the point OpenPreview opened, and FeedStartOffset the offset inside the
+        // clip it opened at, so the moment follows the feed as it rolls.
+        public DateTimeOffset? MomentAtStart { get; set; }
+        public double FeedStartOffset { get; set; }
 
         public bool Ready => CameraIndex >= 0;
     }
@@ -1128,7 +1133,16 @@ public sealed class ReplaySwitchWindow : Window
     {
         if (_disposed) return false;
         var clip = _booth?.ClipAt(fill.CameraIndex, secondsBack);
-        if (clip is null) { ClosePreview(fill); fill.Playing = playing; return false; }
+        if (clip is null)
+        {
+            ClosePreview(fill);
+            fill.MomentAtStart = null;
+            fill.FeedStartOffset = 0;
+            fill.Playing = playing;
+            return false;
+        }
+        fill.MomentAtStart = _booth?.MomentAt(fill.CameraIndex, secondsBack);
+        fill.FeedStartOffset = clip.Value.Offset;
         fill.Feed ??= CreatePreviewFeed(fill);
         fill.Playing = playing;
         fill.Feed.Speed = _session?.ReplaySpeed ?? fill.Speed.Value;
@@ -1165,6 +1179,8 @@ public sealed class ReplaySwitchWindow : Window
     {
         fill.Feed?.Dispose();
         fill.Feed = null;
+        fill.MomentAtStart = null;
+        fill.FeedStartOffset = 0;
     }
 
     /// <summary>
@@ -1264,7 +1280,23 @@ public sealed class ReplaySwitchWindow : Window
         var label = !fill.Ready ? "No replay camera"
             : _onAirFill == fill.Index ? $"{fill.CameraLabel} · ON AIR"
             : $"{fill.CameraLabel} · {fill.RewindSeconds:0.0}s back";
-        ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source);
+        ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source, FillMoment(fill));
+    }
+
+    /// <summary>
+    /// The real recording time of the moment one fill is showing. A replay that this fill took (or
+    /// that its transport is rolling) follows the session's playhead; a prepared fill follows its
+    /// own decoder's position from the moment it opened; a fill with no decoder yet shows its start
+    /// point. Null when the camera has nothing recorded.
+    /// </summary>
+    DateTimeOffset? FillMoment(Fill fill)
+    {
+        if (!fill.Ready) return null;
+        if (_session is { IsReplaying: true } replaying && _transportFill == fill.Index)
+            return _booth?.MomentAt(fill.CameraIndex, Math.Max(0, replaying.ReplayBack));
+        if (fill.MomentAtStart is { } start && fill.Feed is { } feed)
+            return start.AddSeconds(Math.Max(0, feed.Position - fill.FeedStartOffset));
+        return _booth?.MomentAt(fill.CameraIndex, fill.RewindSeconds);
     }
 
     /// <summary>

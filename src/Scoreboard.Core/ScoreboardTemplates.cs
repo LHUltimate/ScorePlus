@@ -176,9 +176,20 @@ public static class ScoreboardTemplates
     /// The "12" variants print the same clock in 12-hour form with AM or PM, for example
     /// "07:05:09 PM": "TwelveSeconds", "TwelveMinutes" and "Twelve" (full with finer digits).
     /// </summary>
-    public static string TimecodeNow(string? format)
+    public static string TimecodeNow(string? format) => TimecodeAt(DateTime.Now, format);
+
+    /// <summary>The same time-of-day clock for one exact moment, in local time.</summary>
+    public static string TimecodeAt(DateTimeOffset moment, string? format) => TimecodeAt(moment.LocalDateTime, format);
+
+    /// <summary>
+    /// Time of day as HH:MM:SS:TT for any moment. The formats match <see cref="TimecodeNow"/>:
+    /// "Seconds" prints HH:MM:SS, "Minutes" prints HH:MM, and the "Twelve" variants print the same
+    /// clock in 12-hour form with AM or PM. Anything else prints the full clock with the two finer
+    /// digits (tenths, then hundredths).
+    /// </summary>
+    public static string TimecodeAt(DateTime moment, string? format)
     {
-        var now = DateTime.Now;
+        var now = moment;
         if (string.Equals(format, "Minutes", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm");
         if (string.Equals(format, "Seconds", StringComparison.OrdinalIgnoreCase)) return now.ToString("HH:mm:ss");
         if (string.Equals(format, "TwelveMinutes", StringComparison.OrdinalIgnoreCase)) return now.ToString("hh:mm tt");
@@ -188,6 +199,21 @@ public static class ScoreboardTemplates
         if (string.Equals(format, "Twelve", StringComparison.OrdinalIgnoreCase))
             return $"{now:hh:mm:ss}:{tenths}{hundredths} {now:tt}";
         return $"{now:HH:mm:ss}:{tenths}{hundredths}";
+    }
+
+    /// <summary>The canonical name of one timecode format, or empty for the full 24-hour clock.
+    /// Unknown names also fall back to the full clock.</summary>
+    public static string NormalizeTimecodeFormat(string? format)
+    {
+        var clean = (format ?? "").Trim();
+        if (clean.Length == 0) return "";
+        if (string.Equals(clean, "Full", StringComparison.OrdinalIgnoreCase)) return "Full";
+        if (string.Equals(clean, "Seconds", StringComparison.OrdinalIgnoreCase)) return "Seconds";
+        if (string.Equals(clean, "Minutes", StringComparison.OrdinalIgnoreCase)) return "Minutes";
+        if (string.Equals(clean, "Twelve", StringComparison.OrdinalIgnoreCase)) return "Twelve";
+        if (string.Equals(clean, "TwelveSeconds", StringComparison.OrdinalIgnoreCase)) return "TwelveSeconds";
+        if (string.Equals(clean, "TwelveMinutes", StringComparison.OrdinalIgnoreCase)) return "TwelveMinutes";
+        return "";
     }
 
     /// <summary>The full-caps option uppercases the words of the down line, not the ordinal.</summary>

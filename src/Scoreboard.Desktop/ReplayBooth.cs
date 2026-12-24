@@ -501,10 +501,11 @@ public sealed class ReplayBoothController : IDisposable
     }
 
     /// <summary>
-    /// The clip and the offset inside it that one camera holds a moment back from its own live
-    /// edge, or null when that camera has nothing finished yet.
+    /// The segment, the offset inside it and the wall-clock time of the moment one camera holds
+    /// <paramref name="secondsBack"/> back from its own live edge, or null when that camera has
+    /// nothing finished yet. ClipAt and MomentAt both use this, so they can never disagree.
     /// </summary>
-    public (string Path, double Offset)? ClipAt(int cameraIndex, double secondsBack)
+    (CameraSegment Segment, double Offset, DateTimeOffset Moment)? PointAt(int cameraIndex, double secondsBack)
     {
         if (cameraIndex < 0) return null;
         var segments = PreviewSegments(cameraIndex);
@@ -518,8 +519,27 @@ public sealed class ReplayBoothController : IDisposable
         if (index < 0) index = segments.Count - 1;
         var segment = segments[index];
         var offset = Math.Clamp((target - segment.StartedAt).TotalSeconds, 0, Math.Max(0, segment.Seconds - 0.05));
-        return (segment.Path, offset);
+        return (segment, offset, target);
     }
+
+    /// <summary>
+    /// The clip and the offset inside it that one camera holds a moment back from its own live
+    /// edge, or null when that camera has nothing finished yet.
+    /// </summary>
+    public (string Path, double Offset)? ClipAt(int cameraIndex, double secondsBack)
+    {
+        if (PointAt(cameraIndex, secondsBack) is not { } point) return null;
+        return (point.Segment.Path, point.Offset);
+    }
+
+    /// <summary>
+    /// The real recording time (time of day) of the moment one camera shows
+    /// <paramref name="secondsBack"/> back from its own live edge, or null when nothing is recorded.
+    /// It is the exact point ClipAt opens. Every camera records on the same clock, so the same
+    /// moment has the same timecode on every angle.
+    /// </summary>
+    public DateTimeOffset? MomentAt(int cameraIndex, double secondsBack) =>
+        PointAt(cameraIndex, secondsBack)?.Moment;
 
     /// <summary>
     /// Reads every camera's recordings again, so a REFRESH brings the footage recorded since the

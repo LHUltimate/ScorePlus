@@ -39,10 +39,11 @@ try
     MultiviewLayoutFiles.Save(multiviewPath,wall);
     var wallAgain=MultiviewLayoutFiles.Load(multiviewPath);
     Check(wallAgain is not null&&wallAgain.Tiles.Count==2&&wallAgain.Tiles[0].LayoutName=="Lower third"&&wallAgain.Tiles[1].CameraName=="Sideline","multiview layouts round-trip through .spml with their displays, layouts and cameras");
-    var textWall=new MultiviewLayoutDocument{Name="Text wall",Columns=4,Tiles=[new MultiviewLayoutTile{Source="text",Size=2,Text="SCORE",TextColor="#FFCC00",TextSize=42,TextBold=true,TextBackground="#112233",TextFont="Segoe UI",TextBottom=true},new MultiviewLayoutTile{Source="preview",Size=1,DisplayId="d1"}]};
+    var textWall=new MultiviewLayoutDocument{Name="Text wall",Columns=4,Tiles=[new MultiviewLayoutTile{Source="text",Size=2,Text="SCORE",TextColor="#FFCC00",TextSize=42,TextBold=true,TextBackground="#112233",TextFont="Segoe UI",TextBottom=true},new MultiviewLayoutTile{Source="preview",Size=1,DisplayId="d1"},new MultiviewLayoutTile{Source="text",TextTimecode=true,TextTimecodeFormat="twelveSeconds"},new MultiviewLayoutTile{Source="replay-d",ShowTimecode=true,TextTimecodeFormat=" seconds "}]};
     MultiviewLayoutFiles.Save(multiviewPath,textWall);
     var textWallAgain=MultiviewLayoutFiles.Load(multiviewPath);
-    Check(textWallAgain is not null&&textWallAgain.Columns==4&&textWallAgain.Tiles.Count==2&&textWallAgain.Tiles[0].Size==2&&textWallAgain.Tiles[0].Text=="SCORE"&&textWallAgain.Tiles[0].TextColor=="#FFCC00"&&textWallAgain.Tiles[0].TextSize==42&&textWallAgain.Tiles[0].TextBold&&textWallAgain.Tiles[0].TextBackground=="#112233"&&textWallAgain.Tiles[0].TextFont=="Segoe UI"&&textWallAgain.Tiles[0].TextBottom&&textWallAgain.Tiles[1].Size==1,"multiview layouts round-trip text tiles, every tile size and the wall columns through .spml");
+    Check(textWallAgain is not null&&textWallAgain.Columns==4&&textWallAgain.Tiles.Count==4&&textWallAgain.Tiles[0].Size==2&&textWallAgain.Tiles[0].Text=="SCORE"&&textWallAgain.Tiles[0].TextColor=="#FFCC00"&&textWallAgain.Tiles[0].TextSize==42&&textWallAgain.Tiles[0].TextBold&&textWallAgain.Tiles[0].TextBackground=="#112233"&&textWallAgain.Tiles[0].TextFont=="Segoe UI"&&textWallAgain.Tiles[0].TextBottom&&textWallAgain.Tiles[1].Size==1,"multiview layouts round-trip text tiles, every tile size and the wall columns through .spml");
+    Check(textWallAgain is not null&&textWallAgain.Tiles[2].TextTimecode&&textWallAgain.Tiles[2].TextTimecodeFormat=="TwelveSeconds"&&textWallAgain.Tiles[3].Source=="replay-d"&&textWallAgain.Tiles[3].ShowTimecode&&textWallAgain.Tiles[3].TextTimecodeFormat=="Seconds","multiview layouts round-trip timecode text tiles and replay fill timecode settings through .spml");
     File.WriteAllText(multiviewPath,"not a layout");
     Check(MultiviewLayoutFiles.Load(multiviewPath) is null,"a foreign file is rejected instead of replacing the wall");
 }
@@ -3532,10 +3533,24 @@ finally
         && ScorebugDisplay.FullFrameMasterIndex(true, [0, 0]) == -1
         && ScorebugDisplay.FullFrameMasterIndex(false, [1, 2]) == -1,
         "a full-screen display keeps only the newest master on video and keeps both off when turned off");
-    var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true, TextBackground = "#112233", TextFont = "Segoe UI", TextBottom = true };
+    var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true, TextBackground = "#112233", TextFont = "Segoe UI", TextBottom = true, TextTimecode = true, TextTimecodeFormat = "Minutes", ShowTimecode = true };
     Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold
-        && textTile.TextBackground == "#112233" && textTile.TextFont == "Segoe UI" && textTile.TextBottom,
-        "a Multiview layout tile carries custom text settings, background, font and bottom banner");
+        && textTile.TextBackground == "#112233" && textTile.TextFont == "Segoe UI" && textTile.TextBottom
+        && textTile.TextTimecode && textTile.TextTimecodeFormat == "Minutes" && textTile.ShowTimecode,
+        "a Multiview layout tile carries custom text settings, background, font, bottom banner and timecode settings");
+    var fixedMoment = new DateTime(2026, 12, 24, 12, 34, 56, 345);
+    var midnightMoment = new DateTime(2026, 12, 24, 0, 5, 9, 5);
+    Check(ScoreboardTemplates.TimecodeAt(fixedMoment, null) == "12:34:56:34"
+        && ScoreboardTemplates.TimecodeAt(fixedMoment, "Seconds") == "12:34:56"
+        && ScoreboardTemplates.TimecodeAt(fixedMoment, "Minutes") == "12:34"
+        && ScoreboardTemplates.TimecodeAt(fixedMoment, "TwelveSeconds") == "12:34:56 PM"
+        && ScoreboardTemplates.TimecodeAt(fixedMoment, "TwelveMinutes") == "12:34 PM"
+        && ScoreboardTemplates.TimecodeAt(fixedMoment, "Twelve") == "12:34:56:34 PM"
+        && ScoreboardTemplates.TimecodeAt(midnightMoment, null) == "00:05:09:00"
+        && ScoreboardTemplates.TimecodeAt(midnightMoment, "Twelve") == "12:05:09:00 AM"
+        && ScoreboardTemplates.NormalizeTimecodeFormat(" twelveSeconds ") == "TwelveSeconds"
+        && ScoreboardTemplates.NormalizeTimecodeFormat("bogus") == "",
+        "timecode formats any exact moment for Multiview text tiles and replay fill tiles, with normalized format names");
     var twelveSeconds = ScoreboardTemplates.TimecodeNow("TwelveSeconds");
     var twelveMinutes = ScoreboardTemplates.TimecodeNow("TwelveMinutes");
     var twelveFull = ScoreboardTemplates.TimecodeNow("Twelve");

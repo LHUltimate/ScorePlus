@@ -127,7 +127,35 @@ public static class CameraWallPage
             var template='repeat('+Math.max(1,columns)+',minmax(0,1fr))';
             if(banner.style.gridTemplateColumns!==template)banner.style.gridTemplateColumns=template;
           }
-          function styleText(el,item,autoSize){el.textContent=item.text||item.label||'';el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');}
+          // Timecode text tiles: the live local time of day, in the same shapes as the desktop
+          // ScoreboardTemplates.TimecodeAt (full HH:MM:SS:TT, Seconds, Minutes and the 12-hour forms).
+          var timecodeNodes=[];
+          function pad2(n){return n<10?'0'+n:''+n;}
+          function timecodeText(format){
+            var now=new Date(), ms=now.getMilliseconds(), fmt=String(format||'').trim().toLowerCase();
+            var h=now.getHours(), m=pad2(now.getMinutes()), s=pad2(now.getSeconds());
+            var tenths=Math.floor(ms/100), hundredths=Math.floor((ms%100)/10);
+            function hour12(){var hh=h%12;return pad2(hh===0?12:hh);}
+            var ampm=h<12?'AM':'PM';
+            if(fmt==='minutes')return pad2(h)+':'+m;
+            if(fmt==='seconds')return pad2(h)+':'+m+':'+s;
+            if(fmt==='twelveminutes')return hour12()+':'+m+' '+ampm;
+            if(fmt==='twelveseconds')return hour12()+':'+m+':'+s+' '+ampm;
+            if(fmt==='twelve')return hour12()+':'+m+':'+s+':'+tenths+''+hundredths+' '+ampm;
+            return pad2(h)+':'+m+':'+s+':'+tenths+''+hundredths;
+          }
+          function usesTimecode(item){return !!item&&(item.textTimecode===true||String(item.text||'').indexOf('{{TIMECODE}}')>=0);}
+          function textContent(item){
+            var raw=item.text||item.label||'';
+            if(item.textTimecode===true)return timecodeText(item.textTimecodeFormat);
+            if(raw.indexOf('{{TIMECODE}}')>=0)return raw.replace(/\{\{TIMECODE\}\}/g,timecodeText(item.textTimecodeFormat));
+            return raw;
+          }
+          function refreshTimecodes(){
+            timecodeNodes=timecodeNodes.filter(function(el){return document.body.contains(el);});
+            timecodeNodes.forEach(function(el){var item=el.__tcItem;if(item&&usesTimecode(item))el.textContent=textContent(item);});
+          }
+          function styleText(el,item,autoSize){el.textContent=textContent(item);el.style.color=cssColor(item.textColor,'#f4f7fb');el.style.fontWeight=item.textBold?'800':'600';var family=fontCss(item.textFont);el.style.fontFamily=family;el.style.fontSize=(Number(item.textSize)>0)?Number(item.textSize)+'px':autoSize;el.style.background=cssColor(item.textBackground,'#000000');el.__tcItem=item;if(usesTimecode(item)&&timecodeNodes.indexOf(el)<0)timecodeNodes.push(el);}
           function isFillSource(kind){return /^(clips|replay|camera)-[a-l]$/.test(String(kind||''));}
           function imageFor(item,live){
             if(!item)return '';
@@ -149,7 +177,7 @@ public static class CameraWallPage
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
             var gridItems=items.filter(function(item){return !isBottomText(item);});
             var bannerItems=items.filter(isBottomText);
-            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0');}).join('~');
+            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0')+'|'+(item.textTimecode?'1':'0')+'|'+(item.textTimecodeFormat||'')+'|'+(item.showTimecode?'1':'0');}).join('~');
             if(sig!==signature||wall.children.length!==gridItems.length||banner.children.length!==bannerItems.length){signature=sig;wall.innerHTML='';banner.innerHTML='';imageNodes={};
               if(!gridItems.length&&!bannerItems.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
               gridItems.forEach(function(item){
@@ -219,9 +247,9 @@ public static class CameraWallPage
               bigempty.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;white-space:pre-wrap;line-height:1.1;';
               styleText(bigempty,item,'clamp(20px,7vmin,84px)');
             }else if(item&&isFillSource(item.kind)){
-              bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent=(item.label||'Fill preview')+' — open Multiview on the show machine to see this fill live.';bigempty.style.display='block';
-            }else if(src){bigimg.getAttribute('src')!==src&&(bigimg.src=src);bigimg.style.display='block';bigempty.style.display='none';}
-            else{bigimg.style.display='none';bigempty.style.cssText='';bigempty.textContent='Select a tile, then press Enter.';bigempty.style.display='block';}
+              bigimg.style.display='none';bigempty.style.cssText='';bigempty.__tcItem=null;bigempty.textContent=(item.label||'Fill preview')+' — open Multiview on the show machine to see this fill live.';bigempty.style.display='block';
+            }else if(src){bigimg.getAttribute('src')!==src&&(bigimg.src=src);bigimg.style.display='block';bigempty.style.display='none';bigempty.__tcItem=null;}
+            else{bigimg.style.display='none';bigempty.style.cssText='';bigempty.__tcItem=null;bigempty.textContent='Select a tile, then press Enter.';bigempty.style.display='block';}
             if(!supportsReplay)return;
             var game=state.gameClock||'--:--',playClock=state.playClock||':--',stoppage=state.stoppage||'0:00';
             meta.textContent='GAME '+game+'   ·   PLAY '+playClock+(state.hasStoppage?'   ·   STOPPAGE '+stoppage:'')+'   ·   '+(state.period||'');
@@ -330,6 +358,7 @@ public static class CameraWallPage
           stoppageToggle.addEventListener('click',function(){act({a:'stoppage',value:'toggle'});});
           document.getElementById('stoppageReset').addEventListener('click',function(){act({a:'stoppage',value:'reset'});});
           scrub.addEventListener('input',function(){scrubbing=true;clearTimeout(seekTimer);var value=scrub.value;seekTimer=setTimeout(function(){act({a:'seek',back:value});scrubbing=false;},90);});
+          setInterval(refreshTimecodes,100);
           tick();
         })();</script></body></html>
         """;

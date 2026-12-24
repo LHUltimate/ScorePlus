@@ -30,6 +30,14 @@ public sealed class MultiviewLayoutTile
     public string TextFont { get; set; } = "";
     /// <summary>Show this text as a full-width banner along the bottom of the multiview instead of a tile cell.</summary>
     public bool TextBottom { get; set; }
+    /// <summary>A Text tile shows the time of day instead of custom text.</summary>
+    public bool TextTimecode { get; set; }
+    /// <summary>Timecode format for the text tile and for a replay fill tile: empty or "Full" is the
+    /// full clock, "Seconds", "Minutes", "Twelve", "TwelveSeconds" or "TwelveMinutes" shortens it.
+    /// See <see cref="ScoreboardTemplates.NormalizeTimecodeFormat"/>.</summary>
+    public string TextTimecodeFormat { get; set; } = "";
+    /// <summary>A replay fill tile shows the replay timecode of the moment the fill has backed up to.</summary>
+    public bool ShowTimecode { get; set; }
 }
 
 /// <summary>A portable wall of preview, audience, camera, replay and blank tiles.</summary>
@@ -73,6 +81,12 @@ public static class MultiviewLayoutFiles
             if (document is null || !string.Equals(document.Format, MultiviewLayoutDocument.FormatName, StringComparison.OrdinalIgnoreCase))
                 return null;
             document.Tiles ??= [];
+            foreach (var tile in document.Tiles)
+            {
+                if (tile is null) continue;
+                tile.Text ??= "";
+                tile.TextTimecodeFormat = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
+            }
             return document;
         }
         catch { return null; }
