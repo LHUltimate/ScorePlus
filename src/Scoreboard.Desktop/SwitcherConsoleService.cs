@@ -65,6 +65,8 @@ public sealed class SwitcherConsoleActions
     public Action? StopPlaylist { get; set; }
     /// <summary>Open any Control Room window by name (display-studio, show, live-switch, multiview, talkback, venue, ...).</summary>
     public Action<string>? OpenWindow { get; set; }
+    /// <summary>Open the Hardware window for scoreboard controllers (the 🕹 control on the console).</summary>
+    public Action? OpenHardware { get; set; }
     /// <summary>Media and stream: put a clip on air, stop media, start or stop the stream.</summary>
     public Action<string>? PlayClip { get; set; }
     public Action? StopMedia { get; set; }

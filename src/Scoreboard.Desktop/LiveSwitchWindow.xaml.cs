@@ -55,6 +55,10 @@ public partial class LiveSwitchWindow : Window
     int _previewIndex;
     int _multiviewPage;
     string? _displayId;
+    // True once the operator picked a display in the SWITCH card. The local choice then stays put
+    // across refreshes and shared preview updates from another window or machine; only the operator
+    // changes it again.
+    bool _displayPinned;
     string _colorSignature = "";
     bool _refreshingProfile;
     TextBlock? _broadcastStats;
@@ -782,11 +786,14 @@ public partial class LiveSwitchWindow : Window
         }
     }
 
-    /// <summary>Updates only the layout tile timecode lines, and only when the text changed.</summary>
+    /// <summary>Updates the top timecode box and the layout tile timecode lines, and only when the
+    /// text changed.</summary>
     void UpdateTimecodes()
     {
         if (_closed) return;
         var text = CurrentTimecode();
+        if (LiveTimecodeText is not null && !string.Equals(LiveTimecodeText.Text, text, StringComparison.Ordinal))
+            LiveTimecodeText.Text = text;
         foreach (var block in _tileTimecodes)
         {
             if (!string.Equals(block.Text, text, StringComparison.Ordinal)) block.Text = text;
@@ -1407,11 +1414,13 @@ public partial class LiveSwitchWindow : Window
         if (_refreshing || DisplayBox.SelectedItem is not DisplayChoice choice) return;
         var index = _catalog.Displays.FindIndex(display => string.Equals(display.Id, choice.Id, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return;
+        _displayPinned = true;
         _displayId = choice.Id;
         _previewIndex = _catalog.Displays[index].PublishedIndex;
         _multiviewPage = 0;
         Refresh();
         CaptureLivePreview();
+        StatusText.Text = $"LIVE SWITCH · switching layouts on {_catalog.Displays[index].Name}";
     }
 
     /// <summary>
@@ -1753,6 +1762,9 @@ public partial class LiveSwitchWindow : Window
         var display = _catalog.FindDisplay(shared.LiveDisplayId);
         if (display is not null && !string.Equals(display.Id, _displayId, StringComparison.OrdinalIgnoreCase))
         {
+            // The operator chose the display to switch in this window: another surface updating the
+            // shared preview must not steal that choice back.
+            if (_displayPinned) return;
             _displayId = display.Id;
             _multiviewPage = 0;
             changed = true;

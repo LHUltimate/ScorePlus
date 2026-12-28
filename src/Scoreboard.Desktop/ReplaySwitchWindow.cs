@@ -44,6 +44,18 @@ public sealed class ReplaySwitchWindow : Window
     readonly TextBlock _status = new() { FontSize = 11, Foreground = Solid("#B8C4D4"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
     readonly TextBlock _targetLabel = new() { FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB") };
+    // The timecode box at the top of the window follows the target fill's replay frame and shows
+    // which fill it belongs to and where that fill is in its card (live, scrubbed or on air).
+    readonly TextBlock _headerTimecode = new()
+    {
+        Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 20,
+        FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), VerticalAlignment = VerticalAlignment.Center
+    };
+    readonly TextBlock _headerFillState = new()
+    {
+        FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Solid("#B8C4D4"),
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0)
+    };
     readonly List<Fill> _fills = [];
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _wallHandlers = [];
     string _wallSignature = "\u0000";
@@ -131,6 +143,7 @@ public sealed class ReplaySwitchWindow : Window
         public double RewindSeconds { get; set; }
         public string Tag { get; set; } = ReplaySelection.DefaultTag;
         public string TransitionKey { get; set; } = "Cut";
+        public string TransitionText { get; set; } = "a cut";
         // The fill's own decoder: it shows this angle at this rewind point, so the fill shows the
         // replay itself instead of a still of the live camera. Two fills hold two moments.
         public ReplayFeed? Feed { get; set; }
@@ -146,10 +159,59 @@ public sealed class ReplaySwitchWindow : Window
         public bool Ready => CameraIndex >= 0;
     }
 
-    sealed record TransitionChoice(string Key, string Label) { public override string ToString() => Label; }
+    sealed record TransitionChoice(string Key, string Label, VideoTransition? Video = null)
+    {
+        public override string ToString() => Label;
+        public string Description => Key switch
+        {
+            "Fade" => "a dissolve",
+            "CrossFade" => "a cross fade",
+            "Slide" => "a slide",
+            "Zoom" => "a zoom",
+            "DoorOpen" => "a door opening",
+            "DoorClose" => "a door closing",
+            "Flip" => "a flip",
+            "Wipe" => "a wipe",
+            "Camera" => "the camera's own switch",
+            _ when Video is not null => $"video transition ({Label})",
+            _ => "a cut"
+        };
+    }
 
-    /// <summary>The order of the hand-over list, so a saved page can pick its row again.</summary>
-    static readonly string[] TransitionKeys = ["Cut", "Fade", "CrossFade", "Slide", "Zoom", "DoorOpen", "DoorClose", "Flip", "Wipe", "Camera"];
+    /// <summary>The built-in hand-over rows in the order every fill lists them.</summary>
+    static IReadOnlyList<TransitionChoice> BuiltInTransitions =>
+    [
+        new TransitionChoice("Cut", "Cut"),
+        new TransitionChoice("Fade", "Dissolve"),
+        new TransitionChoice("CrossFade", "Cross fade"),
+        new TransitionChoice("Slide", "Slide"),
+        new TransitionChoice("Zoom", "Zoom"),
+        new TransitionChoice("DoorOpen", "Door opening"),
+        new TransitionChoice("DoorClose", "Door closing"),
+        new TransitionChoice("Flip", "Flip"),
+        new TransitionChoice("Wipe", "Wipe"),
+        new TransitionChoice("Camera", "Follow the camera's switch")
+    ];
+
+    /// <summary>Every hand-over a fill can pick: the built-ins plus every saved video transition and
+    /// video animation in the show, each carrying its mark in, cut beat and chroma keys.</summary>
+    IReadOnlyList<TransitionChoice> BuildTransitionChoices()
+    {
+        var choices = new List<TransitionChoice>(BuiltInTransitions);
+        if (_catalog is null) return choices;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var video in _catalog.VideoTransitions.Concat(_catalog.VideoAnimations))
+        {
+            if (video is null || string.IsNullOrWhiteSpace(video.Path)) continue;
+            if (!seen.Add(video.Id)) continue;
+            var kind = _catalog.VideoAnimations.Any(item =>
+                string.Equals(item.Id, video.Id, StringComparison.OrdinalIgnoreCase))
+                ? "Video animation" : "Video";
+            var attachment = VideoTransitionWindow.AttachmentLabel(video, _catalog);
+            choices.Add(new TransitionChoice($"video:{video.Id}", $"{kind} · {video.Name} · {attachment}", video));
+        }
+        return choices;
+    }
 
     /// <summary>One fill as a page remembers it: the angle, the start point, the tag and the rate.</summary>
     sealed class SavedFill
@@ -771,6 +833,24 @@ public sealed class ReplaySwitchWindow : Window
             Text = "Every replay camera on one wall · pick a camera into a fill · rewind it to the moment · TAKE it on that fill's own transition",
             FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
+        // The timecode box at the top of the desk: the target fill's replay timecode plus where
+        // that fill is sitting in its card.
+        var timecodeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        timecodeRow.Children.Add(new TextBlock
+        {
+            Text = "TIMECODE", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#7C8A9C"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0)
+        });
+        timecodeRow.Children.Add(_headerTimecode);
+        timecodeRow.Children.Add(_headerFillState);
+        var timecodeBox = new Border
+        {
+            Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 4, 12, 4), Margin = new Thickness(0, 6, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left, Child = timecodeRow,
+            ToolTip = "The venue timecode of the replay frame the target fill is showing, and where that fill is: live, scrubbed back, or on air"
+        };
+        titles.Children.Add(timecodeBox);
         titles.Children.Add(BuildPageStrip());
         header.Children.Add(titles);
         Grid.SetRow(header, 0);
@@ -934,20 +1014,8 @@ public sealed class ReplaySwitchWindow : Window
         };
         stack.Children.Add(transportText);
 
-        var transition = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), Tag = index, ToolTip = "The hand-over this fill arrives on" };
-        transition.ItemsSource = new[]
-        {
-            new TransitionChoice("Cut", "Cut"),
-            new TransitionChoice("Fade", "Dissolve"),
-            new TransitionChoice("CrossFade", "Cross fade"),
-            new TransitionChoice("Slide", "Slide"),
-            new TransitionChoice("Zoom", "Zoom"),
-            new TransitionChoice("DoorOpen", "Door opening"),
-            new TransitionChoice("DoorClose", "Door closing"),
-            new TransitionChoice("Flip", "Flip"),
-            new TransitionChoice("Wipe", "Wipe"),
-            new TransitionChoice("Camera", "Follow the camera's switch")
-        };
+        var transition = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), Tag = index, ToolTip = "The hand-over this fill arrives on: a preset, a saved video transition, or the camera's own switch" };
+        transition.ItemsSource = BuildTransitionChoices();
         transition.SelectedIndex = 0;
         stack.Children.Add(transition);
 
@@ -1014,7 +1082,13 @@ public sealed class ReplaySwitchWindow : Window
         {
             // A page load sets the list itself; that must not write the page's own choice back.
             if (_syncingFills) return;
-            if (transition.SelectedItem is TransitionChoice choice) fill.TransitionKey = choice.Key;
+            if (transition.SelectedItem is TransitionChoice choice)
+            {
+                fill.TransitionKey = choice.Key;
+                fill.TransitionText = choice.Description;
+                SavePage(_page);
+                SaveDesk();
+            }
         };
         tag.SelectionChanged += (_, _) =>
         {
@@ -1664,6 +1738,26 @@ public sealed class ReplaySwitchWindow : Window
             var text = FillTimecode(fill);
             if (!string.Equals(fill.Timecode.Text, text, StringComparison.Ordinal)) fill.Timecode.Text = text;
         }
+        UpdateHeaderTimecode();
+    }
+
+    /// <summary>Updates the top timecode box with the target fill's timecode and its place in the
+    /// fill card (no camera, live, scrubbed back, or on air).</summary>
+    void UpdateHeaderTimecode()
+    {
+        if (_disposed) return;
+        var fill = _fills.ElementAtOrDefault(_target);
+        var text = fill is null ? VenueControlRuntime.TimecodeFor() : FillTimecode(fill);
+        if (!string.Equals(_headerTimecode.Text, text, StringComparison.Ordinal)) _headerTimecode.Text = text;
+        var state = fill switch
+        {
+            null => $"FILL {FillLetter(_target)}",
+            { Ready: false } => $"FILL {fill.Name} · NO CAMERA",
+            _ when _onAirFill == fill.Index => $"FILL {fill.Name} · ON AIR · {fill.RewindSeconds:0.0}s back",
+            _ when fill.ScrubLocked => $"FILL {fill.Name} · {fill.RewindSeconds:0.0}s back",
+            _ => $"FILL {fill.Name} · LIVE"
+        };
+        if (!string.Equals(_headerFillState.Text, state, StringComparison.Ordinal)) _headerFillState.Text = state;
     }
 
     string FillTimecode(Fill fill)
@@ -1702,22 +1796,23 @@ public sealed class ReplaySwitchWindow : Window
         // The start point is what the operator set; the window is how far back this angle reaches
         // now, so the readout keeps moving while the recording is still being written.
         var depth = Math.Max(0, Depth(fill.CameraIndex));
-        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {TransitionLabel(fill.TransitionKey)} · tag {fill.Tag}";
+        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {fill.TransitionText} · tag {fill.Tag}";
     }
 
-    static string TransitionLabel(string key) => key switch
+    /// <summary>Points one fill's hand-over list at the saved choice, rebuilding the list from the
+    /// current catalog so a newly added video transition appears without reopening the desk.</summary>
+    void ApplyTransitionSelection(Fill fill, string? key, bool rebuild = true)
     {
-        "Fade" => "a dissolve",
-        "CrossFade" => "a cross fade",
-        "Slide" => "a slide",
-        "Zoom" => "a zoom",
-        "DoorOpen" => "a door opening",
-        "DoorClose" => "a door closing",
-        "Flip" => "a flip",
-        "Wipe" => "a wipe",
-        "Camera" => "the camera's own switch",
-        _ => "a cut"
-    };
+        if (rebuild || fill.Transition.ItemsSource is null) fill.Transition.ItemsSource = BuildTransitionChoices();
+        var choices = (fill.Transition.ItemsSource as IEnumerable<TransitionChoice>)?.ToList() ?? [];
+        var wanted = (key ?? "Cut").Trim();
+        var choice = choices.FirstOrDefault(item => string.Equals(item.Key, wanted, StringComparison.OrdinalIgnoreCase))
+            ?? choices.FirstOrDefault(item => string.Equals(item.Label, wanted, StringComparison.OrdinalIgnoreCase))
+            ?? choices.FirstOrDefault(item => item.Key == "Cut");
+        fill.Transition.SelectedItem = choice;
+        fill.TransitionKey = choice?.Key ?? "Cut";
+        fill.TransitionText = choice?.Description ?? "a cut";
+    }
 
     void RefreshFills()
     {
@@ -1738,6 +1833,7 @@ public sealed class ReplaySwitchWindow : Window
             RefreshTagBox(fill);
             PublishFill(fill);
         }
+        UpdateHeaderTimecode();
     }
 
     /// <summary>
@@ -1934,7 +2030,7 @@ public sealed class ReplaySwitchWindow : Window
                 fill.ScrubLocked = fill.Index == _onAirFill ? fill.ScrubLocked : saved.Scrubbed;
                 fill.RewindSeconds = Math.Max(0, saved.Rewind);
                 fill.Tag = string.IsNullOrWhiteSpace(saved.Tag) ? ReplaySelection.DefaultTag : saved.Tag;
-                fill.TransitionKey = TransitionKeys.Contains(saved.Transition) ? saved.Transition : "Cut";
+                ApplyTransitionSelection(fill, saved.Transition);
                 var depth = Math.Max(1, Depth(fill.CameraIndex));
                 fill.Rewind.Maximum = depth;
                 fill.RewindSeconds = Math.Clamp(fill.RewindSeconds, 0, depth);
@@ -1942,7 +2038,6 @@ public sealed class ReplaySwitchWindow : Window
                 fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
                 fill.Speed.Value = Math.Clamp(saved.Speed <= 0 ? 1 : saved.Speed, 0.1, 2);
                 fill.SpeedValue.Text = $"{fill.Speed.Value:0.0}×";
-                fill.Transition.SelectedIndex = Math.Max(0, Array.IndexOf(TransitionKeys, fill.TransitionKey));
                 SyncTagBox(fill);
                 fill.Preview.Source = fill.Ready && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live ? live : null;
             }
@@ -2028,19 +2123,46 @@ public sealed class ReplaySwitchWindow : Window
         if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no camera. Click one on the wall first."; return; }
 
         var entry = CameraEntry(fill.CameraIndex, fill.CameraLabel);
-        var key = cut ? "Cut" : fill.TransitionKey;
+        // CUT ignores the fill's picker and always hard cuts. TAKE uses the fill's own choice: a
+        // preset, a saved video transition, or the camera's own switch.
+        var cutChoice = new TransitionChoice("Cut", "Cut");
+        TransitionChoice choice;
+        if (cut) choice = cutChoice;
+        else if (fill.Transition.SelectedItem is TransitionChoice selected) choice = selected;
+        else
+        {
+            var choices = fill.Transition.ItemsSource as IEnumerable<TransitionChoice>;
+            choice = choices?.FirstOrDefault(item =>
+                string.Equals(item.Key, fill.TransitionKey, StringComparison.OrdinalIgnoreCase)) ?? cutChoice;
+        }
+        var video = cut ? null : choice.Video;
+        // A video hand-over arrives on the ordinary dissolve path underneath the clip; the plain
+        // preset itself uses its own key. A Cut carries no video at all.
+        var sessionTransition = video is not null ? "Fade" : choice.Key;
+        var seconds = video is { } chosenVideo
+            ? MediaLibrary.NormalizeTransitionSeconds(chosenVideo.LengthSeconds > chosenVideo.MarkInSeconds
+                ? chosenVideo.LengthSeconds - chosenVideo.MarkInSeconds
+                : Math.Max(chosenVideo.CutSeconds, MediaLibrary.DefaultTransitionSeconds))
+            : MediaLibrary.NormalizeTransitionSeconds(_preferences.ReplaySwitchTransitionSeconds <= 0
+                ? MediaLibrary.DefaultTransitionSeconds : _preferences.ReplaySwitchTransitionSeconds);
         _session.SetReplayTag(fill.Tag);
         // The green camera is what Replay will use, so the take can come from an angle that is not on
         // air. Selecting it only previews it; the audience sees nothing until the replay starts.
         _session.Select(entry);
-        // The session owns the preferences it reads when it builds the replay cue. Saving this
-        // window's own copy never reached it, so CUT dissolved and a dissolve cut.
-        _session.SetReplaySwitch(key, _preferences.ReplaySwitchTransitionSeconds <= 0
-            ? MediaLibrary.DefaultTransitionSeconds : _preferences.ReplaySwitchTransitionSeconds);
-        _preferences.ReplaySwitchTransition = key;
+        // The session owns the hand-over it reads when it builds the replay cue. Set it before
+        // BeginReplay so the synthetic replay entry carries it, and give the take its exact video
+        // transition (or no video) so a Cut can never inherit a leftover switch clip.
+        _session.SetReplaySwitch(sessionTransition, seconds);
+        if (video is { } selectedVideo)
+            _session.SetReplayTakeVideo(selectedVideo.Path, selectedVideo.MarkInSeconds,
+                selectedVideo.CutSeconds, selectedVideo.EffectiveKeys());
+        else
+            _session.SetReplayTakeVideo(null);
+        // Preferences only store a known preset; the fill's own page file keeps the video choice.
+        _preferences.ReplaySwitchTransition = sessionTransition;
         try { PreferencesStore.Save(_preferences); } catch { }
 
-        if (!_session.BeginReplay())
+        if (!_session.BeginReplay(keepDeskHandover: true))
         {
             _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
             return;
@@ -2061,7 +2183,7 @@ public sealed class ReplaySwitchWindow : Window
         _onAirFill = index;
         _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · tag {fill.Tag}";
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {fill.CameraLabel} is replaying {fill.RewindSeconds:0.0}s back · "
-            + $"{TransitionLabel(key)} · tag {fill.Tag}.";
+            + $"{choice.Description} · tag {fill.Tag}.";
         RefreshFills();
         NotifyShared();
     }
@@ -2079,7 +2201,7 @@ public sealed class ReplaySwitchWindow : Window
         if (_transportFill == fill.Index && _session.IsReplaying) return true;
         _session.SetReplayTag(fill.Tag);
         _session.Select(CameraEntry(fill.CameraIndex, fill.CameraLabel));
-        if (!_session.BeginReplay())
+        if (!_session.BeginReplay(keepDeskHandover: true))
         {
             _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
             return false;
@@ -2304,5 +2426,14 @@ public sealed class ReplaySwitchWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         _wallSignature = "\u0000";
         RefreshWall();
+        // Saved video transitions may have been added, renamed or deleted: refresh every fill's
+        // hand-over list while keeping the choice each fill already had.
+        _syncingFills = true;
+        try
+        {
+            foreach (var fill in _fills) ApplyTransitionSelection(fill, fill.TransitionKey);
+        }
+        finally { _syncingFills = false; }
+        RefreshFills();
     }
 }

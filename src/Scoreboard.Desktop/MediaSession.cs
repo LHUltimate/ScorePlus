@@ -444,6 +444,15 @@ public sealed class MediaSession
     public double ReplaySwitchTransitionSeconds =>
         MediaLibrary.NormalizeTransitionSeconds(_preferences.ReplaySwitchTransitionSeconds);
 
+    // The Replay Switch desk picks a hand-over per fill. That choice is one take's worth, so it is
+    // kept here instead of in preferences: a video transition carries its own file, mark in, cut
+    // beat and chroma keys without changing what the main Replay button or the booth will use.
+    bool _replayTakeVideoSet;
+    string? _replayTakeVideoPath;
+    double _replayTakeVideoStart;
+    double _replayTakeVideoCut;
+    List<ChromaKeySpec> _replayTakeVideoKeys = [];
+
     /// <summary>
     /// Sets the hand-over the next replay arrives on. A desk window keeps its own copy of the
     /// preferences, so saving that copy never reached this session: a fill set to a dissolve still
@@ -455,11 +464,33 @@ public sealed class MediaSession
             ? "Camera"
             : MediaLibrary.NormalizeTransition(transition);
         var clamped = MediaLibrary.NormalizeTransitionSeconds(seconds);
+        // A desk that selects a plain preset must not inherit an earlier fill's video hand-over.
+        _replayTakeVideoSet = false;
+        _replayTakeVideoPath = null;
+        _replayTakeVideoStart = 0;
+        _replayTakeVideoCut = 0;
+        _replayTakeVideoKeys = [];
         if (string.Equals(_preferences.ReplaySwitchTransition, normalized, StringComparison.OrdinalIgnoreCase)
             && Math.Abs(_preferences.ReplaySwitchTransitionSeconds - clamped) < 0.0005) return;
         _preferences.ReplaySwitchTransition = normalized;
         _preferences.ReplaySwitchTransitionSeconds = clamped;
         try { PreferencesStore.Save(_preferences); } catch { }
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Sets the video hand-over for the next Replay Switch take. An empty path means the chosen
+    /// transition has no video, so a Cut or a plain dissolve never plays a leftover switch clip.
+    /// </summary>
+    public void SetReplayTakeVideo(string? path, double startSeconds = 0, double cutSeconds = 0,
+        IEnumerable<ChromaKeySpec>? chromaKeys = null)
+    {
+        _replayTakeVideoSet = true;
+        _replayTakeVideoPath = string.IsNullOrWhiteSpace(path) ? null : path.Trim();
+        _replayTakeVideoStart = Math.Clamp(double.IsFinite(startSeconds) ? startSeconds : 0, 0, 3600);
+        _replayTakeVideoCut = Math.Clamp(double.IsFinite(cutSeconds) ? cutSeconds : 0, 0, 30);
+        _replayTakeVideoKeys = ChromaKeySpec.NormalizeAll(chromaKeys, "", 0.16)
+            .Select(key => key.Copy()).ToList();
         StateChanged?.Invoke();
     }
 
@@ -1873,8 +1904,18 @@ public sealed class MediaSession
     /// pressed or it catches up with the live edge. Calling it while a replay is already on air
     /// prepares a second replay in the preview; the audience keeps the first one until Start replay.
     /// </summary>
-    public bool BeginReplay()
+    public bool BeginReplay(bool keepDeskHandover = false)
     {
+        // A one-take video hand-over from the Replay Switch desk belongs to that desk's take. Any
+        // other replay (the main Replay button, a macro) goes back to the booth's own hand-over.
+        if (!keepDeskHandover)
+        {
+            _replayTakeVideoSet = false;
+            _replayTakeVideoPath = null;
+            _replayTakeVideoStart = 0;
+            _replayTakeVideoCut = 0;
+            _replayTakeVideoKeys = [];
+        }
         // The green-outlined tile is the source, not whichever camera happens to be on air. This
         // lets the operator prepare a replay of another camera without touching the current replay
         // or the audience. Replay-on-air falls back to its own camera before the live camera.
@@ -2079,23 +2120,62 @@ public sealed class MediaSession
     }
 
     /// <summary>The synthetic cue for one recorded segment. The replay arrives on its own switch
-    /// animation, or follows the camera's when the booth is set to Follow camera.</summary>
+    /// animation, or follows the camera's when the booth is set to Follow camera. A Replay Switch
+    /// fill can also send a saved video transition, with its own mark in, cut beat and chroma keys.</summary>
     MediaEntry CreateReplayEntry(CameraSegment segment, int cue, MediaEntry? camera)
     {
-        // A replay can arrive on its own animation, set in the booth, or follow the camera it came
-        // from. Both travel on the cue, so previews and the audience see the same switch.
+        // A replay can arrive on its own animation, set in the booth or on the fill, or follow the
+        // camera it came from. All of it travels on the cue, so previews and the audience see the
+        // same switch. A Cut is always a hard cut: no switch video and no fade hide it.
         var own = ReplaySwitchTransition;
         var followsCamera = string.Equals(own, "Camera", StringComparison.OrdinalIgnoreCase);
+        var sourceCamera = camera ?? CameraEntry;
+        var transition = followsCamera
+            ? MediaLibrary.NormalizeTransition(sourceCamera?.Transition)
+            : own;
+        var seconds = followsCamera
+            ? MediaLibrary.NormalizeTransitionSeconds(sourceCamera?.TransitionSeconds ?? MediaLibrary.DefaultTransitionSeconds)
+            : ReplaySwitchTransitionSeconds;
+        string? videoPath;
+        double videoStart, videoCut;
+        List<ChromaKeySpec> videoKeys;
+        if (followsCamera)
+        {
+            videoPath = sourceCamera?.SwitchVideoPath;
+            videoStart = sourceCamera?.SwitchVideoStartSeconds ?? 0;
+            videoCut = sourceCamera?.SwitchVideoCutSeconds ?? 0;
+            videoKeys = (sourceCamera?.SwitchVideoChromaKeys ?? []).Select(key => key.Copy()).ToList();
+        }
+        else if (_replayTakeVideoSet)
+        {
+            videoPath = _replayTakeVideoPath;
+            videoStart = _replayTakeVideoStart;
+            videoCut = _replayTakeVideoCut;
+            videoKeys = _replayTakeVideoKeys.Select(key => key.Copy()).ToList();
+        }
+        else
+        {
+            videoPath = ReplaySwitchVideo;
+            videoStart = 0;
+            videoCut = ReplaySwitchVideoCutSeconds;
+            videoKeys = [];
+        }
+        if (transition == "Cut")
+        {
+            videoPath = null;
+            videoStart = 0;
+            videoCut = 0;
+            videoKeys = [];
+        }
+        if (string.IsNullOrWhiteSpace(videoPath)) videoPath = null;
         return new(segment.Path, ReplayTag)
         {
-            Transition = followsCamera
-                ? MediaLibrary.NormalizeTransition((camera ?? CameraEntry)?.Transition)
-                : own,
-            TransitionSeconds = followsCamera
-                ? MediaLibrary.NormalizeTransitionSeconds((camera ?? CameraEntry)?.TransitionSeconds ?? MediaLibrary.DefaultTransitionSeconds)
-                : ReplaySwitchTransitionSeconds,
-            SwitchVideoPath = ReplaySwitchVideo,
-            SwitchVideoCutSeconds = ReplaySwitchVideoCutSeconds,
+            Transition = transition,
+            TransitionSeconds = seconds,
+            SwitchVideoPath = videoPath,
+            SwitchVideoStartSeconds = videoStart,
+            SwitchVideoCutSeconds = videoCut,
+            SwitchVideoChromaKeys = videoKeys,
             ReplayCue = cue
         };
     }

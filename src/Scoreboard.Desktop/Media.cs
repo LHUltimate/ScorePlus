@@ -94,6 +94,12 @@ public sealed record MediaEntry(
     /// <summary>Seconds the switch video covers the incoming picture. Zero plays the clip to its end.</summary>
     public double SwitchVideoCutSeconds { get; init; }
 
+    /// <summary>Where in the switch video the hand-over starts, in seconds. Zero starts at the top.</summary>
+    public double SwitchVideoStartSeconds { get; init; }
+
+    /// <summary>Chroma keys that paint keyed colors out of the switch video while it covers the picture.</summary>
+    public List<ChromaKeySpec> SwitchVideoChromaKeys { get; init; } = [];
+
     /// <summary>
     /// For a camera: the microphone item that captures its sound. A camera carries no audio of its
     /// own, so naming its microphone is what lets a multiview tile draw a sound bar beside it.

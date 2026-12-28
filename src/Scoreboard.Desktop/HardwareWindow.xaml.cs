@@ -34,6 +34,9 @@ public partial class HardwareWindow : Window
         InitializeComponent();
         _preferences = preferences;
         _service = service;
+        // Use the operator theme resources so no panel, field or log area stays navy in a light
+        // theme. The theme pass also paints controls that are added after the window loads.
+        ThemeManager.Apply(this, _preferences.Theme);
         _draft = preferences.Hardware.Clone();
         DeviceSelector.ItemsSource = HardwareDevices.All;
         TransportSelector.ItemsSource = HardwareTransports.All;
@@ -217,11 +220,13 @@ public partial class HardwareWindow : Window
         var row = new OutputRow();
         var card = new Border
         {
-            Background = new SolidColorBrush(Color.FromRgb(0x11, 0x17, 0x21)),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(7),
             Margin = new Thickness(4, 2, 4, 2)
         };
+        card.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var body = new StackPanel();
 
         var top = new Grid();
@@ -268,12 +273,13 @@ public partial class HardwareWindow : Window
         fields.Children.Add(Labelled("Line end", row.End));
         body.Children.Add(fields);
 
-        body.Children.Add(new TextBlock
+        var example = new TextBlock
         {
             Text = "Example: digits 2 sends 40, 39, 38 … as text on the change — no polling, no extra traffic.",
-            FontSize = 10, Margin = new Thickness(1, 5, 0, 0),
-            Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)), TextWrapping = TextWrapping.Wrap
-        });
+            FontSize = 10, Margin = new Thickness(1, 5, 0, 0), Opacity = 0.7, TextWrapping = TextWrapping.Wrap
+        };
+        example.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        body.Children.Add(example);
 
         card.Child = body;
         OutputPanel.Children.Add(card);
@@ -288,10 +294,9 @@ public partial class HardwareWindow : Window
     static StackPanel Labelled(string label, FrameworkElement control)
     {
         var stack = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
-        stack.Children.Add(new TextBlock
-        {
-            Text = label, FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x7C, 0x8A, 0x9C))
-        });
+        var caption = new TextBlock { Text = label, FontSize = 9, Opacity = 0.7 };
+        caption.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        stack.Children.Add(caption);
         stack.Children.Add(control);
         return stack;
     }

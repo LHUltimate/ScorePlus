@@ -817,7 +817,10 @@ public sealed class VideoSurface : Grid
     /// </summary>
     bool TryPlaySwitchVideo(MediaEntry? incoming)
     {
-        var path = incoming?.SwitchVideoPath;
+        if (incoming is null) return false;
+        // A Cut is a hard cut, even when the cue still carries a switch video path.
+        if (MediaLibrary.NormalizeTransition(incoming.Transition) == "Cut") return false;
+        var path = incoming.SwitchVideoPath;
         if (string.IsNullOrWhiteSpace(path) || !IsLoaded) return false;
         if (System.IO.Path.GetExtension(path).ToLowerInvariant()
             is not (".mp4" or ".m4v" or ".wmv" or ".avi" or ".mov" or ".mkv" or ".webm")) return false;
@@ -837,25 +840,36 @@ public sealed class VideoSurface : Grid
             if (videoWidth > 0 && videoHeight > 0) drawing.Rect = new Rect(0, 0, videoWidth, videoHeight);
         }
         FitVideo();
-        player.MediaOpened += (_, _) => FitVideo();
+        var startSeconds = Math.Clamp(double.IsFinite(incoming.SwitchVideoStartSeconds) ? incoming.SwitchVideoStartSeconds : 0, 0, 3600);
+        player.MediaOpened += (_, _) =>
+        {
+            FitVideo();
+            if (startSeconds <= 0.001) return;
+            try { player.Position = TimeSpan.FromSeconds(startSeconds); } catch { }
+            try { player.Play(); } catch { }
+        };
         var cover = new Rectangle { Fill = brush, IsHitTestVisible = false };
-        Panel.SetZIndex(cover, 1001);
-        Children.Add(cover);
-        _switchOverlay = cover;
+        // A keyed switch clip paints its keyed colors out instead of covering the replay with a
+        // solid rectangle. With no keys the cover stays the bare rectangle.
+        var keys = ChromaKeySpec.NormalizeAll(incoming.SwitchVideoChromaKeys, "", 0.16);
+        FrameworkElement overlay = ChromaKeyStack.Wrap(cover, keys);
+        Panel.SetZIndex(overlay, 1001);
+        Children.Add(overlay);
+        _switchOverlay = overlay;
         var token = ++_switchToken;
         void Finish()
         {
-            if (token != _switchToken || !ReferenceEquals(_switchOverlay, cover)) return;
-            Children.Remove(cover);
+            if (token != _switchToken || !ReferenceEquals(_switchOverlay, overlay)) return;
+            Children.Remove(overlay);
             _switchOverlay = null;
             try { player.Stop(); player.Close(); } catch { }
         }
         // A clip that never opens must never leave the replay covered in black.
         player.MediaFailed += (_, _) => Finish();
         player.MediaEnded += (_, _) => Finish();
-        try { player.Open(new Uri(path)); player.Play(); }
+        try { player.Open(new Uri(path)); if (startSeconds <= 0.001) player.Play(); }
         catch { Finish(); return false; }
-        var cutSeconds = Math.Clamp(incoming!.SwitchVideoCutSeconds, 0, 30);
+        var cutSeconds = Math.Clamp(incoming.SwitchVideoCutSeconds, 0, 30);
         // The operator's cut beat reveals the replay early; with zero the clip plays to its end.
         // The guard clears a decoder that opens but never reports its end.
         var timer = new DispatcherTimer
@@ -885,9 +899,10 @@ public sealed class VideoSurface : Grid
             _switchToken++;
         }
         // A replay can carry its own hand-over video; it covers the incoming picture until its cut
-        // beat, so the ordinary still-over-still animation is not used for that cue.
-        if (TryPlaySwitchVideo(incoming)) return;
+        // beat, so the ordinary still-over-still animation is not used for that cue. A Cut never
+        // plays a switch video: it reveals the incoming picture at once.
         if (transition == "Cut" || seconds <= 0.02 || !IsLoaded) return;
+        if (TryPlaySwitchVideo(incoming)) return;
         // The outgoing frame has to be captured after layout has settled. Calling Render on a box
         // that had only just been resized produced a blank still, so the switch looked like a cut
         // to black instead of a fade/slide/zoom.

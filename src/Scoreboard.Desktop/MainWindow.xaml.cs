@@ -1343,6 +1343,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         PlayPlaylist = SwitcherPlayPlaylist,
         StopPlaylist = () => _venue.StopPlaylist(),
         OpenWindow = SwitcherOpenWindow,
+        OpenHardware = () => OpenHardwareWindow(_switcherWindow),
         PlayClip = SwitcherPlayClip,
         StopMedia = () => _session.Stop(),
         StreamStart = () =>
@@ -2603,10 +2604,15 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         dialog.ShowDialog();
     }
 
-    void Hardware_Click(object sender, RoutedEventArgs e)
+    void Hardware_Click(object sender, RoutedEventArgs e) => OpenHardwareWindow(this);
+
+    /// <summary>Opens the scoreboard controller hardware desk, owned by the caller when it can be.</summary>
+    void OpenHardwareWindow(Window? owner = null)
     {
-        var dialog = new HardwareWindow(_preferences, _hardware) { Owner = this };
-        ThemeManager.Apply(dialog, _preferences.Theme);
+        var dialog = new HardwareWindow(_preferences, _hardware)
+        {
+            Owner = owner is { IsLoaded: true } ? owner : this
+        };
         dialog.ShowDialog();
         // Boards were edited in that window: reopen the ports with the saved settings.
         StartBoards();

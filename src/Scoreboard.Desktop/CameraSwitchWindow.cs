@@ -52,6 +52,13 @@ public sealed class CameraSwitchWindow : Window
     readonly TextBlock[] _fillStates = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"), TextTrimming = TextTrimming.CharacterEllipsis }).ToArray();
     readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    // The venue timecode box at the top of the window, updated with the fill timecode lines.
+    readonly TextBlock _topTimecode = new()
+    {
+        Text = VenueControlRuntime.TimecodeFor(), FontFamily = new FontFamily("Consolas"), FontSize = 16, FontWeight = FontWeights.Bold,
+        Foreground = Solid("#8DEBCB"), VerticalAlignment = VerticalAlignment.Center,
+        ToolTip = "The current venue timecode"
+    };
     readonly TextBlock[] _fillTimecodes = Enumerable.Range(0, FillCount)
         .Select(_ => new TextBlock
         {
@@ -144,6 +151,21 @@ public sealed class CameraSwitchWindow : Window
 
         var header = new DockPanel { Margin = new Thickness(2, 0, 2, 10), LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var timecodeBox = new Border
+        {
+            Background = Solid("#0A0A0A"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 3, 9, 3), Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center, Child = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = "TIMECODE", FontSize = 8, FontWeight = FontWeights.Bold, Foreground = Solid("#7C8A9C") },
+                    _topTimecode
+                }
+            }
+        };
+        ThemeManager.SetSkipTheme(timecodeBox, true);
+        actions.Children.Add(timecodeBox);
         var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
         returnLive.Click += (_, _) => ReturnToLive();
         var clear = new Button { Content = "CLEAR TARGET", MinHeight = 32, MinWidth = 110 };
@@ -575,6 +597,7 @@ public sealed class CameraSwitchWindow : Window
     /// <summary>Puts the published layout back and releases every camera route.</summary>
     void ReturnToLive()
     {
+        ClearCameraTransition();
         _session?.ReturnToLive();
         CameraRouting.Clear();
         _onAirFill = -1;
@@ -1011,6 +1034,9 @@ public sealed class CameraSwitchWindow : Window
             _status.Text = $"FILL {FillLetter(fill)} has no camera loaded.";
             return;
         }
+        // A new take replaces any overlay still running from the previous one (a Cut must clear
+        // an earlier transition clip or video, not let it linger over the new camera).
+        ClearCameraTransition();
         var route = RouteFor(entry);
         var routed = Tagged(entry, fill);
         // A camera take wins over a replay, on air or waiting in the preview: the replay is cleared
@@ -1040,8 +1066,9 @@ public sealed class CameraSwitchWindow : Window
     /// </summary>
     MediaEntry Arrival(MediaEntry entry, CameraTransition? choice)
     {
+        // A cut is a hard cut: no lingering switch video from an earlier cue or the camera.
         if (choice is null)
-            return entry with { Transition = "Cut", TransitionSeconds = 0 };
+            return entry with { Transition = "Cut", TransitionSeconds = 0, SwitchVideoPath = null, SwitchVideoCutSeconds = 0 };
         if (string.Equals(choice.Label, OwnSwitch, StringComparison.Ordinal)) return entry;
         var seconds = choice.Clip is { IsEmpty: false } clip
             ? (clip.TotalSeconds > 0 ? clip.TotalSeconds : 0.5)
@@ -1060,10 +1087,17 @@ public sealed class CameraSwitchWindow : Window
             LayoutTransition.Wipe => "Wipe",
             _ => "Fade"
         };
+        // A video hand-over travels on the cue so the audience surfaces play it too, not only the
+        // local overlay in this window. Any other choice clears a switch video left on the entry.
+        var switchVideo = choice.Video;
         return entry with
         {
             Transition = MediaLibrary.NormalizeTransition(name),
-            TransitionSeconds = MediaLibrary.NormalizeTransitionSeconds(seconds)
+            TransitionSeconds = MediaLibrary.NormalizeTransitionSeconds(seconds),
+            SwitchVideoPath = switchVideo?.Path,
+            SwitchVideoStartSeconds = switchVideo?.MarkInSeconds ?? 0,
+            SwitchVideoCutSeconds = switchVideo is null ? 0 : Math.Clamp(switchVideo.CutSeconds, 0, 30),
+            SwitchVideoChromaKeys = switchVideo?.ChromaKeys.Select(key => key.Copy()).ToList() ?? []
         };
     }
 
@@ -1269,7 +1303,11 @@ public sealed class CameraSwitchWindow : Window
     {
         fill = Math.Clamp(fill, 0, FillCount - 1);
         var previous = _entries[fill];
-        if (_onAirFill == fill && previous is not null) _session?.StopCue(previous);
+        if (_onAirFill == fill && previous is not null)
+        {
+            ClearCameraTransition();
+            _session?.StopCue(previous);
+        }
         DetachFill(fill);
         _entries[fill] = null;
         _fillStates[fill].Text = "No camera loaded";
@@ -1581,6 +1619,7 @@ public sealed class CameraSwitchWindow : Window
     void UpdateTimecodes()
     {
         var now = VenueControlRuntime.TimecodeFor();
+        if (!string.Equals(_topTimecode.Text, now, StringComparison.Ordinal)) _topTimecode.Text = now;
         for (var fill = 0; fill < FillCount; fill++)
         {
             if (!string.Equals(_fillTimecodes[fill].Text, now, StringComparison.Ordinal)) _fillTimecodes[fill].Text = now;

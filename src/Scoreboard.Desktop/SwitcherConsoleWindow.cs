@@ -176,6 +176,27 @@ public sealed class SwitcherConsoleWindow : Window
 
         // ---- header ----
         var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 10) };
+        // The scoreboard controller hardware desk shares the main toolbar's 🕹 icon and now lives
+        // here in the Production Switcher too, so the operator can reach the controller settings
+        // without leaving the switching window.
+        var hardwareButton = new Button
+        {
+            Content = "🕹 Hardware", MinHeight = 30, FontSize = 11, FontWeight = FontWeights.SemiBold,
+            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 0),
+            ToolTip = "Hardware — connect a scoreboard controller and monitor its data"
+        };
+        hardwareButton.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        hardwareButton.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        hardwareButton.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        hardwareButton.Click += (_, _) =>
+        {
+            if (_actions.OpenHardware is null) { _status.Text = "Hardware settings are not attached."; return; }
+            _actions.OpenHardware.Invoke();
+        };
+        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        headerActions.Children.Add(hardwareButton);
+        DockPanel.SetDock(headerActions, Dock.Right);
+        header.Children.Add(headerActions);
         var titleStack = new StackPanel();
         titleStack.Children.Add(new TextBlock { Text = "PRODUCTION SWITCHER", FontSize = 20, FontWeight = FontWeights.Bold });
         titleStack.Children.Add(new TextBlock
@@ -183,6 +204,7 @@ public sealed class SwitcherConsoleWindow : Window
             Text = "Run the whole show from one board: buttons, faders and the T-bar can be bound to cameras, layouts, transitions, individual macros, talkback, lighting, venue moments, wayfinding playlists, takeovers, media and any Control Room window. Preview first, or turn on direct mode to skip preview.",
             FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), Opacity = 0.8
         });
+        DockPanel.SetDock(titleStack, Dock.Left);
         header.Children.Add(titleStack);
         root.Children.Add(header);
 

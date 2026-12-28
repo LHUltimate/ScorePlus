@@ -137,6 +137,17 @@
         <Button Content="Clear" Style="{StaticResource ToolButton}" Click="Clear_Click"
                 ToolTip="Publish the display's first layout, the show's safe default"/>
       </StackPanel>
+      <!-- The show timecode sits in its own box at the top of the screen: the on-air replay's
+           recording moment while a replay is on air, otherwise the live venue timecode. -->
+      <Border DockPanel.Dock="Right" Background="#171C25" BorderBrush="#2A3340" BorderThickness="1"
+              CornerRadius="7" Padding="10,4" Margin="0,0,10,0" VerticalAlignment="Center"
+              ToolTip="The venue timecode of the frame on screen: the on-air replay while a replay is on air, otherwise the live timecode">
+        <StackPanel>
+          <TextBlock Text="TIMECODE" FontSize="8" FontWeight="Bold" Foreground="#7C8A9C" HorizontalAlignment="Right"/>
+          <TextBlock x:Name="LiveTimecodeText" Text="—" FontFamily="Consolas" FontSize="16" FontWeight="Bold"
+                     Foreground="#8DEBCB" HorizontalAlignment="Right"/>
+        </StackPanel>
+      </Border>
       <StackPanel Orientation="Horizontal">
         <Border Background="#0E1218" CornerRadius="7" Padding="7,4" Margin="0,0,10,0" VerticalAlignment="Center">
           <TextBlock Text="LIVE" FontSize="12" FontWeight="Bold" Foreground="#FF5D5D"/>
@@ -224,8 +235,9 @@
       <Border Grid.Column="4" Style="{StaticResource Card}">
         <StackPanel>
           <TextBlock Text="SWITCH" Style="{StaticResource SectionTitle}" Margin="1,0,1,4"/>
-          <TextBlock Text="Display" FontSize="9" Foreground="#7C8A9C" Margin="0,0,0,1"/>
-          <ComboBox x:Name="DisplayBox" MinHeight="26" Margin="0,0,0,3" SelectionChanged="Display_Changed"/>
+          <TextBlock Text="Display to switch" FontSize="9" Foreground="#7C8A9C" Margin="0,0,0,1"/>
+          <ComboBox x:Name="DisplayBox" MinHeight="26" Margin="0,0,0,3" SelectionChanged="Display_Changed"
+                    ToolTip="Choose which display TAKE and CUT switch layouts on. A linked layout on another display changes with it on the same transition."/>
           <TextBlock Text="Transition" FontSize="9" Foreground="#7C8A9C" Margin="0,0,0,1"/>
           <ComboBox x:Name="TransitionBox" MinHeight="26" Margin="0,0,0,3" SelectionChanged="Transition_Changed"/>
           <DockPanel>

@@ -3152,17 +3152,63 @@ public sealed class ScorebugCatalog
 
     /// <summary>
     /// Publishes the layout a storyboard scene points at, using the scene's transition and hold
-    /// timing. The scene edits the same layout document the rest of the show does.
+    /// timing. The scene edits the same layout document the rest of the show does. When the layout
+    /// is linked to a layout on another display (see <see cref="LinkTarget"/>), that linked layout
+    /// is published with the same take and the same transition too, so one TAKE changes the linked
+    /// pair together. Link chains are safe: each display/layout is visited once.
     /// </summary>
-    public bool PublishStoryboardScene(StoryboardScene scene)
+    public bool PublishStoryboardScene(StoryboardScene scene) => PublishStoryboardScene(scene, followLinks: true);
+
+    /// <summary>
+    /// Publishes a storyboard scene. Pass <paramref name="followLinks"/> false to publish only the
+    /// scene's own layout and leave any linked display untouched.
+    /// </summary>
+    public bool PublishStoryboardScene(StoryboardScene scene, bool followLinks)
     {
         if (scene is null || string.IsNullOrWhiteSpace(scene.LayoutId)) return false;
         var display = FindDisplayOfLayout(scene.LayoutId);
         if (display is null) return false;
         var index = display.Layouts.FindIndex(layout => string.Equals(layout.Id, scene.LayoutId, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return false;
+        // Resolve this take and every linked layout before publishing, so a rehearsal hold or a
+        // link loop never leaves half a pair on air.
+        var steps = new List<(ScorebugDisplay Display, int Index, StoryboardScene Scene, bool Pair)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var currentDisplay = display;
+        var currentIndex = index;
+        var currentScene = scene;
+        var primary = true;
+        while (currentIndex >= 0 && currentIndex < currentDisplay.Layouts.Count)
+        {
+            var currentLayout = currentDisplay.Layouts[currentIndex];
+            if (!visited.Add($"{currentDisplay.Id}|{currentLayout.Id}")) break;
+            steps.Add((currentDisplay, currentIndex, currentScene, primary));
+            if (!followLinks) break;
+            var link = LinkTarget(currentDisplay.Id, currentIndex);
+            if (link is null) break;
+            var target = FindDisplay(link.DisplayId);
+            if (target is null || link.LayoutIndex < 0 || link.LayoutIndex >= target.Layouts.Count) break;
+            var linkedScene = scene.Copy();
+            linkedScene.LayoutId = target.Layouts[link.LayoutIndex].Id;
+            currentDisplay = target;
+            currentIndex = link.LayoutIndex;
+            currentScene = linkedScene;
+            primary = false;
+        }
+        if (steps.Count == 0) return false;
+        foreach (var step in steps)
+            if (HoldsInRehearsal(step.Display, step.Index)) return false;
+        foreach (var step in steps)
+            ApplyStoryboardStep(step.Display, step.Index, step.Scene, step.Pair);
+        Save();
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Writes one storyboard take onto a display's layout without saving yet.</summary>
+    void ApplyStoryboardStep(ScorebugDisplay display, int index, StoryboardScene scene, bool applyPair)
+    {
         var layout = display.Layouts[index];
-        if (HoldsInRehearsal(display, index)) return false;
         var fromId = display.Layouts.ElementAtOrDefault(display.PublishedIndex)?.Id;
         // A scene may carry a hand-over built in the Transition Builder; it replaces the preset for
         // this take, so a custom wipe survives the storyboard, the Live Switch and a macro alike.
@@ -3171,8 +3217,9 @@ public sealed class ScorebugCatalog
             : null;
         if (clip is not null) clip.Normalize();
         // A saved A → B pair in the Transition Manager owns the take unless the scene itself
-        // carries a custom clip or a video hand-over.
-        var pair = clip is null && scene.TransitionVideo is null
+        // carries a custom clip or a video hand-over. A linked layout uses the scene's own
+        // transition, so both screens arrive on the same hand-over.
+        var pair = applyPair && clip is null && scene.TransitionVideo is null
             ? FindLayoutTransition(fromId, layout.Id)
             : null;
         var transition = pair is not null ? pair.Transition : scene.Transition;
@@ -3228,9 +3275,6 @@ public sealed class ScorebugCatalog
         layout.PublishSerial++;
         display.PublishedIndex = index;
         display.PublishedAtUtc = DateTime.UtcNow;
-        Save();
-        Changed?.Invoke();
-        return true;
     }
 
     /// <summary>Seconds since a display's current layout went on air, for its per-layer timeline.</summary>

@@ -317,8 +317,13 @@ public sealed class ReplayBoothWindow : Window
             new SwitchAnimationOption("Camera", "Follow camera"),
             new SwitchAnimationOption("Cut", "Cut"),
             new SwitchAnimationOption("Fade", "Dissolve"),
+            new SwitchAnimationOption("CrossFade", "Cross fade"),
             new SwitchAnimationOption("Slide", "Slide"),
-            new SwitchAnimationOption("Zoom", "Zoom")
+            new SwitchAnimationOption("Zoom", "Zoom"),
+            new SwitchAnimationOption("DoorOpen", "Door opening"),
+            new SwitchAnimationOption("DoorClose", "Door closing"),
+            new SwitchAnimationOption("Flip", "Flip"),
+            new SwitchAnimationOption("Wipe", "Wipe")
         };
         _switchAnimationBox.SelectionChanged += (_, _) =>
         {
