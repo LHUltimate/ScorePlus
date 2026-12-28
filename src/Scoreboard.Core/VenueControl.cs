@@ -612,15 +612,24 @@ public sealed class TimecodeClock
 /// </summary>
 public static class VenueTimecode
 {
-    public static string Format(TimeSpan position, double fps)
+    public static string Format(TimeSpan position, double fps, string? format = null)
     {
         var ticks = position.Ticks % TimeSpan.TicksPerDay;
         if (ticks < 0) ticks += TimeSpan.TicksPerDay;
         var whole = ticks / TimeSpan.TicksPerSecond;
         var fraction = ticks % TimeSpan.TicksPerSecond;
-        var rate = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 120);
-        var frames = Math.Clamp((int)Math.Floor(fraction * rate / TimeSpan.TicksPerSecond), 0, 119);
+        var rate = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 240);
+        var maxFrame = Math.Max(0, (int)Math.Ceiling(rate) - 1);
+        var frames = Math.Clamp((int)Math.Floor(fraction * rate / TimeSpan.TicksPerSecond), 0, maxFrame);
         var at = TimeSpan.FromSeconds(whole);
+        var clock = DateTime.MinValue.Add(at);
+        var normalized = (format ?? "").Trim();
+        if (string.Equals(normalized, "Minutes", StringComparison.OrdinalIgnoreCase)) return clock.ToString("HH:mm");
+        if (string.Equals(normalized, "Seconds", StringComparison.OrdinalIgnoreCase)) return clock.ToString("HH:mm:ss");
+        if (string.Equals(normalized, "TwelveMinutes", StringComparison.OrdinalIgnoreCase)) return clock.ToString("hh:mm tt");
+        if (string.Equals(normalized, "TwelveSeconds", StringComparison.OrdinalIgnoreCase)) return clock.ToString("hh:mm:ss tt");
+        if (string.Equals(normalized, "Twelve", StringComparison.OrdinalIgnoreCase))
+            return $"{clock:hh:mm:ss}:{frames:00} {clock:tt}";
         return $"{at.Hours:00}:{at.Minutes:00}:{at.Seconds:00}:{frames:00}";
     }
 
@@ -634,10 +643,13 @@ public static class VenueTimecode
     }
 
     /// <summary>The venue timecode label at <paramref name="moment"/> (null = now).</summary>
-    public static string LabelAt(TimecodeSettings settings, TimecodeClock? clock, DateTimeOffset now, DateTimeOffset? moment = null)
+    public static string LabelAt(TimecodeSettings settings, TimecodeClock? clock, DateTimeOffset now, DateTimeOffset? moment = null,
+        double? fpsOverride = null, string? format = null)
     {
-        var fps = Math.Clamp(double.IsFinite(settings.Fps) ? settings.Fps : 25, 1, 120);
-        return Format(PositionAt(settings, clock, now, moment), fps);
+        var fps = Math.Clamp(fpsOverride is { } overrideFps && double.IsFinite(overrideFps) && overrideFps > 0
+            ? overrideFps
+            : double.IsFinite(settings.Fps) ? settings.Fps : 25, 1, 240);
+        return Format(PositionAt(settings, clock, now, moment), fps, format);
     }
 }
 

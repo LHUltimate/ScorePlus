@@ -2002,9 +2002,12 @@ public sealed class MultiviewWindow : Window
     static string ReplayTimecodeText(TileConfig tile, int fill)
     {
         var format = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
-        return ReplaySwitchBus.Shared.MomentFor(fill) is { } moment
-            ? ScoreboardTemplates.TimecodeAt(moment, format)
-            : TimecodePlaceholder(format);
+        if (ReplaySwitchBus.Shared.MomentFor(fill) is not { } moment) return TimecodePlaceholder(format);
+        // Replay timecode uses the recorded clip's frame rate, so the last field is the real
+        // frame number (60 fps: 00..59) rather than hundredths. The venue clock still supplies
+        // the hour, minute and second.
+        var fps = ReplaySwitchBus.Shared.FrameRateFor(fill);
+        return VenueControlRuntime.TimecodeFor(moment, fps > 1 ? fps : (double?)null, format);
     }
 
     /// <summary>A replay timecode plate pinned to the top-left corner of a fill tile, clear of the

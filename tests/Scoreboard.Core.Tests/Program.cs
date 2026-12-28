@@ -3863,6 +3863,93 @@ finally
     try { File.Delete(statePath); } catch { }
 }
 
+// Replay timecode frame field: a 60 fps frame 51 prints :51, and the clip rate overrides the
+// venue clock rate while a shorter format still prints the shorter clock.
+Check(VenueTimecode.Format(new TimeSpan(1, 2, 3) + TimeSpan.FromMilliseconds(850), 60) == "01:02:03:51",
+    "a 60 fps replay timecode prints the real frame number (:51) after HH:MM:SS");
+Check(VenueTimecode.Format(new TimeSpan(0, 0, 0) + TimeSpan.FromMilliseconds(850), 60) == "00:00:00:51"
+    && VenueTimecode.Format(new TimeSpan(0, 0, 0) + TimeSpan.FromMilliseconds(850), 30) == "00:00:00:25",
+    "replay timecode frame numbers follow the clip rate (60 fps vs 30 fps)");
+var replayVenueNow = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
+var replayVenueClock = new TimecodeClock();
+replayVenueClock.SetFps(25);
+replayVenueClock.ReChase(new TimeSpan(10, 20, 30), replayVenueNow);
+Check(VenueTimecode.LabelAt(new TimecodeSettings { Fps = 25 }, replayVenueClock, replayVenueNow, replayVenueNow.AddMilliseconds(850), 60.0) == "10:20:30:51"
+    && VenueTimecode.LabelAt(new TimecodeSettings { Fps = 25 }, replayVenueClock, replayVenueNow, replayVenueNow.AddMilliseconds(850), 60.0, "Seconds") == "10:20:30",
+    "a replay timecode plate uses its clip fps and keeps shorter timecode formats");
+
+// Layout and camera hand-over presets include the new transitions, with readable names.
+Check(Enum.GetValues<LayoutTransition>().Contains(LayoutTransition.CrossFade)
+    && Enum.GetValues<LayoutTransition>().Contains(LayoutTransition.DoorOpen)
+    && Enum.GetValues<LayoutTransition>().Contains(LayoutTransition.DoorClose)
+    && Enum.GetValues<LayoutTransition>().Contains(LayoutTransition.Flip)
+    && Enum.GetValues<LayoutTransition>().Contains(LayoutTransition.Wipe)
+    && LayoutMotion.PresetLabel(LayoutTransition.CrossFade) == "Cross fade"
+    && LayoutMotion.PresetLabel(LayoutTransition.DoorOpen) == "Door opening"
+    && LayoutMotion.PresetLabel(LayoutTransition.DoorClose) == "Door closing"
+    && LayoutMotion.PresetLabel(LayoutTransition.Flip) == "Flip"
+    && LayoutMotion.PresetLabel(LayoutTransition.Wipe) == "Wipe",
+    "layout hand-overs include cross fade, door opening, door closing, flip and wipe");
+
+// Saved teams live outside the current game; their colors and logo build a literal score update.
+var teamLogoSource = Path.Combine(Path.GetTempPath(), $"team-logo-{Guid.NewGuid():N}.gif");
+try
+{
+    File.WriteAllBytes(teamLogoSource, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+    var homeTeam = new TeamProfile { Name = "Harbor Hawks", Abbreviation = "hh", PrimaryColor = "#003366", SecondaryColor = "#FFD700", Mascot = "Hawks", Record = "12-4" };
+    homeTeam.LogoPath = TeamLibrary.ImportLogo(teamLogoSource, homeTeam.Id);
+    homeTeam.Normalize();
+    var awayTeam = new TeamProfile { Name = "Ridge Rams", Abbreviation = "RIDR", PrimaryColor = "#FFCC00", SecondaryColor = "#101820" };
+    awayTeam.Normalize();
+    Check(homeTeam.Abbreviation == "HH" && homeTeam.PrimaryColor == "#FF003366" && homeTeam.SecondaryColor == "#FFFFD700"
+        && homeTeam.LogoPath.StartsWith(TeamLibrary.LogoFolder, StringComparison.OrdinalIgnoreCase) && File.Exists(homeTeam.LogoPath),
+        "a saved team normalizes its abbreviation and colors and copies its imported logo into TeamLogos");
+    TeamLibrary.Save([homeTeam, awayTeam]);
+    var loadedTeams = TeamLibrary.Load();
+    Check(loadedTeams.Count == 2 && loadedTeams.Any(team => team.Id == homeTeam.Id && team.Name == "Harbor Hawks" && team.Record == "12-4")
+        && loadedTeams.Any(team => team.Id == awayTeam.Id && team.PrimaryColor == "#FFFFCC00"),
+        "the saved team library round-trips through teams.json");
+    var scoreUpdate = TeamScoreUpdate.Build(loadedTeams[0], loadedTeams[1], 7, 3, "FINAL");
+    Check(scoreUpdate.Elements.Any(item => item.Name == "Home team panel" && item.Background == "#FF003366")
+        && scoreUpdate.Elements.Any(item => item.Name == "Away team panel" && item.Background == "#FFFFCC00")
+        && scoreUpdate.Elements.Any(item => item.Name == "Home logo" && item.ImagePath == homeTeam.LogoPath)
+        && scoreUpdate.Elements.Any(item => item.Name == "Home score" && item.Content == "7")
+        && scoreUpdate.Elements.Any(item => item.Name == "Away score" && item.Content == "3")
+        && scoreUpdate.Elements.All(item => !(item.Content ?? "").Contains("{{", StringComparison.Ordinal)),
+        "a team score update uses the saved team colors and logo and literal scores without current-game tokens");
+}
+finally { if (File.Exists(teamLogoSource)) File.Delete(teamLogoSource); }
+
+// New replay commands and the HID replay profile; a centered joystick axis is still and deflection
+// produces a signed jog amount.
+Check(SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayTake)
+    && SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayClear)
+    && SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayPlayPause)
+    && SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayFrameBack)
+    && SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayJog)
+    && SwitcherCommands.All.Any(choice => choice.Kind == SwitcherCommandKind.ReplayPreviousCamera),
+    "switcher commands include replay transport, stepping, marks, take, clear, jog and camera navigation");
+var hidReplayProfile = SwitcherProfiles.Find("generic-hid-replay");
+var hidReplayDoc = new SwitcherConsoleDocument
+{
+    ActiveProfileId = hidReplayProfile?.Id ?? "",
+    Bindings = [ new SwitcherBinding { ControlId = "hid:axis:1", Command = SwitcherCommandKind.ReplayJog } ]
+};
+hidReplayDoc.Normalize();
+var hidReplayRouter = new SwitcherConsoleRouter();
+var hidCenter = hidReplayRouter.Process(hidReplayDoc, "hid:axis:1", 0.5);
+var hidForward = hidReplayRouter.Process(hidReplayDoc, "hid:axis:1", 0.75);
+var hidBack = hidReplayRouter.Process(hidReplayDoc, "hid:axis:1", 0.25);
+Check(hidReplayProfile is not null
+    && hidReplayProfile.Controls.Any(control => control.Kind == SwitcherControlKind.Fader)
+    && hidReplayProfile.DefaultBindings.Any(binding => binding.Command == SwitcherCommandKind.ReplayJog)
+    && hidReplayProfile.DefaultBindings.Any(binding => binding.Command == SwitcherCommandKind.ReplayTake)
+    && hidReplayProfile.DefaultBindings.Any(binding => binding.Command == SwitcherCommandKind.ReplayClear)
+    && hidCenter.Count == 1 && Math.Abs(hidCenter[0].Value) < 0.001
+    && hidForward.Count == 1 && Math.Abs(hidForward[0].Value - 0.5) < 0.001
+    && hidBack.Count == 1 && Math.Abs(hidBack[0].Value + 0.5) < 0.001,
+    "the USB gamepad/joystick replay profile maps buttons and a centered jog axis with signed deflection");
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

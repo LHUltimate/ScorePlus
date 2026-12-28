@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -385,10 +386,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             else Dispatcher.BeginInvoke(() => StatusText.Text = message);
         };
         _switcherConsole.Start();
+        ReplayControllerInput.Shared.UnhandledAction += OnReplayControllerUnhandled;
         RefreshSwitcherLights();
         Closed += (_, _) =>
         {
             try { _scorebug.SetLiveMix(null, 0); } catch { }
+            ReplayControllerInput.Shared.UnhandledAction -= OnReplayControllerUnhandled;
             _switcherConsole?.Dispose();
             _switcherConsole = null;
             _switcherWindow = null;
@@ -1267,6 +1270,22 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         },
         StepLayoutPreview = delta => ShiftLayout(delta == 0 ? 1 : delta),
         ReplayStepBack = SwitcherReplayStepBack,
+        ReplayStepForward = SwitcherReplayStepForward,
+        ReplayPlayPause = () => SwitcherPerformReplay(ReplayControllerAction.PlayPause),
+        ReplayReturnToLive = () => SwitcherPerformReplay(ReplayControllerAction.ReturnToLive),
+        ReplayFrameBack = () => SwitcherPerformReplay(ReplayControllerAction.FrameBack),
+        ReplayFrameForward = () => SwitcherPerformReplay(ReplayControllerAction.FrameForward),
+        ReplayFieldBack = () => SwitcherPerformReplay(ReplayControllerAction.FieldBack),
+        ReplayFieldForward = () => SwitcherPerformReplay(ReplayControllerAction.FieldForward),
+        ReplayMarkIn = () => SwitcherPerformReplay(ReplayControllerAction.MarkIn),
+        ReplayMarkOut = () => SwitcherPerformReplay(ReplayControllerAction.MarkOut),
+        ReplayPreviousMark = () => SwitcherPerformReplay(ReplayControllerAction.JumpPreviousMark),
+        ReplayNextMark = () => SwitcherPerformReplay(ReplayControllerAction.JumpNextMark),
+        ReplayTake = SwitcherReplayTake,
+        ReplayClear = SwitcherReplayClear,
+        ReplayJog = SwitcherReplayJog,
+        ReplayPreviousCamera = () => SwitcherPerformReplay(ReplayControllerAction.PreviousCamera),
+        ReplayNextCamera = () => SwitcherPerformReplay(ReplayControllerAction.NextCamera),
         SetReplayCamera = SwitcherSetReplayCamera,
         SetCameraSwitchCamera = SwitcherSetCameraSwitchCamera,
         SetLayoutState = SwitcherSetLayoutState,
@@ -1485,6 +1504,173 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var window = new CameraSwitchWindow(_session, _playback, _scorebug, _venue.Store) { Owner = this };
         App.ShowQuiet(window);
         return window;
+    }
+
+    /// <summary>Finds an open Replay Booth or opens one, so a physical replay control works from cold.</summary>
+    ReplayBoothWindow EnsureReplayBoothWindow()
+    {
+        if (Application.Current?.Windows.OfType<ReplayBoothWindow>().FirstOrDefault() is { } existing)
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            return existing;
+        }
+        var window = new ReplayBoothWindow(_booth, PreferencesStore.Load()) { Owner = this };
+        App.ShowQuiet(window);
+        return window;
+    }
+
+    /// <summary>Runs one replay transport or navigation command through the Replay Booth window.</summary>
+    void SwitcherPerformReplay(ReplayControllerAction action, double value = 0)
+    {
+        try
+        {
+            var window = EnsureReplayBoothWindow();
+            var handled = window.PerformReplayAction(action, value);
+            StatusText.Text = handled
+                ? $"SWITCHER · replay {action}"
+                : "SWITCHER · that action belongs to the Replay Switch desk";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay {action} failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Moves the replay toward live by a step (default five seconds).</summary>
+    void SwitcherReplayStepForward(double seconds)
+    {
+        var step = double.IsFinite(seconds) && seconds > 0 ? seconds : 5;
+        SwitcherPerformReplay(ReplayControllerAction.StepForward, step);
+    }
+
+    /// <summary>A continuous jog/scrub axis: positive moves toward live, negative moves back.</summary>
+    void SwitcherReplayJog(double amount)
+    {
+        if (!double.IsFinite(amount) || Math.Abs(amount) < 0.0005) return;
+        try
+        {
+            var window = Application.Current?.Windows.OfType<ReplayBoothWindow>().FirstOrDefault();
+            var desk = Application.Current?.Windows.OfType<ReplaySwitchWindow>().FirstOrDefault(candidate => candidate.IsActive);
+            if (window is not null)
+            {
+                window.SeekRelative(amount);
+            }
+            else if (desk is not null)
+            {
+                desk.JogTarget(amount);
+            }
+            else
+            {
+                _booth.RefreshBuffer();
+                if (_booth.HasReplay)
+                    _booth.Seek(Math.Clamp(_booth.Back - amount, 0, Math.Max(0, _booth.Depth)));
+            }
+            StatusText.Text = $"SWITCHER · replay jog {(amount > 0 ? "forward" : "back")} {Math.Abs(amount):0.##} s";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay jog failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Routes a gamepad Take/Clear pressed while the Replay Booth is focused to Replay Switch.</summary>
+    void OnReplayControllerUnhandled(ReplayControllerAction action, double value)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => OnReplayControllerUnhandled(action, value))); return; }
+        switch (action)
+        {
+            case ReplayControllerAction.Take:
+                SwitcherReplayTake();
+                break;
+            case ReplayControllerAction.Clear:
+                SwitcherReplayClear();
+                break;
+        }
+    }
+
+    /// <summary>Takes the Replay Switch target fill. The desk is owned elsewhere, so public takes
+    /// are called by name to stay compatible with older or newer Replay Switch builds.</summary>
+    void SwitcherReplayTake()
+    {
+        try
+        {
+            var desk = EnsureReplaySwitchDesk();
+            if (TryInvokeReplaySwitchDesk(desk, out var message, out var matched,
+                    ["TakeTarget", "TakeCurrent", "TakeTargetFill", "Take"]))
+            {
+                StatusText.Text = string.IsNullOrWhiteSpace(message) ? "SWITCHER · REPLAY TAKE" : $"SWITCHER · {message}";
+                return;
+            }
+            StatusText.Text = matched
+                ? "SWITCHER · Replay Switch TAKE failed"
+                : "SWITCHER · this Replay Switch build has no public TAKE command";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay take failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Clears the Replay Switch replay/fill and returns the programme to the layout.</summary>
+    void SwitcherReplayClear()
+    {
+        try
+        {
+            var desk = EnsureReplaySwitchDesk();
+            if (TryInvokeReplaySwitchDesk(desk, out var message, out var matched,
+                    ["ClearTargetFill", "ClearFill", "ClearReplay"]))
+            {
+                StatusText.Text = string.IsNullOrWhiteSpace(message) ? "SWITCHER · REPLAY CLEAR" : $"SWITCHER · {message}";
+                return;
+            }
+            // Older Replay Switch builds keep CLEAR private. Invoke that one known method as a
+            // fallback, without touching any other private member.
+            var clear = desk.GetType().GetMethod("ClearReplay", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (clear is not null && clear.GetParameters().Length == 0)
+            {
+                clear.Invoke(desk, null);
+                StatusText.Text = "SWITCHER · REPLAY CLEAR";
+                return;
+            }
+            StatusText.Text = matched
+                ? "SWITCHER · Replay Switch CLEAR failed"
+                : "SWITCHER · this Replay Switch build has no CLEAR command";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"SWITCHER · replay clear failed: {ex.Message}";
+        }
+    }
+
+    static bool TryInvokeReplaySwitchDesk(ReplaySwitchWindow desk, out string message, out bool matched, string[] names)
+    {
+        message = "";
+        matched = false;
+        foreach (var name in names)
+        {
+            foreach (var method in desk.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(method.Name, name, StringComparison.Ordinal)) continue;
+                var parameters = method.GetParameters();
+                if (parameters.Length > 0 && parameters.Any(parameter => !parameter.IsOptional)) continue;
+                matched = true;
+                try
+                {
+                    var arguments = parameters.Length == 0
+                        ? null
+                        : parameters.Select(parameter => parameter.DefaultValue).ToArray();
+                    var result = method.Invoke(desk, arguments);
+                    message = result?.ToString() ?? "";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    message = (ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message;
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Moves the replay start further back by one step (default five seconds) each press.</summary>

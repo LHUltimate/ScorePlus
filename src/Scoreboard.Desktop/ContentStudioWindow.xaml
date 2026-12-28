@@ -68,7 +68,7 @@
           <TextBlock Text="CONTENT" FontSize="12" FontWeight="Bold" Foreground="#38D7A3"/>
         </Border>
         <TextBlock Text="SCOREPLUS · CONTENT STUDIO" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
-        <TextBlock Text="   Templates · brand kit · storyboards · sponsor inventory"
+        <TextBlock Text="   Templates · brand kit · teams · score updates · storyboards · sponsor inventory"
                    Foreground="#93A0B2" VerticalAlignment="Center"/>
       </StackPanel>
     </DockPanel>
@@ -94,7 +94,7 @@
                      ToolTip="Search the template catalog by name, sport or slot"/>
             <TextBlock Text="GALLERY" Style="{StaticResource SectionTitle}"/>
           </StackPanel>
-          <TextBlock DockPanel.Dock="Bottom" Text="Templates carry brand roles, so one kit repaints every board."
+          <TextBlock DockPanel.Dock="Bottom" Text="Templates carry brand roles, so one kit repaints every board. Saved teams build score updates outside the current game."
                      Foreground="#5C6B7E" FontSize="10" TextWrapping="Wrap" Margin="2,7,2,0"/>
           <TreeView x:Name="LibraryTree" Background="#10151D" BorderBrush="#2E3B4A" Foreground="#F4F7FB"
                     SelectedItemChanged="LibraryTree_Selected" MouseDoubleClick="LibraryTree_DoubleClick"/>

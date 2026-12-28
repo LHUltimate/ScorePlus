@@ -13,8 +13,7 @@
 ## 3. How to work
 
 - If you are ever interrupted with working, remember what you were supposed to do beforehand and do the new stuff they requested too. Do not forget about the old request.
-- A big request (several separate areas, such as a desk, a studio panel and a macro step) goes to subagents: give each part its own agent, one owner per file, and read every report before you say the work is done. Do the shared files yourself (this file, `CHANGELOG.md`, the tests) so two agents never edit one file.
-- **Spawn subagents at the same time, not one at a time.** Put every independent part into one spawn call so the agents run in parallel; only fall back to a single agent when one part truly depends on another part's result.
+- **Multiple subagents at the same time are required for every big request** (several separate areas, such as a desk, a studio panel and a macro step). Split the request into independent parts, give each part its own subagent, and start all of them in one spawn call so they work in parallel. Never work through the parts one subagent at a time; only fall back to one agent when a part truly depends on another part's result. Give each agent one owner per file, and read every report before you say the work is done. Do the shared files yourself (this file, `CHANGELOG.md`, the tests) so two agents never edit one file.
 - Always check for bugs before building the program.
 - **`shutdown.py` in the repo root belongs to the user.** These instructions only apply if a shutdown.py file exists. Never run it unless the user tells you to run it in that chat. Never stage, commit or push it (it is listed in this clone's `.git/info/exclude`); do not read or change it either.
 - **Commit after every chat, but do not push until the user says so.** When the work of a chat is done and checked, make a local commit on the current branch (`dev`). Never `git push` unless the user explicitly asks for a push in that chat.

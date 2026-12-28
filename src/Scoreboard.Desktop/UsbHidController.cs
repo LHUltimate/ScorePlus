@@ -11,9 +11,11 @@ namespace Scoreboard.Desktop;
 /// normal input devices are not captured.
 /// <para>
 /// The device is read on its own background thread with blocking ReadFile calls; the buttons are
-/// read with HidP_GetUsages (all link collections) and up to four absolute axes (X, Y, Z, Rx or
-/// Slider/Dial) with HidP_GetUsageValue. Nothing in this class was tested on real hardware; every
-/// method is defensive and a missing, busy or unplugged device simply does nothing.
+/// read with HidP_GetUsages (all link collections) and up to eight absolute axes (X, Y, Z, Rx,
+/// Slider, Dial, Ry, Rz) with HidP_GetUsageValue. A physical device is opened once per process
+/// and shared between the switcher console and the replay controller input. Nothing in this
+/// class was tested on real hardware; every method is defensive and a missing, busy or unplugged
+/// device simply does nothing.
 /// </para>
 /// </summary>
 public sealed class UsbHidController : IDisposable
@@ -29,7 +31,16 @@ public sealed class UsbHidController : IDisposable
     const int HIDP_STATUS_SUCCESS = 0x00110000;
     const ushort ButtonUsagePage = 0x09;
 
+    // One physical device is opened only once per process. The switcher console and the replay
+    // controller input both call Discover(); a shared controller multicasts its events to both
+    // callers and closes the handle only when the last caller disposes it. This prevents a
+    // gamepad from being opened twice (which makes both readers miss input on many devices).
+    static readonly object PoolGate = new();
+    static readonly Dictionary<string, UsbHidController> Pool = new(StringComparer.OrdinalIgnoreCase);
+
     readonly string _name;
+    readonly string _devicePath;
+    int _owners = 1;
     readonly IntPtr _handle;
     readonly IntPtr _preparsed;
     readonly int _inputLength;
@@ -43,11 +54,12 @@ public sealed class UsbHidController : IDisposable
     volatile bool _open;
     volatile bool _disposed;
 
-    UsbHidController(string name, IntPtr handle, IntPtr preparsed, int inputLength,
+    UsbHidController(string name, string devicePath, IntPtr handle, IntPtr preparsed, int inputLength,
         Dictionary<ushort, int> buttonIndex, int buttonCount,
         (ushort UsagePage, ushort Usage, int LogicalMin, int LogicalMax)[] axisCaps)
     {
         _name = name;
+        _devicePath = devicePath ?? "";
         _handle = handle;
         _preparsed = preparsed;
         _inputLength = inputLength;
@@ -65,11 +77,24 @@ public sealed class UsbHidController : IDisposable
     /// <summary>Product name the device reports, or a usage description when it has none.</summary>
     public string Name => _name;
 
+    /// <summary>Stable Windows device-interface path, used to share one open handle between inputs.</summary>
+    public string DeviceKey => _devicePath;
+
     /// <summary>Number of 0-based button indices this device reports.</summary>
     public int ButtonCount => _buttonCount;
 
-    /// <summary>Number of 0-based axes this device reports (at most 4), each 0..1.</summary>
+    /// <summary>Number of 0-based axes this device reports (at most 8), each 0..1.</summary>
     public int AxisCount => _axisCount;
+
+    /// <summary>The HID usage name of an axis: X, Y, Z, Rx, Ry, Rz, Slider or Dial.</summary>
+    public string AxisName(int axis) => axis >= 0 && axis < _axisCaps.Length
+        ? _axisCaps[axis].Usage switch
+        {
+            0x30 => "X", 0x31 => "Y", 0x32 => "Z", 0x33 => "Rx",
+            0x34 => "Ry", 0x35 => "Rz", 0x36 => "Slider", 0x37 => "Dial",
+            _ => "Axis " + (axis + 1)
+        }
+        : "";
 
     /// <summary>True while the device is open and its read loop is running.</summary>
     public bool IsOpen => _open && !_disposed;
@@ -88,10 +113,19 @@ public sealed class UsbHidController : IDisposable
     public static IReadOnlyList<UsbHidController> Discover()
     {
         var found = new List<UsbHidController>();
-        var paths = EnumerateHidPaths();
-        foreach (var path in paths)
+        lock (PoolGate)
         {
-            IntPtr handle = IntPtr.Zero;
+            var paths = EnumerateHidPaths();
+            foreach (var path in paths)
+            {
+                if (Pool.TryGetValue(path, out var existing) && existing.IsOpen)
+                {
+                    // Another input already owns this physical device: share its reader.
+                    existing._owners++;
+                    found.Add(existing);
+                    continue;
+                }
+                IntPtr handle = IntPtr.Zero;
             IntPtr preparsed = IntPtr.Zero;
             try
             {
@@ -143,16 +177,18 @@ public sealed class UsbHidController : IDisposable
                 }
                 var name = ReadProductName(handle);
                 if (name.Length == 0) name = DescribeUsage(caps);
-                var controller = new UsbHidController(name, handle, preparsed, caps.InputReportByteLength,
+                var controller = new UsbHidController(name, path, handle, preparsed, caps.InputReportByteLength,
                     buttonIndex, buttonIndex.Count, axisCaps);
+                Pool[path] = controller;
                 found.Add(controller);
                 handle = IntPtr.Zero;
                 preparsed = IntPtr.Zero;
-            }
-            catch
-            {
-                if (preparsed != IntPtr.Zero) FreePreparsed(preparsed);
-                if (handle != IntPtr.Zero) CloseHandle(handle);
+                }
+                catch
+                {
+                    if (preparsed != IntPtr.Zero) FreePreparsed(preparsed);
+                    if (handle != IntPtr.Zero) CloseHandle(handle);
+                }
             }
         }
         return found;
@@ -214,7 +250,7 @@ public sealed class UsbHidController : IDisposable
         return map;
     }
 
-    /// <summary>Picks up to four generic desktop axes: X, Y, Z, Rx, then Slider or Dial.</summary>
+    /// <summary>Picks up to eight generic desktop axes: X, Y, Z, Rx, Slider, Dial, then Ry and Rz.</summary>
     static (ushort UsagePage, ushort Usage, int LogicalMin, int LogicalMax)[] ReadAxisCaps(IntPtr preparsed, int capCount)
     {
         var result = new List<(ushort, ushort, int, int)>();
@@ -222,10 +258,12 @@ public sealed class UsbHidController : IDisposable
         var caps = new HIDP_VALUE_CAPS[Math.Min(capCount, 64)];
         var length = (ushort)caps.Length;
         if (HidP_GetValueCaps(0, caps, ref length, preparsed) != HIDP_STATUS_SUCCESS) return [];
-        var wanted = new ushort[] { 0x30, 0x31, 0x32, 0x33, 0x36, 0x37 }; // X, Y, Z, Rx, Slider, Dial
+        // Keep the first four indices stable for the switcher's generic-hid profile (X, Y, Z, Rx),
+        // then add twist/throttle axes used by joysticks and HOTAS controllers.
+        var wanted = new ushort[] { 0x30, 0x31, 0x32, 0x33, 0x36, 0x37, 0x34, 0x35 };
         foreach (var usageWanted in wanted)
         {
-            if (result.Count >= 4) break;
+            if (result.Count >= 8) break;
             for (var index = 0; index < length && index < caps.Length; index++)
             {
                 var cap = caps[index];
@@ -317,15 +355,26 @@ public sealed class UsbHidController : IDisposable
         }
     }
 
-    /// <summary>Closes the device handle and stops its reader. Safe to call more than once.</summary>
+    /// <summary>Releases this caller's share of the controller; the handle closes when the last owner calls Dispose. Safe to call more than once.</summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _open = false;
-        try { CancelIoEx(_handle, IntPtr.Zero); } catch { }
-        try { CloseHandle(_handle); } catch { }
-        try { FreePreparsed(_preparsed); } catch { }
+        lock (PoolGate)
+        {
+            if (_owners > 1)
+            {
+                _owners--;
+                return;
+            }
+            _owners = 0;
+            if (_devicePath.Length > 0 && Pool.TryGetValue(_devicePath, out var pooled) && ReferenceEquals(pooled, this))
+                Pool.Remove(_devicePath);
+            if (_disposed) return;
+            _disposed = true;
+            _open = false;
+            try { CancelIoEx(_handle, IntPtr.Zero); } catch { }
+            try { CloseHandle(_handle); } catch { }
+            try { FreePreparsed(_preparsed); } catch { }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------

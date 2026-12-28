@@ -199,16 +199,22 @@ public static class MediaLibrary
             || string.Equals(trimmed, LegacyAnyTag, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static readonly string[] TransitionOptions = ["Cut", "Fade", "Slide", "Zoom"];
+    public static readonly string[] TransitionOptions = ["Cut", "Fade", "Slide", "Zoom", "CrossFade", "DoorOpen", "DoorClose", "Flip", "Wipe"];
 
     /// <summary>The switch time used by a clip or camera until the operator changes it.</summary>
     public const double DefaultTransitionSeconds = 0.45;
 
-    public static string NormalizeTransition(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    public static string NormalizeTransition(string? value) => (value ?? "").Trim().ToLowerInvariant().Replace("-", " ")
+        .Replace("_", " ").Replace("  ", " ") switch
     {
-        "fade" => "Fade",
+        "fade" or "dissolve" => "Fade",
         "slide" => "Slide",
         "zoom" => "Zoom",
+        "crossfade" or "cross fade" or "crossdissolve" or "cross dissolve" => "CrossFade",
+        "dooropen" or "door open" or "dooropening" or "door opening" or "doors open" or "doors opening" => "DoorOpen",
+        "doorclose" or "door close" or "doorclosing" or "door closing" or "doors close" or "doors closing" => "DoorClose",
+        "flip" or "flipcard" or "flip card" => "Flip",
+        "wipe" or "wipeleft" or "wipe right" or "wiperight" or "wipe left" => "Wipe",
         _ => "Cut"
     };
 

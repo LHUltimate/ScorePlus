@@ -267,7 +267,12 @@ public partial class ScorebugEditorWindow : Window
         new(LayoutTransition.SlideUp, "Slide up"),
         new(LayoutTransition.SlideDown, "Slide down"),
         new(LayoutTransition.Zoom, "Zoom"),
-        new(LayoutTransition.Move, "Move items")
+        new(LayoutTransition.Move, "Move items"),
+        new(LayoutTransition.CrossFade, "Cross fade"),
+        new(LayoutTransition.DoorOpen, "Door opening"),
+        new(LayoutTransition.DoorClose, "Door closing"),
+        new(LayoutTransition.Flip, "Flip"),
+        new(LayoutTransition.Wipe, "Wipe")
     ];
 
     /// <summary>

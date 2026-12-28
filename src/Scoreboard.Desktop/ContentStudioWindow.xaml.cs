@@ -12,7 +12,7 @@ namespace Scoreboard.Desktop;
 
 public partial class ContentStudioWindow : Window
 {
-    enum ContentSelection { Template, Brand, Storyboard, Sponsors, Packs }
+    enum ContentSelection { Template, Brand, Storyboard, Sponsors, Packs, Teams, ScoreUpdate }
 
     readonly ScorebugCatalog _catalog;
     readonly GameEngine _engine;
@@ -29,6 +29,16 @@ public partial class ContentStudioWindow : Window
     double _sceneElapsed;
     readonly Dictionary<string, TextBox> _brandFields = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, ComboBox> _brandFonts = new(StringComparer.OrdinalIgnoreCase);
+    // Saved teams and the standalone score-update builder. These do not read the current game, so a
+    // score from another venue or sport can be shown while this machine is running its own game.
+    readonly List<TeamProfile> _teams = [];
+    string? _editingTeamId;
+    string? _scoreHomeTeamId;
+    string? _scoreAwayTeamId;
+    int _scoreHomeValue;
+    int _scoreAwayValue;
+    string _scoreStatus = "FINAL";
+    string _scoreHeadline = "SCORE UPDATE";
 
     public ContentStudioWindow(ScorebugCatalog catalog, GameEngine engine, string theme = "Dark", NodeService? nodes = null)
     {
@@ -42,6 +52,7 @@ public partial class ContentStudioWindow : Window
         _engine.Changed += EngineChanged;
         _playback.Tick += Playback_Tick;
         WindowKeybinds.Attach(this, WindowKeys.ContentStudio, RunWindowShortcut);
+        try { _teams.AddRange(TeamLibrary.Load()); } catch { }
         BuildTree();
         SelectTemplate(ContentTemplateCatalog.All.FirstOrDefault());
         RefreshStoryboard();
@@ -155,6 +166,8 @@ public partial class ContentStudioWindow : Window
         LibraryTree.Items.Add(new TreeViewItem { Header = Header("BRAND KIT", "#C8B6FF"), Tag = "brand" });
         LibraryTree.Items.Add(new TreeViewItem { Header = Header("STORYBOARD", "#F4C15D"), Tag = "storyboard" });
         LibraryTree.Items.Add(new TreeViewItem { Header = Header("SPONSOR INVENTORY", "#F59AB2"), Tag = "sponsors" });
+        LibraryTree.Items.Add(new TreeViewItem { Header = Header("TEAMS", "#8DEBCB"), Tag = "teams", ToolTip = "Saved team names, colors and logos for content outside the current game" });
+        LibraryTree.Items.Add(new TreeViewItem { Header = Header("TEAM SCORE UPDATE", "#F4C15D"), Tag = "scoreupdate", ToolTip = "Build a score update for two saved teams, independent of the current game" });
         LibraryTree.Items.Add(new TreeViewItem { Header = Header("CONTENT PACKS", "#7FD1FF"), Tag = "packs" });
         _refreshing = false;
     }
@@ -185,6 +198,8 @@ public partial class ContentStudioWindow : Window
             case "brand": ShowBrand(); break;
             case "storyboard": ShowStoryboardInspector(); break;
             case "sponsors": ShowSponsors(); break;
+            case "teams": ShowTeams(); break;
+            case "scoreupdate": ShowScoreUpdate(); break;
             case "packs": ShowPacks(); break;
         }
     }
@@ -286,6 +301,14 @@ public partial class ContentStudioWindow : Window
 
     void AddToDisplay_Click(object sender, RoutedEventArgs e)
     {
+        if (_selection == ContentSelection.ScoreUpdate)
+        {
+            if (!TryAddScoreUpdateLayout(false, out var added, out var message)) { SetStatus(message); return; }
+            SetStatus($"Added {added.Name} to {_catalog.ActiveDisplay.Name}.");
+            RefreshStoryboard();
+            ShowStoryboardInspector();
+            return;
+        }
         if (_template is null) { SetStatus("Choose a template first."); return; }
         var index = _catalog.AddTemplate(_template.Id);
         _catalog.SelectLayout(index);
@@ -303,6 +326,13 @@ public partial class ContentStudioWindow : Window
             else SetStatus("This scene points at a layout that no longer exists.");
             return;
         }
+        if (_selection == ContentSelection.ScoreUpdate)
+        {
+            if (!TryAddScoreUpdateLayout(true, out var added, out var message)) { SetStatus(message); return; }
+            SetStatus($"{added.Name} is on air.");
+            RefreshStoryboard();
+            return;
+        }
         if (_template is null) { SetStatus("Choose a template first."); return; }
         var index = _catalog.AddTemplate(_template.Id, publish: true);
         _catalog.SelectLayout(index);
@@ -313,7 +343,12 @@ public partial class ContentStudioWindow : Window
     void UseInStoryboard_Click(object sender, RoutedEventArgs e)
     {
         ScorebugLayout? layout = null;
-        if (_selection == ContentSelection.Template && _template is not null)
+        if (_selection == ContentSelection.ScoreUpdate)
+        {
+            if (!TryAddScoreUpdateLayout(false, out var added, out var message)) { SetStatus(message); return; }
+            layout = added;
+        }
+        else if (_selection == ContentSelection.Template && _template is not null)
         {
             var index = _catalog.AddTemplate(_template.Id);
             _catalog.SelectLayout(index);
@@ -1019,6 +1054,398 @@ public partial class ContentStudioWindow : Window
         InspectorHost.Children.Add(panel);
     }
 
+    // ---------- saved teams and standalone score update ----------
+
+    void ShowTeams()
+    {
+        if (_playing) Stop();
+        _selection = ContentSelection.Teams;
+        _template = null;
+        var editing = _teams.FirstOrDefault(team => string.Equals(team.Id, _editingTeamId, StringComparison.OrdinalIgnoreCase))
+            ?? _teams.FirstOrDefault();
+        _editingTeamId = editing?.Id;
+        InspectorTitle.Text = "TEAM LIBRARY";
+        PreviewTitle.Text = "Team library";
+        PreviewMeta.Text = "   saved teams · usable outside this game";
+        PreviewDescription.Text = "Saved team names, colors and logos. Build a score update from any two saved teams without changing the current game.";
+        SlotBadgeText.Text = "TEAM";
+        BuildTeamInspector(editing);
+        RefreshTeamLibraryPreview(editing);
+        SetStatus($"{_teams.Count} saved team{(_teams.Count == 1 ? "" : "s")} · add or choose a team to import its colors and logo.");
+    }
+
+    void ShowTeamEditor(string? teamId)
+    {
+        _selection = ContentSelection.Teams;
+        _editingTeamId = teamId;
+        var editing = _teams.FirstOrDefault(team => string.Equals(team.Id, teamId, StringComparison.OrdinalIgnoreCase));
+        BuildTeamInspector(editing);
+        RefreshTeamLibraryPreview(editing);
+    }
+
+    void RefreshTeamLibraryPreview(TeamProfile? editing)
+    {
+        var first = editing ?? _teams.FirstOrDefault();
+        if (first is null)
+        {
+            _previewLayout = null;
+            DisposePreview();
+            return;
+        }
+        var second = _teams.FirstOrDefault(team => !string.Equals(team.Id, first.Id, StringComparison.OrdinalIgnoreCase)) ?? first;
+        _previewLayout = TeamScoreUpdate.Build(first, second, 0, 0, "TEAM LIBRARY", _catalog.Brand, "TEAM PREVIEW");
+        RefreshPreview();
+    }
+
+    void BuildTeamInspector(TeamProfile? editing)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Text("Team library", 17, FontWeights.Bold));
+        panel.Children.Add(Text("Save the teams you cover in other games. Their colors and logo stay on this machine and can be used in a score update at any time, even when those teams are not in the open game.",
+            11, foreground: "#B7C3D2", wrap: true, margin: new Thickness(0, 4, 0, 8)));
+        panel.Children.Add(Title("SAVED TEAMS"));
+        if (_teams.Count == 0)
+            panel.Children.Add(Text("No teams saved yet. Fill in the form below and press SAVE TEAM.", 10, foreground: "#7C8A9C", wrap: true));
+        foreach (var team in _teams)
+        {
+            var saved = team;
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x15, 0x1D)),
+                BorderBrush = string.Equals(saved.Id, editing?.Id, StringComparison.OrdinalIgnoreCase)
+                    ? new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3))
+                    : new SolidColorBrush(Color.FromRgb(0x25, 0x31, 0x3E)),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 2, 0, 2)
+            };
+            var rowPanel = new DockPanel { LastChildFill = true };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var remove = SmallButton("Remove", () =>
+            {
+                _teams.RemoveAll(item => string.Equals(item.Id, saved.Id, StringComparison.OrdinalIgnoreCase));
+                try { TeamLibrary.Save(_teams); } catch { }
+                if (string.Equals(_editingTeamId, saved.Id, StringComparison.OrdinalIgnoreCase)) _editingTeamId = _teams.FirstOrDefault()?.Id;
+                if (string.Equals(_scoreHomeTeamId, saved.Id, StringComparison.OrdinalIgnoreCase)) _scoreHomeTeamId = null;
+                if (string.Equals(_scoreAwayTeamId, saved.Id, StringComparison.OrdinalIgnoreCase)) _scoreAwayTeamId = null;
+                BuildTree();
+                ShowTeams();
+                SetStatus($"Removed team {saved.Name}.");
+            });
+            var edit = SmallButton("Edit", () => ShowTeamEditor(saved.Id));
+            actions.Children.Add(edit);
+            actions.Children.Add(remove);
+            DockPanel.SetDock(actions, Dock.Right);
+            rowPanel.Children.Add(actions);
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var swatches = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) };
+            swatches.Children.Add(TeamSwatch(saved.PrimaryColor));
+            swatches.Children.Add(TeamSwatch(saved.SecondaryColor));
+            info.Children.Add(swatches);
+            info.Children.Add(Text($"{saved.Abbreviation} · {saved.Name}", 11, FontWeights.SemiBold));
+            var detail = string.IsNullOrWhiteSpace(saved.Record) ? (string.IsNullOrWhiteSpace(saved.Mascot) ? "no record" : saved.Mascot) : saved.Record;
+            info.Children.Add(Text($"{detail} · {(string.IsNullOrWhiteSpace(saved.LogoPath) ? "no logo" : Path.GetFileName(saved.LogoPath))}",
+                9, foreground: "#7C8A9C"));
+            rowPanel.Children.Add(info);
+            row.Child = rowPanel;
+            panel.Children.Add(row);
+        }
+        panel.Children.Add(SmallButton("+ NEW TEAM", () => ShowTeamEditor(null)));
+
+        panel.Children.Add(Title(editing is null ? "NEW TEAM" : "EDIT TEAM"));
+        panel.Children.Add(Label("Team name"));
+        var name = new TextBox { Text = editing?.Name ?? "", MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), Name = "TeamNameInput" };
+        panel.Children.Add(name);
+        panel.Children.Add(Label("Abbreviation"));
+        var abbreviation = new TextBox
+        {
+            Text = editing?.Abbreviation ?? "", MinHeight = 28, Margin = new Thickness(0, 0, 0, 5),
+            CharacterCasing = CharacterCasing.Upper, MaxLength = 8, Name = "TeamAbbreviationInput"
+        };
+        panel.Children.Add(abbreviation);
+        panel.Children.Add(Label("Mascot (optional)"));
+        var mascot = new TextBox { Text = editing?.Mascot ?? "", MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), MaxLength = 80, Name = "TeamMascotInput" };
+        panel.Children.Add(mascot);
+        panel.Children.Add(Label("Record (optional)"));
+        var record = new TextBox { Text = editing?.Record ?? "", MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), MaxLength = 32, Name = "TeamRecordInput" };
+        panel.Children.Add(record);
+        var primary = AddTeamColorRow(panel, "Primary color", editing?.PrimaryColor ?? "#FF38D7A3", "TeamPrimaryInput");
+        var secondary = AddTeamColorRow(panel, "Secondary color", editing?.SecondaryColor ?? "#FF101820", "TeamSecondaryInput");
+        panel.Children.Add(Label("Logo"));
+        var logoRow = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+        var logo = new TextBox { Text = editing?.LogoPath ?? "", MinHeight = 28, Name = "TeamLogoInput" };
+        var browse = new Button { Content = "…", Width = 32, MinHeight = 28, Margin = new Thickness(4, 0, 0, 0), ToolTip = "Choose a team logo (PNG, JPG, GIF, BMP or WebP)" };
+        browse.Click += (_, _) =>
+        {
+            var dialog = new OpenFileDialog
+            {
+                Title = "Choose the team logo",
+                Filter = "Images (*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp|All files (*.*)|*.*"
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            logo.Text = TeamLibrary.ImportLogo(dialog.FileName, editing?.Id);
+        };
+        var clearLogo = new Button { Content = "Clear", MinHeight = 28, Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(6, 2, 6, 2), FontSize = 10 };
+        clearLogo.Click += (_, _) => logo.Text = "";
+        DockPanel.SetDock(browse, Dock.Right);
+        DockPanel.SetDock(clearLogo, Dock.Right);
+        logoRow.Children.Add(browse);
+        logoRow.Children.Add(clearLogo);
+        logoRow.Children.Add(logo);
+        panel.Children.Add(logoRow);
+        panel.Children.Add(Text("Logos are copied into the ScorePlus TeamLogos folder so they keep working if the original file moves.",
+            9, foreground: "#7C8A9C", wrap: true));
+        panel.Children.Add(FullButton("SAVE TEAM", (_, _) =>
+        {
+            var cleanName = (name.Text ?? "").Trim();
+            if (cleanName.Length == 0) { SetStatus("Give the team a name first."); name.Focus(); return; }
+            var team = new TeamProfile
+            {
+                Id = editing?.Id ?? Guid.NewGuid().ToString("N"),
+                Name = cleanName, Abbreviation = abbreviation.Text, Mascot = mascot.Text, Record = record.Text,
+                PrimaryColor = primary.Text, SecondaryColor = secondary.Text, LogoPath = logo.Text
+            };
+            team.Normalize();
+            var existing = _teams.FindIndex(item => string.Equals(item.Id, team.Id, StringComparison.OrdinalIgnoreCase));
+            if (existing >= 0) _teams[existing] = team; else _teams.Add(team);
+            try { TeamLibrary.Save(_teams); }
+            catch (Exception ex) { SetStatus($"Team could not be saved: {ex.Message}"); return; }
+            _editingTeamId = team.Id;
+            if (string.IsNullOrWhiteSpace(_scoreHomeTeamId)) _scoreHomeTeamId = team.Id;
+            BuildTree();
+            ShowTeamEditor(team.Id);
+            SetStatus($"Saved team {team.Abbreviation} · {team.Name}.");
+        }));
+        if (editing is not null)
+        {
+            panel.Children.Add(FullButton("DELETE TEAM", (_, _) =>
+            {
+                _teams.RemoveAll(item => string.Equals(item.Id, editing.Id, StringComparison.OrdinalIgnoreCase));
+                try { TeamLibrary.Save(_teams); } catch { }
+                if (string.Equals(_scoreHomeTeamId, editing.Id, StringComparison.OrdinalIgnoreCase)) _scoreHomeTeamId = null;
+                if (string.Equals(_scoreAwayTeamId, editing.Id, StringComparison.OrdinalIgnoreCase)) _scoreAwayTeamId = null;
+                _editingTeamId = _teams.FirstOrDefault()?.Id;
+                BuildTree();
+                ShowTeams();
+                SetStatus($"Removed team {editing.Name}.");
+            }));
+        }
+        panel.Children.Add(Title("OUTSIDE THE CURRENT GAME"));
+        panel.Children.Add(Text("Open TEAM SCORE UPDATE to choose any two saved teams, enter their scores and status, and publish the graphic.",
+            10, foreground: "#7C8A9C", wrap: true));
+        panel.Children.Add(FullButton("OPEN TEAM SCORE UPDATE", (_, _) => ShowScoreUpdate()));
+        InspectorHost.Children.Clear();
+        InspectorHost.Children.Add(panel);
+    }
+
+    static Border TeamSwatch(string? color)
+    {
+        var swatch = new Border
+        {
+            Width = 16, Height = 16, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 0, 4, 0),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x45, 0x52)), BorderThickness = new Thickness(1)
+        };
+        try { swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color ?? "")); }
+        catch { swatch.Background = new SolidColorBrush(Color.FromRgb(0x22, 0x2A, 0x35)); }
+        return swatch;
+    }
+
+    TextBox AddTeamColorRow(StackPanel panel, string label, string value, string boxName)
+    {
+        panel.Children.Add(Label(label));
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+        var box = new TextBox { Text = value, MinHeight = 28, Name = boxName };
+        var swatch = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(4), Margin = new Thickness(5, 0, 5, 0),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x45, 0x52)), BorderThickness = new Thickness(1)
+        };
+        void Paint()
+        {
+            try { swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(box.Text)); }
+            catch { }
+        }
+        Paint();
+        box.TextChanged += (_, _) => Paint();
+        var pick = new Button { Content = "Pick…", MinHeight = 28, Padding = new Thickness(7, 3, 7, 3) };
+        pick.Click += (_, _) =>
+        {
+            var chosen = ColorPickerWindow.Pick(this, box.Text);
+            if (chosen is null) return;
+            box.Text = chosen;
+            Paint();
+        };
+        DockPanel.SetDock(pick, Dock.Right);
+        DockPanel.SetDock(swatch, Dock.Right);
+        row.Children.Add(pick);
+        row.Children.Add(swatch);
+        row.Children.Add(box);
+        panel.Children.Add(row);
+        return box;
+    }
+
+    void ShowScoreUpdate()
+    {
+        if (_playing) Stop();
+        _selection = ContentSelection.ScoreUpdate;
+        _template = null;
+        InspectorTitle.Text = "TEAM SCORE UPDATE";
+        PreviewTitle.Text = "Team score update";
+        PreviewMeta.Text = "   saved teams · independent of the current game";
+        SlotBadgeText.Text = "UPDATE";
+        if (_teams.Count < 2)
+        {
+            _previewLayout = null;
+            PreviewDescription.Text = "Add at least two teams in the TEAMS library, then build a score update for a game elsewhere.";
+            DisposePreview();
+            var empty = new StackPanel();
+            empty.Children.Add(Text("Team score update", 17, FontWeights.Bold));
+            empty.Children.Add(Text("This graphic uses saved teams instead of the open game. Add at least two teams, each with its colors and optional logo, to get started.",
+                11, foreground: "#B7C3D2", wrap: true, margin: new Thickness(0, 4, 0, 8)));
+            empty.Children.Add(FullButton("OPEN TEAM LIBRARY", (_, _) => ShowTeams()));
+            InspectorHost.Children.Clear();
+            InspectorHost.Children.Add(empty);
+            SetStatus("Add at least two saved teams in TEAMS first.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_scoreHomeTeamId)
+            || !_teams.Any(team => string.Equals(team.Id, _scoreHomeTeamId, StringComparison.OrdinalIgnoreCase)))
+            _scoreHomeTeamId = _teams[0].Id;
+        if (string.IsNullOrWhiteSpace(_scoreAwayTeamId)
+            || !_teams.Any(team => string.Equals(team.Id, _scoreAwayTeamId, StringComparison.OrdinalIgnoreCase)))
+            _scoreAwayTeamId = _teams.FirstOrDefault(team => !string.Equals(team.Id, _scoreHomeTeamId, StringComparison.OrdinalIgnoreCase))?.Id ?? _teams[0].Id;
+        PreviewDescription.Text = "A standalone score update for two saved teams. It prints literal team names, colors, logos, scores and status, so the open game never changes it.";
+        BuildScoreUpdateInspector();
+        UpdateScoreUpdatePreview();
+        SetStatus("Score update ready · choose teams, scores and status, then add or publish.");
+    }
+
+    void BuildScoreUpdateInspector()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Text("Team score update", 17, FontWeights.Bold));
+        panel.Children.Add(Text("Show a score from another game while this machine runs its own. The graphic is built from saved teams and stays independent of the live game data.",
+            11, foreground: "#B7C3D2", wrap: true, margin: new Thickness(0, 4, 0, 8)));
+        var choices = _teams.Select(team => new TeamChoice(team)).ToArray();
+        panel.Children.Add(Label("Home team (left)"));
+        var home = new ComboBox { MinHeight = 30, Margin = new Thickness(0, 0, 0, 5), ItemsSource = choices, Name = "ScoreHomeTeamBox" };
+        home.SelectedItem = choices.FirstOrDefault(choice => string.Equals(choice.Team.Id, _scoreHomeTeamId, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+        home.SelectionChanged += (_, _) =>
+        {
+            if (home.SelectedItem is not TeamChoice choice) return;
+            _scoreHomeTeamId = choice.Team.Id;
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(home);
+        panel.Children.Add(Label("Away team (right)"));
+        var away = new ComboBox { MinHeight = 30, Margin = new Thickness(0, 0, 0, 5), ItemsSource = choices, Name = "ScoreAwayTeamBox" };
+        away.SelectedItem = choices.FirstOrDefault(choice => string.Equals(choice.Team.Id, _scoreAwayTeamId, StringComparison.OrdinalIgnoreCase)) ?? choices.Skip(1).FirstOrDefault() ?? choices.FirstOrDefault();
+        away.SelectionChanged += (_, _) =>
+        {
+            if (away.SelectedItem is not TeamChoice choice) return;
+            _scoreAwayTeamId = choice.Team.Id;
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(away);
+        panel.Children.Add(Label("Home score"));
+        var homeScore = new TextBox { Text = _scoreHomeValue.ToString(), MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), Name = "ScoreHomeInput" };
+        homeScore.TextChanged += (_, _) =>
+        {
+            if (!int.TryParse(homeScore.Text, out var value)) return;
+            _scoreHomeValue = Math.Clamp(value, 0, 999);
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(homeScore);
+        panel.Children.Add(Label("Away score"));
+        var awayScore = new TextBox { Text = _scoreAwayValue.ToString(), MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), Name = "ScoreAwayInput" };
+        awayScore.TextChanged += (_, _) =>
+        {
+            if (!int.TryParse(awayScore.Text, out var value)) return;
+            _scoreAwayValue = Math.Clamp(value, 0, 999);
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(awayScore);
+        panel.Children.Add(Label("Status / period"));
+        var status = new TextBox { Text = _scoreStatus, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), Name = "ScoreStatusInput", ToolTip = "For example FINAL, 4TH · 2:15 or HALFTIME" };
+        status.TextChanged += (_, _) =>
+        {
+            _scoreStatus = status.Text ?? "";
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(status);
+        panel.Children.Add(Label("Headline"));
+        var headline = new TextBox { Text = _scoreHeadline, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5), Name = "ScoreHeadlineInput" };
+        headline.TextChanged += (_, _) =>
+        {
+            _scoreHeadline = headline.Text ?? "";
+            UpdateScoreUpdatePreview();
+        };
+        panel.Children.Add(headline);
+        panel.Children.Add(Title("ACTIONS"));
+        panel.Children.Add(FullButton("ADD TO DISPLAY", AddToDisplay_Click));
+        panel.Children.Add(FullButton("USE IN STORYBOARD", UseInStoryboard_Click));
+        panel.Children.Add(FullButton("PUBLISH NOW", Publish_Click));
+        InspectorHost.Children.Clear();
+        InspectorHost.Children.Add(panel);
+    }
+
+    sealed record TeamChoice(TeamProfile Team)
+    {
+        public override string ToString() => $"{Team.Abbreviation} · {Team.Name}";
+    }
+
+    void UpdateScoreUpdatePreview()
+    {
+        if (_selection != ContentSelection.ScoreUpdate) return;
+        if (!TryBuildScoreUpdate(out var layout, out _)) return;
+        _previewLayout = layout;
+        RefreshPreview();
+    }
+
+    bool TryBuildScoreUpdate(out ScorebugLayout? layout, out string message)
+    {
+        layout = null;
+        if (_teams.Count < 2) { message = "Add at least two saved teams in TEAMS first."; return false; }
+        var home = _teams.FirstOrDefault(team => string.Equals(team.Id, _scoreHomeTeamId, StringComparison.OrdinalIgnoreCase)) ?? _teams[0];
+        var away = _teams.FirstOrDefault(team => string.Equals(team.Id, _scoreAwayTeamId, StringComparison.OrdinalIgnoreCase))
+            ?? _teams.FirstOrDefault(team => !string.Equals(team.Id, home.Id, StringComparison.OrdinalIgnoreCase)) ?? _teams[0];
+        layout = TeamScoreUpdate.Build(home, away, _scoreHomeValue, _scoreAwayValue,
+            string.IsNullOrWhiteSpace(_scoreStatus) ? "FINAL" : _scoreStatus.Trim(), _catalog.Brand,
+            string.IsNullOrWhiteSpace(_scoreHeadline) ? "SCORE UPDATE" : _scoreHeadline.Trim());
+        message = "";
+        return true;
+    }
+
+    bool TryAddScoreUpdateLayout(bool publish, out ScorebugLayout result, out string message)
+    {
+        result = new ScorebugLayout();
+        if (!TryBuildScoreUpdate(out var built, out message) || built is null) return false;
+        var display = _catalog.ActiveDisplay;
+        var name = built.Name;
+        var sameName = display.Layouts.Count(candidate => string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (sameName > 0) name = $"{name} {sameName + 1}";
+        var index = _catalog.AddLayout(name);
+        var id = _catalog.Layout.Id;
+        _catalog.UpdateLayout(id, edit =>
+        {
+            edit.Name = name;
+            edit.Width = built.Width;
+            edit.Height = built.Height;
+            edit.Background = built.Background;
+            edit.UseBrandBackground = false;
+            edit.Transition = built.Transition;
+            edit.TransitionSeconds = built.TransitionSeconds;
+            edit.TransitionClip = null;
+            edit.TransitionVideoPath = "";
+            edit.Elements.Clear();
+            foreach (var element in built.Elements) edit.Elements.Add(element);
+        });
+        if (publish) _catalog.PublishLayout(_catalog.ActiveDisplay.Id, index);
+        else _catalog.SelectLayout(index);
+        result = _catalog.FindLayout(id) ?? _catalog.Layout;
+        message = "";
+        return true;
+    }
+
     // ---------- packs ----------
 
     void ShowPacks()
@@ -1039,6 +1466,7 @@ public partial class ContentStudioWindow : Window
         panel.Children.Add(Row("Layouts", _catalog.ActiveDisplay.Layouts.Count.ToString()));
         panel.Children.Add(Row("Storyboard scenes", _catalog.Storyboard.Scenes.Count.ToString()));
         panel.Children.Add(Row("Sponsor slots", _catalog.Sponsors.Count.ToString()));
+        panel.Children.Add(Row("Saved teams", _teams.Count.ToString()));
         panel.Children.Add(Title("PORTABLE CONTENT"));
         panel.Children.Add(FullButton("EXPORT ACTIVE DISPLAY…", ExportPack_Click));
         panel.Children.Add(FullButton("IMPORT A PACK…", ImportPack_Click));
@@ -1079,6 +1507,7 @@ public partial class ContentStudioWindow : Window
                 Storyboard = storyboard,
                 Displays = [display],
                 Sponsors = _catalog.Sponsors.Select(slot => slot.Copy()).ToList(),
+                Teams = _teams.Select(team => team.Copy()).ToList(),
                 Fonts = display.Layouts.SelectMany(layout => layout.Elements)
                     .Select(element => element.FontFamily)
                     .Where(font => !string.IsNullOrWhiteSpace(font))
@@ -1159,6 +1588,17 @@ public partial class ContentStudioWindow : Window
             var sponsors = _catalog.Sponsors.Select(slot => slot.Copy()).ToList();
             sponsors.AddRange(imported.Pack.Sponsors);
             _catalog.SaveSponsors(sponsors);
+            if (imported.Pack.Teams.Count > 0)
+            {
+                foreach (var team in imported.Pack.Teams)
+                {
+                    var copy = team.Copy();
+                    copy.Normalize();
+                    var existing = _teams.FindIndex(item => string.Equals(item.Id, copy.Id, StringComparison.OrdinalIgnoreCase));
+                    if (existing >= 0) _teams[existing] = copy; else _teams.Add(copy);
+                }
+                try { TeamLibrary.Save(_teams); } catch { }
+            }
             BrandStatus.Text = $"BRAND · {_catalog.Brand.Name}";
             BuildTree();
             RefreshStoryboard();

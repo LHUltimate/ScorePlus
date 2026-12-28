@@ -11,7 +11,27 @@ public enum ScorebugElementKind { Text, Logo, Shape, Video, Html, Image, Layout 
 /// How one layout hands over to the next on the audience output when a display switches. The
 /// duration lives beside it on the display, so a slow dissolve and a hard cut are one setting apart.
 /// </summary>
-public enum LayoutTransition { Cut, Fade, SlideLeft, SlideRight, SlideUp, SlideDown, Zoom, Move }
+public enum LayoutTransition
+{
+    Cut,
+    Fade,
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
+    Zoom,
+    Move,
+    /// <summary>A smooth two-way cross dissolve between the outgoing and incoming layout.</summary>
+    CrossFade,
+    /// <summary>Two halves of the outgoing layout open from the centre like doors.</summary>
+    DoorOpen,
+    /// <summary>Two door halves close toward the centre while the incoming layout takes over.</summary>
+    DoorClose,
+    /// <summary>A horizontal card flip.</summary>
+    Flip,
+    /// <summary>A directional wipe that reveals the incoming layout.</summary>
+    Wipe
+}
 
 /// <summary>Where a value sits inside its box: its own text lines, and the block inside the plate.</summary>
 public enum ScorebugTextAlign { Left, Center, Right }
@@ -1027,6 +1047,11 @@ public sealed class LayoutMotion
         LayoutTransition.SlideDown => "Slide down",
         LayoutTransition.Zoom => "Zoom",
         LayoutTransition.Move => "Move items",
+        LayoutTransition.CrossFade => "Cross fade",
+        LayoutTransition.DoorOpen => "Door opening",
+        LayoutTransition.DoorClose => "Door closing",
+        LayoutTransition.Flip => "Flip",
+        LayoutTransition.Wipe => "Wipe",
         _ => "Dissolve"
     };
 }

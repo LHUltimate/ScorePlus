@@ -92,7 +92,7 @@ public sealed class SwitcherConsoleWindow : Window
     readonly CheckBox _usbHidToggle = new()
     {
         Content = "USB HID panels", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 6),
-        ToolTip = "Use connected generic USB HID button boxes, foot pedals, gamepads and joystick-style controllers: buttons become hid:btn:<n> and axes hid:axis:<n>. Pick the Generic USB HID controller profile to map them. Apply connections again after plugging one in."
+        ToolTip = "Use connected generic USB HID button boxes, foot pedals, gamepads, joysticks and HOTAS controllers: buttons become hid:btn:<n> and axes hid:axis:<n>. Pick the Generic USB HID controller profile for switching or the USB HID replay controller profile for replay transport and jog/scrub. The Replay Booth also reads a gamepad directly while open. Apply connections again after plugging one in."
     };
     readonly CheckBox _globalKeysToggle = new()
     {
@@ -345,7 +345,7 @@ public sealed class SwitcherConsoleWindow : Window
         // Footer hint.
         var footer = new TextBlock
         {
-            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. Native network connects to a Blackmagic ATEM or Grass Valley switcher over its own protocol so its program, preview and T-bar changes drive learnable controls. Learned CC faders can sweep with Continuous sweep and Sweep max. A T-bar or fader bound to a layout take is a live crossfade while the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap. Other take faders fire once past the halfway point.",
+            Text = "Line protocol on the network/serial input: BUTTON <control> [0|1] · PAD <control> · FADER <control> <0..1> · KEY <name> · NOTE <n> [velocity] · CC <n> <0..127>. Native network connects to a Blackmagic ATEM or Grass Valley switcher over its own protocol so its program, preview and T-bar changes drive learnable controls. USB HID gamepads and joysticks are shared with the Replay Booth; use the USB HID replay controller profile or bind hid:btn:<n> / hid:axis:<n> to replay commands. Learned CC and HID axis faders can sweep with Continuous sweep and Sweep max. A T-bar or fader bound to a layout take is a live crossfade while the transition is Fade: both layouts blend with the lever, and at the top the take completes and live and preview swap. Other take faders fire once past the halfway point.",
             FontSize = 10, TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0)
         };
         Grid.SetRow(footer, 3);
@@ -875,6 +875,7 @@ public sealed class SwitcherConsoleWindow : Window
                     Id = binding.ControlId,
                     Label = binding.LedLabel.Length > 0 ? binding.LedLabel : binding.ControlId,
                     Kind = binding.ControlId.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase)
+                        || binding.ControlId.StartsWith("hid:axis:", StringComparison.OrdinalIgnoreCase)
                         || binding.ControlId.Contains("fader", StringComparison.OrdinalIgnoreCase) || binding.ControlId.Contains("tbar", StringComparison.OrdinalIgnoreCase)
                         ? SwitcherControlKind.Fader : SwitcherControlKind.Button,
                     Hint = "Learned control"
@@ -1012,7 +1013,8 @@ public sealed class SwitcherConsoleWindow : Window
         options.Children.Add(bypass);
         options.Children.Add(invert);
         var isFaderControl = control.Kind == SwitcherControlKind.Fader
-            || control.Id.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase);
+            || control.Id.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase)
+            || control.Id.StartsWith("hid:axis:", StringComparison.OrdinalIgnoreCase);
         var continuousBox = new CheckBox
         {
             Content = "Continuous sweep", FontSize = 10, Margin = new Thickness(0, 0, 12, 4),
@@ -1041,10 +1043,14 @@ public sealed class SwitcherConsoleWindow : Window
         stack.Children.Add(options);
         void UpdateSweepVisibility(SwitcherCommandKind command)
         {
-            var showSweep = isFaderControl || command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel;
+            var showSweep = isFaderControl || command is SwitcherCommandKind.SetTransitionSeconds
+                or SwitcherCommandKind.SetDeviceLevel or SwitcherCommandKind.ReplayJog;
             sweepCaption.Visibility = sweepBox.Visibility = showSweep ? Visibility.Visible : Visibility.Collapsed;
             continuousBox.Visibility = isFaderControl || showSweep ? Visibility.Visible : Visibility.Collapsed;
             if (isFaderControl) continuousBox.IsEnabled = true;
+            sweepBox.ToolTip = command == SwitcherCommandKind.ReplayJog
+                ? "Seconds of replay movement at full jog deflection (center of the axis is still)"
+                : "For Set transition seconds: the fader sweeps from the fixed value up to this many seconds";
         }
 
         // Populate targets by command kind.

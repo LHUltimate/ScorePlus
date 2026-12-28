@@ -149,6 +149,38 @@ public enum SwitcherCommandKind
     StreamStop,
     /// <summary>Step a Replay Switch fill further back from live by Value seconds (default 5) on each press.</summary>
     ReplayStepBack,
+    /// <summary>Step the replay toward live by Value seconds (default 5) on each press.</summary>
+    ReplayStepForward,
+    /// <summary>Toggle replay play/pause in the Replay Booth or Replay Switch.</summary>
+    ReplayPlayPause,
+    /// <summary>Stop the replay and return to the live edge.</summary>
+    ReplayReturnToLive,
+    /// <summary>Move the replay playhead one frame back (older).</summary>
+    ReplayFrameBack,
+    /// <summary>Move the replay playhead one frame forward (toward live).</summary>
+    ReplayFrameForward,
+    /// <summary>Move the replay playhead one field (half a frame) back.</summary>
+    ReplayFieldBack,
+    /// <summary>Move the replay playhead one field (half a frame) forward.</summary>
+    ReplayFieldForward,
+    /// <summary>Set the replay mark-in at the current playhead.</summary>
+    ReplayMarkIn,
+    /// <summary>Set the replay mark-out at the current playhead.</summary>
+    ReplayMarkOut,
+    /// <summary>Jump the replay playhead to the older mark.</summary>
+    ReplayPreviousMark,
+    /// <summary>Jump the replay playhead to the newer mark.</summary>
+    ReplayNextMark,
+    /// <summary>Take the Replay Switch target fill to air.</summary>
+    ReplayTake,
+    /// <summary>Clear the on-air replay / Replay Switch fill.</summary>
+    ReplayClear,
+    /// <summary>Continuous jog/scrub axis: 0.5 is still, above 0.5 moves toward live, below 0.5 moves back.</summary>
+    ReplayJog,
+    /// <summary>Load the previous replay camera into the active replay desk.</summary>
+    ReplayPreviousCamera,
+    /// <summary>Load the next replay camera into the active replay desk.</summary>
+    ReplayNextCamera,
     /// <summary>Load a camera into a Replay Switch fill. Target is the camera; Target2 is the fill letter/number.</summary>
     SetReplayCamera,
     /// <summary>Load a camera into a Camera Switch fill. Target is the camera; Target2 is the fill letter/number.</summary>
@@ -214,10 +246,11 @@ public sealed class SwitcherBinding
         if (!Enum.IsDefined(Command)) Command = SwitcherCommandKind.None;
         if (!double.IsFinite(Value)) Value = 0;
         if (!double.IsFinite(ScaleMax) || ScaleMax < 0) ScaleMax = 0;
-        if (Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel) Continuous = true;
-        // A MIDI controller or a sweep command is a fader sweep even when someone learned a raw CC.
-        if (ControlId.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase)
-            && Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel) Continuous = true;
+        if (Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel or SwitcherCommandKind.ReplayJog) Continuous = true;
+        // A MIDI controller or HID axis is a fader sweep even when someone learned it raw.
+        if ((ControlId.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase)
+                || ControlId.StartsWith("hid:axis:", StringComparison.OrdinalIgnoreCase))
+            && Command is SwitcherCommandKind.SetTransitionSeconds or SwitcherCommandKind.SetDeviceLevel or SwitcherCommandKind.ReplayJog) Continuous = true;
     }
 
     public override string ToString() =>
@@ -269,6 +302,22 @@ public static class SwitcherCommands
         new(SwitcherCommandKind.StreamStart, "Start stream", "", "Start the configured stream"),
         new(SwitcherCommandKind.StreamStop, "Stop stream", "", "Stop the configured stream"),
         new(SwitcherCommandKind.ReplayStepBack, "Step replay back", "", "Each press moves the Replay Switch fill further back from live by the step in seconds (default 5). Two presses = 10 s back, four presses = 20 s back."),
+        new(SwitcherCommandKind.ReplayStepForward, "Step replay forward", "", "Move the replay playhead toward live by the step in seconds (default 5) toward the live edge."),
+        new(SwitcherCommandKind.ReplayPlayPause, "Play / pause replay", "", "Toggle replay playback in the Replay Booth (and the active replay desk)"),
+        new(SwitcherCommandKind.ReplayReturnToLive, "Stop replay / return to live", "", "Pause the replay and move to the live edge"),
+        new(SwitcherCommandKind.ReplayFrameBack, "Replay one frame back", "", "Step the replay playhead back one frame (older)"),
+        new(SwitcherCommandKind.ReplayFrameForward, "Replay one frame forward", "", "Step the replay playhead forward one frame (toward live)"),
+        new(SwitcherCommandKind.ReplayFieldBack, "Replay one field back", "", "Step the replay playhead back one field (half a frame)"),
+        new(SwitcherCommandKind.ReplayFieldForward, "Replay one field forward", "", "Step the replay playhead forward one field (half a frame)"),
+        new(SwitcherCommandKind.ReplayMarkIn, "Replay mark IN", "", "Mark the current replay playhead as the in-point"),
+        new(SwitcherCommandKind.ReplayMarkOut, "Replay mark OUT", "", "Mark the current replay playhead as the out-point"),
+        new(SwitcherCommandKind.ReplayPreviousMark, "Jump to older replay mark", "", "Jump the replay playhead to the older mark"),
+        new(SwitcherCommandKind.ReplayNextMark, "Jump to newer replay mark", "", "Jump the replay playhead to the newer mark"),
+        new(SwitcherCommandKind.ReplayTake, "Replay Switch TAKE", "", "Take the Replay Switch target fill to air"),
+        new(SwitcherCommandKind.ReplayClear, "Replay Switch CLEAR", "", "Clear the on-air replay and return to the published layout"),
+        new(SwitcherCommandKind.ReplayJog, "Jog / scrub replay", "", "Continuous axis: center (0.5) is still, above 0.5 moves toward live, below 0.5 moves back. Sweep max sets the seconds per full deflection; use a fader or joystick axis."),
+        new(SwitcherCommandKind.ReplayPreviousCamera, "Previous replay camera", "", "Load the previous replay camera on the Replay Booth / Replay Switch"),
+        new(SwitcherCommandKind.ReplayNextCamera, "Next replay camera", "", "Load the next replay camera on the Replay Booth / Replay Switch"),
         new(SwitcherCommandKind.SetReplayCamera, "Replay camera", "cameras", "Load a camera into a Replay Switch fill (second target picks A–L; empty uses the fill on the desk)", "replay-fills"),
         new(SwitcherCommandKind.SetCameraSwitchCamera, "Camera Switch camera", "cameras", "Load a camera into a Camera Switch fill (second target picks A–L; empty uses the fill on the desk)", "camera-fills"),
         new(SwitcherCommandKind.SetLayoutState, "Change layout state", "layout-states", "Take a saved layout state on air (second target picks the layout; empty uses the display's layout)", "layouts"),
@@ -297,8 +346,10 @@ public static class SwitcherCommands
         if (binding.LedLabel.Length > 0) text = $"[{binding.LedLabel}] " + text;
         if (binding.Command == SwitcherCommandKind.SetTransitionSeconds && binding.ScaleMax > 0)
             text += $" ({binding.ScaleMax:0.##} s sweep)";
-        if (binding.Command == SwitcherCommandKind.ReplayStepBack)
+        if (binding.Command is SwitcherCommandKind.ReplayStepBack or SwitcherCommandKind.ReplayStepForward)
             text += $" ({(binding.Value > 0 ? binding.Value : 5):0.##} s per press)";
+        if (binding.Command == SwitcherCommandKind.ReplayJog && binding.ScaleMax > 0)
+            text += $" ({binding.ScaleMax:0.##} s sweep)";
         if (binding.BypassPreview) text += " · direct (skip preview)";
         if (binding.Invert) text += " · inverted";
         return text;
@@ -850,6 +901,51 @@ public static class SwitcherProfiles
         return profile;
     }
 
+    /// <summary>A gamepad or joystick mapped directly to the replay desk instead of the switcher buses.</summary>
+    static SwitcherProfile GenericHidReplayProfile()
+    {
+        var profile = new SwitcherProfile
+        {
+            Id = "generic-hid-replay",
+            Name = "USB HID replay controller · gamepad / joystick",
+            Vendor = SwitcherVendor.GenericMidi,
+            Description = "A connected USB gamepad, joystick, HOTAS or button box mapped to replay: buttons 1-16 cover play/pause, stop/live, frame and field steps, mark IN/OUT, mark jumps, camera previous/next, take, clear and 5-second steps; axes 1-4 jog/scrub the replay (center is still, high moves toward live, low moves back). Every hid:btn:<n> and hid:axis:<n> can be learned or rebound. The Replay Booth also reads a gamepad directly when it is open."
+        };
+        var buttons = new (string Label, SwitcherCommandKind Command, double Value)[]
+        {
+            ("PLAY / PAUSE", SwitcherCommandKind.ReplayPlayPause, 0),
+            ("STOP / LIVE", SwitcherCommandKind.ReplayReturnToLive, 0),
+            ("FRAME ◀", SwitcherCommandKind.ReplayFrameBack, 0),
+            ("FRAME ▶", SwitcherCommandKind.ReplayFrameForward, 0),
+            ("MARK IN", SwitcherCommandKind.ReplayMarkIn, 0),
+            ("MARK OUT", SwitcherCommandKind.ReplayMarkOut, 0),
+            ("PREV CAM", SwitcherCommandKind.ReplayPreviousCamera, 0),
+            ("NEXT CAM", SwitcherCommandKind.ReplayNextCamera, 0),
+            ("TAKE", SwitcherCommandKind.ReplayTake, 0),
+            ("CLEAR", SwitcherCommandKind.ReplayClear, 0),
+            ("FIELD ◀", SwitcherCommandKind.ReplayFieldBack, 0),
+            ("FIELD ▶", SwitcherCommandKind.ReplayFieldForward, 0),
+            ("MARK ◀", SwitcherCommandKind.ReplayPreviousMark, 0),
+            ("MARK ▶", SwitcherCommandKind.ReplayNextMark, 0),
+            ("STEP ◀ 5s", SwitcherCommandKind.ReplayStepBack, 5),
+            ("STEP ▶ 5s", SwitcherCommandKind.ReplayStepForward, 5)
+        };
+        for (var index = 0; index < buttons.Length; index++)
+        {
+            var id = $"hid:btn:{index + 1}";
+            var entry = buttons[index];
+            profile.Controls.Add(Button(id, entry.Label, index / 8, index % 8, $"HID button {index + 1} · {entry.Label}"));
+            profile.DefaultBindings.Add(Bind(id, entry.Command, value: entry.Value));
+        }
+        for (var axis = 1; axis <= 4; axis++)
+        {
+            var id = $"hid:axis:{axis}";
+            profile.Controls.Add(Fader(id, $"AXIS {axis} · JOG", 2, axis - 1, $"HID axis {axis} scrubs the replay; center is still, high moves toward live"));
+            profile.DefaultBindings.Add(Bind(id, SwitcherCommandKind.ReplayJog, scaleMax: 1));
+        }
+        return profile;
+    }
+
     static SwitcherProfile KeyboardProfile()
     {
         var profile = new SwitcherProfile
@@ -1058,6 +1154,7 @@ public static class SwitcherProfiles
         StreamDeckPlusProfile(),
         LoupedeckProfile(),
         GenericHidProfile(),
+        GenericHidReplayProfile(),
         KeyboardProfile()
     ];
 
@@ -1189,9 +1286,12 @@ public sealed class SwitcherConsoleRouter
         var profileControl = document.Profile.Control(key);
         var isRawMidiCc = profileControl is null
             && key.StartsWith("midi:cc:", StringComparison.OrdinalIgnoreCase);
-        // A learned MIDI controller is a fader, not a button, so a continuous command can sweep on
-        // every movement. Learned pads/notes stay on the button press edge.
-        var kind = profileControl?.Kind ?? (isRawMidiCc ? SwitcherControlKind.Fader : SwitcherControlKind.Button);
+        var isLearnedHidAxis = profileControl is null
+            && key.StartsWith("hid:axis:", StringComparison.OrdinalIgnoreCase);
+        // A learned MIDI controller or USB HID axis is a fader, not a button, so a continuous
+        // command can sweep on every movement. Learned pads/buttons stay on the press edge.
+        var kind = profileControl?.Kind
+            ?? (isRawMidiCc || isLearnedHidAxis ? SwitcherControlKind.Fader : SwitcherControlKind.Button);
         var normalized = profileControl is not null ? profileControl.Normalize(value) : Math.Clamp(value, 0, 1);
         // Accept raw 0..127 and 0..16383 values from a MIDI callback or line protocol as well as an
         // already normalized 0..1 lever position. A profile fader whose declared range is 0..1 must
@@ -1238,9 +1338,17 @@ public sealed class SwitcherConsoleRouter
             // SetTransitionSeconds and SetDeviceLevel are always sweeps, even on a learned CC fader
             // that was saved before the continuous flag was added.
             var sweepCommand = binding.Command is SwitcherCommandKind.SetTransitionSeconds
-                or SwitcherCommandKind.SetDeviceLevel;
+                or SwitcherCommandKind.SetDeviceLevel or SwitcherCommandKind.ReplayJog;
             if (kind == SwitcherControlKind.Fader && (binding.Continuous || sweepCommand))
             {
+                if (binding.Command == SwitcherCommandKind.ReplayJog)
+                {
+                    // Center of a joystick axis is 0.5. Map the axis to a signed scrub amount,
+                    // positive toward live and negative back; ScaleMax scales the full deflection.
+                    var span = binding.ScaleMax > 0 ? binding.ScaleMax : 1.0;
+                    results.Add(Build(binding, effective, (effective - 0.5) * 2.0 * span, source, key));
+                    continue;
+                }
                 var swept = binding.Value + effective * (binding.ScaleMax > 0 ? binding.ScaleMax : 0);
                 results.Add(Build(binding, effective, swept, source, key));
                 continue;

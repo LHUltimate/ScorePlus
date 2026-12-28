@@ -446,11 +446,13 @@ internal static class ScorebugRender
                 ImageCache.AddOrUpdate(image, entry);
                 if (exists)
                 {
-                    try { image.Source = LoadLogo(path); } catch { }
+                    // Animated GIFs play through their own controller; still images use LoadLogo.
+                    AnimatedGif.Apply(image, path);
                 }
                 else
                 {
                     // Removing a team logo must take it off the graphic now, not after a rebuild.
+                    AnimatedGif.Clear(image);
                     image.Source = null;
                 }
                 break;
@@ -1217,14 +1219,18 @@ public sealed class ScorebugLogoView : Grid
             // disk on every clock tick in every view that draws it.
             if (!string.Equals(_loadedPath, path, StringComparison.OrdinalIgnoreCase) || _loadedTicks != ticks)
             {
-                try
+                found = AnimatedGif.Apply(_image, path);
+                if (found)
                 {
-                    _image.Source = ScorebugRender.LoadLogo(path);
                     _loadedPath = path;
                     _loadedTicks = ticks;
-                    found = true;
                 }
-                catch { _image.Source = null; _loadedPath = ""; _loadedTicks = -1; _updateSignature = ""; }
+                else
+                {
+                    _loadedPath = "";
+                    _loadedTicks = -1;
+                    _updateSignature = "";
+                }
             }
             else
             {
@@ -1234,6 +1240,7 @@ public sealed class ScorebugLogoView : Grid
         else
         {
             // Removing a team logo clears the picture now, without rebuilding the graphic.
+            AnimatedGif.Clear(_image);
             _image.Source = null;
             _loadedPath = "";
             _loadedTicks = -1;
@@ -2471,7 +2478,12 @@ public sealed class ScorebugIconView : Grid
         {
             _customText.Text = string.Empty;
             _customImagePath = "";
-            if (_customImage is not null) { _customImage.Source = null; _customImage.Visibility = Visibility.Collapsed; }
+            if (_customImage is not null)
+            {
+                AnimatedGif.Clear(_customImage);
+                _customImage.Source = null;
+                _customImage.Visibility = Visibility.Collapsed;
+            }
             _customHost.Background = Brushes.Transparent;
             return;
         }
@@ -2486,13 +2498,14 @@ public sealed class ScorebugIconView : Grid
             {
                 if (!string.Equals(_customImagePath, imagePath, StringComparison.OrdinalIgnoreCase))
                 {
-                    try { _customImage.Source = ScorebugRender.LoadLogo(imagePath); _customImagePath = imagePath; }
-                    catch { _customImage.Source = null; _customImagePath = ""; hasImage = false; }
+                    hasImage = AnimatedGif.Apply(_customImage, imagePath);
+                    _customImagePath = hasImage ? imagePath : "";
                 }
                 _customImage.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
             }
             else
             {
+                AnimatedGif.Clear(_customImage);
                 _customImage.Source = null;
                 _customImagePath = "";
                 _customImage.Visibility = Visibility.Collapsed;

@@ -23,7 +23,12 @@ public sealed class ScorebugCanvasView : Grid
     readonly Func<ScorebugLayout> _layoutProvider;
     // The layouts above this feed, so a live-layout element cannot contain itself.
     readonly HashSet<string> _layoutChain;
-    readonly Canvas _canvas = new() { Background=new SolidColorBrush(Color.FromRgb(9,16,24)), ClipToBounds=true };
+    readonly Canvas _canvas = new() { Background = Brushes.Transparent, ClipToBounds = true };
+    // The layout backdrop sits below the master video layers; the artwork canvas sits above them.
+    // Keeping the master layers between the two means a layout hand-over only transforms the
+    // artwork and backdrop, never the MASTER A/B video.
+    readonly Border _backdrop = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+    readonly Grid _masterHost = new() { IsHitTestVisible = false, ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     // Everything the view draws sits on this stage, so a layout hand-over can hold the outgoing
     // artwork on top of the incoming one while it slides or dissolves away.
     readonly Grid _stage = new() { ClipToBounds = true };
@@ -103,10 +108,20 @@ public sealed class ScorebugCanvasView : Grid
     public static bool SuppressTransitions { get; set; }
     readonly Viewbox _viewbox;
     readonly Dictionary<string, (FrameworkElement Host, FrameworkElement Content)> _visuals = [];
-    // Full-display video layers for the MASTER A and MASTER B tags. They sit behind the artwork
-    // (above only the layout backdrop) and follow MediaPlayback like a tagged video box, so no
-    // layout box is needed and every scorebug layer stays visible over the video.
-    readonly Dictionary<string, (Border Host, VideoSurface Surface)> _masterLayers = new(StringComparer.OrdinalIgnoreCase);
+    // Full-display video layers for the MASTER A and MASTER B tags. They sit in _masterHost, above
+    // the layout backdrop and below the artwork canvas, so layout hand-overs never transform them.
+    sealed class MasterLayer
+    {
+        public required Border Host { get; init; }
+        public required VideoSurface Surface { get; init; }
+        public Action? PictureHandler { get; set; }
+        public int Order { get; set; }
+    }
+    readonly Dictionary<string, MasterLayer> _masterLayers = new(StringComparer.OrdinalIgnoreCase);
+    // The master tag currently visible, so switching MASTER A to MASTER B can hold the old picture
+    // over the cut until the new master surface has a decoded frame.
+    string _masterShownTag = "";
+    bool _syncingMasterLayers;
     // Hosts whose transform or opacity is owned by a running hand-over; the value painter must not
     // snap them back to the design pose during the take.
     readonly HashSet<string> _swapAnimatedIds = new(StringComparer.OrdinalIgnoreCase);
@@ -175,6 +190,8 @@ public sealed class ScorebugCanvasView : Grid
         _layoutProvider = layoutProvider ?? (publishedLayout ? () => _catalog.PublishedLayout : () => _catalog.Layout);
         _stateProvider=stateProvider??(()=>_engine.State);
         _playback=playback;_muteVideo=muteVideo;_onAirVideo=onAirVideo;_transparentBackdrop=transparentBackdrop;
+        _stage.Children.Add(_backdrop);
+        _stage.Children.Add(_masterHost);
         _stage.Children.Add(_canvas);
         _viewbox=new Viewbox { Stretch=fillBox?Stretch.Fill:Stretch.Uniform, Child=_stage };
         // The whole artwork is drawn at design size and scaled by this Viewbox. High-quality bitmap
@@ -297,90 +314,172 @@ public sealed class ScorebugCanvasView : Grid
 
     /// <summary>
     /// Keeps the full-display MASTER A / MASTER B video layers at the layout's design size. A clip
-    /// carrying either tag fills the canvas with no tagged video box in the layout; the layer is
-    /// transparent while nothing on that channel is cued, so it never changes an ordinary show.
+    /// carrying either tag fills the display with no tagged video box in the layout. The layers live
+    /// between the layout backdrop and the artwork canvas, so layout hand-overs never transform them.
     /// </summary>
     void SyncMasterLayers(ScorebugLayout layout, List<UIElement> live)
     {
-        if (_playback is null) return;
-        // Each display chooses whether MASTER A / MASTER B cover its whole screen. With the toggle
-        // off, those clips only show inside layout video boxes tagged MASTER A or MASTER B.
-        var masterDisplay = _displayId is not null ? _catalog.FindDisplay(_displayId) : null;
-        masterDisplay ??= _catalog.FindDisplayOfLayout(layout.Id);
-        if (masterDisplay is not null && !masterDisplay.MasterFullFrame)
+        if (_playback is null || _syncingMasterLayers) return;
+        _syncingMasterLayers = true;
+        try
         {
-            foreach (var (_, stale) in _masterLayers.ToArray())
+            // Each display chooses whether MASTER A / MASTER B cover its whole screen. With the
+            // toggle off, those clips only show inside layout video boxes tagged MASTER A/B.
+            var masterDisplay = _displayId is not null ? _catalog.FindDisplay(_displayId) : null;
+            masterDisplay ??= _catalog.FindDisplayOfLayout(layout.Id);
+            if (masterDisplay is not null && !masterDisplay.MasterFullFrame)
             {
-                _canvas.Children.Remove(stale.Host);
-                stale.Surface.Dispose();
+                RemoveAllMasterLayers();
+                return;
             }
-            _masterLayers.Clear();
-            return;
-        }
-        var width = Math.Max(1, layout.Width);
-        var height = Math.Max(1, layout.Height);
-        var orders = new int[MediaLibrary.MasterTags.Length];
-        for (var index = 0; index < orders.Length; index++)
-            orders[index] = _playback.MasterOrder(MediaLibrary.MasterTags[index], preview: _muteVideo && !_onAirVideo);
-        // On a full-screen display only the newest master channel stays on video: taking MASTER A
-        // takes MASTER B off video, and the other way round. With the toggle off, layout boxes
-        // tagged MASTER A and MASTER B can show both masters at the same time.
-        var keep = ScorebugDisplay.FullFrameMasterIndex(masterDisplay?.MasterFullFrame ?? true, orders);
-        for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)
-        {
-            var tag = MediaLibrary.MasterTags[index];
-            // Only build a full-display layer while a clip for that master channel is cued, so an
-            // ordinary show keeps exactly the video surfaces its layout defines.
-            var order = orders[index];
-            if (order <= 0 || index != keep)
+            var width = Math.Max(1, layout.Width);
+            var height = Math.Max(1, layout.Height);
+            var orders = new int[MediaLibrary.MasterTags.Length];
+            for (var index = 0; index < orders.Length; index++)
+                orders[index] = _playback.MasterOrder(MediaLibrary.MasterTags[index], preview: _muteVideo && !_onAirVideo);
+            // On a full-screen display only the newest master channel stays on video: taking MASTER A
+            // takes MASTER B off video, and the other way round. With the toggle off, layout boxes
+            // tagged MASTER A and MASTER B can show both masters at the same time.
+            var keep = ScorebugDisplay.FullFrameMasterIndex(masterDisplay?.MasterFullFrame ?? true, orders);
+            var targetTag = keep >= 0 && keep < MediaLibrary.MasterTags.Length ? MediaLibrary.MasterTags[keep] : "";
+            var activeTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)
             {
-                if (_masterLayers.Remove(tag, out var stale))
+                var tag = MediaLibrary.MasterTags[index];
+                var order = orders[index];
+                // Only build a full-display layer while a clip for that master channel is cued, so an
+                // ordinary show keeps exactly the video surfaces its layout defines.
+                if (order <= 0) continue;
+                activeTags.Add(tag);
+                var item = new ScorebugElement
                 {
-                    _canvas.Children.Remove(stale.Host);
-                    stale.Surface.Dispose();
-                }
-                continue;
-            }
-            var item = new ScorebugElement
-            {
-                Name = tag,
-                Kind = ScorebugElementKind.Video,
-                MediaTag = tag,
-                X = 0, Y = 0, Width = width, Height = height,
-                // Fill the entire display (cover, cropping evenly) rather than letterboxing.
-                PreserveVideoAspect = false,
-                Opacity = 1,
-                Visible = true
-            };
-            if (!_masterLayers.TryGetValue(tag, out var layer))
-            {
-                var surface = new VideoSurface(item, _playback, _muteVideo, showPlaceholder: false, onAir: _onAirVideo);
-                var host = new Border
-                {
-                    Child = surface,
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    ClipToBounds = true,
-                    IsHitTestVisible = false
+                    Name = tag,
+                    Kind = ScorebugElementKind.Video,
+                    MediaTag = tag,
+                    X = 0, Y = 0, Width = width, Height = height,
+                    // Fill the entire display (cover, cropping evenly) rather than letterboxing.
+                    PreserveVideoAspect = false,
+                    Opacity = 1,
+                    Visible = true
                 };
-                layer = (host, surface);
-                _masterLayers[tag] = layer;
-                _canvas.Children.Add(host);
+                if (!_masterLayers.TryGetValue(tag, out var layer))
+                {
+                    var surface = new VideoSurface(item, _playback, _muteVideo, showPlaceholder: false, onAir: _onAirVideo);
+                    var host = new Border
+                    {
+                        Child = surface,
+                        Background = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        ClipToBounds = true,
+                        IsHitTestVisible = false,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Width = width,
+                        Height = height
+                    };
+                    layer = new MasterLayer { Host = host, Surface = surface };
+                    layer.PictureHandler = () =>
+                    {
+                        if (_disposed) return;
+                        // The incoming master has its first frame: swap the held outgoing picture
+                        // out now, with no gap to black.
+                        SyncMasterLayers(Layout, []);
+                    };
+                    surface.PictureChanged += layer.PictureHandler;
+                    _masterLayers[tag] = layer;
+                    _masterHost.Children.Add(host);
+                }
+                layer.Order = order;
+                layer.Host.Width = width;
+                layer.Host.Height = height;
+                layer.Host.Visibility = Visibility.Collapsed;
+                // Both surfaces stay alive while their channel is cued, so switching back to a
+                // master that was just playing shows its running picture immediately.
+                Panel.SetZIndex(layer.Host, index + Math.Clamp(order, 0, 99) * 2);
+                RenderOptions.SetBitmapScalingMode(layer.Host, BitmapScalingMode.HighQuality);
+                layer.Surface.SetElement(item);
+            }
+
+            if (targetTag.Length == 0)
+            {
+                _masterShownTag = "";
+                DisposeInactiveMasterLayers(activeTags, "");
+                return;
+            }
+            if (!_masterLayers.TryGetValue(targetTag, out var target))
+            {
+                _masterShownTag = "";
+                DisposeInactiveMasterLayers(activeTags, "");
+                return;
+            }
+
+            // Hold the previously visible master picture over the cut until the new master surface
+            // has a real frame. This is what removes the black flash when switching A to B. The
+            // previous channel may already have order 0 (its cue stopped as B started), so keep it
+            // by name until B paints its first frame instead of requiring it to be active.
+            var coverTag = "";
+            if (!string.Equals(_masterShownTag, targetTag, StringComparison.OrdinalIgnoreCase)
+                && _masterShownTag.Length > 0
+                && _masterLayers.TryGetValue(_masterShownTag, out var previous)
+                && previous.Surface.HasPicture)
+                coverTag = _masterShownTag;
+
+            if (target.Surface.HasPicture)
+            {
+                // The incoming master already has pixels: show it and hide every other layer.
+                foreach (var pair in _masterLayers)
+                    pair.Value.Host.Visibility = string.Equals(pair.Key, targetTag, StringComparison.OrdinalIgnoreCase)
+                        ? Visibility.Visible : Visibility.Collapsed;
+                _masterShownTag = targetTag;
+                coverTag = "";
+            }
+            else if (coverTag.Length > 0)
+            {
+                // Show the outgoing master only; the incoming surface stays collapsed until its
+                // PictureChanged event reports real pixels, then this method runs again.
+                foreach (var pair in _masterLayers)
+                    pair.Value.Host.Visibility = string.Equals(pair.Key, coverTag, StringComparison.OrdinalIgnoreCase)
+                        ? Visibility.Visible : Visibility.Collapsed;
             }
             else
             {
-                layer.Surface.SetElement(item);
+                // First cue with no previous picture: let the surface show as soon as it can. It
+                // has a transparent host, so a delayed decoder shows the layout, not a black plate.
+                foreach (var pair in _masterLayers)
+                    pair.Value.Host.Visibility = string.Equals(pair.Key, targetTag, StringComparison.OrdinalIgnoreCase)
+                        ? Visibility.Visible : Visibility.Collapsed;
+                _masterShownTag = targetTag;
             }
-            layer.Host.Width = width;
-            layer.Host.Height = height;
-            Canvas.SetLeft(layer.Host, 0);
-            Canvas.SetTop(layer.Host, 0);
-            // Master video sits behind every layout element (artwork uses z-index 0 and up), but
-            // above the canvas backdrop. Newer master cues sit above older ones when both channels
-            // are on air, while all values stay negative so no artwork can be covered.
-            Panel.SetZIndex(layer.Host, -1000 + index + Math.Clamp(order, 0, 99) * 2);
-            RenderOptions.SetBitmapScalingMode(layer.Host, BitmapScalingMode.HighQuality);
-            if (!live.Contains(layer.Host)) live.Add(layer.Host);
+            DisposeInactiveMasterLayers(activeTags, coverTag);
+        }
+        finally
+        {
+            _syncingMasterLayers = false;
+        }
+    }
+
+    void RemoveAllMasterLayers()
+    {
+        foreach (var layer in _masterLayers.Values)
+        {
+            if (layer.PictureHandler is not null) layer.Surface.PictureChanged -= layer.PictureHandler;
+            _masterHost.Children.Remove(layer.Host);
+            layer.Surface.Dispose();
+        }
+        _masterLayers.Clear();
+        _masterShownTag = "";
+    }
+
+    void DisposeInactiveMasterLayers(HashSet<string> activeTags, string keepCover)
+    {
+        foreach (var pair in _masterLayers.ToArray())
+        {
+            if (activeTags.Contains(pair.Key)
+                || string.Equals(pair.Key, keepCover, StringComparison.OrdinalIgnoreCase)) continue;
+            if (pair.Value.PictureHandler is not null) pair.Value.Surface.PictureChanged -= pair.Value.PictureHandler;
+            _masterHost.Children.Remove(pair.Value.Host);
+            pair.Value.Surface.Dispose();
+            _masterLayers.Remove(pair.Key);
         }
     }
 
@@ -507,9 +606,13 @@ public sealed class ScorebugCanvasView : Grid
         if (layout.Elements.Any(element => element.ClockDecimals > 0)) _engine.ClockDecimalsInUse = true;
         ClearValuePieces();
         _stage.Width=layout.Width;_stage.Height=layout.Height;
+        _backdrop.Width=layout.Width;_backdrop.Height=layout.Height;
+        _masterHost.Width=layout.Width;_masterHost.Height=layout.Height;
         _canvas.Width=layout.Width;_canvas.Height=layout.Height;
         // The artwork backdrop belongs to the layout, so a green-screen design and the studio agree.
-        _canvas.Background=_transparentBackdrop?Brushes.Transparent:ScorebugRender.ParseBrush(layout.Background);
+        // It is a separate layer under the master host; the artwork canvas itself is transparent.
+        _backdrop.Background=_transparentBackdrop?Brushes.Transparent:ScorebugRender.ParseBrush(layout.Background);
+        _canvas.Background=Brushes.Transparent;
         var live=new List<UIElement>();
         var zIndex=0;
         foreach(var item in layout.Elements)
@@ -621,7 +724,9 @@ public sealed class ScorebugCanvasView : Grid
         catch{return layout;}
     }
 
-    /// <summary>A still of exactly what this feed is showing right now, used as the outgoing frame.</summary>
+    /// <summary>A still of the layout artwork only, used as the outgoing frame. The backdrop and the
+    /// MASTER A/B layers are deliberately left out so a layout hand-over never moves the master
+    /// video and never paints an opaque layout over it.</summary>
     RenderTargetBitmap? CaptureCanvas()
     {
         try
@@ -695,17 +800,94 @@ public sealed class ScorebugCanvasView : Grid
         var height=Math.Max(1,_canvas.Height);
         var duration=TimeSpan.FromSeconds(seconds);
         var easing=new CubicEase{EasingMode=EasingMode.EaseInOut};
+        // Door opening and door closing both split the outgoing artwork down the middle and move
+        // the two leaves like doors. The master video host is outside the artwork canvas, so the
+        // doors only ever cover or reveal layout artwork.
+        if(transition is LayoutTransition.DoorOpen or LayoutTransition.DoorClose)
+        {
+            var pixelWidth=Math.Max(1,(int)Math.Round(width));
+            var pixelHeight=Math.Max(1,(int)Math.Round(height));
+            var half=Math.Max(1,pixelWidth/2);
+            var right=Math.Max(1,pixelWidth-half);
+            var leftHalf=new CroppedBitmap(outgoing,new Int32Rect(0,0,half,Math.Min(pixelHeight,outgoing.PixelHeight)));
+            var rightHalf=new CroppedBitmap(outgoing,new Int32Rect(half,0,Math.Max(1,Math.Min(right,outgoing.PixelWidth-half)),Math.Min(pixelHeight,outgoing.PixelHeight)));
+            leftHalf.Freeze();rightHalf.Freeze();
+            var doors=new Canvas{Width=width,Height=height,IsHitTestVisible=false};
+            var left=new Image{Source=leftHalf,Width=half,Height=height,Stretch=Stretch.Fill};
+            var rightImage=new Image{Source=rightHalf,Width=right,Height=height,Stretch=Stretch.Fill};
+            RenderOptions.SetBitmapScalingMode(left,BitmapScalingMode.HighQuality);
+            RenderOptions.SetBitmapScalingMode(rightImage,BitmapScalingMode.HighQuality);
+            Canvas.SetLeft(left,0);Canvas.SetLeft(rightImage,half);
+            doors.Children.Add(left);doors.Children.Add(rightImage);
+            var leftMove=new TranslateTransform();var rightMove=new TranslateTransform();
+            left.RenderTransform=leftMove;rightImage.RenderTransform=rightMove;
+            var leftFrom=transition==LayoutTransition.DoorOpen?0:(double)-half;
+            var leftTo=transition==LayoutTransition.DoorOpen?(double)-half:0;
+            var rightFrom=transition==LayoutTransition.DoorOpen?0:(double)half;
+            var rightTo=transition==LayoutTransition.DoorOpen?(double)half:0;
+            leftMove.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(leftFrom,leftTo,duration){EasingFunction=easing});
+            rightMove.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(rightFrom,rightTo,duration){EasingFunction=easing});
+            if(transition==LayoutTransition.DoorClose)
+                doors.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(1,0,duration){EasingFunction=easing});
+            _stage.Children.Add(doors);
+            _swapOverlay=doors;
+            StartSwapTimer(seconds,() => { if(ReferenceEquals(_swapOverlay,doors)) FinishSwap(); });
+            return;
+        }
         var overlay=new Image{Source=outgoing,Width=width,Height=height,Stretch=Stretch.Fill,IsHitTestVisible=false};
         RenderOptions.SetBitmapScalingMode(overlay,BitmapScalingMode.HighQuality);
-        var leaving=new TranslateTransform();
-        var arriving=new TranslateTransform();
-        overlay.RenderTransform=leaving;
-        _canvas.RenderTransform=arriving;
         _stage.Children.Add(overlay);
         _swapOverlay=overlay;
         // A newer hand-over removes this overlay and starts its own; this callback must not then
         // tear that newer one down when its animation finishes in the background.
         void Finish(){ if(ReferenceEquals(_swapOverlay,overlay)) FinishSwap(); }
+        if(transition==LayoutTransition.CrossFade)
+        {
+            // Both layouts fade at once instead of only the outgoing one dissolving away. The
+            // backdrop fades with the artwork; the master host is not touched, so MASTER A/B keeps
+            // playing without moving or fading.
+            _backdrop.Opacity=0;
+            _backdrop.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,duration){EasingFunction=easing});
+            _canvas.Opacity=0;
+            _canvas.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(0,1,duration){EasingFunction=easing});
+            var crossFade=new DoubleAnimation(1,0,duration){EasingFunction=easing};
+            crossFade.Completed+=(_,_)=>Finish();
+            overlay.BeginAnimation(UIElement.OpacityProperty,crossFade);
+            return;
+        }
+        if(transition==LayoutTransition.Flip)
+        {
+            overlay.RenderTransformOrigin=new Point(0.5,0.5);
+            var flipOut=new ScaleTransform(1,1);
+            overlay.RenderTransform=flipOut;
+            var half=TimeSpan.FromSeconds(seconds/2);
+            var turnOut=new DoubleAnimation(1,0,half){EasingFunction=easing};
+            turnOut.Completed+=(_,_) =>
+            {
+                if(!ReferenceEquals(_swapOverlay,overlay))return;
+                overlay.Opacity=0;
+                _canvas.RenderTransformOrigin=new Point(0.5,0.5);
+                var flipIn=new ScaleTransform(0,1);
+                _canvas.RenderTransform=flipIn;
+                flipIn.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(0,1,half){EasingFunction=easing});
+            };
+            flipOut.BeginAnimation(ScaleTransform.ScaleXProperty,turnOut);
+            StartSwapTimer(seconds,Finish);
+            return;
+        }
+        if(transition==LayoutTransition.Wipe)
+        {
+            var wipeClip=new RectangleGeometry(new Rect(0,0,width,height));
+            overlay.Clip=wipeClip;
+            var reveal=new RectAnimation{From=new Rect(0,0,width,height),To=new Rect(width,0,0,height),Duration=duration,EasingFunction=easing};
+            reveal.Completed+=(_,_)=>Finish();
+            wipeClip.BeginAnimation(RectangleGeometry.RectProperty,reveal);
+            return;
+        }
+        var leaving=new TranslateTransform();
+        var arriving=new TranslateTransform();
+        overlay.RenderTransform=leaving;
+        _canvas.RenderTransform=arriving;
         // The new artwork moves in from the side the old one moves towards, so the two never overlap
         // in the same place for longer than a frame.
         var arrive=new DoubleAnimation(0,0,duration){EasingFunction=easing};
@@ -797,7 +979,7 @@ public sealed class ScorebugCanvasView : Grid
             var originalOpacity=host.Opacity;
             _swapAnimatedIds.Add(item.Id);
             moving.Add((item,host,original,originalOpacity));
-            if(transition==LayoutTransition.Fade)
+            if(transition is LayoutTransition.Fade or LayoutTransition.CrossFade)
             {
                 // A fade keeps the incoming change invisible until its turn, then brings it up with
                 // the same clock and easing as the outgoing crop, rather than popping in at the end.
@@ -813,6 +995,18 @@ public sealed class ScorebugCanvasView : Grid
             else if(transition==LayoutTransition.Zoom)
             {
                 AttachScale(host,original,0.92,1,duration,easing);
+            }
+            else if(transition is LayoutTransition.DoorOpen or LayoutTransition.DoorClose)
+            {
+                AttachScale(host,original,transition==LayoutTransition.DoorOpen?0.86:1.1,1,duration,easing);
+            }
+            else if(transition==LayoutTransition.Flip)
+            {
+                AttachFlipX(host,original,0,1,duration,easing);
+            }
+            else if(transition==LayoutTransition.Wipe)
+            {
+                AttachTranslate(host,original,-width*0.15,0,0,0,duration,easing);
             }
         }
 
@@ -834,6 +1028,29 @@ public sealed class ScorebugCanvasView : Grid
                 overlay.RenderTransform=scale;
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(1,1.14,duration){EasingFunction=easing});
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(1,1.14,duration){EasingFunction=easing});
+            }
+            else if(transition==LayoutTransition.Flip)
+            {
+                overlay.RenderTransformOrigin=new Point(0.5,0.5);
+                var flip=new ScaleTransform(1,1);
+                overlay.RenderTransform=flip;
+                flip.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(1,0,duration){EasingFunction=easing});
+            }
+            else if(transition is LayoutTransition.DoorOpen or LayoutTransition.DoorClose)
+            {
+                overlay.RenderTransformOrigin=new Point(0.5,0.5);
+                var door=new ScaleTransform(1,1);
+                overlay.RenderTransform=door;
+                var from=transition==LayoutTransition.DoorOpen?1:1.08;
+                var to=transition==LayoutTransition.DoorOpen?1.08:1;
+                door.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(from,to,duration){EasingFunction=easing});
+                door.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(from,to,duration){EasingFunction=easing});
+            }
+            else if(transition==LayoutTransition.Wipe)
+            {
+                var wipe=new TranslateTransform();
+                overlay.RenderTransform=wipe;
+                wipe.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(0,width*0.15,duration){EasingFunction=easing});
             }
             overlay.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(1,0,duration){EasingFunction=easing});
         }
@@ -952,6 +1169,18 @@ public sealed class ScorebugCanvasView : Grid
         host.RenderTransform=group;
         scale.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(from,to,duration){EasingFunction=easing});
         scale.BeginAnimation(ScaleTransform.ScaleYProperty,new DoubleAnimation(from,to,duration){EasingFunction=easing});
+    }
+
+    /// <summary>Wraps an element's own transform with a horizontal card flip that settles at full width.</summary>
+    static void AttachFlipX(FrameworkElement host,Transform original,double from,double to,TimeSpan duration,IEasingFunction easing)
+    {
+        host.RenderTransformOrigin=new Point(0.5,0.5);
+        var flip=new ScaleTransform(from,1);
+        var group=new TransformGroup();
+        if(original is not null&&original!=Transform.Identity)group.Children.Add(original);
+        group.Children.Add(flip);
+        host.RenderTransform=group;
+        flip.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(from,to,duration){EasingFunction=easing});
     }
 
     /// <summary>
@@ -1690,8 +1919,13 @@ public sealed class ScorebugCanvasView : Grid
         }
         MotionPlayback.Stop(_canvas);
         _canvas.BeginAnimation(UIElement.OpacityProperty,null);
+        _canvas.Opacity=1;
         _canvas.RenderTransform=Transform.Identity;
         _canvas.RenderTransformOrigin=new Point(0.5,0.5);
+        _backdrop.BeginAnimation(UIElement.OpacityProperty,null);
+        _backdrop.Opacity=1;
+        _backdrop.RenderTransform=Transform.Identity;
+        _backdrop.RenderTransformOrigin=new Point(0.5,0.5);
     }
 
     /// <summary>
@@ -2756,8 +2990,8 @@ public sealed class ScorebugCanvasView : Grid
             if(visual.Content is ScorebugLayoutFeed feed)feed.Dispose();
         foreach(var surface in _videoSurfaces.Values) surface.Dispose();
         _videoSurfaces.Clear();
-        foreach(var layer in _masterLayers.Values) layer.Surface.Dispose();
-        _masterLayers.Clear();
+        RemoveAllMasterLayers();
+        _masterHost.Children.Clear();
         foreach(var page in _htmlSurfaces.Values) page.Dispose();
         _htmlSurfaces.Clear();
         ReleasePreparedTransition();

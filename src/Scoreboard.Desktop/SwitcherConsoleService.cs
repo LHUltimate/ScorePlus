@@ -76,6 +76,25 @@ public sealed class SwitcherConsoleActions
     /// <summary>Set up a replay further back from live: each press adds the seconds (default 5) to the
     /// Replay Switch fill's rewind point, so two presses is 10 seconds back.</summary>
     public Action<double>? ReplayStepBack { get; set; }
+    /// <summary>Move the replay playhead toward live by the seconds (default 5).</summary>
+    public Action<double>? ReplayStepForward { get; set; }
+    /// <summary>Replay transport and navigation from a console, panel or USB gamepad.</summary>
+    public Action? ReplayPlayPause { get; set; }
+    public Action? ReplayReturnToLive { get; set; }
+    public Action? ReplayFrameBack { get; set; }
+    public Action? ReplayFrameForward { get; set; }
+    public Action? ReplayFieldBack { get; set; }
+    public Action? ReplayFieldForward { get; set; }
+    public Action? ReplayMarkIn { get; set; }
+    public Action? ReplayMarkOut { get; set; }
+    public Action? ReplayPreviousMark { get; set; }
+    public Action? ReplayNextMark { get; set; }
+    public Action? ReplayTake { get; set; }
+    public Action? ReplayClear { get; set; }
+    /// <summary>Continuous signed scrub amount: positive moves toward live, negative moves back.</summary>
+    public Action<double>? ReplayJog { get; set; }
+    public Action? ReplayPreviousCamera { get; set; }
+    public Action? ReplayNextCamera { get; set; }
     /// <summary>Load a camera into a Replay Switch fill (camera target, fill letter or empty for the selected fill).</summary>
     public Action<string, string>? SetReplayCamera { get; set; }
     /// <summary>Load a camera into a Camera Switch fill (camera target, fill letter or empty for the selected fill).</summary>
@@ -156,6 +175,74 @@ public sealed class SwitcherConsoleActions
                     ReplayStepBack(seconds);
                     return $"Replay back {seconds:0.##} s";
                 }
+                case SwitcherCommandKind.ReplayStepForward:
+                {
+                    if (ReplayStepForward is null) return "Replay controller not attached";
+                    var seconds = request.Value > 0 ? request.Value : (request.Binding?.Value > 0 ? request.Binding.Value : 5);
+                    seconds = Math.Clamp(seconds, 0.5, 120);
+                    ReplayStepForward(seconds);
+                    return $"Replay forward {seconds:0.##} s";
+                }
+                case SwitcherCommandKind.ReplayPlayPause:
+                    if (ReplayPlayPause is null) return "Replay controller not attached";
+                    ReplayPlayPause();
+                    break;
+                case SwitcherCommandKind.ReplayReturnToLive:
+                    if (ReplayReturnToLive is null) return "Replay controller not attached";
+                    ReplayReturnToLive();
+                    break;
+                case SwitcherCommandKind.ReplayFrameBack:
+                    if (ReplayFrameBack is null) return "Replay controller not attached";
+                    ReplayFrameBack();
+                    break;
+                case SwitcherCommandKind.ReplayFrameForward:
+                    if (ReplayFrameForward is null) return "Replay controller not attached";
+                    ReplayFrameForward();
+                    break;
+                case SwitcherCommandKind.ReplayFieldBack:
+                    if (ReplayFieldBack is null) return "Replay controller not attached";
+                    ReplayFieldBack();
+                    break;
+                case SwitcherCommandKind.ReplayFieldForward:
+                    if (ReplayFieldForward is null) return "Replay controller not attached";
+                    ReplayFieldForward();
+                    break;
+                case SwitcherCommandKind.ReplayMarkIn:
+                    if (ReplayMarkIn is null) return "Replay controller not attached";
+                    ReplayMarkIn();
+                    break;
+                case SwitcherCommandKind.ReplayMarkOut:
+                    if (ReplayMarkOut is null) return "Replay controller not attached";
+                    ReplayMarkOut();
+                    break;
+                case SwitcherCommandKind.ReplayPreviousMark:
+                    if (ReplayPreviousMark is null) return "Replay controller not attached";
+                    ReplayPreviousMark();
+                    break;
+                case SwitcherCommandKind.ReplayNextMark:
+                    if (ReplayNextMark is null) return "Replay controller not attached";
+                    ReplayNextMark();
+                    break;
+                case SwitcherCommandKind.ReplayTake:
+                    if (ReplayTake is null) return "Replay Switch not attached";
+                    ReplayTake();
+                    break;
+                case SwitcherCommandKind.ReplayClear:
+                    if (ReplayClear is null) return "Replay Switch not attached";
+                    ReplayClear();
+                    break;
+                case SwitcherCommandKind.ReplayJog:
+                    if (ReplayJog is null) return "Replay controller not attached";
+                    ReplayJog(request.Value);
+                    break;
+                case SwitcherCommandKind.ReplayPreviousCamera:
+                    if (ReplayPreviousCamera is null) return "Replay controller not attached";
+                    ReplayPreviousCamera();
+                    break;
+                case SwitcherCommandKind.ReplayNextCamera:
+                    if (ReplayNextCamera is null) return "Replay controller not attached";
+                    ReplayNextCamera();
+                    break;
                 case SwitcherCommandKind.SetReplayCamera:
                     if (SetReplayCamera is null) return "Replay Switch not attached";
                     SetReplayCamera(target, request.Target2 ?? "");
@@ -286,6 +373,8 @@ public sealed class SwitcherConsoleActions
                 label = $"Transition {ParseSeconds(request, target):0.##} s";
             if (request.Command == SwitcherCommandKind.CrossfadeLayout)
                 label = $"Crossfade {Math.Clamp(request.Value, 0, 1) * 100:0}%";
+            if (request.Command == SwitcherCommandKind.ReplayJog)
+                label = $"Replay jog {request.Value:+0.###;-0.###;0}";
             if (request.BypassPreview) label += " · direct";
             return label;
         }

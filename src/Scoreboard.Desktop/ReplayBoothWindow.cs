@@ -187,6 +187,21 @@ public sealed class ReplayBoothWindow : Window
     readonly Border _editor = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(10, 7, 10, 7) };
     readonly Border _transportBar = new() { Padding = new Thickness(12, 8, 12, 10) };
     readonly TextBlock _status = new() { FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA8, 0xB8)), TextWrapping = TextWrapping.Wrap };
+    // USB gamepad / joystick replay input. The shared reader is owned by ReplayControllerInput;
+    // this window attaches while open and shows its toggle and device status in the header.
+    readonly CheckBox _controllerToggle = new()
+    {
+        Content = "GAMEPAD", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0),
+        ToolTip = ReplayControllerInput.MappingText
+    };
+    readonly TextBlock _controllerStatus = new()
+    {
+        Text = "Replay controller", FontSize = 10, VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 8, 0), MaxWidth = 240, TextTrimming = TextTrimming.CharacterEllipsis,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4))
+    };
+    bool _syncingController;
+    double _lastControllerJogAt;
     readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(200) };
     int _selectedIndex = -2;
     readonly Dictionary<int, Image> _tileImages = [];
@@ -271,6 +286,22 @@ public sealed class ReplayBoothWindow : Window
             _booth.Speed = e.NewValue;
             _speedText.Text = $"{_booth.Speed:0.0}×";
         };
+        _syncingController = true;
+        _controllerToggle.IsChecked = ReplayControllerInput.Shared.IsEnabled;
+        _syncingController = false;
+        _controllerToggle.Checked += (_, _) => ControllerToggleChanged();
+        _controllerToggle.Unchecked += (_, _) => ControllerToggleChanged();
+        _controllerToggle.ToolTip = ReplayControllerInput.MappingText;
+        _controllerStatus.ToolTip = ReplayControllerInput.MappingText;
+        ReplayControllerInput.Shared.StatusChanged += OnControllerStatus;
+        OnControllerStatus(ReplayControllerInput.Shared.DeviceSummary);
+        ReplayControllerInput.Shared.Attach(this, HandleControllerAction);
+        Activated += (_, _) =>
+        {
+            ReplayControllerInput.Shared.Activate(this);
+            ReplayControllerInput.Shared.RefreshIfEmpty();
+            OnControllerStatus(ReplayControllerInput.Shared.DeviceSummary);
+        };
         _switchVideoButton.Click += (_, _) => ChooseSwitchVideo();
         _switchVideoClear.Click += (_, _) => SetSwitchVideo(string.Empty);
         _switchVideoCut.LostFocus += (_, _) => CommitSwitchCut();
@@ -331,6 +362,8 @@ public sealed class ReplayBoothWindow : Window
             PreviewSync.Changed -= PreviewChanged;
             _telestration.Changed -= OnTelestrationChanged;
             _telestration.StateChanged -= OnTelestrationStateChanged;
+            ReplayControllerInput.Shared.StatusChanged -= OnControllerStatus;
+            ReplayControllerInput.Shared.Detach(this);
             _tick.Stop();
             _editIdle.Stop();
         };
@@ -344,6 +377,8 @@ public sealed class ReplayBoothWindow : Window
             Focus();
             RefreshUi();
             WakeEditIcon();
+            ReplayControllerInput.Shared.RefreshIfEmpty();
+            OnControllerStatus(ReplayControllerInput.Shared.DeviceSummary);
         };
     }
 
@@ -366,6 +401,8 @@ public sealed class ReplayBoothWindow : Window
         _backButton.Click += (_, _) => ToggleExpanded(false);
         actions.Children.Add(_backButton);
         actions.Children.Add(_editButton);
+        actions.Children.Add(_controllerStatus);
+        actions.Children.Add(_controllerToggle);
         actions.Children.Add(refresh);
         actions.Children.Add(_stoppagePanel);
         DockPanel.SetDock(actions, Dock.Right);
@@ -1278,6 +1315,8 @@ public sealed class ReplayBoothWindow : Window
         _wallTime.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66));
         _stoppageValue.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD2, 0x66));
         _status.Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA8, 0xB8));
+        _controllerToggle.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        _controllerStatus.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         _bigMeta.Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xC4, 0xD2));
         _loupe.BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xD7, 0xA3));
         _seekLabel.Foreground = new SolidColorBrush(Color.FromRgb(0x8F, 0xA0, 0xB4));
@@ -1960,6 +1999,164 @@ public sealed class ReplayBoothWindow : Window
         _status.Text = reason == ReplayLiveReloadReason.PeerUpdate
             ? "WORK TOGETHER · replay desk updated from another machine"
             : "REPLAY BOOTH · replay files reloaded";
+    }
+
+    /// <summary>Updates the gamepad status text and mapping tooltip.</summary>
+    void OnControllerStatus(string status)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => OnControllerStatus(status))); return; }
+        _controllerStatus.Text = string.IsNullOrWhiteSpace(status) ? "Replay controller" : status;
+        var enabled = ReplayControllerInput.Shared.IsEnabled;
+        _controllerStatus.ToolTip = enabled
+            ? ReplayControllerInput.MappingText
+            : "USB replay controller is off. Tick GAMEPAD to scan for a joystick or gamepad.";
+    }
+
+    void ControllerToggleChanged()
+    {
+        if (_syncingController) return;
+        var enabled = _controllerToggle.IsChecked == true;
+        ReplayControllerInput.Shared.IsEnabled = enabled;
+        if (enabled && !ReplayControllerInput.Shared.HasDevices) ReplayControllerInput.Shared.Refresh();
+        OnControllerStatus(ReplayControllerInput.Shared.DeviceSummary);
+        _status.Text = enabled
+            ? "REPLAY CONTROLLER · scanning for a USB gamepad or joystick"
+            : "REPLAY CONTROLLER · off";
+    }
+
+    /// <summary>Handles one gamepad/joystick action from the shared
+    /// <see cref="ReplayControllerInput"/> or a production-switcher binding. Returns false for
+    /// Replay Switch-only actions (Take/Clear) so the main window can route those.</summary>
+    public bool PerformReplayAction(ReplayControllerAction action, double value = 0) => HandleControllerAction(action, value);
+
+    /// <summary>Moves the replay playhead by a signed amount from a production-switcher jog axis:
+    /// positive moves toward live, negative moves back.</summary>
+    public void SeekRelative(double secondsTowardLive)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => SeekRelative(secondsTowardLive))); return; }
+        if (!double.IsFinite(secondsTowardLive) || Math.Abs(secondsTowardLive) < 0.0005) return;
+        if (!_booth.HasReplay) _booth.RefreshBuffer();
+        if (!_booth.HasReplay) return;
+        var depth = Math.Max(0, _booth.Depth);
+        var next = Math.Clamp(_booth.Back - secondsTowardLive, 0, depth);
+        if (Math.Abs(next - _booth.Back) < 0.0005) return;
+        _booth.Seek(next);
+        if (_expanded) RefreshBigView();
+        else RefreshWallFrames();
+        _bigTimeline?.InvalidateVisual();
+        _wallTimeline?.InvalidateVisual();
+    }
+
+    bool HandleControllerAction(ReplayControllerAction action, double value)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => HandleControllerAction(action, value)));
+            return true;
+        }
+        switch (action)
+        {
+            case ReplayControllerAction.PlayPause:
+                _booth.RefreshBuffer();
+                _booth.TogglePlay();
+                RefreshUi();
+                _status.Text = _booth.IsPlaying ? "CONTROLLER · replay playing" : "CONTROLLER · replay paused";
+                return true;
+            case ReplayControllerAction.ReturnToLive:
+                _booth.Seek(0);
+                _booth.Pause();
+                RefreshUi();
+                _status.Text = "CONTROLLER · live edge";
+                return true;
+            case ReplayControllerAction.FrameBack:
+                StepFrame(1);
+                return true;
+            case ReplayControllerAction.FrameForward:
+                StepFrame(-1);
+                return true;
+            case ReplayControllerAction.FieldBack:
+                StepField(1);
+                return true;
+            case ReplayControllerAction.FieldForward:
+                StepField(-1);
+                return true;
+            case ReplayControllerAction.MarkIn:
+                MarkIn();
+                RefreshUi();
+                _status.Text = "CONTROLLER · MARK IN";
+                return true;
+            case ReplayControllerAction.MarkOut:
+                MarkOut();
+                RefreshUi();
+                _status.Text = "CONTROLLER · MARK OUT";
+                return true;
+            case ReplayControllerAction.PreviousCamera:
+                MoveSelection(-1, 0);
+                RefreshUi();
+                _status.Text = $"CONTROLLER · {_booth.SelectedLabel}";
+                return true;
+            case ReplayControllerAction.NextCamera:
+                MoveSelection(1, 0);
+                RefreshUi();
+                _status.Text = $"CONTROLLER · {_booth.SelectedLabel}";
+                return true;
+            case ReplayControllerAction.JumpPreviousMark:
+                JumpMark(1);
+                return true;
+            case ReplayControllerAction.JumpNextMark:
+                JumpMark(-1);
+                return true;
+            case ReplayControllerAction.StepBack:
+            {
+                var seconds = double.IsFinite(value) && value > 0 ? value : 5;
+                _booth.RefreshBuffer();
+                _booth.Step(seconds);
+                RefreshUi();
+                _status.Text = $"CONTROLLER · back {seconds:0.#} s · {_booth.PlayheadReadout}";
+                return true;
+            }
+            case ReplayControllerAction.StepForward:
+            {
+                var seconds = double.IsFinite(value) && value > 0 ? value : 5;
+                _booth.Step(-seconds);
+                RefreshUi();
+                _status.Text = $"CONTROLLER · forward {seconds:0.#} s · {_booth.PlayheadReadout}";
+                return true;
+            }
+            case ReplayControllerAction.Jog:
+                HandleControllerJog(value);
+                return true;
+            default:
+                // TAKE and CLEAR belong to Replay Switch; the main window routes them when this
+                // booth is the focused replay window.
+                return false;
+        }
+    }
+
+    void HandleControllerJog(double rate)
+    {
+        if (!_booth.HasReplay)
+        {
+            _booth.RefreshBuffer();
+            if (!_booth.HasReplay) return;
+        }
+        if (Math.Abs(rate) < 0.02)
+        {
+            _lastControllerJogAt = 0;
+            return;
+        }
+        var now = Environment.TickCount64 / 1000.0;
+        var elapsed = _lastControllerJogAt <= 0 ? 0.04 : Math.Clamp(now - _lastControllerJogAt, 0.005, 0.12);
+        _lastControllerJogAt = now;
+        var depth = Math.Max(0, _booth.Depth);
+        var next = Math.Clamp(_booth.Back - rate * elapsed, 0, depth);
+        if (Math.Abs(next - _booth.Back) < 0.002) return;
+        // Seeking pauses the booth at the new spot, so the stick scrubs frame by frame.
+        _booth.Seek(next);
+        if (_expanded) RefreshBigView();
+        else RefreshWallFrames();
+        _bigTimeline?.InvalidateVisual();
+        _wallTimeline?.InvalidateVisual();
     }
 
     void RefreshUi()

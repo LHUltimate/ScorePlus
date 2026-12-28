@@ -78,16 +78,17 @@ public sealed class VenueControlRuntime : IDisposable
     /// <summary>The live venue runtime, so camera, replay and layout timecodes follow the venue's
     /// own timecode source and zone.</summary>
     public static VenueControlRuntime? Current { get; private set; }
-    public string TimecodeAt(DateTimeOffset? moment = null) =>
-        VenueTimecode.LabelAt(State.Timecode, Timecode, DateTimeOffset.Now, moment);
+    public string TimecodeAt(DateTimeOffset? moment = null, double? fps = null, string? format = null) =>
+        VenueTimecode.LabelAt(State.Timecode, Timecode, DateTimeOffset.Now, moment, fps, format);
     /// <summary>Venue timecode at <paramref name="moment"/> (null = now), for camera and replay
     /// timecode readouts. Uses the open venue runtime when there is one, otherwise the venue's
-    /// default clock settings.</summary>
-    public static string TimecodeFor(DateTimeOffset? moment = null)
+    /// default clock settings. A replay can pass the recorded clip's own fps so the frame field is
+    /// the frame number at that rate (60 fps: 00..59), and a shorter display format is kept.</summary>
+    public static string TimecodeFor(DateTimeOffset? moment = null, double? fps = null, string? format = null)
     {
         var runtime = Current;
-        if (runtime is not null) return runtime.TimecodeAt(moment);
-        return VenueTimecode.LabelAt(new TimecodeSettings(), null, DateTimeOffset.Now, moment);
+        if (runtime is not null) return runtime.TimecodeAt(moment, fps, format);
+        return VenueTimecode.LabelAt(new TimecodeSettings(), null, DateTimeOffset.Now, moment, fps, format);
     }
     public string LastStatus { get; private set; } = "Venue control ready.";
     public VenueMoment? LastMoment { get; private set; }

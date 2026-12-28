@@ -72,6 +72,9 @@ public sealed class ReplaySwitchWindow : Window
     // A shared reload that arrived while this desk's replay was on air waits for CLEAR or RETURN
     // TO LIVE, so the incoming pages never close the decoders under a picture on air.
     bool _pendingSharedReload;
+    // The shared USB gamepad/joystick reader drives this desk while it is focused. "Accept any
+    // controller" attaches here too, so a controller works with only the Replay Switch open.
+    double _lastControllerJogAt;
 
     CutupsWindow? _reviewWindow;
 
@@ -113,9 +116,18 @@ public sealed class ReplaySwitchWindow : Window
         public required ComboBox TagBox { get; init; }
         public required TextBlock Timecode { get; init; }
         public required Button Take { get; init; }
+        public required Button Clear { get; init; }
         public required TextBlock State { get; init; }
         public int CameraIndex { get; set; } = -1;
         public string CameraLabel { get; set; } = "";
+        // False: the fill follows the live camera. True once the operator touches the rewind bar
+        // (or takes/rolls the replay): the fill holds the scrubbed replay until removed or taken.
+        public bool ScrubLocked { get; set; }
+        // Live camera subscription for an untouched fill. Detached while scrubbed so live frames
+        // never overwrite the replay picture.
+        public CameraFeed? LiveFeed { get; set; }
+        public Action<BitmapSource>? LiveHandler { get; set; }
+        public int LiveGeneration { get; set; }
         public double RewindSeconds { get; set; }
         public string Tag { get; set; } = ReplaySelection.DefaultTag;
         public string TransitionKey { get; set; } = "Cut";
@@ -137,7 +149,7 @@ public sealed class ReplaySwitchWindow : Window
     sealed record TransitionChoice(string Key, string Label) { public override string ToString() => Label; }
 
     /// <summary>The order of the hand-over list, so a saved page can pick its row again.</summary>
-    static readonly string[] TransitionKeys = ["Cut", "Fade", "Slide", "Zoom", "Camera"];
+    static readonly string[] TransitionKeys = ["Cut", "Fade", "CrossFade", "Slide", "Zoom", "DoorOpen", "DoorClose", "Flip", "Wipe", "Camera"];
 
     /// <summary>One fill as a page remembers it: the angle, the start point, the tag and the rate.</summary>
     sealed class SavedFill
@@ -148,6 +160,7 @@ public sealed class ReplaySwitchWindow : Window
         public string Tag { get; set; } = ReplaySelection.DefaultTag;
         public string Transition { get; set; } = "Cut";
         public double Speed { get; set; } = 1;
+        public bool Scrubbed { get; set; }
     }
 
     /// <summary>One page of the desk: the two fills on that page and which one the wall loads into
@@ -275,7 +288,13 @@ public sealed class ReplaySwitchWindow : Window
         WindowKeybinds.Attach(this, WindowKeys.ReplaySwitch, RunShortcut);
         PreviewSync.Changed += SharedPreviewChanged;
         ReplayLiveReload.Changed += OnReplayLiveReload;
-        Activated += (_, _) => _preferences = PreferencesStore.Load();
+        ReplayControllerInput.Shared.Attach(this, HandleControllerAction);
+        Activated += (_, _) =>
+        {
+            _preferences = PreferencesStore.Load();
+            ReplayControllerInput.Shared.Activate(this);
+            ReplayControllerInput.Shared.RefreshIfEmpty();
+        };
 
         Loaded += (_, _) =>
         {
@@ -297,9 +316,10 @@ public sealed class ReplaySwitchWindow : Window
             _loaded = false;
             ReplayLiveReload.Changed -= OnReplayLiveReload;
             PreviewSync.Changed -= SharedPreviewChanged;
+            ReplayControllerInput.Shared.Detach(this);
             FlushMarkJournal();
             DetachWall();
-            foreach (var fill in _fills) ClosePreview(fill);
+            foreach (var fill in _fills) { DetachLive(fill); ClosePreview(fill); }
             ReplaySwitchBus.Shared.Clear();
             _rewindPreview.Stop();
             _markJournal.Stop();
@@ -484,10 +504,13 @@ public sealed class ReplaySwitchWindow : Window
             return missing;
         }
         var depth = Math.Max(1, Depth(fill.CameraIndex));
-        fill.Rewind.Maximum = Math.Max(fill.Rewind.Maximum, depth);
-        fill.RewindSeconds = Math.Clamp(fill.RewindSeconds + seconds, 0, fill.Rewind.Maximum);
         _syncingFills = true;
-        try { fill.Rewind.Value = fill.RewindSeconds; }
+        try
+        {
+            fill.Rewind.Maximum = Math.Max(fill.Rewind.Maximum, depth);
+            fill.RewindSeconds = Math.Clamp(fill.RewindSeconds + seconds, 0, fill.Rewind.Maximum);
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
         finally { _syncingFills = false; }
         fill.RewindText.Text = RewindLabel(fill);
         fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
@@ -497,6 +520,149 @@ public sealed class ReplaySwitchWindow : Window
         var status = $"FILL {fill.Name} · {fill.RewindSeconds:0.0}s back";
         _status.Text = status;
         return status;
+    }
+
+    /// <summary>Selects a fill as the target for hardware and switcher bindings.</summary>
+    public void SelectTargetFill(int index) => SelectTarget(index);
+
+    /// <summary>Presses the target fill's play/pause control.</summary>
+    public void ToggleTargetPlayback()
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) ToggleTransport(fill);
+    }
+
+    /// <summary>Takes the target fill to air, the same as its TAKE or CUT button.</summary>
+    public void TakeTarget(bool cut = false) => Take(_target, cut);
+
+    /// <summary>Clears the target fill.</summary>
+    public void ClearTargetFill() => ClearFill(_target);
+
+    /// <summary>Moves the target fill's start point by a signed amount from a jog axis:
+    /// positive moves toward live, negative moves further back.</summary>
+    public void JogTarget(double secondsTowardLive)
+    {
+        if (!double.IsFinite(secondsTowardLive) || Math.Abs(secondsTowardLive) < 0.0005) return;
+        Jog(secondsTowardLive);
+    }
+
+    /// <summary>Routes a USB gamepad or joystick action to the target fill. Returns false for
+    /// actions this desk does not handle so the main window can route them.</summary>
+    bool HandleControllerAction(ReplayControllerAction action, double value)
+    {
+        if (_disposed) return false;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => HandleControllerAction(action, value)));
+            return true;
+        }
+        switch (action)
+        {
+            case ReplayControllerAction.PlayPause:
+                ToggleTargetPlayback();
+                return true;
+            case ReplayControllerAction.ReturnToLive:
+                ReturnToLive();
+                return true;
+            case ReplayControllerAction.FrameBack:
+                Jog(OneFrameSeconds());
+                return true;
+            case ReplayControllerAction.FrameForward:
+                Jog(-OneFrameSeconds());
+                return true;
+            case ReplayControllerAction.FieldBack:
+                Jog(OneFrameSeconds() * 0.5);
+                return true;
+            case ReplayControllerAction.FieldForward:
+                Jog(-OneFrameSeconds() * 0.5);
+                return true;
+            case ReplayControllerAction.StepBack:
+                Jog(double.IsFinite(value) && value > 0 ? value : 5);
+                return true;
+            case ReplayControllerAction.StepForward:
+                Jog(-(double.IsFinite(value) && value > 0 ? value : 5));
+                return true;
+            case ReplayControllerAction.PreviousCamera:
+                LoadNextCamera(-1);
+                return true;
+            case ReplayControllerAction.NextCamera:
+                LoadNextCamera(1);
+                return true;
+            case ReplayControllerAction.Take:
+                TakeTarget(false);
+                return true;
+            case ReplayControllerAction.Clear:
+                ClearTargetFill();
+                return true;
+            case ReplayControllerAction.Jog:
+                HandleControllerJog(value);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    double OneFrameSeconds()
+    {
+        var fill = _fills.ElementAtOrDefault(_target);
+        var fps = fill is { Ready: true } ? FillFrameRate(fill) : 0;
+        return 1.0 / Math.Max(1, fps > 1 ? fps : 30);
+    }
+
+    void HandleControllerJog(double rate)
+    {
+        var fill = _fills.ElementAtOrDefault(_target);
+        if (fill is null || !fill.Ready || !double.IsFinite(rate) || Math.Abs(rate) < 0.05)
+        {
+            _lastControllerJogAt = 0;
+            return;
+        }
+        var now = Environment.TickCount64 / 1000.0;
+        if (_lastControllerJogAt > 0 && now - _lastControllerJogAt < 0.07) return;
+        var elapsed = _lastControllerJogAt <= 0 ? 0.04 : Math.Clamp(now - _lastControllerJogAt, 0.04, 0.2);
+        _lastControllerJogAt = now;
+        Jog(rate * elapsed);
+    }
+
+    /// <summary>
+    /// Removes one fill's camera and replay. Its decoder is stopped, its live subscription is
+    /// detached, its picture is cleared and the page is saved. If this fill is on air (or owns the
+    /// preview transport), the replay is cleared safely so the output returns to the layout.
+    /// </summary>
+    public bool ClearFill(int index)
+    {
+        if (index < 0 || index >= FillCount || _fills.Count <= index) return false;
+        var fill = _fills[index];
+        var ownsSession = _onAirFill == index || _transportFill == index;
+        if (ownsSession && _session is not null)
+        {
+            _session.LeaveReplay();
+            _onAirFill = -1;
+            _transportFill = -1;
+            _onAir.Text = "PROGRAMME · layout";
+        }
+        DetachLive(fill);
+        ClosePreview(fill);
+        _rewindPreview.Stop();
+        if (ReferenceEquals(_rewinding, fill)) _rewinding = null;
+        fill.Playing = false;
+        fill.ScrubLocked = false;
+        fill.CameraIndex = -1;
+        fill.CameraLabel = "";
+        fill.RewindSeconds = 6;
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = 60;
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
+        finally { _syncingFills = false; }
+        fill.Preview.Source = null;
+        PublishFill(fill);
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        RefreshFills();
+        _status.Text = $"FILL {fill.Name} cleared · no camera loaded.";
+        return true;
     }
 
     /// <summary>
@@ -773,8 +939,13 @@ public sealed class ReplaySwitchWindow : Window
         {
             new TransitionChoice("Cut", "Cut"),
             new TransitionChoice("Fade", "Dissolve"),
+            new TransitionChoice("CrossFade", "Cross fade"),
             new TransitionChoice("Slide", "Slide"),
             new TransitionChoice("Zoom", "Zoom"),
+            new TransitionChoice("DoorOpen", "Door opening"),
+            new TransitionChoice("DoorClose", "Door closing"),
+            new TransitionChoice("Flip", "Flip"),
+            new TransitionChoice("Wipe", "Wipe"),
             new TransitionChoice("Camera", "Follow the camera's switch")
         };
         transition.SelectedIndex = 0;
@@ -801,6 +972,13 @@ public sealed class ReplaySwitchWindow : Window
         buttons.Children.Add(take);
         buttons.Children.Add(cut);
         stack.Children.Add(buttons);
+        var clear = new Button
+        {
+            Content = "CLEAR FILL", MinHeight = 26, FontSize = 9, Margin = new Thickness(0, 4, 0, 0),
+            ToolTip = "Remove this fill's camera and replay, stop its decoder and clear its preview"
+        };
+        clear.Click += (_, _) => ClearFill(index);
+        stack.Children.Add(clear);
 
         var state = new TextBlock { Text = "Pick a camera from the wall", FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
         stack.Children.Add(state);
@@ -815,22 +993,22 @@ public sealed class ReplaySwitchWindow : Window
             PictureHost = pictureHost,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
             Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
-            Transition = transition, TagBox = tag, Timecode = timecode, Take = take, State = state
+            Transition = transition, TagBox = tag, Timecode = timecode, Take = take, Clear = clear, State = state
         };
         _fills.Add(fill);
 
         card.MouseLeftButtonDown += (_, _) => SelectTarget(index);
+        rewind.PreviewMouseLeftButtonDown += (_, _) => LockFillToScrub(fill);
         rewind.ValueChanged += (_, _) =>
         {
             if (_syncingFills) return;
             fill.RewindSeconds = Math.Clamp(rewind.Value, 0, rewind.Maximum);
             rewindValueText.Text = $"{fill.RewindSeconds:0.0}s back";
             rewindText.Text = RewindLabel(fill);
-            // The fill's picture follows the bar, so the operator sees the moment they are taking.
-            _rewinding = fill;
-            _rewindPreview.Stop();
-            _rewindPreview.Start();
-            ScheduleMarkJournal(fill);
+            // Touching the scrub bar locks this fill to the replay: stop following the live camera
+            // and show the scrubbed moment instead. The lock lasts until the fill is cleared or
+            // taken.
+            LockFillToScrub(fill);
         };
         transition.SelectionChanged += (_, _) =>
         {
@@ -976,6 +1154,7 @@ public sealed class ReplaySwitchWindow : Window
         foreach (var fill in _fills)
         {
             if (fill.Index / FillsPerPage == keepPage || fill.Index == _onAirFill) continue;
+            DetachLive(fill);
             ClosePreview(fill);
             fill.Playing = false;
         }
@@ -1094,49 +1273,74 @@ public sealed class ReplaySwitchWindow : Window
 
     /// <summary>
     /// Loads one camera index into the target fill. The wall calls this with the tile's own angle,
-    /// and a smoke test calls it without a mouse, so both use exactly the same path.
+    /// and a smoke test calls it without a mouse, so both use exactly the same path. The fill
+    /// follows that camera live until its scrub bar is touched.
     /// </summary>
     public void PickCamera(int cameraIndex, string label = "")
     {
         var camera = new ReplayBoothCamera(cameraIndex, string.IsNullOrWhiteSpace(label) ? CameraFeed.CameraName(cameraIndex) : label);
         var fill = _fills[_target];
+        // Replacing a camera in an occupied fill: stop its old live subscription and decoder first,
+        // so stale frames from the previous angle can never overwrite the new picture.
+        DetachLive(fill);
         ClosePreview(fill);
-        // A camera loaded here is held, not rolled: the operator presses play when they want it
-        // moving, and the take is what sends it to air.
         fill.Playing = false;
+        fill.ScrubLocked = false;
         fill.CameraIndex = camera.Index;
         fill.CameraLabel = camera.Label;
-        fill.RewindSeconds = Math.Min(fill.RewindSeconds, Math.Max(1, Depth(camera.Index)));
-        // The fill's picture is painted by its own decoder, so it shows the replay at the moment
-        // being taken rather than only the live camera behind it.
+        fill.Preview.Source = null;
         if (CameraFeed.Get(camera.Index).LastFrame is { } latest) fill.Preview.Source = latest;
-        PublishFill(fill);
         _booth?.SelectCamera(camera.Index);
         var depth = Math.Max(1, Depth(camera.Index));
-        fill.Rewind.Maximum = depth;
-        fill.RewindSeconds = Math.Clamp(fill.RewindSeconds <= 0 ? Math.Min(6, depth) : fill.RewindSeconds, 0, depth);
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = depth;
+            fill.RewindSeconds = Math.Clamp(fill.RewindSeconds <= 0 ? Math.Min(6, depth) : fill.RewindSeconds, 0, depth);
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        // The untouched fill keeps playing the live camera as normal.
+        EnsureLive(fill);
+        if (fill.Preview.Source is null && CameraFeed.Get(camera.Index).LastFrame is { } frame) fill.Preview.Source = frame;
         RefreshFills();
-        _status.Text = $"FILL {fill.Name} · {camera.Label} · rewind up to {depth:0}s · TAKE to go to air.";
-        ShowRewound(fill);
         PublishFill(fill);
+        _status.Text = $"FILL {fill.Name} · {camera.Label} · LIVE · touch the scrub bar to rewind it.";
         NotifyShared();
     }
 
     /// <summary>
-    /// Shows the chosen angle rolling from the fill's rewind point. The fill has its own decoder, so
-    /// the picture is the replay itself and not a still of the live camera, and the booth's own
-    /// playhead is left where its operator put it.
+    /// Shows the chosen angle at the fill's rewind point. The fill has its own decoder, so the
+    /// picture is the replay itself and not the live camera, and the booth's own playhead is left
+    /// where its operator put it. Calling this also locks the fill to the scrubbed replay.
     /// </summary>
+    /// <summary>Stops a fill following its live camera as soon as its scrub bar is touched, and
+    /// opens the scrubbed replay at the current start point.</summary>
+    void LockFillToScrub(Fill fill)
+    {
+        if (!fill.Ready) return;
+        fill.ScrubLocked = true;
+        DetachLive(fill);
+        _rewinding = fill;
+        _rewindPreview.Stop();
+        _rewindPreview.Start();
+        ScheduleMarkJournal(fill);
+    }
+
     void ShowRewound(Fill? fill)
     {
         if (fill is null || !fill.Ready) return;
+        fill.ScrubLocked = true;
+        DetachLive(fill);
         if (OpenPreview(fill, fill.RewindSeconds, fill.Playing))
         {
             PublishFill(fill);
             return;
         }
         // Without a finished recording there is no tape to watch, so the live camera is the honest
-        // picture.
+        // picture. The fill stays locked so touching the scrub bar still stops live updates.
         if (CameraFeed.Get(fill.CameraIndex).LastFrame is { } live) fill.Preview.Source = live;
         PublishFill(fill);
     }
@@ -1169,9 +1373,10 @@ public sealed class ReplaySwitchWindow : Window
     ReplayFeed CreatePreviewFeed(Fill fill)
     {
         var feed = new ReplayFeed(Dispatcher);
+        var cameraIndex = fill.CameraIndex;
         feed.FrameReady += picture =>
         {
-            if (_disposed) return;
+            if (_disposed || !ReferenceEquals(fill.Feed, feed) || fill.CameraIndex != cameraIndex || !fill.ScrubLocked) return;
             fill.Preview.Source = picture;
             PublishFill(fill);
         };
@@ -1182,7 +1387,7 @@ public sealed class ReplaySwitchWindow : Window
         var lastLoop = DateTime.MinValue;
         feed.Ended += () =>
         {
-            if (_disposed) return;
+            if (_disposed || !ReferenceEquals(fill.Feed, feed) || fill.CameraIndex != cameraIndex || !fill.ScrubLocked) return;
             if ((DateTime.UtcNow - lastLoop).TotalSeconds < 1) return;
             lastLoop = DateTime.UtcNow;
             // A roll loops back to the fill's own moment. A held fill stays held.
@@ -1193,10 +1398,67 @@ public sealed class ReplaySwitchWindow : Window
 
     void ClosePreview(Fill fill)
     {
-        fill.Feed?.Dispose();
+        // Clear the slot before disposing: frames already queued by the old decoder then fail the
+        // ReferenceEquals guard in the handler instead of painting over a new camera.
+        var feed = fill.Feed;
         fill.Feed = null;
         fill.MomentAtStart = null;
         fill.FeedStartOffset = 0;
+        try { feed?.Dispose(); } catch { }
+    }
+
+    bool ShouldFollowLive(Fill fill) =>
+        fill.Ready && !fill.ScrubLocked && (fill.Index / FillsPerPage == _page || fill.Index == _onAirFill);
+
+    /// <summary>Subscribes an untouched fill to its camera's live frames, so the picture keeps moving
+    /// until the operator touches the scrub bar.</summary>
+    void EnsureLive(Fill fill)
+    {
+        if (_disposed || !ShouldFollowLive(fill))
+        {
+            DetachLive(fill);
+            return;
+        }
+        try
+        {
+            var feed = CameraFeed.Get(fill.CameraIndex);
+            // Choosing a camera in the desk starts it when nothing else has: an untouched fill must
+            // keep playing the live camera, not wait for another window to open the capture device.
+            if (!feed.IsLive) { try { feed.Start(); } catch { } }
+            if (fill.LiveFeed is not null && ReferenceEquals(fill.LiveFeed, feed) && fill.LiveHandler is not null) return;
+            DetachLive(fill);
+            var camera = fill.CameraIndex;
+            var generation = fill.LiveGeneration;
+            Action<BitmapSource> handler = frame =>
+            {
+                if (Dispatcher.CheckAccess()) OnLiveFrame(fill, camera, generation, frame);
+                else Dispatcher.BeginInvoke(new Action(() => OnLiveFrame(fill, camera, generation, frame)));
+            };
+            fill.LiveFeed = feed;
+            fill.LiveHandler = handler;
+            feed.FrameReady += handler;
+            if (feed.LastFrame is { } latest) fill.Preview.Source = latest;
+        }
+        catch { DetachLive(fill); }
+    }
+
+    void OnLiveFrame(Fill fill, int camera, int generation, BitmapSource frame)
+    {
+        if (_disposed || fill.CameraIndex != camera || fill.ScrubLocked || fill.LiveGeneration != generation) return;
+        if (!ShouldFollowLive(fill)) { DetachLive(fill); return; }
+        fill.Preview.Source = frame;
+        PublishFill(fill);
+    }
+
+    void DetachLive(Fill fill)
+    {
+        fill.LiveGeneration++;
+        if (fill.LiveFeed is { } feed && fill.LiveHandler is { } handler)
+        {
+            try { feed.FrameReady -= handler; } catch { }
+        }
+        fill.LiveFeed = null;
+        fill.LiveHandler = null;
     }
 
     /// <summary>
@@ -1233,12 +1495,25 @@ public sealed class ReplaySwitchWindow : Window
 
         foreach (var fill in _fills)
         {
-            if (!fill.Ready) continue;
+            if (!fill.Ready)
+            {
+                DetachLive(fill);
+                continue;
+            }
+            if (fill.ScrubLocked) DetachLive(fill);
+            else EnsureLive(fill);
             var depth = Depth(fill.CameraIndex);
             if (depth > 0.5 && Math.Abs(fill.Rewind.Maximum - depth) > 0.25)
             {
-                fill.Rewind.Maximum = depth;
-                if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+                // Updating the range is not the operator touching the bar: guard the change so it
+                // never locks a live fill into the scrubbed replay.
+                _syncingFills = true;
+                try
+                {
+                    fill.Rewind.Maximum = depth;
+                    if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+                }
+                finally { _syncingFills = false; }
                 fill.RewindSeconds = Math.Min(fill.RewindSeconds, depth);
             }
             var label = RewindLabel(fill);
@@ -1272,10 +1547,18 @@ public sealed class ReplaySwitchWindow : Window
                 if (!string.Equals(fill.TransportText.Text, idle, StringComparison.Ordinal)) fill.TransportText.Text = idle;
             }
             // A missing frame never clears the picture: the fill's decoder can be between segments,
-            // and an empty image reads as the fill being emptied. The live camera covers that gap.
-            if (fill.Feed?.Frame is { } picture)
+            // and an empty image reads as the fill being emptied. A scrubbed fill shows its own
+            // replay frame; an untouched fill follows the live camera.
+            if (fill.ScrubLocked)
             {
-                if (!ReferenceEquals(picture, fill.Preview.Source)) fill.Preview.Source = picture;
+                if (fill.Feed?.Frame is { } picture)
+                {
+                    if (!ReferenceEquals(picture, fill.Preview.Source)) fill.Preview.Source = picture;
+                }
+                else if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
+                {
+                    fill.Preview.Source = live;
+                }
             }
             else if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
             {
@@ -1296,7 +1579,7 @@ public sealed class ReplaySwitchWindow : Window
         var label = !fill.Ready ? "No replay camera"
             : _onAirFill == fill.Index ? $"{fill.CameraLabel} · ON AIR"
             : $"{fill.CameraLabel} · {fill.RewindSeconds:0.0}s back";
-        ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source, FillMoment(fill));
+        ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source, FillMoment(fill), FillFrameRate(fill));
     }
 
     /// <summary>
@@ -1312,7 +1595,21 @@ public sealed class ReplaySwitchWindow : Window
             return _booth?.MomentAt(fill.CameraIndex, Math.Max(0, replaying.ReplayBack));
         if (fill.MomentAtStart is { } start && fill.Feed is { } feed)
             return start.AddSeconds(Math.Max(0, feed.Position - fill.FeedStartOffset));
-        return _booth?.MomentAt(fill.CameraIndex, fill.RewindSeconds);
+        // An untouched fill is live: its moment is the camera's live edge, not an old rewind
+        // setting left in the box.
+        return _booth?.MomentAt(fill.CameraIndex, fill.ScrubLocked ? fill.RewindSeconds : 0);
+    }
+
+    /// <summary>The recorded clip rate of the moment this fill shows, so replay timecode uses the
+    /// real frame number. Zero when the rate is unknown.</summary>
+    double FillFrameRate(Fill fill)
+    {
+        if (!fill.Ready) return 0;
+        if (fill.Feed is { FrameRate: > 1 } feedFps) return feedFps.FrameRate;
+        var back = _session is { IsReplaying: true } && _transportFill == fill.Index
+            ? Math.Max(0, _session.ReplayBack)
+            : fill.ScrubLocked ? fill.RewindSeconds : 0;
+        return _booth?.FrameRateAt(fill.CameraIndex, back) ?? 0;
     }
 
     /// <summary>
@@ -1331,15 +1628,24 @@ public sealed class ReplaySwitchWindow : Window
         var live = 0;
         foreach (var fill in _fills)
         {
-            if (!fill.Ready) continue;
+            if (!fill.Ready) { DetachLive(fill); continue; }
             var depth = Math.Max(1, Depth(fill.CameraIndex));
-            fill.Rewind.Maximum = depth;
-            if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+            _syncingFills = true;
+            try
+            {
+                fill.Rewind.Maximum = depth;
+                if (fill.Rewind.Value > depth) fill.Rewind.Value = depth;
+            }
+            finally { _syncingFills = false; }
             fill.RewindSeconds = Math.Clamp(fill.RewindSeconds, 0, depth);
             // Reopening the fill's decoder is what brings the new footage in: the same seconds back
             // now resolves to the newer recording, and the picture rolls from there. A timed update
             // leaves the running picture alone and only lengthens the tape it will roll next.
-            if (reopen && (fill.Index / FillsPerPage == _page || fill.Index == _onAirFill)) ShowRewound(fill);
+            if (reopen && (fill.Index / FillsPerPage == _page || fill.Index == _onAirFill))
+            {
+                if (fill.ScrubLocked) ShowRewound(fill);
+                else EnsureLive(fill);
+            }
             if (fill.Feed is not null) live++;
         }
         RefreshFills();
@@ -1362,11 +1668,12 @@ public sealed class ReplaySwitchWindow : Window
 
     string FillTimecode(Fill fill)
     {
-        // With no camera selected for the fill, show the venue's current timecode instead.
+        // With no camera selected for the fill, show the venue's current timecode instead. A
+        // replay frame uses its recorded clip's frame rate: at 60 fps, frame 51 shows :51.
         if (!fill.Ready) return VenueControlRuntime.TimecodeFor();
-        return FillMoment(fill) is { } moment
-            ? VenueControlRuntime.TimecodeFor(moment)
-            : VenueControlRuntime.TimecodeFor();
+        if (FillMoment(fill) is not { } moment) return VenueControlRuntime.TimecodeFor();
+        var fps = FillFrameRate(fill);
+        return VenueControlRuntime.TimecodeFor(moment, fps > 1 ? fps : (double?)null);
     }
 
     double Depth(int cameraIndex) =>
@@ -1401,8 +1708,13 @@ public sealed class ReplaySwitchWindow : Window
     static string TransitionLabel(string key) => key switch
     {
         "Fade" => "a dissolve",
+        "CrossFade" => "a cross fade",
         "Slide" => "a slide",
         "Zoom" => "a zoom",
+        "DoorOpen" => "a door opening",
+        "DoorClose" => "a door closing",
+        "Flip" => "a flip",
+        "Wipe" => "a wipe",
         "Camera" => "the camera's own switch",
         _ => "a cut"
     };
@@ -1414,6 +1726,7 @@ public sealed class ReplaySwitchWindow : Window
             fill.CameraName.Text = fill.Ready ? fill.CameraLabel : "NO CAMERA";
             fill.CameraName.Foreground = fill.Ready ? Solid("#F4F7FB") : Solid("#3E4C5C");
             fill.Take.IsEnabled = fill.Ready && _session is not null;
+            fill.Clear.IsEnabled = fill.Ready;
             fill.State.Text = !fill.Ready
                 ? (_booth is null ? "Replay booth is not open" : "Pick a camera from the wall")
                 : _onAirFill == fill.Index ? $"ON AIR · tag {fill.Tag}" : $"READY · tag {fill.Tag}";
@@ -1587,7 +1900,8 @@ public sealed class ReplaySwitchWindow : Window
             Rewind = fill.RewindSeconds,
             Tag = fill.Tag,
             Transition = fill.TransitionKey,
-            Speed = fill.Speed.Value
+            Speed = fill.Speed.Value,
+            Scrubbed = fill.ScrubLocked
         };
         page.Fills = [Snapshot(_fills[first]), Snapshot(_fills[first + 1])];
         page.Target = Math.Clamp(_target - first, 0, FillsPerPage - 1);
@@ -1612,10 +1926,12 @@ public sealed class ReplaySwitchWindow : Window
             {
                 var fill = _fills[first + slot];
                 var saved = slot < page.Fills.Count && page.Fills[slot] is { } stored ? stored : new SavedFill();
+                DetachLive(fill);
                 if (fill.Index != _onAirFill) ClosePreview(fill);
                 if (fill.Index != _onAirFill) fill.Playing = false;
                 fill.CameraIndex = saved.Camera;
                 fill.CameraLabel = saved.Label ?? "";
+                fill.ScrubLocked = fill.Index == _onAirFill ? fill.ScrubLocked : saved.Scrubbed;
                 fill.RewindSeconds = Math.Max(0, saved.Rewind);
                 fill.Tag = string.IsNullOrWhiteSpace(saved.Tag) ? ReplaySelection.DefaultTag : saved.Tag;
                 fill.TransitionKey = TransitionKeys.Contains(saved.Transition) ? saved.Transition : "Cut";
@@ -1639,7 +1955,18 @@ public sealed class ReplaySwitchWindow : Window
         for (var slot = 0; slot < FillsPerPage; slot++)
         {
             var fill = _fills[first + slot];
-            if (fill.Ready) ShowRewound(fill);
+            if (!fill.Ready) { DetachLive(fill); continue; }
+            if (fill.ScrubLocked)
+            {
+                ShowRewound(fill);
+            }
+            else
+            {
+                // An untouched fill follows its camera live again when its page opens.
+                EnsureLive(fill);
+                if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
+                    fill.Preview.Source = live;
+            }
         }
         RefreshFills();
     }
@@ -1725,6 +2052,10 @@ public sealed class ReplaySwitchWindow : Window
         // Nothing starts on its own. The send bar takes the fill to air on the frame it holds, and
         // ▶ is what rolls it from there, so a correction or a still frame goes out exactly as set.
         _session.PlayReplay();
+        // A taken fill is locked to the replay: live updates must not overwrite the on-air
+        // picture. The lock lasts until the replay is cleared or returned to live.
+        fill.ScrubLocked = true;
+        DetachLive(fill);
         OpenPreview(fill, fill.RewindSeconds, fill.Playing);
         _transportFill = index;
         _onAirFill = index;
@@ -1768,6 +2099,9 @@ public sealed class ReplaySwitchWindow : Window
             // until TAKE. The start bar's moment is kept.
             if (!EnsureTransport(fill)) return;
         }
+        // Playing a fill is an explicit replay use; stop live updates while it is shown.
+        fill.ScrubLocked = true;
+        DetachLive(fill);
         fill.Playing = !_session.IsPlaying;
         _session.SetReplaySpeed(fill.Speed.Value);
         if (fill.Playing)
@@ -1927,10 +2261,10 @@ public sealed class ReplaySwitchWindow : Window
             return;
         }
         _session.LeaveReplay();
-        foreach (var fill in _fills) fill.Playing = false;
         _onAirFill = -1;
         _transportFill = -1;
         _onAir.Text = "PROGRAMME · layout";
+        ResumeFillsLive();
         _status.Text = "Replay cleared · the audience output is back on the published layout.";
         RefreshFills();
         ApplyPendingSharedReload();
@@ -1940,10 +2274,29 @@ public sealed class ReplaySwitchWindow : Window
     {
         _session?.ReturnToLive();
         _onAirFill = -1;
+        _transportFill = -1;
         _onAir.Text = "PROGRAMME · layout";
+        ResumeFillsLive();
         _status.Text = "Returned the programme to the published layout.";
         RefreshFills();
         ApplyPendingSharedReload();
+    }
+
+    /// <summary>Returns every ready fill to its live camera after a replay is cleared or the
+    /// programme returns to live. This removes the scrub lock and stops each fill's decoder.</summary>
+    void ResumeFillsLive()
+    {
+        foreach (var fill in _fills)
+        {
+            fill.Playing = false;
+            if (!fill.Ready) { DetachLive(fill); continue; }
+            fill.ScrubLocked = false;
+            DetachLive(fill);
+            ClosePreview(fill);
+            EnsureLive(fill);
+            if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
+                fill.Preview.Source = live;
+        }
     }
 
     void CatalogChanged()

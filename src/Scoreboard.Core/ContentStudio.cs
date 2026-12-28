@@ -453,6 +453,256 @@ public sealed class SponsorSlot
 }
 
 /// <summary>
+/// A reusable team identity for Content Studio artwork. Unlike the game's home and away teams,
+/// these profiles live in their own library and can be used at any time, including for a score
+/// update from a game that is not open on this machine.
+/// </summary>
+public sealed class TeamProfile
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "New team";
+    public string Abbreviation { get; set; } = "TEAM";
+    public string Mascot { get; set; } = "";
+    public string Record { get; set; } = "";
+    public string PrimaryColor { get; set; } = "#FF38D7A3";
+    public string SecondaryColor { get; set; } = "#FF101820";
+    public string LogoPath { get; set; } = "";
+
+    public TeamProfile Copy() => new()
+    {
+        Id = Id, Name = Name, Abbreviation = Abbreviation, Mascot = Mascot, Record = Record,
+        PrimaryColor = PrimaryColor, SecondaryColor = SecondaryColor, LogoPath = LogoPath
+    };
+
+    public void Normalize()
+    {
+        if (string.IsNullOrWhiteSpace(Id)) Id = Guid.NewGuid().ToString("N");
+        Name = (Name ?? "").Trim();
+        if (Name.Length == 0) Name = "New team";
+        if (Name.Length > 80) Name = Name[..80];
+        Abbreviation = (Abbreviation ?? "").Trim().ToUpperInvariant();
+        if (Abbreviation.Length == 0)
+        {
+            var letters = new string(Name.Where(char.IsLetterOrDigit).ToArray());
+            Abbreviation = letters.Length == 0 ? "TEAM" : letters[..Math.Min(4, letters.Length)].ToUpperInvariant();
+        }
+        if (Abbreviation.Length > 8) Abbreviation = Abbreviation[..8];
+        Mascot = (Mascot ?? "").Trim();
+        if (Mascot.Length > 80) Mascot = Mascot[..80];
+        Record = (Record ?? "").Trim();
+        if (Record.Length > 32) Record = Record[..32];
+        PrimaryColor = TeamColors.Normalize(PrimaryColor, "#FF38D7A3");
+        SecondaryColor = TeamColors.Normalize(SecondaryColor, "#FF101820");
+        LogoPath = (LogoPath ?? "").Trim();
+    }
+
+    public override string ToString() => string.IsNullOrWhiteSpace(Abbreviation) ? Name : $"{Abbreviation} · {Name}";
+}
+
+/// <summary>Color helpers for saved teams and their score update artwork.</summary>
+static class TeamColors
+{
+    public static string Normalize(string? value, string fallback)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0 || text[0] != '#' || !text[1..].All(Uri.IsHexDigit)) return fallback;
+        var hex = text[1..];
+        if (hex.Length == 3) hex = $"FF{hex[0]}{hex[0]}{hex[1]}{hex[1]}{hex[2]}{hex[2]}";
+        else if (hex.Length == 4) hex = $"{hex[0]}{hex[0]}{hex[1]}{hex[1]}{hex[2]}{hex[2]}{hex[3]}{hex[3]}";
+        else if (hex.Length == 6) hex = $"FF{hex}";
+        else if (hex.Length != 8) return fallback;
+        return "#" + hex.ToUpperInvariant();
+    }
+
+    /// <summary>Black or white lettering, whichever reads better on the fill.</summary>
+    public static string ContrastText(string? background)
+    {
+        var color = Normalize(background, "#FF101820");
+        if (color.Length != 9) return "#FFFFFFFF";
+        var r = Convert.ToInt32(color.Substring(3, 2), 16);
+        var g = Convert.ToInt32(color.Substring(5, 2), 16);
+        var b = Convert.ToInt32(color.Substring(7, 2), 16);
+        var luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        return luma > 158 ? "#FF071019" : "#FFFFFFFF";
+    }
+}
+
+/// <summary>Local saved-team library used by Content Studio outside the current game.</summary>
+public static class TeamLibrary
+{
+    public static string FilePath => AppPaths.Combine("teams.json");
+    public static string LogoFolder => AppPaths.Combine("TeamLogos");
+
+    public static List<TeamProfile> Load()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return [];
+            var teams = (JsonSerializer.Deserialize<List<TeamProfile>>(File.ReadAllText(FilePath)) ?? [])
+                .Where(team => team is not null).ToList();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var team in teams)
+            {
+                team.Normalize();
+                if (!seen.Add(team.Id)) team.Id = Guid.NewGuid().ToString("N");
+            }
+            return teams;
+        }
+        catch { return []; }
+    }
+
+    public static void Save(IEnumerable<TeamProfile> teams)
+    {
+        var list = (teams ?? []).Where(team => team is not null).Select(team =>
+        {
+            var copy = team.Copy();
+            copy.Normalize();
+            return copy;
+        }).ToList();
+        Directory.CreateDirectory(AppPaths.Root);
+        var temp = FilePath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(temp, FilePath, true);
+    }
+
+    /// <summary>Copies an imported logo into the app's TeamLogos folder so it survives a moved original.</summary>
+    public static string ImportLogo(string sourcePath, string? teamId = null)
+    {
+        var source = (sourcePath ?? "").Trim();
+        if (source.Length == 0 || !File.Exists(source)) return source;
+        try
+        {
+            var folder = LogoFolder;
+            var fullSource = Path.GetFullPath(source);
+            var fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (fullSource.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase)) return fullSource;
+            Directory.CreateDirectory(folder);
+            var stem = new string(Path.GetFileNameWithoutExtension(source).Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)).ToArray()).Trim();
+            if (stem.Length == 0) stem = "team";
+            var id = string.IsNullOrWhiteSpace(teamId) ? Guid.NewGuid().ToString("N")[..8] : teamId.Trim();
+            var target = Path.Combine(folder, $"{stem}-{id}-{DateTime.Now:yyyyMMdd-HHmmss}{Path.GetExtension(source).ToLowerInvariant()}");
+            File.Copy(source, target, true);
+            return target;
+        }
+        catch { return source; }
+    }
+}
+
+/// <summary>
+/// Builds a literal, standalone score update layout from two saved teams. Nothing in the artwork
+/// binds to the current GameEngine, so it can show a score from another game or a different sport.
+/// </summary>
+public static class TeamScoreUpdate
+{
+    public static ScorebugLayout Build(TeamProfile home, TeamProfile away, int homeScore, int awayScore,
+        string status, BrandKit? brand = null, string headline = "SCORE UPDATE")
+    {
+        var homeTeam = (home ?? new TeamProfile()).Copy();
+        var awayTeam = (away ?? new TeamProfile()).Copy();
+        homeTeam.Normalize();
+        awayTeam.Normalize();
+        var kit = (brand ?? new BrandKit()).Copy();
+        kit.Normalize();
+        var background = kit.Background;
+        var surface = kit.Surface;
+        var accent = kit.Accent;
+        var header = string.IsNullOrWhiteSpace(headline) ? "SCORE UPDATE" : headline.Trim();
+        var statusText = string.IsNullOrWhiteSpace(status) ? "FINAL" : status.Trim();
+        int SafeScore(int value) => Math.Clamp(value, 0, 999);
+        homeScore = SafeScore(homeScore);
+        awayScore = SafeScore(awayScore);
+
+        var elements = new List<ScorebugElement>
+        {
+            new() { Name = "Backdrop", Kind = ScorebugElementKind.Shape, Shape = ScorebugShape.Rectangle, X = 0, Y = 0, Width = 1920, Height = 1080, CornerRadius = 0, Background = background, TransparentBackground = false },
+            new() { Name = "Header", Kind = ScorebugElementKind.Shape, Shape = ScorebugShape.Rectangle, X = 0, Y = 0, Width = 1920, Height = 150, CornerRadius = 0, Background = surface, TransparentBackground = false },
+            new() { Name = "Header accent", Kind = ScorebugElementKind.Shape, Shape = ScorebugShape.Rectangle, X = 0, Y = 146, Width = 1920, Height = 8, CornerRadius = 0, Background = accent, TransparentBackground = false },
+            new() { Name = "Headline", Kind = ScorebugElementKind.Text, Content = header, X = 90, Y = 34, Width = 980, Height = 78, FontSize = 54, FontFamily = kit.HeadingFont, Bold = true, Foreground = kit.Text, Background = "#00000000", TransparentBackground = true, TextAlign = ScorebugTextAlign.Left },
+            new() { Name = "Status", Kind = ScorebugElementKind.Text, Content = statusText, X = 1080, Y = 40, Width = 750, Height = 68, FontSize = 42, FontFamily = kit.HeadingFont, Bold = true, Foreground = accent, Background = "#00000000", TransparentBackground = true, TextAlign = ScorebugTextAlign.Right },
+        };
+
+        void AddTeam(TeamProfile team, int score, bool homeSide)
+        {
+            var panelX = homeSide ? 100.0 : 1060.0;
+            var textColor = TeamColors.ContrastText(team.PrimaryColor);
+            var textX = panelX + 50;
+            var logoX = panelX + 240;
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home team panel" : "Away team panel", Kind = ScorebugElementKind.Shape,
+                Shape = ScorebugShape.Rectangle, X = panelX, Y = 220, Width = 760, Height = 690, CornerRadius = 26,
+                Background = team.PrimaryColor, BorderColor = team.SecondaryColor, BorderThickness = 8,
+                TransparentBackground = false
+            });
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home team accent" : "Away team accent", Kind = ScorebugElementKind.Shape,
+                Shape = ScorebugShape.Rectangle, X = panelX, Y = 220, Width = 760, Height = 26, CornerRadius = 0,
+                Background = team.SecondaryColor, TransparentBackground = false
+            });
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home logo plate" : "Away logo plate", Kind = ScorebugElementKind.Shape,
+                Shape = ScorebugShape.Rectangle, X = logoX, Y = 285, Width = 280, Height = 280, CornerRadius = 28,
+                Background = "#FFFFFFFF", TransparentBackground = false
+            });
+            var hasLogo = !string.IsNullOrWhiteSpace(team.LogoPath) && File.Exists(team.LogoPath);
+            if (hasLogo)
+            {
+                elements.Add(new ScorebugElement
+                {
+                    Name = homeSide ? "Home logo" : "Away logo", Kind = ScorebugElementKind.Image,
+                    ImagePath = team.LogoPath, X = logoX + 18, Y = 303, Width = 244, Height = 244,
+                    Background = "#00000000", TransparentBackground = true
+                });
+            }
+            else
+            {
+                elements.Add(new ScorebugElement
+                {
+                    Name = homeSide ? "Home monogram" : "Away monogram", Kind = ScorebugElementKind.Text,
+                    Content = team.Abbreviation, X = logoX + 10, Y = 335, Width = 260, Height = 160, FontSize = 108,
+                    FontFamily = kit.HeadingFont, Bold = true, Foreground = "#FF071019", Background = "#00000000",
+                    TransparentBackground = true, TextAlign = ScorebugTextAlign.Center
+                });
+            }
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home team name" : "Away team name", Kind = ScorebugElementKind.Text,
+                Content = team.Name, X = textX, Y = 590, Width = 660, Height = 72, FontSize = 48,
+                FontFamily = kit.HeadingFont, Bold = true, Foreground = textColor, Background = "#00000000",
+                TransparentBackground = true, TextAlign = ScorebugTextAlign.Center
+            });
+            var detail = team.Record.Length > 0 ? $"{team.Abbreviation} · {team.Record}" : team.Abbreviation;
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home team detail" : "Away team detail", Kind = ScorebugElementKind.Text,
+                Content = detail, X = textX, Y = 660, Width = 660, Height = 48, FontSize = 28,
+                FontFamily = kit.BodyFont, Bold = true, Foreground = textColor, Background = "#00000000",
+                TransparentBackground = true, TextAlign = ScorebugTextAlign.Center
+            });
+            elements.Add(new ScorebugElement
+            {
+                Name = homeSide ? "Home score" : "Away score", Kind = ScorebugElementKind.Text,
+                Content = score.ToString(), X = textX, Y = 720, Width = 660, Height = 170, FontSize = 150,
+                FontFamily = kit.HeadingFont, Bold = true, Foreground = textColor, Background = "#00000000",
+                TransparentBackground = true, TextAlign = ScorebugTextAlign.Center
+            });
+        }
+
+        AddTeam(homeTeam, homeScore, homeSide: true);
+        AddTeam(awayTeam, awayScore, homeSide: false);
+
+        return new ScorebugLayout
+        {
+            Name = $"Score Update · {homeTeam.Abbreviation} vs {awayTeam.Abbreviation}",
+            Width = 1920, Height = 1080, Background = background, UseBrandBackground = false,
+            Transition = LayoutTransition.Cut, TransitionSeconds = 0, Elements = elements
+        };
+    }
+}
+
+/// <summary>
 /// A portable bundle of show content. Layouts, the brand and the storyboard travel together, and
 /// every image the layouts point at is embedded so the pack opens on another machine.
 /// </summary>
@@ -465,6 +715,7 @@ public sealed class ContentPack
     public Storyboard Storyboard { get; set; } = new();
     public List<ScorebugDisplay> Displays { get; set; } = [];
     public List<SponsorSlot> Sponsors { get; set; } = [];
+    public List<TeamProfile> Teams { get; set; } = [];
     public List<string> Fonts { get; set; } = [];
     /// <summary>Imported font families and the file each one came from, so a pack travels with them.</summary>
     public Dictionary<string, string> FontFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -494,6 +745,7 @@ public static class ContentPacks
         public Storyboard Storyboard { get; set; } = new();
         public List<ScorebugDisplay> Displays { get; set; } = [];
         public List<SponsorSlot> Sponsors { get; set; } = [];
+        public List<TeamProfile> Teams { get; set; } = [];
         public List<string> Fonts { get; set; } = [];
         public Dictionary<string, string> FontFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string> Assets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -505,11 +757,14 @@ public static class ContentPacks
         pack.Brand.Normalize();
         pack.Storyboard.Normalize();
         foreach (var sponsor in pack.Sponsors) sponsor.Normalize();
+        pack.Teams ??= [];
+        foreach (var team in pack.Teams) team.Normalize();
         var manifest = new Manifest
         {
             Version = CurrentVersion, Name = pack.Name, CreatedAt = DateTimeOffset.Now,
             Brand = pack.Brand.Copy(), Storyboard = pack.Storyboard.Copy(),
             Displays = pack.Displays, Sponsors = pack.Sponsors.Select(sponsor => sponsor.Copy()).ToList(),
+            Teams = pack.Teams.Select(team => team.Copy()).ToList(),
             Fonts = pack.Fonts.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
         };
         var assets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -568,7 +823,8 @@ public static class ContentPacks
             {
                 Version = manifest.Version, Name = manifest.Name, CreatedAt = manifest.CreatedAt,
                 Brand = manifest.Brand, Storyboard = manifest.Storyboard,
-                Displays = manifest.Displays, Sponsors = manifest.Sponsors ?? [], Fonts = manifest.Fonts ?? []
+                Displays = manifest.Displays, Sponsors = manifest.Sponsors ?? [],
+                Teams = (manifest.Teams ?? []).Where(team => team is not null).ToList(), Fonts = manifest.Fonts ?? []
             }
         };
         var folder = AppPaths.Combine("ContentPacks", SafeName(Path.GetFileNameWithoutExtension(path)));
@@ -602,6 +858,13 @@ public static class ContentPacks
                     element.ImagePath = restored;
         if (result.RestoredAssets.TryGetValue(manifest.Brand.LogoPath, out var logo))
             manifest.Brand.LogoPath = logo;
+        foreach (var team in result.Pack.Teams)
+        {
+            team.Normalize();
+            if (!string.IsNullOrWhiteSpace(team.LogoPath)
+                && result.RestoredAssets.TryGetValue(team.LogoPath, out var teamLogo))
+                team.LogoPath = teamLogo;
+        }
         if (result.RestoredAssets.Count < (manifest.Assets?.Count ?? 0))
             result.Warnings.Add("Some assets could not be restored; affected layouts show their placeholder.");
         if (result.RestoredFonts.Count < (manifest.FontFiles?.Count ?? 0))
@@ -618,6 +881,8 @@ public static class ContentPacks
                     if (!string.IsNullOrWhiteSpace(element.ImagePath)) yield return element.ImagePath;
         foreach (var sponsor in pack.Sponsors)
             if (!string.IsNullOrWhiteSpace(sponsor.AssetPath)) yield return sponsor.AssetPath;
+        foreach (var team in pack.Teams ?? [])
+            if (!string.IsNullOrWhiteSpace(team.LogoPath)) yield return team.LogoPath;
     }
 
     static void WriteEntry(ZipArchive archive, string name, string text)

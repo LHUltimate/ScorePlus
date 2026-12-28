@@ -56,6 +56,55 @@ public sealed class VideoSurface : Grid
     ImageSource? _replayFrame;
     // The cue currently on screen, used to run the clip's own switch animation only on a real cut.
     string? _cueKey;
+    /// <summary>Raised when this surface first has a visible picture after being empty or switching
+    /// source. The full-display master layers use it to hold the outgoing master until the new
+    /// channel has decoded a frame, so switching MASTER A to MASTER B never dips to black.</summary>
+    public event Action? PictureChanged;
+    bool _notifiedPicture;
+    bool _videoReady;
+    EventHandler? _videoPresentHandler;
+    int _videoPresentFrames;
+    /// <summary>True when this surface has an actual picture to show (live frame, replay frame or
+    /// a media file that has painted its first frames), not only an empty host.</summary>
+    public bool HasPicture => (_live.Visibility == Visibility.Visible && _live.Source is not null)
+        || (_replay.Visibility == Visibility.Visible && _replay.Source is not null)
+        || (_videoReady && _video.Visibility == Visibility.Visible);
+    void NotifyPictureChanged()
+    {
+        var has = HasPicture;
+        if (has == _notifiedPicture) return;
+        _notifiedPicture = has;
+        try { PictureChanged?.Invoke(); } catch { }
+    }
+    void ResetVideoReady()
+    {
+        if (_videoPresentHandler is not null)
+        {
+            CompositionTarget.Rendering -= _videoPresentHandler;
+            _videoPresentHandler = null;
+        }
+        _videoPresentFrames = 0;
+        if (!_videoReady) return;
+        _videoReady = false;
+        NotifyPictureChanged();
+    }
+    void WaitForVideoPresent()
+    {
+        ResetVideoReady();
+        _videoPresentFrames = 0;
+        EventHandler handler = null!;
+        handler = (_, _) =>
+        {
+            if (_videoPresentHandler != handler) return;
+            if (++_videoPresentFrames < 2) return;
+            CompositionTarget.Rendering -= handler;
+            _videoPresentHandler = null;
+            _videoReady = true;
+            NotifyPictureChanged();
+        };
+        _videoPresentHandler = handler;
+        CompositionTarget.Rendering += handler;
+    }
     FrameworkElement? _switchOverlay;
     int _switchToken;
     string? _loadedPath;
@@ -147,6 +196,7 @@ public sealed class VideoSurface : Grid
         _player.MediaOpened += (_, _) =>
         {
             _opened = true;
+            WaitForVideoPresent();
             SyncNaturalSize();
             // Open where the clip actually is: a rebuilt scorebug resumes the picture instead of
             // restarting it, and a fresh cue still starts from the operator's last seek.
@@ -387,6 +437,7 @@ public sealed class VideoSurface : Grid
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(Apply); return; }
         SyncClip();
+        try { NotifyPictureChanged(); } catch { }
         var entry = Cue();
         // A cut to another clip or camera can carry its own transition. Snapshot the outgoing
         // picture before any layer is switched, then let it leave over the incoming source.
@@ -411,6 +462,7 @@ public sealed class VideoSurface : Grid
             // camera index is already selected: a surface that previously held a file must never
             // keep its soundtrack playing underneath the camera.
             StopRouting();
+            ResetVideoReady();
             try { _player.Stop(); _player.Close(); } catch { }
             _loadedPath = null;
             _opened = false;
@@ -426,6 +478,7 @@ public sealed class VideoSurface : Grid
         if (!matches)
         {
             StopRouting();
+            ResetVideoReady();
             _live.Visibility = Visibility.Collapsed;
             if (_loadedPath is not null)
             {
@@ -465,6 +518,7 @@ public sealed class VideoSurface : Grid
 
         if (_loadedPath != entry!.Path)
         {
+            ResetVideoReady();
             // A queued freeze from the previous cue must not touch this one.
             _freezeToken++;
             // Opening a file takes a few frames, during which the player is black. Hold the last
@@ -636,10 +690,16 @@ public sealed class VideoSurface : Grid
                 : CameraFeed.Get(entry.CameraIndex);
             _feed.FrameReady += OnCameraFrame;
             _feed.Start();
+            if (_feed.LastFrame is { } existing && _live.Source is null)
+            {
+                _liveFrame = existing;
+                _live.Source = CropFrame(existing);
+            }
         }
         // The last frame stays in the image: cutting between cameras, or back from a replay, shows
         // a picture instantly instead of a blank box until the next frame arrives.
         _live.Visibility = Visibility.Visible;
+        NotifyPictureChanged();
         _video.Visibility = Visibility.Collapsed;
     }
 
@@ -659,6 +719,7 @@ public sealed class VideoSurface : Grid
     {
         _liveFrame = frame;
         _live.Source = CropFrame(frame);
+        NotifyPictureChanged();
     }
 
 
@@ -675,10 +736,12 @@ public sealed class VideoSurface : Grid
         _playing = false;
         _opened = false;
         _loadedPath = null;
+        ResetVideoReady();
         try { _player.Stop(); _player.Close(); } catch { }
         _video.Visibility = Visibility.Collapsed;
         _live.Visibility = Visibility.Collapsed;
         if (_placeholder is not null) _placeholder.Visibility = Visibility.Visible;
+        NotifyPictureChanged();
     }
 
     /// <summary>
@@ -704,6 +767,7 @@ public sealed class VideoSurface : Grid
         if (_loadedPath is not null)
         {
             // The file is never opened here, so nothing must stay on the player underneath.
+            ResetVideoReady();
             try { _player.Stop(); _player.Close(); } catch { }
             _loadedPath = null;
             _opened = false;
@@ -717,6 +781,7 @@ public sealed class VideoSurface : Grid
             _replay.Source = CropFrame(picture);
         }
         _replay.Visibility = Visibility.Visible;
+        NotifyPictureChanged();
         return true;
     }
 
@@ -741,6 +806,7 @@ public sealed class VideoSurface : Grid
         _video.Visibility = Visibility.Collapsed;
         _live.Visibility = Visibility.Collapsed;
         if (_placeholder is not null) _placeholder.Visibility = Visibility.Collapsed;
+        NotifyPictureChanged();
     }
 
     /// <summary>
@@ -838,6 +904,65 @@ public sealed class VideoSurface : Grid
         }
         catch { return; }
 
+        var token = ++_switchToken;
+        var duration = TimeSpan.FromSeconds(seconds);
+        var easing = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        void FinishOverlay(FrameworkElement element)
+        {
+            if (token != _switchToken || !ReferenceEquals(_switchOverlay, element)) return;
+            Children.Remove(element);
+            _switchOverlay = null;
+        }
+        void FinishAfter(FrameworkElement element)
+        {
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(0.05, seconds)) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                FinishOverlay(element);
+            };
+            timer.Start();
+        }
+
+        // Door opening / closing: the outgoing still is cut down the middle and its two halves
+        // move like door leaves. Opening spreads them off screen to reveal the incoming source;
+        // closing brings them together while they fade, so the incoming picture takes over.
+        if (transition is "DoorOpen" or "DoorClose")
+        {
+            var half = Math.Max(1, width / 2);
+            var right = Math.Max(1, width - half);
+            var leftHalf = new CroppedBitmap(snapshot, new Int32Rect(0, 0, half, height));
+            var rightHalf = new CroppedBitmap(snapshot, new Int32Rect(half, 0, Math.Min(right, snapshot.PixelWidth - half), height));
+            leftHalf.Freeze();
+            rightHalf.Freeze();
+            var doors = new Canvas { Width = width, Height = height, IsHitTestVisible = false };
+            var left = new Image { Source = leftHalf, Width = half, Height = height, Stretch = Stretch.Fill };
+            var rightImage = new Image { Source = rightHalf, Width = right, Height = height, Stretch = Stretch.Fill };
+            RenderOptions.SetBitmapScalingMode(left, BitmapScalingMode.HighQuality);
+            RenderOptions.SetBitmapScalingMode(rightImage, BitmapScalingMode.HighQuality);
+            Canvas.SetLeft(left, 0);
+            Canvas.SetLeft(rightImage, half);
+            doors.Children.Add(left);
+            doors.Children.Add(rightImage);
+            var leftMove = new TranslateTransform();
+            var rightMove = new TranslateTransform();
+            left.RenderTransform = leftMove;
+            rightImage.RenderTransform = rightMove;
+            var leftFrom = transition == "DoorOpen" ? 0 : (double)-half;
+            var leftTo = transition == "DoorOpen" ? (double)-half : 0;
+            var rightFrom = transition == "DoorOpen" ? 0 : (double)half;
+            var rightTo = transition == "DoorOpen" ? (double)half : 0;
+            leftMove.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(leftFrom, leftTo, duration) { EasingFunction = easing });
+            rightMove.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(rightFrom, rightTo, duration) { EasingFunction = easing });
+            if (transition == "DoorClose")
+                doors.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, 0, duration) { EasingFunction = easing });
+            Panel.SetZIndex(doors, 1000);
+            Children.Add(doors);
+            _switchOverlay = doors;
+            FinishAfter(doors);
+            return;
+        }
+
         var overlay = new Image
         {
             Source = snapshot,
@@ -850,10 +975,6 @@ public sealed class VideoSurface : Grid
         Panel.SetZIndex(overlay, 1000);
         Children.Add(overlay);
         _switchOverlay = overlay;
-        var token = ++_switchToken;
-        var duration = TimeSpan.FromSeconds(seconds);
-        var easing = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var fade = new DoubleAnimation(1, 0, duration) { EasingFunction = easing };
         if (transition == "Slide")
         {
             var slide = new TranslateTransform(0, 0);
@@ -868,18 +989,35 @@ public sealed class VideoSurface : Grid
             scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, 1.14, duration) { EasingFunction = easing });
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, 1.14, duration) { EasingFunction = easing });
         }
-        fade.Completed += (_, _) =>
+        else if (transition == "Flip")
         {
-            if (token != _switchToken || !ReferenceEquals(_switchOverlay, overlay)) return;
-            Children.Remove(overlay);
-            _switchOverlay = null;
-        };
+            overlay.RenderTransformOrigin = new Point(0.5, 0.5);
+            var flip = new ScaleTransform(1, 1);
+            overlay.RenderTransform = flip;
+            flip.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, 0, duration) { EasingFunction = easing });
+        }
+        else if (transition == "Wipe")
+        {
+            var clip = new RectangleGeometry(new Rect(0, 0, width, height));
+            overlay.Clip = clip;
+            clip.BeginAnimation(RectangleGeometry.RectProperty,
+                new RectAnimation { From = new Rect(0, 0, width, height), To = new Rect(width, 0, 0, height), Duration = duration, EasingFunction = easing });
+        }
+        // CrossFade and Fade use the same smooth outgoing dissolve; Fade keeps its old look.
+        var fade = new DoubleAnimation(1, 0, duration) { EasingFunction = easing };
+        if (transition is "Flip" or "Wipe")
+        {
+            FinishAfter(overlay);
+            return;
+        }
+        fade.Completed += (_, _) => FinishOverlay(overlay);
         overlay.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 
     public void Dispose()
     {
         if (_playback is not null) _playback.Changed -= Apply;
+        ResetVideoReady();
         StopReplayFrames();
         StopRouting();
         _router?.Dispose();

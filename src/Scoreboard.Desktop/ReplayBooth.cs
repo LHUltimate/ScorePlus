@@ -541,6 +541,15 @@ public sealed class ReplayBoothController : IDisposable
     public DateTimeOffset? MomentAt(int cameraIndex, double secondsBack) =>
         PointAt(cameraIndex, secondsBack)?.Moment;
 
+    /// <summary>The frame rate the camera clip at this point was recorded at, or 0 when nothing
+    /// is recorded. Replay timecodes use it so the last field is the real frame number.</summary>
+    public double FrameRateAt(int cameraIndex, double secondsBack)
+    {
+        if (PointAt(cameraIndex, secondsBack) is not { } point) return 0;
+        var fps = point.Segment.Fps;
+        return double.IsFinite(fps) && fps > 1 ? Math.Clamp(fps, 1, 240) : 0;
+    }
+
     /// <summary>
     /// Reads every camera's recordings again, so a REFRESH brings the footage recorded since the
     /// last read into the replay windows. The booth's own clips are re-read as well, so its wall and

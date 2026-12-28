@@ -1053,6 +1053,11 @@ public sealed class CameraSwitchWindow : Window
             LayoutTransition.Cut => "Cut",
             LayoutTransition.SlideLeft or LayoutTransition.SlideRight or LayoutTransition.SlideUp or LayoutTransition.SlideDown => "Slide",
             LayoutTransition.Zoom => "Zoom",
+            LayoutTransition.CrossFade => "CrossFade",
+            LayoutTransition.DoorOpen => "DoorOpen",
+            LayoutTransition.DoorClose => "DoorClose",
+            LayoutTransition.Flip => "Flip",
+            LayoutTransition.Wipe => "Wipe",
             _ => "Fade"
         };
         return entry with
@@ -1110,7 +1115,13 @@ public sealed class CameraSwitchWindow : Window
         {
             new(OwnSwitch, LayoutTransition.Cut),
             new("Cut", LayoutTransition.Cut),
-            new("Dissolve", LayoutTransition.Fade)
+            new("Dissolve", LayoutTransition.Fade),
+            new("Zoom", LayoutTransition.Zoom),
+            new("Cross fade", LayoutTransition.CrossFade),
+            new("Door opening", LayoutTransition.DoorOpen),
+            new("Door closing", LayoutTransition.DoorClose),
+            new("Flip", LayoutTransition.Flip),
+            new("Wipe", LayoutTransition.Wipe)
         };
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (_catalog is not null)

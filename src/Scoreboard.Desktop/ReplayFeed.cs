@@ -69,6 +69,9 @@ public sealed class ReplayFeed : IDisposable
 
     public double Duration => _duration;
 
+    /// <summary>The decoded clip's recorded frame rate, or 0 before the clip is opened.</summary>
+    public double FrameRate { get; private set; }
+
     public bool HasFailed => _failed;
 
     /// <summary>Plain reason the clip failed to open, decode or verify.</summary>
@@ -225,6 +228,7 @@ public sealed class ReplayFeed : IDisposable
                     }
                     opened = path;
                     fps = SafeFps(capture);
+                    FrameRate = fps;
                     _duration = SafeDuration(capture, fps);
                     restart = true;
                 }
