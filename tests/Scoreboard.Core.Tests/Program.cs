@@ -4255,6 +4255,113 @@ var newTimeoutBar = TimeoutBarLayout.BarExtent(timeoutCount, timeoutItem.Width, 
 Check(timeoutExtra > 0 && timeoutItem.Width > 160 && Math.Abs(newTimeoutBar - oldTimeoutBar) < 0.01,
     "a wider timeout gap widens the element instead of shrinking its bars");
 
+// ---------- 3rd/4th down conversions, new-series plays and play edits ----------
+var downEngine = new GameEngine();
+downEngine.NewGame("football");
+downEngine.SetGameStatsAuto(false);
+downEngine.SetDown(4);
+downEngine.SetFootballDistance(8);
+var homeHadBall = downEngine.State.HomePossession;
+downEngine.SetPossession(!homeHadBall);
+Check(!downEngine.Analytics.Plays.Any(play => play.Down == 4),
+    "changing possession on 4th down records no 4th-down try");
+var droppedFourth = GameStatCalculator.Team(downEngine.State).First(stat => stat.Label == "4th down conversions");
+Check(droppedFourth.Value.Contains('—') && !droppedFourth.Value.Contains("1/"),
+    "a 4th-down possession change does not count as a 4th-down attempt");
+downEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = homeHadBall, Down = 4, Distance = 2, YardsGained = 3, PlayType = "Run", Period = 1, ClockSeconds = 100 });
+downEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = homeHadBall, Down = 3, Distance = 5, YardsGained = 5, PlayType = "Pass", Period = 1, ClockSeconds = 110 });
+downEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = !homeHadBall, Down = 3, Distance = 5, YardsGained = 4, PlayType = "Run", Period = 1, ClockSeconds = 120 });
+var downStats = GameStatCalculator.Team(downEngine.State);
+var thirdDownRow = downStats.First(stat => stat.Label == "3rd down conversions");
+var fourthDownRow = downStats.First(stat => stat.Label == "4th down conversions");
+Check(thirdDownRow.Value.Contains("1/1 (100.0%)") && thirdDownRow.Value.Contains("0/1 (0.0%)")
+    && thirdDownRow.Detail.Contains("1/1") && thirdDownRow.Detail.Contains("0/1")
+    && fourthDownRow.Value.Contains("1/1 (100.0%)") && fourthDownRow.Detail.Contains("1/1"),
+    "3rd and 4th down conversions show the fraction and the percentage");
+
+var seriesEngine = new GameEngine();
+seriesEngine.NewGame("football");
+seriesEngine.SetFootballDistance(10);
+seriesEngine.SetDown(2);
+seriesEngine.SetYardsToGo(8);
+seriesEngine.NewSeries();
+var seriesPlay = seriesEngine.Analytics.Plays.LastOrDefault();
+Check(seriesPlay is not null && seriesPlay.Down == 2 && seriesPlay.Distance == 8
+    && seriesPlay.YardsGained == 8 && seriesPlay.YardsAtLeast && seriesPlay.Description.Contains(">=8 yds"),
+    "new series records a play with at least the yards to go and a >= sign");
+seriesEngine.SetFootballDistance(10);
+seriesEngine.SetDown(4);
+seriesEngine.SetFootballDownMode(FootballDownMode.Inches);
+seriesEngine.NewSeries();
+var inchesPlay = seriesEngine.Analytics.Plays.LastOrDefault();
+Check(inchesPlay is not null && inchesPlay.Down == 4 && inchesPlay.YardsGained == 9
+    && inchesPlay.YardsAtLeast && inchesPlay.Description.Contains(">=9 yds"),
+    "inches do not count as a whole yard in a new-series play");
+Check(GameStatCalculator.Team(seriesEngine.State).First(stat => stat.Label == "4th down conversions").Value.Contains("1/1 (100.0%)"),
+    "a new-series play from 4th down counts as a converted 4th down");
+seriesEngine.SetGameStatsAuto(false);
+seriesEngine.SetFootballDistance(7);
+seriesEngine.SetDown(2);
+var playsWithAutoOff = seriesEngine.Analytics.Plays.Count;
+seriesEngine.NewSeries();
+Check(seriesEngine.Analytics.Plays.Count == playsWithAutoOff,
+    "new series records no play when auto tracking is off");
+
+var editEngine = new GameEngine();
+editEngine.NewGame("football");
+editEngine.SetGameStatsAuto(false);
+var editPlay = editEngine.RecordGamePlay(new GamePlayRecord
+{
+    HomeHasBall = true, Down = 3, Distance = 4, Period = 1, ClockSeconds = 125, PlayType = "Pass",
+    YardsGained = 5, PasserName = "QB One", ReceiverName = "WR One"
+});
+var editSequence = editPlay.Sequence;
+var edited = new GamePlayRecord
+{
+    Id = editPlay.Id, HomeHasBall = false, Down = 3, Distance = 4, Period = 2, ClockSeconds = 65,
+    PlayType = "Pass", YardsGained = 12, PasserName = "QB Two", ReceiverName = "WR Two",
+    IsScoring = true, ScoringHome = false, Points = 6, ScoreType = "Touchdown"
+};
+Check(editEngine.UpdateGamePlay(edited) && editEngine.Analytics.Plays.Count == 1
+    && editEngine.Analytics.Plays[0].Sequence == editSequence
+    && !editEngine.Analytics.Plays[0].HomeHasBall && editEngine.Analytics.Plays[0].ClockSeconds == 65
+    && editEngine.Analytics.Plays[0].YardsGained == 12 && editEngine.Analytics.Plays[0].IsScoring
+    && editEngine.State.AwayScore == 6 && editEngine.State.HomeScore == 0
+    && editEngine.Analytics.ScoreEvents.Count == 1 && editEngine.Analytics.ScoreEvents[0].PlayId == editPlay.Id
+    && editEngine.Analytics.HomePlays == 0 && editEngine.Analytics.AwayPlays == 1,
+    "editing an existing play updates its fields, team, score and timeline entry");
+editEngine.UpdateGamePlay(new GamePlayRecord
+{
+    Id = editPlay.Id, HomeHasBall = false, Down = 3, Distance = 4, Period = 2, ClockSeconds = 65,
+    PlayType = "Pass", YardsGained = 12, PasserName = "QB Two", ReceiverName = "WR Two",
+    IsScoring = false, Points = 0
+});
+Check(editEngine.State.AwayScore == 0 && editEngine.Analytics.ScoreEvents.Count == 0
+    && !editEngine.Analytics.Plays[0].IsScoring,
+    "editing a scoring play to a normal play takes its score and timeline entry back off");
+Check(!editEngine.UpdateGamePlay(new GamePlayRecord { Id = "missing" }) && editEngine.Undo()
+    && editEngine.State.AwayScore == 6 && editEngine.Analytics.ScoreEvents.Count == 1,
+    "editing an unknown play fails and Undo brings an edited play's score back");
+
+var calcEngine = new GameEngine();
+calcEngine.NewGame("football");
+var calcPlayer = new RosterPlayer { Number = 12, Name = "Thrower" };
+calcPlayer.SetStat("Completions", 8);
+calcPlayer.SetStat("Attempts", 12);
+calcEngine.State.HomePlayer = new SelectedPlayer
+{
+    Number = 12, Name = "Thrower",
+    Stats = calcPlayer.Stats.Select(stat => stat with { Id = Guid.NewGuid().ToString("N") }).ToList()
+};
+var calcRoster = Roster.Create("Calc");
+calcRoster.Players.Add(calcPlayer);
+var calcFields = PlayerFields.All(calcRoster, "football");
+Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
+    && calcEngine.State.HomePlayer.Field("calc:Completion %", "football") == "66.7%"
+    && ScoreboardTemplates.Bind("{{PLAYER:HOME:calc:Completion %}}", calcEngine.State) == "66.7%"
+    && calcFields.Contains("calc:Completion %") && calcFields.Contains("calc:Yards per carry"),
+    "calculated player stats print through player bindings and appear in the Player Data + field list");
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

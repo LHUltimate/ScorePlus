@@ -103,6 +103,8 @@ public partial class ScorebugEditorWindow : Window
     sealed record PlayerSideOption(bool Home, string Label) { public override string ToString() => Label; }
     sealed record PlayerChoice(string? Id, string Label) { public override string ToString() => Label; }
     sealed record PlayerFieldOption(string Field, string Label) { public override string ToString() => Label; }
+    /// <summary>Readable label for a player field: calculated rows are marked and lose the "calc:" prefix.</summary>
+    static string PlayerFieldLabel(string field) => field.StartsWith("calc:",StringComparison.OrdinalIgnoreCase) ? field[5..]+" (calculated)" : field;
 
     static readonly Regex PlayerToken = new(@"\{\{PLAYER:(?<side>HOME|AWAY):(?<field>[^}]+)\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     // A marker in the Add sport data menu: not a token, it means "add the bases artwork".
@@ -1862,7 +1864,7 @@ public partial class ScorebugEditorWindow : Window
         PlayerSideInput.ItemsSource=new[]{new PlayerSideOption(true,"Home"),new PlayerSideOption(false,"Visitors")};
         PlayerSideInput.SelectedIndex=0;
         PlayerPickInput.ItemsSource=new[]{new PlayerChoice(null,"Selected player — whoever is on the graphic")};
-        PlayerFieldInput.ItemsSource=PlayerFields.All(null).Select(field=>new PlayerFieldOption(field,field)).ToArray();
+        PlayerFieldInput.ItemsSource=PlayerFields.All(null,_engine.State.SportId).Select(field=>new PlayerFieldOption(field,PlayerFieldLabel(field))).ToArray();
         _propertySave.Tick+=(_,_)=>{_propertySave.Stop();if(_resizing||_resizeSettling)return;SaveProperties();RefreshAllVisuals();};
         _catalog.Changed += Render;
         _catalog.Changed += CaptureLayoutHistory;
@@ -2747,7 +2749,7 @@ public partial class ScorebugEditorWindow : Window
     /// <summary>Lists name, number, position and every stat column that roster tracks.</summary>
     void FillFieldChoices(bool home,string field)
     {
-        var options=PlayerFields.All(RosterFor(home)).Select(name=>new PlayerFieldOption(name,name)).ToArray();
+        var options=PlayerFields.All(RosterFor(home),_engine.State.SportId).Select(name=>new PlayerFieldOption(name,PlayerFieldLabel(name))).ToArray();
         PlayerFieldInput.ItemsSource=options;
         PlayerFieldInput.SelectedItem=options.FirstOrDefault(option=>string.Equals(option.Field,field,StringComparison.OrdinalIgnoreCase))??options[0];
     }
@@ -4757,6 +4759,12 @@ public partial class ScorebugEditorWindow : Window
                 .ToList();
             foreach(var stat in stats)
                 choices.Add(($"{label} · {stat}  ({who})",$"{{{{PLAYER:{prefix}:{stat}}}}}"));
+            // Calculated rows are formulas over the stat columns (completion %, yards per catch,
+            // passer rating...). The token carries the "calc:" prefix so the binding knows to
+            // evaluate the formula instead of reading a raw stat column.
+            foreach(var calc in PlayerFields.All(roster,_engine.State.SportId)
+                .Where(field=>field.StartsWith("calc:",StringComparison.OrdinalIgnoreCase)))
+                choices.Add(($"{label} · {calc[5..]} (calculated)  ({who})",$"{{{{PLAYER:{prefix}:{calc}}}}}"));
         }
         Side(true,"Selected player · home");
         Side(false,"Selected player · visitors");
@@ -4776,10 +4784,10 @@ public partial class ScorebugEditorWindow : Window
         };
         var note=new TextBlock
         {
-            Text="Need a value that is not listed? Add it as a stat column in the ROSTERS tab, or as a custom value on the console — every one of those appears here.",
+            Text="Need a value that is not listed? Add it as a stat column in the ROSTERS tab, or as a custom value on the console — every one of those appears here. Calculated stats are worked out from those columns.",
             TextWrapping=TextWrapping.Wrap,FontSize=10,Opacity=0.7,Margin=new Thickness(10,0,10,8)
         };
-        var intro=new TextBlock{Text="Pick the value this element prints. Name, Number and Position come with every roster; the rest are that team's stat columns.",TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=0.8,Margin=new Thickness(10,10,10,2)};
+        var intro=new TextBlock{Text="Pick the value this element prints. Name, Number and Position come with every roster; the rest are that team's stat columns, followed by its calculated stats (marked 'calculated').",TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=0.8,Margin=new Thickness(10,10,10,2)};
         var bottom=new StackPanel();
         bottom.Children.Add(hint); bottom.Children.Add(note); bottom.Children.Add(add);
         var dock=new DockPanel{LastChildFill=true};

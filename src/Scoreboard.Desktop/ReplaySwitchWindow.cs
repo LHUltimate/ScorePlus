@@ -124,6 +124,9 @@ public sealed class ReplaySwitchWindow : Window
     public int FillPageCount => Math.Max(1, _pages.Count);
     static string FillLetter(int fill) => ((char)('A' + Math.Clamp(fill, 0, FillCount - 1))).ToString();
     readonly List<SavedPage> _pages = [];
+    // Source-wall state that is not in Feed Manager: names hidden with × and the operator's order.
+    readonly List<string> _hiddenSources = [];
+    readonly List<string> _sourceOrder = [];
     readonly WrapPanel _pageStrip = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Grid _fillMonitors = new() { Margin = new Thickness(0, 10, 0, 0) };
     int _page;
@@ -139,6 +142,16 @@ public sealed class ReplaySwitchWindow : Window
     sealed record CameraChoice(int Index, string Label, string Path)
     {
         public override string ToString() => $"{Label} · CAM {Index + 1}";
+    }
+
+    sealed record SourceModeChoice(bool FromFeed, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record FeedSourceChoice(string Name, string Label)
+    {
+        public override string ToString() => Label;
     }
 
     /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
@@ -304,6 +317,10 @@ public sealed class ReplaySwitchWindow : Window
         public bool AutoClip { get; set; }
         /// <summary>Recent successful GO TO TC entries, newest first; old files simply have none.</summary>
         public List<string>? GoToHistory { get; set; } = [];
+        /// <summary>Replay source names removed from the wall with × that Feed Manager still lists.</summary>
+        public List<string>? HiddenSources { get; set; } = [];
+        /// <summary>The operator's source-wall order, earliest first; names not listed follow in natural order.</summary>
+        public List<string>? SourceOrder { get; set; } = [];
     }
 
     static string DeskPath => AppPaths.Combine("replay-switch.json");
@@ -498,7 +515,11 @@ public sealed class ReplaySwitchWindow : Window
     public string CaptureSharedWindowJson()
     {
         SavePage(_page);
-        var saved = new SavedDesk { Page = _page, SourcePage = _sourcePage, Pages = _pages, AutoClip = _autoClipEnabled, GoToHistory = _goToHistory.ToList() };
+        var saved = new SavedDesk
+        {
+            Page = _page, SourcePage = _sourcePage, Pages = _pages, AutoClip = _autoClipEnabled,
+            GoToHistory = _goToHistory.ToList(), HiddenSources = _hiddenSources.ToList(), SourceOrder = _sourceOrder.ToList()
+        };
         return JsonSerializer.Serialize(new ReplaySwitchSharedState
         {
             Desk = JsonSerializer.Serialize(saved),
@@ -574,6 +595,7 @@ public sealed class ReplaySwitchWindow : Window
             if (_pages.Count == 0) _pages.Add(NewPage());
             _page = Math.Clamp(saved.Page, 0, _pages.Count - 1);
             _sourcePage = Math.Max(0, saved.SourcePage);
+            ApplySavedSourceState(saved.HiddenSources, saved.SourceOrder);
             _autoClipEnabled = saved.AutoClip;
             _autoClip.Enabled = _autoClipEnabled;
             LoadGoToHistory(saved.GoToHistory);
@@ -1055,7 +1077,7 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(head);
         var hint = new TextBlock
         {
-            Text = "Sources are shown 8 per page · source pages are separate from fill pages · click to load, double-click to take",
+            Text = "Sources are shown 8 per page · click to load, double-click to take · ↑ ↓ reorder · × removes from the wall",
             FontSize = 9, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3), TextTrimming = TextTrimming.CharacterEllipsis
         };
         Grid.SetRow(hint, 1);
@@ -1125,13 +1147,29 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(columns);
 
         // The picture of the chosen source at its rewind point, rolling: the operator confirms the
-        // source and the action before rewinding it and taking it.
-        var preview = new Image { Stretch = Stretch.Uniform };
+        // source and the action before rewinding it and taking it. A fixed 16:9 canvas inside a
+        // Viewbox keeps the camera picture in its correct proportions and never crops it.
+        var preview = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var pictureCanvas = new Grid { Width = 320, Height = 180, Background = Solid("#0B0B0B"), ClipToBounds = true };
+        pictureCanvas.Children.Add(preview);
         var pictureHost = new Grid
         {
             Background = Solid("#0B0B0B"), Height = 112, Margin = new Thickness(0, 0, 0, 4), ClipToBounds = true
         };
-        pictureHost.Children.Add(preview);
+        pictureHost.Children.Add(new Viewbox
+        {
+            Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
+            Child = pictureCanvas
+        });
+        // The card column width decides the preview height, always at 16:9, so the picture fills
+        // the card width instead of sitting in a fixed-height box.
+        pictureHost.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width <= 0) return;
+            var wanted = Math.Round(e.NewSize.Width * 9 / 16);
+            if (Math.Abs(pictureHost.Height - wanted) > 0.5) pictureHost.Height = wanted;
+        };
         left.Children.Add(pictureHost);
 
         // A rewind is a tape position, so it reads left to right: live at the right, further back at
@@ -1607,19 +1645,54 @@ public sealed class ReplaySwitchWindow : Window
             BorderThickness = new Thickness(1), Cursor = System.Windows.Input.Cursors.Hand, Tag = source.Name,
             ToolTip = $"{source.Name}\nCamera: {source.CameraLabel}\nDirect destination: {source.OutputTag}"
                 + (source.IsMaster ? "\nMaster feed · drives its full-display master channel" : "")
+                + "\n↑ ↓ move the source · × removes it from the wall"
         };
         var stack = new Grid { ClipToBounds = true };
         stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var picture = new Image { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, ClipToBounds = true };
+        // A fixed 16:9 canvas inside a Viewbox draws the camera at its own proportions, uncropped
+        // and centred on the tile's black background, whatever size the wall cell happens to be.
+        var picture = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var pictureCanvas = new Grid { Width = 320, Height = 180, Background = Solid("#080808"), ClipToBounds = true };
+        pictureCanvas.Children.Add(picture);
         var frame = new Border
         {
-            Background = Solid("#080808"), MinHeight = 38, Child = picture, ClipToBounds = true,
-            CornerRadius = new CornerRadius(4, 4, 0, 0)
+            Background = Solid("#080808"), MinHeight = 38, ClipToBounds = true,
+            CornerRadius = new CornerRadius(4, 4, 0, 0),
+            Child = new Viewbox
+            {
+                Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Child = pictureCanvas
+            }
         };
         Grid.SetRow(frame, 0);
         stack.Children.Add(frame);
+        Button TileButton(string text, string tip, Action click)
+        {
+            var button = new Button
+            {
+                Content = text, Width = 20, Height = 18, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0),
+                Margin = new Thickness(2, 0, 0, 0), FontSize = 9, FontWeight = FontWeights.Bold,
+                Background = Solid("#E60A0A0A"), Foreground = Solid("#D5DEE8"),
+                BorderBrush = Solid("#3E4E60"), BorderThickness = new Thickness(1),
+                Cursor = System.Windows.Input.Cursors.Hand, ToolTip = tip
+            };
+            ThemeManager.SetSkipTheme(button, true);
+            button.Click += (_, _) => click();
+            return button;
+        }
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 3, 0)
+        };
+        controls.Children.Add(TileButton("↑", "Move this source earlier", () => MoveReplaySource(source.Name, -1, out _)));
+        controls.Children.Add(TileButton("↓", "Move this source later", () => MoveReplaySource(source.Name, 1, out _)));
+        controls.Children.Add(TileButton("×", "Remove this source from Replay Switch", () => RemoveReplaySource(source.Name, out _)));
+        Grid.SetRow(controls, 0);
+        stack.Children.Add(controls);
         var nameText = new TextBlock
         {
             Text = source.Name, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB"),
@@ -1651,14 +1724,39 @@ public sealed class ReplaySwitchWindow : Window
         feed.FrameReady += handler;
         _wallHandlers.Add((feed, handler));
 
-        // One click loads the source; a second click on the same tile loads and takes it.
+        // One click loads the source; a second click on the same tile loads and takes it. The
+        // tile's own ↑ ↓ × buttons must never load or take the source.
         card.MouseLeftButtonDown += (_, e) =>
         {
+            if (IsInsideButton(e.OriginalSource)) return;
             LoadSource(source);
             if (e.ClickCount >= 2) Take(_target);
         };
-        card.MouseRightButtonUp += (_, _) => { LoadSource(source); Take(_target, cut: true); };
+        card.MouseRightButtonUp += (_, e) =>
+        {
+            if (IsInsideButton(e.OriginalSource)) return;
+            LoadSource(source); Take(_target, cut: true);
+        };
         return card;
+    }
+
+    /// <summary>True when a mouse event came from a button (or something inside one).</summary>
+    static bool IsInsideButton(object? source) => FindButtonAncestor(source) is not null;
+
+    static Button? FindButtonAncestor(object? source)
+    {
+        var current = source as DependencyObject;
+        while (current is not null)
+        {
+            if (current is Button button) return button;
+            current = current switch
+            {
+                Visual or System.Windows.Media.Media3D.Visual3D => VisualTreeHelper.GetParent(current),
+                FrameworkContentElement content => content.Parent,
+                _ => LogicalTreeHelper.GetParent(current)
+            };
+        }
+        return null;
     }
 
     void DetachWall()
@@ -1704,6 +1802,7 @@ public sealed class ReplaySwitchWindow : Window
             {
                 var name = MediaLibrary.NormalizeSource(rawName);
                 if (name.Length == 0 || !seen.Add(name)) continue;
+                if (IsSourceHidden(name)) continue;
                 feeds.TryGetValue(FeedManagerStore.CleanName(name), out var feed);
                 var input = name;
                 var output = name;
@@ -1737,14 +1836,47 @@ public sealed class ReplaySwitchWindow : Window
                     MediaLibrary.NormalizeTag(output), isMaster));
             }
         }
-        if (result.Count > 0) return result;
+        if (result.Count > 0) return OrderSources(result, applyHidden: false);
         // No source resolves to a camera yet: keep the desk usable with the booth's cameras and
         // preserve the legacy REPLAY output source for a raw-camera take.
-        return Cameras().Select(camera => new ReplaySource(
+        var fallback = Cameras().Select(camera => new ReplaySource(
             string.IsNullOrWhiteSpace(camera.Label) ? $"Camera {camera.Index + 1}" : camera.Label,
             camera.Index,
             string.IsNullOrWhiteSpace(camera.Label) ? CameraFeed.CameraName(camera.Index) : camera.Label,
-            ReplaySelection.DefaultTag)).ToArray();
+            ReplaySelection.DefaultTag)).ToList();
+        return OrderSources(fallback.Where(source => !IsSourceHidden(source.Name)).ToList(), applyHidden: false);
+    }
+
+    bool IsSourceHidden(string? name)
+    {
+        var clean = MediaLibrary.NormalizeSource(name);
+        if (clean.Length == 0) return false;
+        return _hiddenSources.Any(item => string.Equals(MediaLibrary.NormalizeSource(item), clean, StringComparison.OrdinalIgnoreCase));
+    }
+
+    void UnhideSource(string? name)
+    {
+        var clean = MediaLibrary.NormalizeSource(name);
+        if (clean.Length == 0) return;
+        _hiddenSources.RemoveAll(item => string.Equals(MediaLibrary.NormalizeSource(item), clean, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Orders sources by the operator's saved source order; names not listed keep their natural order.</summary>
+    List<ReplaySource> OrderSources(List<ReplaySource> sources, bool applyHidden = true)
+    {
+        var visible = applyHidden ? sources.Where(source => !IsSourceHidden(source.Name)).ToList() : sources;
+        var ordered = new List<ReplaySource>();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in _sourceOrder)
+        {
+            var wanted = MediaLibrary.NormalizeSource(name);
+            var match = visible.FirstOrDefault(source =>
+                string.Equals(MediaLibrary.NormalizeSource(source.Name), wanted, StringComparison.OrdinalIgnoreCase));
+            if (match is not null && used.Add(match.Name)) ordered.Add(match);
+        }
+        foreach (var source in visible)
+            if (used.Add(source.Name)) ordered.Add(source);
+        return ordered;
     }
 
     /// <summary>Finds the camera assigned to one source: a registered source path, a camera's own
@@ -1842,6 +1974,7 @@ public sealed class ReplaySwitchWindow : Window
             message = "REPLAY SOURCE · could not save feed-manager.json";
             return false;
         }
+        UnhideSource(clean);
         _preferences = PreferencesStore.Load();
         var sources = ReplaySources();
         var index = sources.ToList().FindIndex(source =>
@@ -1854,14 +1987,181 @@ public sealed class ReplaySwitchWindow : Window
         return true;
     }
 
+    /// <summary>
+    /// Removes a source from the Replay Switch wall. A custom Feed Manager source is deleted from
+    /// feed-manager.json; built-in, feed, library and camera-route sources are hidden by name and
+    /// the hidden list is saved with the desk, so they stay off the wall until added again.
+    /// </summary>
+    public bool RemoveReplaySource(string? sourceName, out string message)
+    {
+        var clean = FeedManagerStore.CleanName(sourceName);
+        if (clean.Length == 0)
+        {
+            message = "REPLAY SOURCE · choose a source to remove";
+            _status.Text = message;
+            return false;
+        }
+        var wanted = MediaLibrary.NormalizeSource(clean);
+        var before = ReplaySources();
+        var match = before.FirstOrDefault(source =>
+            string.Equals(MediaLibrary.NormalizeSource(source.Name), wanted, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            message = $"REPLAY SOURCE · {clean} is not on the replay wall";
+            _status.Text = message;
+            return false;
+        }
+        var displayName = MediaLibrary.NormalizeSource(match.Name);
+        var store = FeedManagerStore.Load();
+        store.Normalize();
+        var custom = store.Sources.FirstOrDefault(source => source.Custom
+            && string.Equals(MediaLibrary.NormalizeSource(source.Name), wanted, StringComparison.OrdinalIgnoreCase));
+        if (custom is not null)
+        {
+            store.RemoveSource(custom.Name);
+            if (!store.Save())
+            {
+                message = "REPLAY SOURCE · could not save feed-manager.json";
+                _status.Text = message;
+                return false;
+            }
+        }
+        if (!IsSourceHidden(displayName)) _hiddenSources.Add(displayName);
+        _sourceOrder.RemoveAll(name =>
+            string.Equals(MediaLibrary.NormalizeSource(name), displayName, StringComparison.OrdinalIgnoreCase));
+        _preferences = PreferencesStore.Load();
+        _wallSignature = "\u0000";
+        var sources = ReplaySources();
+        var pages = Math.Max(1, (sources.Count + SourcesPerPage - 1) / SourcesPerPage);
+        _sourcePage = Math.Clamp(_sourcePage, 0, pages - 1);
+        RefreshWall();
+        RefreshFootage();
+        SaveDesk();
+        message = $"REPLAY SOURCE · removed {displayName}";
+        _status.Text = message;
+        return true;
+    }
+
+    /// <summary>
+    /// Adds an existing Feed Manager feed or source to the replay wall, if it resolves to a replay
+    /// camera. The source is saved with the camera's path so it stays on the wall after a restart.
+    /// </summary>
+    public bool AddReplaySourceFromFeed(string? feedOrSourceName, out string message)
+    {
+        var clean = FeedManagerStore.CleanName(feedOrSourceName);
+        if (clean.Length == 0)
+        {
+            message = "REPLAY SOURCE · choose a feed or source first";
+            _status.Text = message;
+            return false;
+        }
+        var store = FeedManagerStore.Load();
+        store.Normalize();
+        var name = MediaLibrary.NormalizeSource(clean);
+        var feed = store.Feeds.FirstOrDefault(item => item.Kind != MediaFeedKind.Program
+            && string.Equals(MediaLibrary.NormalizeSource(item.Name), name, StringComparison.OrdinalIgnoreCase));
+        var input = feed is not null
+            ? (string.IsNullOrWhiteSpace(feed.Source) ? MediaLibrary.NormalizeSource(feed.Name) : MediaLibrary.NormalizeSource(feed.Source))
+            : name;
+        var camera = FindSourceCamera(input, store);
+        if (camera is null && !string.Equals(input, name, StringComparison.OrdinalIgnoreCase)) camera = FindSourceCamera(name, store);
+        if (camera is null)
+        {
+            message = "REPLAY SOURCE · that feed/source has no replay camera assigned. Assign a camera to it in Feed Manager first.";
+            _status.Text = message;
+            return false;
+        }
+        var path = CameraPathFor(camera.CameraIndex);
+        var kind = feed is not null ? "Feed" : "Source";
+        var displayName = feed is not null ? MediaLibrary.NormalizeSource(feed.Name) : name;
+        var existing = store.Sources.FirstOrDefault(item =>
+            string.Equals(MediaLibrary.NormalizeSource(item.Name), displayName, StringComparison.OrdinalIgnoreCase));
+        var created = existing is null;
+        if (existing is not null)
+        {
+            existing.Kind = kind;
+            existing.Path = path;
+            existing.Custom = true;
+        }
+        else
+        {
+            var added = store.AddSource(displayName, kind, path);
+            if (added is null)
+            {
+                message = "REPLAY SOURCE · could not create the source";
+                _status.Text = message;
+                return false;
+            }
+            added.Kind = kind;
+            added.Path = path;
+            added.Custom = true;
+        }
+        // A feed whose own input source does not resolve keeps working by following the registered
+        // source that now carries its name and camera path.
+        if (feed is not null && FindSourceCamera(input, store) is null)
+            feed.Source = MediaLibrary.NormalizeSource(feed.Name);
+        if (!store.Save())
+        {
+            message = "REPLAY SOURCE · could not save feed-manager.json";
+            _status.Text = message;
+            return false;
+        }
+        UnhideSource(displayName);
+        _preferences = PreferencesStore.Load();
+        var sources = ReplaySources();
+        var index = sources.ToList().FindIndex(source =>
+            string.Equals(MediaLibrary.NormalizeSource(source.Name), displayName, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) _sourcePage = index / SourcesPerPage;
+        _wallSignature = "\u0000";
+        RefreshWall();
+        RefreshFootage();
+        SaveDesk();
+        var cameraLabel = string.IsNullOrWhiteSpace(camera.Label) ? CameraFeed.CameraName(camera.CameraIndex) : camera.Label;
+        message = $"REPLAY SOURCE · {(created ? "added" : "updated")} {displayName} → {cameraLabel}";
+        _status.Text = message;
+        return true;
+    }
+
+    /// <summary>Moves one source one place earlier (delta -1) or later (delta +1) on the replay wall.</summary>
+    public bool MoveReplaySource(string? sourceName, int delta, out string message)
+    {
+        var clean = MediaLibrary.NormalizeSource(sourceName);
+        if (clean.Length == 0 || delta == 0)
+        {
+            message = "REPLAY SOURCE · choose a source to move";
+            _status.Text = message;
+            return false;
+        }
+        var names = ReplaySources().Select(source => MediaLibrary.NormalizeSource(source.Name)).ToList();
+        var index = names.FindIndex(name => string.Equals(name, clean, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+        {
+            message = $"REPLAY SOURCE · {clean} is not on the replay wall";
+            _status.Text = message;
+            return false;
+        }
+        var target = index + delta;
+        if (target < 0 || target >= names.Count)
+        {
+            message = $"REPLAY SOURCE · {names[index]} cannot move further";
+            _status.Text = message;
+            return false;
+        }
+        var moved = names[index];
+        (names[index], names[target]) = (names[target], names[index]);
+        _sourceOrder.Clear();
+        _sourceOrder.AddRange(names);
+        _wallSignature = "\u0000";
+        RefreshWall();
+        SaveDesk();
+        message = $"REPLAY SOURCE · moved {moved} ({index + 1} → {target + 1})";
+        _status.Text = message;
+        return true;
+    }
+
     void AddSourceDialog()
     {
         var cameras = Cameras();
-        if (cameras.Count == 0)
-        {
-            _status.Text = "REPLAY SOURCE · no cameras available. Connect a camera or add one in Media Library first.";
-            return;
-        }
         var choices = cameras
             .GroupBy(camera => camera.Index)
             .Select(group =>
@@ -1872,9 +2172,37 @@ public sealed class ReplaySwitchWindow : Window
             })
             .OrderBy(choice => choice.Index)
             .ToList();
+        var feedChoices = new List<FeedSourceChoice>();
+        var seenFeed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var store = FeedManagerStore.Load();
+            store.Normalize();
+            foreach (var feed in store.Feeds.Where(item => item.Kind != MediaFeedKind.Program))
+            {
+                var name = MediaLibrary.NormalizeSource(feed.Name);
+                if (name.Length == 0 || !seenFeed.Add(name)) continue;
+                feedChoices.Add(new FeedSourceChoice(name, $"FEED · {name}"));
+            }
+            foreach (var raw in store.AllSourceNames(_session, _preferences, _catalog))
+            {
+                var name = MediaLibrary.NormalizeSource(raw);
+                if (name.Length == 0 || !seenFeed.Add(name)) continue;
+                if (string.Equals(name, MediaLibrary.DefaultTag, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, MediaLibrary.ReplayTagName, StringComparison.OrdinalIgnoreCase)
+                    || MediaLibrary.IsAnyTag(name)) continue;
+                feedChoices.Add(new FeedSourceChoice(name, $"SOURCE · {name}"));
+            }
+        }
+        catch { }
+        if (choices.Count == 0 && feedChoices.Count == 0)
+        {
+            _status.Text = "REPLAY SOURCE · no cameras or Feed Manager feeds/sources available. Connect a camera or add a feed/source in Feed Manager first.";
+            return;
+        }
         var dialog = new Window
         {
-            Title = "Add replay source", Width = 450, SizeToContent = SizeToContent.Height,
+            Title = "Add replay source", Width = 460, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this, ShowInTaskbar = false, FontFamily = new FontFamily("Segoe UI"), FontSize = 12
         };
@@ -1882,23 +2210,54 @@ public sealed class ReplaySwitchWindow : Window
         root.Children.Add(new TextBlock { Text = "ADD REPLAY SOURCE", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4) });
         root.Children.Add(new TextBlock
         {
-            Text = "Creates a Feed Manager source assigned to a camera. It appears on the replay source wall and in the destination pickers. The source name is its direct output tag; a feed with the same name follows it.",
+            Text = "Choose a camera and name a new source, or pick an existing Feed Manager feed or source that already has a replay camera assigned.",
             TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 0, 0, 12)
         });
-        root.Children.Add(new TextBlock { Text = "Source name", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        root.Children.Add(new TextBlock { Text = "Kind", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        var modeBox = new ComboBox
+        {
+            MinHeight = 32, Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "Add a source around a camera, or add an existing Feed Manager feed/source to the replay wall"
+        };
+        modeBox.ItemsSource = new[]
+        {
+            new SourceModeChoice(false, "Camera · name a source and pick the camera"),
+            new SourceModeChoice(true, "Feed / source · use an existing Feed Manager entry")
+        };
+        root.Children.Add(modeBox);
+
+        var cameraPanel = new StackPanel();
+        cameraPanel.Children.Add(new TextBlock { Text = "Source name", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         var nameBox = new TextBox
         {
             MinHeight = 32, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 0, 10),
             ToolTip = "The name shown on the source wall and used as its direct destination"
         };
-        root.Children.Add(nameBox);
-        root.Children.Add(new TextBlock { Text = "Camera", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        cameraPanel.Children.Add(nameBox);
+        cameraPanel.Children.Add(new TextBlock { Text = "Camera", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         var cameraBox = new ComboBox
         {
-            MinHeight = 32, ItemsSource = choices, SelectedIndex = 0, Margin = new Thickness(0, 0, 0, 10),
+            MinHeight = 32, ItemsSource = choices, SelectedIndex = choices.Count > 0 ? 0 : -1, Margin = new Thickness(0, 0, 0, 10),
             ToolTip = "The camera whose replay footage this source switches"
         };
-        root.Children.Add(cameraBox);
+        cameraPanel.Children.Add(cameraBox);
+        root.Children.Add(cameraPanel);
+
+        var feedPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        feedPanel.Children.Add(new TextBlock { Text = "Feed / source", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        var feedBox = new ComboBox
+        {
+            MinHeight = 32, ItemsSource = feedChoices, SelectedIndex = feedChoices.Count > 0 ? 0 : -1, Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "A Feed Manager feed or source. It appears on the replay wall when it resolves to a replay camera."
+        };
+        feedPanel.Children.Add(feedBox);
+        feedPanel.Children.Add(new TextBlock
+        {
+            Text = "The feed/source must already have a camera assigned in Feed Manager (or through camera routing).",
+            TextWrapping = TextWrapping.Wrap, FontSize = 10, Opacity = 0.7, Margin = new Thickness(0, 0, 0, 8)
+        });
+        root.Children.Add(feedPanel);
+
         var error = new TextBlock
         {
             Foreground = Solid("#FF9B9B"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
@@ -1919,8 +2278,41 @@ public sealed class ReplaySwitchWindow : Window
         save.SetResourceReference(Control.BackgroundProperty, "Accent");
         save.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
         save.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+
+        bool FromFeed() => modeBox.SelectedItem is SourceModeChoice { FromFeed: true };
+        void SyncMode()
+        {
+            var fromFeed = FromFeed();
+            cameraPanel.Visibility = fromFeed ? Visibility.Collapsed : Visibility.Visible;
+            feedPanel.Visibility = fromFeed ? Visibility.Visible : Visibility.Collapsed;
+            error.Visibility = Visibility.Collapsed;
+            save.Content = fromFeed ? "ADD FEED / SOURCE" : "ADD SOURCE";
+        }
+        modeBox.SelectionChanged += (_, _) => SyncMode();
+        modeBox.SelectedIndex = choices.Count == 0 && feedChoices.Count > 0 ? 1 : 0;
+        SyncMode();
+
         save.Click += (_, _) =>
         {
+            error.Visibility = Visibility.Collapsed;
+            if (FromFeed())
+            {
+                if (feedBox.SelectedItem is not FeedSourceChoice feedChoice)
+                {
+                    error.Text = "Choose a Feed Manager feed or source.";
+                    error.Visibility = Visibility.Visible;
+                    return;
+                }
+                if (!AddReplaySourceFromFeed(feedChoice.Name, out var feedMessage))
+                {
+                    error.Text = feedMessage.Replace("REPLAY SOURCE · ", "", StringComparison.Ordinal);
+                    error.Visibility = Visibility.Visible;
+                    return;
+                }
+                _status.Text = feedMessage;
+                dialog.DialogResult = true;
+                return;
+            }
             var clean = FeedManagerStore.CleanName(nameBox.Text);
             if (clean.Length == 0)
             {
@@ -1949,7 +2341,7 @@ public sealed class ReplaySwitchWindow : Window
         root.Children.Add(buttons);
         dialog.Content = root;
         ThemeManager.Apply(dialog, PreferencesStore.Load().Theme);
-        dialog.Loaded += (_, _) => nameBox.Focus();
+        dialog.Loaded += (_, _) => { if (FromFeed()) feedBox.Focus(); else nameBox.Focus(); };
         dialog.ShowDialog();
     }
 
@@ -3234,6 +3626,27 @@ public sealed class ReplaySwitchWindow : Window
         RefreshFills();
     }
 
+    /// <summary>Loads the saved hidden-source list and source order from a desk file or shared state.</summary>
+    void ApplySavedSourceState(List<string>? hidden, List<string>? order)
+    {
+        _hiddenSources.Clear();
+        if (hidden is not null)
+            foreach (var name in hidden)
+            {
+                var clean = MediaLibrary.NormalizeSource(name);
+                if (clean.Length > 0 && !IsSourceHidden(clean)) _hiddenSources.Add(clean);
+            }
+        _sourceOrder.Clear();
+        if (order is not null)
+            foreach (var name in order)
+            {
+                var clean = MediaLibrary.NormalizeSource(name);
+                if (clean.Length > 0 && !_sourceOrder.Any(item =>
+                        string.Equals(MediaLibrary.NormalizeSource(item), clean, StringComparison.OrdinalIgnoreCase)))
+                    _sourceOrder.Add(clean);
+            }
+    }
+
     void SaveDesk()
     {
         if (_fills.Count == 0 || _pages.Count == 0) return;
@@ -3244,7 +3657,8 @@ public sealed class ReplaySwitchWindow : Window
             Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
             File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk
             {
-                Page = _page, SourcePage = _sourcePage, Pages = _pages, AutoClip = _autoClipEnabled, GoToHistory = _goToHistory.ToList()
+                Page = _page, SourcePage = _sourcePage, Pages = _pages, AutoClip = _autoClipEnabled,
+                GoToHistory = _goToHistory.ToList(), HiddenSources = _hiddenSources.ToList(), SourceOrder = _sourceOrder.ToList()
             }));
         }
         catch { }
@@ -3258,12 +3672,18 @@ public sealed class ReplaySwitchWindow : Window
         var sourcePage = 0;
         var autoClip = false;
         List<string>? goToHistory = null;
+        List<string>? hiddenSources = null;
+        List<string>? sourceOrder = null;
         try
         {
             if (File.Exists(DeskPath))
             {
                 var saved = JsonSerializer.Deserialize<SavedDesk>(File.ReadAllText(DeskPath));
-                if (saved is not null) { sourcePage = saved.SourcePage; autoClip = saved.AutoClip; goToHistory = saved.GoToHistory; }
+                if (saved is not null)
+                {
+                    sourcePage = saved.SourcePage; autoClip = saved.AutoClip; goToHistory = saved.GoToHistory;
+                    hiddenSources = saved.HiddenSources; sourceOrder = saved.SourceOrder;
+                }
                 if (saved?.Pages is { Count: > 0 })
                 {
                     foreach (var stored in saved.Pages.Take(MaxPages))
@@ -3283,6 +3703,7 @@ public sealed class ReplaySwitchWindow : Window
         // A file that names a page the desk no longer has falls back to the first page.
         _page = Math.Clamp(page, 0, _pages.Count - 1);
         _sourcePage = Math.Max(0, sourcePage);
+        ApplySavedSourceState(hiddenSources, sourceOrder);
         _autoClipEnabled = autoClip;
         _autoClip.Enabled = _autoClipEnabled;
         LoadGoToHistory(goToHistory);

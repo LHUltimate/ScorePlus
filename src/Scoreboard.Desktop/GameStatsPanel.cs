@@ -86,7 +86,7 @@ public sealed class GameStatsPanel : UserControl
         StyleButton(_addPlayButton);
         _addPlayButton.Content = "＋ Add Play";
         _addPlayButton.Margin = new Thickness(6, 0, 0, 0);
-        _addPlayButton.Click += (_, _) => ShowAddPlayDialog();
+        _addPlayButton.Click += (_, _) => ShowPlayDialog();
         actions.Children.Add(_autoButton);
         actions.Children.Add(_addPlayButton);
         DockPanel.SetDock(actions, Dock.Right);
@@ -179,12 +179,10 @@ public sealed class GameStatsPanel : UserControl
         _autoButton.SetResourceReference(Control.BackgroundProperty, auto ? "RosterAccentBrush" : "RosterSurfaceAltBrush");
         _autoButton.SetResourceReference(Control.ForegroundProperty, auto ? "RosterAccentTextBrush" : "RosterTextBrush");
         _autoButton.ToolTip = auto
-            ? "Auto tracking is on: the game controls update drives, plays, time of possession and the scoring timeline by themselves. Press to enter plays by hand instead."
-            : "Auto tracking is off: game controls no longer add plays by themselves. Use Add Play to record each play, or press to turn auto tracking back on.";
-        _addPlayButton.IsEnabled = !auto;
-        _addPlayButton.ToolTip = auto
-            ? "Turn Auto off to create plays manually."
-            : "Record a play by hand: yards gained, passer, receiver, yards after catch, scoring and more.";
+            ? "Auto tracking is on: the game controls update drives, plays, time of possession and the scoring timeline by themselves. Add Play still works while Auto is on. Press to turn auto tracking off."
+            : "Auto tracking is off: game controls no longer add plays by themselves. Use Add Play to record or edit each play, or press to turn auto tracking back on.";
+        _addPlayButton.IsEnabled = true;
+        _addPlayButton.ToolTip = "Add or edit a play by hand: yards gained, passer, receiver, yards after catch, scoring and more. Works whether Auto is on or off.";
 
         BuildSummary(state, analytics, auto);
         BuildTeamStats();
@@ -357,7 +355,7 @@ public sealed class GameStatsPanel : UserControl
         var plays = _engine!.Analytics.Plays;
         if (plays.Count == 0)
         {
-            AddEmpty(_playsHost, "No plays recorded yet. Turn Auto on to track them from the game controls, or turn Auto off and press ＋ Add Play.");
+            AddEmpty(_playsHost, "No plays recorded yet. Turn Auto on to track them from the game controls, or press ＋ Add Play to record one by hand. Add Play works whether Auto is on or off.");
             return;
         }
         for (var i = plays.Count - 1; i >= 0; i--) AddPlayRow(plays[i]);
@@ -383,7 +381,7 @@ public sealed class GameStatsPanel : UserControl
 
         var details = new List<string>();
         if (!string.IsNullOrWhiteSpace(play.PlayType)) details.Add(play.PlayType);
-        details.Add(YardsText(play.YardsGained));
+        details.Add(YardsText(play.YardsGained, play.YardsAtLeast));
         if (play.AirYards != 0 || play.YardsAfterCatch != 0)
             details.Add($"air {play.AirYards:+#;-#;0}, YAC {play.YardsAfterCatch:+#;-#;0}");
         var passer = FirstNonEmpty(play.PasserName, play.ReceiverName);
@@ -400,13 +398,18 @@ public sealed class GameStatsPanel : UserControl
         stack.Children.Add(detail);
         row.Children.Add(stack);
 
+        var rowActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        var edit = MakeEditButton("Edit this play (auto and manual plays can both be edited)");
+        edit.Click += (_, _) => ShowPlayDialog(play);
+        rowActions.Children.Add(edit);
         var remove = MakeRemoveButton("Remove this play (and its score, if it scored)");
         remove.Click += (_, _) =>
         {
             if (_engine is not null) _engine.RemoveGamePlay(play.Id);
         };
-        Grid.SetColumn(remove, 1);
-        row.Children.Add(remove);
+        rowActions.Children.Add(remove);
+        Grid.SetColumn(rowActions, 1);
+        row.Children.Add(rowActions);
 
         var border = new Border
         {
@@ -498,6 +501,27 @@ public sealed class GameStatsPanel : UserControl
         button.SetResourceReference(Control.BorderBrushProperty, "RosterBorderBrush");
     }
 
+    Button MakeEditButton(string toolTip)
+    {
+        var button = new Button
+        {
+            Content = "EDIT",
+            MinHeight = 22,
+            Padding = new Thickness(8, 1, 8, 1),
+            Margin = new Thickness(6, 0, 0, 0),
+            FontSize = 10,
+            FontWeight = FontWeights.SemiBold,
+            BorderThickness = new Thickness(1),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Top,
+            ToolTip = toolTip
+        };
+        button.SetResourceReference(Control.BackgroundProperty, "RosterSurfaceBrush");
+        button.SetResourceReference(Control.ForegroundProperty, "RosterTextBrush");
+        button.SetResourceReference(Control.BorderBrushProperty, "RosterBorderBrush");
+        return button;
+    }
+
     Button MakeRemoveButton(string toolTip)
     {
         var button = new Button
@@ -540,13 +564,13 @@ public sealed class GameStatsPanel : UserControl
         public override string ToString() => $"{Option.Label} · {Option.Points} pts";
     }
 
-    void ShowAddPlayDialog()
+    void ShowPlayDialog(GamePlayRecord? existing = null)
     {
-        if (_engine is null || _engine.Analytics.AutoEnabled) return;
+        if (_engine is null) return;
         var state = _engine.State;
         var window = new Window
         {
-            Title = "Add Play",
+            Title = existing is not null ? "Edit Play" : "Add Play",
             Width = 650,
             SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize,
@@ -572,7 +596,7 @@ public sealed class GameStatsPanel : UserControl
         var root = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
         root.Children.Add(new TextBlock
         {
-            Text = "Record a play",
+            Text = existing is not null ? "Edit play" : "Record a play",
             FontSize = 16,
             FontWeight = FontWeights.Bold,
             Foreground = textBrush,
@@ -580,7 +604,7 @@ public sealed class GameStatsPanel : UserControl
         });
         root.Children.Add(new TextBlock
         {
-            Text = "Auto is off, so enter each play here. Passing and rushing names come from the selected team's roster; air yards plus yards after catch make up the play's yards when Yards gained is left blank.",
+            Text = "Add or edit a play with yards gained, passing and rushing names from the selected team's roster. Add Play works whether Auto is on or off; Auto keeps tracking plays from the game controls too. Air yards plus yards after catch make up the play's yards when Yards gained is left blank. The clock is MM:SS.",
             FontSize = 11,
             Foreground = mutedBrush,
             TextWrapping = TextWrapping.Wrap,
@@ -670,20 +694,27 @@ public sealed class GameStatsPanel : UserControl
             new TeamChoice(true, $"Home · {TeamName(state, true)}"),
             new TeamChoice(false, $"Visitors · {TeamName(state, false)}")
         };
+        var existingHome = existing is not null ? existing.HomeHasBall : state.HomePossession;
         teamBox.ItemsSource = teamChoices;
-        teamBox.SelectedIndex = state.HomePossession ? 0 : 1;
+        teamBox.SelectedIndex = existingHome ? 0 : 1;
 
         var playTypeBox = MakeCombo();
-        playTypeBox.ItemsSource = PlayTypes(state.SportId);
-        playTypeBox.SelectedIndex = 0;
+        var playTypes = PlayTypes(state.SportId).ToList();
+        if (existing is not null && !string.IsNullOrWhiteSpace(existing.PlayType)
+            && !playTypes.Any(type => string.Equals(type, existing.PlayType, StringComparison.OrdinalIgnoreCase)))
+            playTypes.Add(existing.PlayType);
+        playTypeBox.ItemsSource = playTypes;
+        playTypeBox.SelectedIndex = existing is not null && !string.IsNullOrWhiteSpace(existing.PlayType)
+            ? Math.Max(0, playTypes.FindIndex(type => string.Equals(type, existing.PlayType, StringComparison.OrdinalIgnoreCase)))
+            : 0;
 
-        var periodBox = MakeBox(Math.Max(1, state.Period).ToString(), 3);
-        var clockBox = MakeBox(Math.Max(0, state.ClockSeconds).ToString(), 5);
-        var downBox = MakeBox(Math.Clamp(state.Down, 0, 4).ToString(), 2);
-        var distanceBox = MakeBox(Math.Max(0, state.YardsToGo).ToString(), 3);
-        var yardsBox = MakeBox("", 4);
-        var airBox = MakeBox("0", 4);
-        var yacBox = MakeBox("0", 4);
+        var periodBox = MakeBox(Math.Max(1, existing is not null && existing.Period > 0 ? existing.Period : state.Period).ToString(), 3);
+        var clockBox = MakeBox(FormatClock(existing is not null ? existing.ClockSeconds : Math.Max(0, state.ClockSeconds)), 5);
+        var downBox = MakeBox(Math.Clamp(existing is not null ? existing.Down : state.Down, 0, 4).ToString(), 2);
+        var distanceBox = MakeBox(Math.Max(0, existing is not null ? existing.Distance : state.YardsToGo).ToString(), 3);
+        var yardsBox = MakeBox(existing is not null ? existing.YardsGained.ToString() : "", 4);
+        var airBox = MakeBox((existing?.AirYards ?? 0).ToString(), 4);
+        var yacBox = MakeBox((existing?.YardsAfterCatch ?? 0).ToString(), 4);
 
         var passerBox = MakeCombo();
         var receiverBox = MakeCombo();
@@ -696,37 +727,70 @@ public sealed class GameStatsPanel : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 8)
         };
-        var pointsBox = MakeBox("0", 3);
+        var existingScoring = existing is not null && (existing.IsScoring || existing.Points > 0);
+        scoringBox.IsChecked = existingScoring;
+        var pointsBox = MakeBox(existing is not null && existing.Points > 0 ? existing.Points.ToString() : "0", 3);
         var scoreTeamBox = MakeCombo();
         scoreTeamBox.ItemsSource = teamChoices;
-        scoreTeamBox.SelectedIndex = teamBox.SelectedIndex;
+        scoreTeamBox.SelectedIndex = existing is not null ? (existing.ScoringHome ? 0 : 1) : teamBox.SelectedIndex;
         var scoreTypeBox = MakeCombo();
         var options = GameStatCalculator.ScoreOptions(state.SportId).ToList();
         if (options.Count == 0) options.Add(new ScoreOption("Score", 0, "Score"));
+        if (existing is not null && !string.IsNullOrWhiteSpace(existing.ScoreType)
+            && !options.Any(option => string.Equals(option.Type, existing.ScoreType, StringComparison.OrdinalIgnoreCase)))
+            options.Add(new ScoreOption(existing.ScoreType, Math.Max(1, existing.Points), existing.ScoreType));
         var scoreChoices = options.Select(option => new ScoreChoice(option)).ToList();
         scoreTypeBox.ItemsSource = scoreChoices;
-        scoreTypeBox.SelectedIndex = 0;
-        var descriptionBox = MakeBox("", 140);
+        scoreTypeBox.SelectedIndex = existing is not null && !string.IsNullOrWhiteSpace(existing.ScoreType)
+            ? Math.Max(0, scoreChoices.FindIndex(choice => string.Equals(choice.Option.Type, existing.ScoreType, StringComparison.OrdinalIgnoreCase)))
+            : 0;
+        var descriptionBox = MakeBox(existing?.Description ?? "", 140);
 
-        void LoadPlayers()
+        // Roster players are listed for the chosen team. An edited play whose player is no longer on
+        // the roster keeps a choice of its own, so saving an unrelated edit never drops the name.
+        void LoadPlayers(string? keepPasserId, string? keepPasserName, string? keepReceiverId, string? keepReceiverName,
+            string? keepRusherId, string? keepRusherName)
         {
             var home = teamBox.SelectedItem is TeamChoice { Home: true };
             var roster = RosterStore.Book.Find(home ? state.HomeRosterId : state.AwayRosterId);
             var choices = new List<PlayerChoice> { new(null) };
             if (roster is not null)
                 foreach (var player in roster.Players) choices.Add(new PlayerChoice(player));
-            foreach (var box in new[] { passerBox, receiverBox, rusherBox })
+            void AddMissing(string? id, string? name)
             {
-                var selectedId = (box.SelectedItem as PlayerChoice)?.Player?.Id;
-                box.ItemsSource = choices;
-                box.SelectedItem = choices.FirstOrDefault(choice => choice.Player?.Id == selectedId) ?? choices[0];
+                if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(name)) return;
+                if (choices.Any(choice => choice.Player is not null
+                    && ((!string.IsNullOrWhiteSpace(id) && string.Equals(choice.Player.Id, id, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrWhiteSpace(name) && string.Equals(choice.Player.Name, name, StringComparison.OrdinalIgnoreCase))))) return;
+                choices.Add(new PlayerChoice(new RosterPlayer { Id = (id ?? "").Trim(), Name = (name ?? "").Trim() }));
             }
+            if (existing is not null && existing.HomeHasBall == home)
+            {
+                AddMissing(existing.PasserId, existing.PasserName);
+                AddMissing(existing.ReceiverId, existing.ReceiverName);
+                AddMissing(existing.RusherId, existing.RusherName);
+            }
+            void Select(ComboBox box, string? id, string? name)
+            {
+                box.ItemsSource = choices;
+                box.SelectedItem = choices.FirstOrDefault(choice => choice.Player is not null
+                    && ((!string.IsNullOrWhiteSpace(id) && string.Equals(choice.Player.Id, id, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrWhiteSpace(name) && string.Equals(choice.Player.Name, name, StringComparison.OrdinalIgnoreCase))))
+                    ?? choices[0];
+            }
+            Select(passerBox, keepPasserId, keepPasserName);
+            Select(receiverBox, keepReceiverId, keepReceiverName);
+            Select(rusherBox, keepRusherId, keepRusherName);
         }
-        LoadPlayers();
+        LoadPlayers(existing?.PasserId, existing?.PasserName, existing?.ReceiverId, existing?.ReceiverName,
+            existing?.RusherId, existing?.RusherName);
 
         teamBox.SelectionChanged += (_, _) =>
         {
-            LoadPlayers();
+            string? SelectedId(ComboBox box) => (box.SelectedItem as PlayerChoice)?.Player?.Id;
+            string? SelectedName(ComboBox box) => (box.SelectedItem as PlayerChoice)?.Player?.Name;
+            LoadPlayers(SelectedId(passerBox), SelectedName(passerBox), SelectedId(receiverBox), SelectedName(receiverBox),
+                SelectedId(rusherBox), SelectedName(rusherBox));
             scoreTeamBox.SelectedIndex = teamBox.SelectedIndex;
         };
         scoringBox.Checked += (_, _) =>
@@ -741,7 +805,7 @@ public sealed class GameStatsPanel : UserControl
         };
 
         AddPair(0, "Team", teamBox, "Play type", playTypeBox);
-        AddPair(1, "Period", periodBox, "Clock (sec)", clockBox);
+        AddPair(1, "Period", periodBox, "Clock (MM:SS)", clockBox);
         AddPair(2, "Down", downBox, "Distance", distanceBox);
         AddPair(3, "Yards gained", yardsBox, "Air/pass yards", airBox);
         AddPair(4, "Yards after catch", yacBox, "Rusher", rusherBox);
@@ -811,14 +875,32 @@ public sealed class GameStatsPanel : UserControl
             return true;
         }
 
-        var addButton = DialogButton("Add Play", true, isDefault: true);
+        bool TryClock(TextBox box, out int seconds)
+        {
+            seconds = 0;
+            var parts = box.Text.Trim().Split(':');
+            if (parts.Length != 2
+                || !int.TryParse(parts[0].Trim(), out var minutes) || minutes < 0 || minutes > 99
+                || !int.TryParse(parts[1].Trim(), out var secs) || secs < 0 || secs > 59)
+            {
+                error.Text = "Clock must be MM:SS (for example 07:30).";
+                error.Visibility = Visibility.Visible;
+                box.Focus();
+                box.SelectAll();
+                return false;
+            }
+            seconds = minutes * 60 + secs;
+            return true;
+        }
+
+        var addButton = DialogButton(existing is not null ? "Save Play" : "Add Play", true, isDefault: true);
         var cancelButton = DialogButton("Cancel", false, isCancel: true);
         addButton.Click += (_, _) =>
         {
             error.Visibility = Visibility.Collapsed;
             if (_engine is null) return;
             if (!TryInt(periodBox, "Period", 1, 99, false, out var period)) return;
-            if (!TryInt(clockBox, "Clock", 0, 9999, false, out var clock)) return;
+            if (!TryClock(clockBox, out var clock)) return;
             if (!TryInt(downBox, "Down", 0, 4, true, out var down)) return;
             if (!TryInt(distanceBox, "Distance", 0, 99, true, out var distance)) return;
             if (!TryInt(airBox, "Air/pass yards", 0, 999, true, out var airYards)) return;
@@ -848,7 +930,8 @@ public sealed class GameStatsPanel : UserControl
             var rusher = (rusherBox.SelectedItem as PlayerChoice)?.Player;
             var play = new GamePlayRecord
             {
-                Id = Guid.NewGuid().ToString("N"),
+                Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
+                Sequence = existing?.Sequence ?? 0,
                 Period = period,
                 ClockSeconds = clock,
                 HomeHasBall = homeHasBall,
@@ -856,6 +939,7 @@ public sealed class GameStatsPanel : UserControl
                 Distance = distance,
                 PlayType = playTypeBox.SelectedItem as string ?? "Other",
                 YardsGained = yards,
+                YardsAtLeast = existing is not null && existing.YardsAtLeast && yards == existing.YardsGained,
                 AirYards = airYards,
                 YardsAfterCatch = yac,
                 PasserId = passer?.Id ?? "",
@@ -869,9 +953,18 @@ public sealed class GameStatsPanel : UserControl
                 Points = scorePoints,
                 ScoreType = scoreType,
                 Description = descriptionBox.Text.Trim(),
-                RecordedAt = DateTimeOffset.Now
+                RecordedAt = existing?.RecordedAt ?? DateTimeOffset.Now
             };
-            _engine.RecordGamePlay(play);
+            if (existing is not null)
+            {
+                if (!_engine.UpdateGamePlay(play))
+                {
+                    error.Text = "That play is no longer in the game.";
+                    error.Visibility = Visibility.Visible;
+                    return;
+                }
+            }
+            else _engine.RecordGamePlay(play);
             if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) window.DialogResult = true;
             else window.Close();
         };
@@ -953,7 +1046,9 @@ public sealed class GameStatsPanel : UserControl
         _ => $"{down}th"
     };
 
-    static string YardsText(int yards) => yards > 0 ? $"+{yards} yds" : yards < 0 ? $"{yards} yds" : "0 yds";
+    static string YardsText(int yards, bool atLeast = false) => atLeast
+        ? $">={Math.Max(0, yards)} yds"
+        : yards > 0 ? $"+{yards} yds" : yards < 0 ? $"{yards} yds" : "0 yds";
 
     static string FirstNonEmpty(params string?[] values) => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
 

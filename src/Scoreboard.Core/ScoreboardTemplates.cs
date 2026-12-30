@@ -42,10 +42,10 @@ public static class ScoreboardTemplates
                 if (split <= 0) return string.Empty;
                 var roster = RosterStore.Book.Find(home ? state.HomeRosterId : state.AwayRosterId);
                 var pinned = roster?.Find(rest[..split].Trim());
-                return pinned is null ? string.Empty : PlayerFields.Read(pinned, rest[(split + 1)..]);
+                return pinned is null ? string.Empty : PlayerFields.Read(pinned, rest[(split + 1)..], state.SportId);
             }
             var player = home ? state.HomePlayer : state.AwayPlayer;
-            return player?.Field(field) ?? string.Empty;
+            return player?.Field(field, state.SportId) ?? string.Empty;
         });
 
     static string FormatDivisionRecord(string? division, bool parentheses)

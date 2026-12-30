@@ -15,6 +15,9 @@ public sealed class GamePlayRecord
     public int Distance { get; set; }
     public string PlayType { get; set; } = "";
     public int YardsGained { get; set; }
+    /// <summary>True when the play gained at least <see cref="YardsGained"/> yards (for example a
+    /// new-series auto play, which only knows the yards needed for the first down). Printed with ">=".</summary>
+    public bool YardsAtLeast { get; set; }
     public int AirYards { get; set; }
     public int YardsAfterCatch { get; set; }
     public string PasserId { get; set; } = "";
@@ -517,6 +520,8 @@ public static class GameStatCalculator
                 $"{home} {DecimalOrDash(homeYac, homeRec)} · {away} {DecimalOrDash(awayYac, awayRec)}",
                 $"{home} {homeYac}/{homeRec} · {away} {awayYac}/{awayRec}"));
             rows.Add(new CalculatedStat("Turnovers", $"{home} {state.HomeTurnovers} · {away} {state.AwayTurnovers}", "Team turnovers"));
+            AddDownConversionRow(rows, a, 3, "3rd down conversions", home, away);
+            AddDownConversionRow(rows, a, 4, "4th down conversions", home, away);
         }
         else if (sport == "basketball")
         {
@@ -609,6 +614,36 @@ public static class GameStatCalculator
                 b.Car > 0 ? b.RushYds / (double)b.Car : 0));
         }
         return result.OrderBy(line => line.Home).ThenByDescending(line => line.PassingYards + line.ReceivingYards + line.RushingYards).ToList();
+    }
+
+    static void AddDownConversionRow(List<CalculatedStat> rows, GameAnalytics analytics, int down, string label, string home, string away)
+    {
+        int homeMade = 0, homeTries = 0, awayMade = 0, awayTries = 0;
+        foreach (var play in analytics.Plays)
+        {
+            if (play.Down != down) continue;
+            var converted = play.YardsAtLeast
+                || (play.Distance <= 0 ? play.YardsGained >= 0 : play.YardsGained >= play.Distance);
+            if (play.HomeHasBall)
+            {
+                homeTries++;
+                if (converted) homeMade++;
+            }
+            else
+            {
+                awayTries++;
+                if (converted) awayMade++;
+            }
+        }
+        static string Side(int made, int tries)
+        {
+            if (tries <= 0) return "—";
+            var pct = (made / (double)tries * 100.0).ToString("0.0", CultureInfo.InvariantCulture);
+            return $"{made}/{tries} ({pct}%)";
+        }
+        static string Fraction(int made, int tries) => tries <= 0 ? "—" : $"{made}/{tries}";
+        rows.Add(new CalculatedStat(label, $"{home} {Side(homeMade, homeTries)} · {away} {Side(awayMade, awayTries)}",
+            $"{home} {Fraction(homeMade, homeTries)} · {away} {Fraction(awayMade, awayTries)}"));
     }
 
     static void AddScoreTypeRow(List<CalculatedStat> rows, GameAnalytics analytics, string label, string type)

@@ -84,7 +84,11 @@ public sealed class CameraSwitchWindow : Window
     readonly Button[] _takeButtons = new Button[FillCount];
     readonly Grid _fillMonitors = new() { Margin = new Thickness(0, 0, 0, 8) };
     readonly WrapPanel _fillPageStrip = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-    readonly StackPanel _fillTagPanel = new();
+    readonly Button _restoreHiddenButton = new()
+    {
+        Content = "RESTORE HIDDEN", MinHeight = 24, FontSize = 9, Margin = new Thickness(0, 4, 0, 0),
+        ToolTip = "Put every removed camera source back on the Camera Switch wall"
+    };
     int _fillPage;
     readonly List<(CameraFeed Feed, Action<BitmapSource> Handler)> _wallHandlers = [];
     readonly List<TileState> _tileStates = [];
@@ -315,13 +319,6 @@ public sealed class CameraSwitchWindow : Window
         Grid.SetColumn(_fillCards[first + 1], 1);
         _fillMonitors.Children.Add(_fillCards[first]);
         _fillMonitors.Children.Add(_fillCards[first + 1]);
-        foreach (var fill in new[] { first, first + 1 })
-        {
-            if (_fillTagBoxes[fill].Parent is Panel oldParent) oldParent.Children.Remove(_fillTagBoxes[fill]);
-        }
-        _fillTagPanel.Children.Clear();
-        AddFillTagPicker(_fillTagPanel, $"DESTINATION · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
-        AddFillTagPicker(_fillTagPanel, $"DESTINATION · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
         RebuildFillPageStrip();
         if (selectTarget || _target / FillsPerPage != _fillPage) _target = first;
         RefreshFillChrome();
@@ -451,9 +448,8 @@ public sealed class CameraSwitchWindow : Window
         targetButtons.Children.Add(a);
         targetButtons.Children.Add(b);
         stack.Children.Add(targetButtons);
-        // Each fill owns its output tag, so every fill can feed a different scorebug video
-        // box without retagging the capture device or coupling the choice to one camera.
-        stack.Children.Add(_fillTagPanel);
+        // Each fill owns its source/feed destination, and that picker lives inside its own fill
+        // card so TAKE, CUT and CLEAR are beside it.
         stack.Children.Add(new TextBlock
         {
             Text = "TRANSITION", FontSize = 9, FontWeight = FontWeights.Bold,
@@ -497,6 +493,9 @@ public sealed class CameraSwitchWindow : Window
             FontSize = 9, Foreground = Solid("#7C8A9C"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 5)
         });
         stack.Children.Add(_slotPanel);
+        _restoreHiddenButton.Click += (_, _) => RestoreHiddenCameras();
+        _restoreHiddenButton.Visibility = Visibility.Collapsed;
+        stack.Children.Add(_restoreHiddenButton);
         stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
         stack.Children.Add(Section("ROUTING · TARGET FILL"));
         stack.Children.Add(_routeLabel);
@@ -518,17 +517,6 @@ public sealed class CameraSwitchWindow : Window
         });
         card.Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         return card;
-    }
-
-    void AddFillTagPicker(StackPanel stack, string label, ComboBox box, int fill)
-    {
-        stack.Children.Add(new TextBlock
-        {
-            Text = label, FontSize = 9, FontWeight = FontWeights.Bold,
-            Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 3)
-        });
-        stack.Children.Add(box);
-        stack.Children.Add(_fillTagTimecodes[fill]);
     }
 
     (Border Card, Border Target, Button Take) BuildFillCard(int fill)
@@ -568,9 +556,40 @@ public sealed class CameraSwitchWindow : Window
         state.Text = "No camera loaded";
         stack.Children.Add(state);
         stack.Children.Add(_fillTimecodes[fill]);
-        var take = new Button { Content = $"TAKE {title}", MinHeight = 30, Margin = new Thickness(0, 6, 0, 0) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "SOURCE / FEED", FontSize = 9, FontWeight = FontWeights.Bold,
+            Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 3)
+        });
+        _fillTagBoxes[fill].Margin = new Thickness(0, 0, 0, 2);
+        stack.Children.Add(_fillTagBoxes[fill]);
+        _fillTagTimecodes[fill].Margin = new Thickness(2, 0, 0, 2);
+        stack.Children.Add(_fillTagTimecodes[fill]);
+        var buttons = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        var take = new Button { Content = $"TAKE {FillLetter(fill)}", MinHeight = 30, Margin = new Thickness(0, 0, 3, 0) };
         take.Click += (_, _) => Take(fill);
-        stack.Children.Add(take);
+        Grid.SetColumn(take, 0);
+        buttons.Children.Add(take);
+        var cut = new Button
+        {
+            Content = "CUT", MinHeight = 30, Margin = new Thickness(3, 0, 3, 0),
+            ToolTip = "Cut this fill's camera to its source/feed with no transition"
+        };
+        cut.Click += (_, _) => Take(fill, cut: true);
+        Grid.SetColumn(cut, 1);
+        buttons.Children.Add(cut);
+        var clear = new Button
+        {
+            Content = "CLEAR", MinHeight = 30, Margin = new Thickness(3, 0, 0, 0),
+            ToolTip = "Clear this fill and stop its camera"
+        };
+        clear.Click += (_, _) => Clear(fill);
+        Grid.SetColumn(clear, 2);
+        buttons.Children.Add(clear);
+        stack.Children.Add(buttons);
         card.Child = stack;
         card.MouseLeftButtonDown += (_, _) => SelectTarget(fill);
         return (card, target, take);
@@ -859,9 +878,30 @@ public sealed class CameraSwitchWindow : Window
         return null;
     }
 
+    bool IsHiddenToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return false;
+        var clean = token.Trim();
+        return (_preferences.CameraWallHidden ?? []).Any(hidden =>
+            string.Equals(hidden, clean, StringComparison.OrdinalIgnoreCase)
+            || SamePathText(hidden, clean));
+    }
+
+    bool IsHiddenSource(SourceItem item) =>
+        IsHiddenToken(item.Token) || IsHiddenToken(item.Source)
+        || (item.Entry is not null && IsHiddenToken(item.Entry.Path));
+
+    void UpdateRestoreHiddenButton()
+    {
+        var count = (_preferences.CameraWallHidden ?? []).Count;
+        _restoreHiddenButton.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _restoreHiddenButton.Content = count > 0 ? $"RESTORE {count} HIDDEN" : "RESTORE HIDDEN";
+    }
+
     void RefreshCameras()
     {
         var available = BuildCameraItems();
+        _preferences.CameraWallHidden ??= [];
         // The saved slots are the camera order: blank cells stay blank, and a camera that has never
         // been placed drops into the first free slot. New cameras beyond eight make another page.
         var slots = Slots();
@@ -869,9 +909,16 @@ public sealed class CameraSwitchWindow : Window
         for (var index = 0; index < slots.Count; index++)
         {
             if (string.IsNullOrWhiteSpace(slots[index])) continue;
+            if (IsHiddenToken(slots[index]))
+            {
+                slots[index] = "";
+                dirty = true;
+                continue;
+            }
             var current = available.FirstOrDefault(item => TokenMatches(item, slots[index]))
                 ?? MigrateSlotToken(slots[index], available);
-            if (current is null || slots.Skip(index + 1).Any(other => TokenMatches(current, other)))
+            if (current is null || IsHiddenSource(current)
+                || slots.Skip(index + 1).Any(other => TokenMatches(current, other)))
             {
                 slots[index] = "";
                 dirty = true;
@@ -885,6 +932,7 @@ public sealed class CameraSwitchWindow : Window
         }
         foreach (var item in available)
         {
+            if (IsHiddenSource(item)) continue;
             if (slots.Any(token => TokenMatches(item, token))) continue;
             var blank = slots.FindIndex(string.IsNullOrWhiteSpace);
             if (blank < 0) { slots.Add(item.Token); dirty = true; }
@@ -896,8 +944,9 @@ public sealed class CameraSwitchWindow : Window
         foreach (var token in slots)
         {
             var item = available.FirstOrDefault(candidate => TokenMatches(candidate, token));
-            if (item is not null) _sourceOrder.Add(item);
+            if (item is not null && !IsHiddenSource(item)) _sourceOrder.Add(item);
         }
+        UpdateRestoreHiddenButton();
 
         var pages = Math.Max(1, (slots.Count + 7) / 8);
         _page = Math.Clamp(_page, 0, pages - 1);
@@ -1006,6 +1055,12 @@ public sealed class CameraSwitchWindow : Window
             slots[slot] = path;
         }
         _preferences.CameraSlots = slots;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            var restored = (path ?? "").Trim();
+            (_preferences.CameraWallHidden ??= []).RemoveAll(entry =>
+                string.Equals(entry, restored, StringComparison.OrdinalIgnoreCase) || SamePathText(entry, restored));
+        }
         _selectedSlot = slot;
         SaveSlots();
         _cameraSignature = "\u0000";
@@ -1044,6 +1099,56 @@ public sealed class CameraSwitchWindow : Window
         _cameraSignature = "\u0000";
         RefreshCameras();
         _status.Text = $"CAMERA ORDER · moved to slot {target + 1} of {slots.Count}.";
+    }
+
+    /// <summary>
+    /// Removes one camera source from the wall: its slots are cleared and the camera is remembered
+    /// as hidden so the next refresh does not place it again. RESTORE HIDDEN brings it back.
+    /// </summary>
+    public bool RemoveCameraSource(string? tokenOrLabel, out string message)
+    {
+        var clean = (tokenOrLabel ?? "").Trim();
+        var available = _sourceOrder.Count > 0 ? _sourceOrder.ToList() : BuildCameraItems();
+        SourceItem? found = null;
+        if (clean.Length > 0)
+            found = available.FirstOrDefault(item => TokenMatches(item, clean)
+                || string.Equals(item.Token, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Source, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Label, clean, StringComparison.OrdinalIgnoreCase)
+                || (item.Entry is not null && (SamePathText(item.Entry.Path, clean)
+                    || string.Equals($"CAM {item.Entry.CameraIndex + 1}", clean, StringComparison.OrdinalIgnoreCase))));
+        if (found is null)
+        {
+            message = $"CAMERA SOURCE · {tokenOrLabel} was not found on the Camera Switch wall";
+            return false;
+        }
+        var key = found.Entry is { Path.Length: > 0 } entry ? entry.Path.Trim() : found.Token;
+        var hidden = _preferences.CameraWallHidden ??= [];
+        if (key.Length > 0 && !hidden.Any(entry => string.Equals(entry, key, StringComparison.OrdinalIgnoreCase)))
+            hidden.Add(key);
+        var slots = Slots();
+        for (var index = 0; index < slots.Count; index++)
+            if (TokenMatches(found, slots[index])
+                || string.Equals(slots[index], found.Token, StringComparison.OrdinalIgnoreCase))
+                slots[index] = string.Empty;
+        _preferences.CameraSlots = slots;
+        SaveSlots();
+        _cameraSignature = "\u0000";
+        RefreshCameras();
+        NotifyShared();
+        message = $"CAMERA SOURCE · removed {found.Label} from the wall";
+        return true;
+    }
+
+    /// <summary>Puts every removed camera source back on the wall and lets RefreshCameras place it again.</summary>
+    public void RestoreHiddenCameras()
+    {
+        _preferences.CameraWallHidden = [];
+        SaveSlots();
+        _cameraSignature = "\u0000";
+        RefreshCameras();
+        NotifyShared();
+        _status.Text = "CAMERA SOURCES · restored removed cameras to the wall";
     }
 
     static bool SamePath(MediaEntry entry, string? path) => SamePathText(entry.Path, path);
@@ -1225,11 +1330,27 @@ public sealed class CameraSwitchWindow : Window
         _tileStates.Add(new TileState(item, aBadge, bBadge, routeButton));
         button.Click += (_, _) => { SelectSlot(item); Load(entry, _target, item.Source); };
         button.MouseDoubleClick += (_, _) => { Load(entry, _target, item.Source); Take(_target); };
-        // The routing button is a sibling of the tile button, not its child: a nested button would
-        // also fire the tile's click and load the camera every time the operator opened routing.
+        var removeButton = new Button
+        {
+            Content = "×", FontSize = compact ? 10 : 11, Padding = new Thickness(0),
+            Width = compact ? 18 : 20, Height = compact ? 16 : 18, MinHeight = 0, MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(compact ? 4 : 6), Background = Solid("#E6050505"),
+            BorderBrush = Solid("#3E3E3E"), BorderThickness = new Thickness(1),
+            Foreground = Solid("#FF9B9B"), ToolTip = $"Remove {entry.Label} from the Camera Switch wall"
+        };
+        ThemeManager.SetSkipTheme(removeButton, true);
+        removeButton.Click += (_, e) =>
+        {
+            e.Handled = true;
+            if (RemoveCameraSource(item.Token, out var message)) _status.Text = message;
+        };
+        // The routing and remove buttons are siblings of the tile button, not its children: a
+        // nested button would also fire the tile's click and load the camera.
         var cell = new Grid();
         cell.Children.Add(button);
         cell.Children.Add(routeButton);
+        cell.Children.Add(removeButton);
         return cell;
     }
 

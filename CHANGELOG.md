@@ -5,6 +5,17 @@ working tree for the version below.
 
 ## b1.3
 
+### Down conversions, play editing, replay/camera source tools and correct camera proportions
+
+- **3rd and 4th down conversions.** Football team stats now show **3rd down conversions** and **4th down conversions** with each team's fraction and percentage (e.g. `2/5 (40.0%)`). A play with that down is an attempt; it converts when it gains the distance to go or is a `>=N` new-series play. Changing possession on 4th down records no 4th-down play, so it is not counted as a try.
+- **New-series plays.** Pressing **New Series** while Auto is on records one play for the previous down and distance with `YardsAtLeast` (`>=8 yds`, shown with `>=` in the play list and description). A down line of `& Inches` uses one yard less (`10` yards to go → `>=9 yds`). Auto off records nothing.
+- **Add and edit plays.** **Add Play** works while Auto is on or off. The dialog clock is **MM:SS** (not seconds). Every play row (auto and manual) has **EDIT**, which opens the same dialog prefilled and saves through `GameEngine.UpdateGamePlay`; edits reverse the old score/timeline entry and reapply the edited one, adjust team play counts, and keep the play's Id, sequence and recorded time. Undo restores an edited play.
+- **Calculated stats in Player Data +.** Display Studio's **PLAYER DATA +** and the element's PLAYER DATA field picker now list derived rows (marked `calculated`) for the sport, stored as `{{PLAYER:HOME:calc:Completion %}}` style tokens; `PlayerFields.Read`, `PlayerFields.All`, `SelectedPlayer.Field` and `ScoreboardTemplates.Bind` accept the `calc:` prefix and the game's sport.
+- **Replay Switch sources.** Each source tile has **↑**, **↓** and **×** buttons: reorder sources (saved as `SourceOrder`), remove a source (custom Feed Manager sources are deleted from `feed-manager.json`; built-ins, feeds and library sources are hidden by name in `HiddenSources` saved with the desk/shared desk). **＋ ADD SOURCE** has a **Feed / source** mode that adds an existing Feed Manager feed/source when it resolves to a replay camera (`AddReplaySourceFromFeed`).
+- **Replay source and fill proportions.** Source tile pictures and fill card previews draw the camera on a fixed 16:9 canvas inside a Viewbox with `Stretch=Uniform`, so cameras are uncropped and keep their real proportions.
+- **Camera Switch sources and fill cards.** Each camera tile has a **×** remove button that clears the camera's slots and stores it in `UserPreferences.CameraWallHidden` so it is not auto-placed again; **RESTORE HIDDEN** brings removed cameras back. Each fill card now carries its own **SOURCE / FEED** destination dropdown plus **TAKE**, **CUT** and **CLEAR** buttons. `CameraWallHidden` is copied and normalized with preferences (not yet synced by Work Together).
+- **Verification note.** Desktop Debug and UiSmoke builds and the core test suite passed (including new tests for 3rd/4th down conversions, 4th-down possession change, new-series `>=` and inches plays, play editing and calculated-stat bindings). The new UI controls, proportions, source dialogs and layouts were not visually inspected; hardware and live cameras were not tested.
+
 ### Game stats tab, replay source creation, timeout gap sizing and Stage 1 completion
 
 - **Broadcast Core timecode.** The venue timecode readout drops the extra leading zero from three-digit frame fields (`:005` → `:05`) while core 240 fps formatting stays `:000`–`:239`.

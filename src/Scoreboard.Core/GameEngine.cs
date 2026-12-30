@@ -826,6 +826,104 @@ public sealed class GameEngine
         return play;
     }
 
+    /// <summary>Edits a recorded play (auto or manual), reversing any old score and applying the
+    /// edited one so the score and the scoring timeline stay in step.</summary>
+    public bool UpdateGamePlay(GamePlayRecord edited)
+    {
+        ArgumentNullException.ThrowIfNull(edited);
+        var analytics = EnsureAnalytics();
+        var existing = analytics.Plays.FirstOrDefault(item =>
+            string.Equals(item.Id, edited.Id, StringComparison.OrdinalIgnoreCase));
+        if (existing is null) return false;
+        SaveUndo("Edit game play");
+        // Hold the edited values before touching the old score: removing it clears the play's own
+        // score fields, and a caller may have passed the stored play itself.
+        var copy = new GamePlayRecord
+        {
+            Id = existing.Id,
+            Period = edited.Period,
+            ClockSeconds = edited.ClockSeconds,
+            HomeHasBall = edited.HomeHasBall,
+            Down = edited.Down,
+            Distance = edited.Distance,
+            PlayType = edited.PlayType,
+            YardsGained = edited.YardsGained,
+            YardsAtLeast = edited.YardsAtLeast,
+            AirYards = edited.AirYards,
+            YardsAfterCatch = edited.YardsAfterCatch,
+            PasserId = edited.PasserId,
+            PasserName = edited.PasserName,
+            ReceiverId = edited.ReceiverId,
+            ReceiverName = edited.ReceiverName,
+            RusherId = edited.RusherId,
+            RusherName = edited.RusherName,
+            IsScoring = edited.IsScoring,
+            ScoringHome = edited.ScoringHome,
+            Points = edited.Points,
+            ScoreType = edited.ScoreType,
+            Description = edited.Description
+        };
+        var wasHome = existing.HomeHasBall;
+        // Take the old score back off first; removing it also clears the play's score link.
+        if (existing.ScoreEventId.Length > 0)
+        {
+            var scoreEvent = analytics.ScoreEvents.FirstOrDefault(item =>
+                string.Equals(item.Id, existing.ScoreEventId, StringComparison.OrdinalIgnoreCase));
+            if (scoreEvent is not null) RemoveScoreEventCore(scoreEvent);
+        }
+        existing.Period = copy.Period;
+        existing.ClockSeconds = copy.ClockSeconds;
+        existing.HomeHasBall = copy.HomeHasBall;
+        existing.Down = copy.Down;
+        existing.Distance = copy.Distance;
+        existing.PlayType = copy.PlayType;
+        existing.YardsGained = copy.YardsGained;
+        existing.YardsAtLeast = copy.YardsAtLeast;
+        existing.AirYards = copy.AirYards;
+        existing.YardsAfterCatch = copy.YardsAfterCatch;
+        existing.PasserId = copy.PasserId;
+        existing.PasserName = copy.PasserName;
+        existing.ReceiverId = copy.ReceiverId;
+        existing.ReceiverName = copy.ReceiverName;
+        existing.RusherId = copy.RusherId;
+        existing.RusherName = copy.RusherName;
+        existing.IsScoring = copy.IsScoring;
+        existing.ScoringHome = copy.ScoringHome;
+        existing.Points = copy.Points;
+        existing.ScoreType = copy.ScoreType;
+        existing.Description = copy.Description;
+        existing.ScoreEventId = "";
+        existing.Normalize();
+        if (existing.PlayType.Length == 0) existing.PlayType = "Manual";
+        if (existing.Period <= 0) existing.Period = State.Period;
+        if (existing.IsScoring && existing.Points <= 0) existing.IsScoring = false;
+        if (existing.Description.Length == 0)
+            existing.Description = BuildPlayDescription(existing, existing.PlayType.Equals("Auto", StringComparison.OrdinalIgnoreCase));
+        if (wasHome != existing.HomeHasBall)
+        {
+            if (wasHome) { analytics.HomePlays = Math.Max(0, analytics.HomePlays - 1); analytics.AwayPlays++; }
+            else { analytics.AwayPlays = Math.Max(0, analytics.AwayPlays - 1); analytics.HomePlays++; }
+        }
+        if (existing.IsScoring && existing.Points > 0)
+        {
+            if (existing.ScoreType.Length == 0)
+                existing.ScoreType = ScoreTypeFor(State.SportId, existing.Points, State.FootballDownMode);
+            ApplyScoreToState(existing.ScoringHome, existing.Points);
+            var scoreEvent = AppendScoreEvent(existing.ScoringHome, existing.Points, existing.ScoreType, existing.Id,
+                existing.Period, existing.ClockSeconds, null);
+            existing.ScoreEventId = scoreEvent.Id;
+        }
+        else
+        {
+            existing.IsScoring = false;
+            existing.Points = 0;
+            existing.ScoreType = "";
+        }
+        Log("Game stats", "Play edited");
+        Changed?.Invoke();
+        return true;
+    }
+
     /// <summary>Removes one play and reverses the score it added, when it was a scoring play.</summary>
     public bool RemoveGamePlay(string playId)
     {
@@ -967,11 +1065,14 @@ public sealed class GameEngine
 
     static string DownText(int down) => down switch { 1 => "1st", 2 => "2nd", 3 => "3rd", _ => $"{down}th" };
 
+    static string YardsGainText(int yards, bool atLeast) =>
+        atLeast ? $">={(yards > 0 ? yards : 0)} yds" : $"{yards:+#;-#;0} yds";
+
     string BuildPlayDescription(GamePlayRecord play, bool autoGenerated)
     {
         var yards = play.YardsGained != 0 ? play.YardsGained : play.AirYards + play.YardsAfterCatch;
         if (autoGenerated)
-            return $"Auto · {DownText(Math.Max(1, play.Down))} & {play.Distance} · {yards:+#;-#;0} yds";
+            return $"Auto · {DownText(Math.Max(1, play.Down))} & {play.Distance} · {YardsGainText(yards, play.YardsAtLeast)}";
         var who = "";
         if (play.PasserName.Length > 0 || play.ReceiverName.Length > 0)
         {
@@ -984,7 +1085,7 @@ public sealed class GameEngine
         else if (play.RusherName.Length > 0) who = play.RusherName;
         else if (play.PlayType.Length > 0) who = play.PlayType;
         var text = who;
-        if (yards != 0) text += (text.Length > 0 ? " · " : "") + $"{yards:+#;-#;0} yds";
+        if (yards != 0 || play.YardsAtLeast) text += (text.Length > 0 ? " · " : "") + YardsGainText(yards, play.YardsAtLeast);
         if (play.IsScoring && play.ScoreType.Length > 0)
             text += (text.Length > 0 ? " · " : "") + play.ScoreType;
         return text.Length > 0 ? text : "Play";
@@ -1015,6 +1116,9 @@ public sealed class GameEngine
         analytics.CurrentDrive++;
         if (State.HomePossession) analytics.HomeDrives++; else analytics.AwayDrives++;
         analytics.CurrentDrivePossessionSeconds = 0;
+        // A change of possession on 4th down means the offense did NOT go for it, so no
+        // 4th-down play (try) is recorded. Clearing the auto tracking drops any pending distance
+        // edit from the previous play and leaves the 4th down without a play.
         ResetAutoDownTracking();
     }
 
@@ -1837,7 +1941,46 @@ public sealed class GameEngine
         Log("Down", $"Down {State.Down}, {State.YardsToGo} to go"); Changed?.Invoke();
     }
     public void PreviousDown() { if (State.SportId != "football") return; SaveUndo("Previous down"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; if (State.Down > 1) State.Down--; ResetAutoDownTracking(); Log("Down", $"Down {State.Down}, {State.YardsToGo} to go"); Changed?.Invoke(); }
-    public void NewSeries() { if (State.SportId != "football") return; SaveUndo("New Series"); State.FootballDownMode = FootballDownMode.Normal; State.DownPending = false; State.Down = 1; State.YardsToGo = 10; State.AnimationPulse++; _publishNewSeries = NewSeriesLiveEnabled; ResetAutoDownTracking(); Log("Series", "New Series · 1st & 10"); Changed?.Invoke(); }
+    public void NewSeries()
+    {
+        if (State.SportId != "football") return;
+        var oldDown = State.Down;
+        var oldDistance = State.YardsToGo;
+        var oldMode = State.FootballDownMode;
+        var oldHome = State.HomePossession;
+        SaveUndo("New Series");
+        State.FootballDownMode = FootballDownMode.Normal;
+        State.DownPending = false;
+        State.Down = 1;
+        State.YardsToGo = 10;
+        State.AnimationPulse++;
+        _publishNewSeries = NewSeriesLiveEnabled;
+        var analytics = EnsureAnalytics();
+        var realSeries = oldDown >= 1 && oldDistance >= 1
+            && !(oldDown == 1 && oldDistance == 10 && oldMode == FootballDownMode.Normal)
+            && oldMode is FootballDownMode.Normal or FootballDownMode.Inches;
+        if (analytics.AutoEnabled && realSeries)
+        {
+            // A new series only tells us the offense gained at least what it needed to go, so the
+            // play is recorded as ">=N yards" (and "& Inches" is one yard short of the distance).
+            var yards = oldMode == FootballDownMode.Inches ? Math.Max(0, oldDistance - 1) : oldDistance;
+            var distanceText = oldMode == FootballDownMode.Inches ? "Inches" : oldDistance.ToString();
+            var play = new GamePlayRecord
+            {
+                HomeHasBall = oldHome,
+                Down = oldDown,
+                Distance = oldDistance,
+                PlayType = "Auto",
+                YardsGained = yards,
+                YardsAtLeast = true,
+                Description = $"New series · {DownText(oldDown)} & {distanceText} → 1st & 10 · >={yards} yds"
+            };
+            RecordPlayInternal(play, applyScore: false, autoGenerated: true);
+        }
+        ResetAutoDownTracking();
+        Log("Series", "New Series · 1st & 10");
+        Changed?.Invoke();
+    }
 
     /// <summary>True once after New Series asked to go straight to air; the host publishes it.</summary>
     public bool TakePublishRequest() { var requested = _publishNewSeries; _publishNewSeries = false; return requested; }

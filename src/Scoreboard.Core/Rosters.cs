@@ -142,22 +142,44 @@ public static class PlayerFields
 {
     public static readonly string[] Fixed = ["Name", "Number", "Position", "Class"];
 
-    /// <summary>The value of one field for the graphic: name, number, position, class, or a stat.</summary>
-    public static string Read(RosterPlayer player, string field)
+    /// <summary>The value of one field for the graphic: name, number, position, class, a stat, or a
+    /// calculated stat named as "calc:Label".</summary>
+    public static string Read(RosterPlayer player, string field, string? sportId = null)
     {
         var key = (field ?? "").Trim();
         if (key.Equals("name", StringComparison.OrdinalIgnoreCase)) return player.Name;
         if (key.Equals("number", StringComparison.OrdinalIgnoreCase)) return player.Number.ToString();
         if (key.Equals("position", StringComparison.OrdinalIgnoreCase)) return player.Position;
         if (key.Equals("class", StringComparison.OrdinalIgnoreCase)) return player.Class ?? "";
+        if (key.StartsWith("calc:", StringComparison.OrdinalIgnoreCase))
+        {
+            var label = key[5..].Trim();
+            var row = PlayerStatCalculator.Derived(player, sportId ?? "")
+                .FirstOrDefault(stat => string.Equals(stat.Label, label, StringComparison.OrdinalIgnoreCase));
+            return row?.Value ?? string.Empty;
+        }
         if (key.StartsWith("stat:", StringComparison.OrdinalIgnoreCase)) key = key[5..].Trim();
         var stat = player.Stats.FirstOrDefault(s => string.Equals(s.Name, key, StringComparison.OrdinalIgnoreCase));
         return stat is null ? string.Empty : stat.Display;
     }
 
     /// <summary>Every field this roster can print, for the studio's player pickers.</summary>
-    public static IReadOnlyList<string> All(Roster? roster) =>
-        Fixed.Concat(roster?.StatNames() ?? []).ToList();
+    public static IReadOnlyList<string> All(Roster? roster, string? sportId = null)
+    {
+        var fields = Fixed.Concat(roster?.StatNames() ?? []).ToList();
+        // Calculated rows are offered as "calc:Label"; a sample carrying every column makes the
+        // conditional formulas show up in the picker too.
+        var sample = new RosterPlayer();
+        foreach (var name in roster?.StatNames() ?? [])
+            if (!string.IsNullOrWhiteSpace(name)) sample.SetStat(name, 1);
+        foreach (var row in PlayerStatCalculator.Derived(sample, sportId ?? ""))
+        {
+            var field = $"calc:{row.Label}";
+            if (!fields.Any(existing => string.Equals(existing, field, StringComparison.OrdinalIgnoreCase)))
+                fields.Add(field);
+        }
+        return fields;
+    }
 }
 
 /// <summary>Every roster the operator has built, kept outside the game so a new game keeps them.</summary>
@@ -405,14 +427,24 @@ public sealed class SelectedPlayer
     public int Stat(string name) =>
         Stats.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))?.Value ?? 0;
 
-    /// <summary>The value of one field for the graphic: name, number, position, class, or a stat.</summary>
-    public string Field(string field)
+    /// <summary>The value of one field for the graphic: name, number, position, class, a stat, or a
+    /// calculated stat named as "calc:Label".</summary>
+    public string Field(string field, string? sportId = null)
     {
-        var key = field.Trim();
+        var key = (field ?? "").Trim();
         if (key.Equals("name", StringComparison.OrdinalIgnoreCase)) return Name;
         if (key.Equals("number", StringComparison.OrdinalIgnoreCase)) return Number.ToString();
         if (key.Equals("position", StringComparison.OrdinalIgnoreCase)) return Position;
         if (key.Equals("class", StringComparison.OrdinalIgnoreCase)) return Class ?? "";
+        if (key.StartsWith("calc:", StringComparison.OrdinalIgnoreCase))
+        {
+            var temp = new RosterPlayer
+            {
+                Number = Number, Name = Name, Position = Position, Class = Class ?? "",
+                Stats = Stats.Select(stat => stat with { }).ToList()
+            };
+            return PlayerFields.Read(temp, key, sportId);
+        }
         if (key.StartsWith("stat:", StringComparison.OrdinalIgnoreCase)) key = key[5..].Trim();
         var stat = Stats.FirstOrDefault(s => string.Equals(s.Name, key, StringComparison.OrdinalIgnoreCase));
         return stat is null ? string.Empty : stat.Display;

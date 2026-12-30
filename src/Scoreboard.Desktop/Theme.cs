@@ -186,6 +186,12 @@ public sealed class UserPreferences
     public List<string> CameraSlots { get; set; } = [];
 
     /// <summary>
+    /// Camera Switch sources the operator removed from the wall, by media path or token. A
+    /// removed camera stays hidden until it is restored, so it is not auto-placed again.
+    /// </summary>
+    public List<string> CameraWallHidden { get; set; } = [];
+
+    /// <summary>
     /// The output tag chosen for a clip or camera in Live Clips / Camera Switch, by library path.
     /// A missing path is the Default: the item keeps the tag it already carries.
     /// </summary>
@@ -386,6 +392,7 @@ public sealed class UserPreferences
         CameraRoutes = CameraRoutes.Select(route => route.Copy()).ToList(),
         ProgrammeRoute = ProgrammeRoute.Copy(),
         CameraSlots = [.. CameraSlots],
+        CameraWallHidden = [.. (CameraWallHidden ?? [])],
         MediaTags = new Dictionary<string, string>(MediaTags ?? new(), StringComparer.OrdinalIgnoreCase),
         FfmpegPath = FfmpegPath,
         ReplayBoothShowLabels = ReplayBoothShowLabels,
@@ -537,6 +544,11 @@ public static class PreferencesStore
         preferences.ProgrammeRoute.Normalize();
         preferences.CameraSlots ??= [];
         while (preferences.CameraSlots.Count < 8) preferences.CameraSlots.Add(string.Empty);
+        preferences.CameraWallHidden = (preferences.CameraWallHidden ?? [])
+            .Where(entry => !string.IsNullOrWhiteSpace(entry))
+            .Select(entry => entry.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         for (var fill = 0; fill < 8; fill++)
             preferences.SetCameraFillTag(fill, preferences.GetCameraFillTag(fill));
         // A tag map points library paths at an output tag. Hand-edited duplicates or blanks are

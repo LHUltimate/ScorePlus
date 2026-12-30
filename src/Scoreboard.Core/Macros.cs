@@ -377,7 +377,7 @@ public static class MacroValueSources
         {
             var roster = RosterStore.Book.Find(home ? state.HomeRosterId : state.AwayRosterId);
             var side = home ? "Home" : "Visitors";
-            foreach (var field in PlayerFields.All(roster))
+            foreach (var field in PlayerFields.All(roster, state.SportId))
                 values.Add(new MacroValueSource($"player:{(home ? "home" : "away")}:{field}",
                     $"{side} player · {field}", $"{{{{PLAYER:{(home ? "HOME" : "AWAY")}:{field}}}}}"));
         }
