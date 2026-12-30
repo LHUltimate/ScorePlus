@@ -567,6 +567,7 @@ public partial class ControlPanelView : UserControl
             VerticalContentAlignment = VerticalAlignment.Center,
             ToolTip = $"{control.Label} — click to type a value, then press Enter"
         };
+        ThemeManager.SetSkipTheme(value, true);
         value.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -846,6 +847,7 @@ public partial class ControlPanelView : UserControl
         var box = new TextBox
         {
             Text = stat.Display, Height = 22, MinHeight = 22, FontSize = 11, FontWeight = FontWeights.SemiBold,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(0), Margin = new Thickness(1, 0, 1, 0),
             ToolTip = stat.IsClock
@@ -854,6 +856,8 @@ public partial class ControlPanelView : UserControl
                   (stat.ClockOverrun ? " · keeps counting past 0:00" : "")
                 : $"{stat.Name}: type a number or text, then press Enter"
         };
+        // The value sits on the card, not in a dark input box the theme pass would paint.
+        ThemeManager.SetSkipTheme(box, true);
         box.GotKeyboardFocus += (_, _) => box.SelectAll();
         void Commit()
         {

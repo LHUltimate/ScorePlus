@@ -69,6 +69,9 @@
       <Setter Property="TextAlignment" Value="Center"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
+      <!-- The clock value sits straight on the card, so the theme pass must not repaint a dark
+           input box behind it. -->
+      <Setter Property="local:ThemeManager.SkipTheme" Value="True"/>
       <Setter Property="ToolTip" Value="Click and type a value to set it exactly, then press Enter"/>
     </Style>
   </UserControl.Resources>
