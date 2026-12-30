@@ -49,6 +49,10 @@ try
     var textWallAgain=MultiviewLayoutFiles.Load(multiviewPath);
     Check(textWallAgain is not null&&textWallAgain.Columns==4&&textWallAgain.Tiles.Count==4&&textWallAgain.Tiles[0].Size==2&&textWallAgain.Tiles[0].Text=="SCORE"&&textWallAgain.Tiles[0].TextColor=="#FFCC00"&&textWallAgain.Tiles[0].TextSize==42&&textWallAgain.Tiles[0].TextBold&&textWallAgain.Tiles[0].TextBackground=="#112233"&&textWallAgain.Tiles[0].TextFont=="Segoe UI"&&textWallAgain.Tiles[0].TextBottom&&textWallAgain.Tiles[1].Size==1,"multiview layouts round-trip text tiles, every tile size and the wall columns through .spml");
     Check(textWallAgain is not null&&textWallAgain.Tiles[2].TextTimecode&&textWallAgain.Tiles[2].TextTimecodeFormat=="TwelveSeconds"&&textWallAgain.Tiles[3].Source=="replay-d"&&textWallAgain.Tiles[3].ShowTimecode&&textWallAgain.Tiles[3].TextTimecodeFormat=="Seconds","multiview layouts round-trip timecode text tiles and replay fill timecode settings through .spml");
+    var replayTextWall=new MultiviewLayoutDocument{Name="Replay timecode text",Tiles=[new MultiviewLayoutTile{Source="text",TextTimecode=true,TextTimecodeFormat="Seconds",TextReplayFill=7},new MultiviewLayoutTile{Source="text",TextTimecode=true,TextReplayFill=99}]};
+    MultiviewLayoutFiles.Save(multiviewPath,replayTextWall);
+    var replayTextAgain=MultiviewLayoutFiles.Load(multiviewPath);
+    Check(replayTextAgain is not null&&replayTextAgain.Tiles[0].TextReplayFill==7&&replayTextAgain.Tiles[1].TextReplayFill==-1,"multiview layouts round-trip a text tile's chosen replay fill and reset an invalid fill to the live clock");
     File.WriteAllText(multiviewPath,"not a layout");
     Check(MultiviewLayoutFiles.Load(multiviewPath) is null,"a foreign file is rejected instead of replacing the wall");
 }

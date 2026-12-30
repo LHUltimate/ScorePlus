@@ -358,8 +358,13 @@ public sealed class FeedManagerController
                 string.Equals(entry.Path, registered.Path, StringComparison.OrdinalIgnoreCase));
             if (byPath is not null) return byPath;
         }
+        // GLOBAL names the output catch-all, not every item in the library: only media actually
+        // tagged GLOBAL belongs to the GLOBAL source. Other sources keep usual match rules.
+        var anyWanted = MediaLibrary.IsAnyTag(wanted);
         var matches = _session.Library.Where(entry => !entry.IsMicrophone && !entry.IsSpeaker
-                && entry.TagList.Any(tag => MediaLibrary.SourceMatches(wanted, tag)))
+                && entry.TagList.Any(tag => anyWanted
+                    ? MediaLibrary.IsAnyTag(tag)
+                    : MediaLibrary.SourceMatches(wanted, tag)))
             .ToList();
         return matches.LastOrDefault(entry => entry.IsVideo) ?? matches.LastOrDefault();
     }

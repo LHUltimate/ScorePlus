@@ -38,6 +38,9 @@ public sealed class MultiviewLayoutTile
     public string TextTimecodeFormat { get; set; } = "";
     /// <summary>A replay fill tile shows the replay timecode of the moment the fill has backed up to.</summary>
     public bool ShowTimecode { get; set; }
+    /// <summary>For a Text tile: the Replay Switch fill (0..11 = A..L) whose replay timecode the
+    /// tile follows instead of the live time of day; -1 keeps the live clock.</summary>
+    public int TextReplayFill { get; set; } = -1;
 }
 
 /// <summary>A portable wall of preview, audience, camera, replay and blank tiles.</summary>
@@ -92,6 +95,7 @@ public static class MultiviewLayoutFiles
                 if (tile is null) continue;
                 tile.Text ??= "";
                 tile.TextTimecodeFormat = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
+                if (tile.TextReplayFill is < 0 or > 11) tile.TextReplayFill = -1;
             }
             return document;
         }

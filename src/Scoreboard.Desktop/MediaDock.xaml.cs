@@ -1486,6 +1486,20 @@ public partial class MediaDock : UserControl
             }
             return;
         }
+        if (_session.Current?.IsImage == true)
+        {
+            // A still has no timeline: it stays on the whole display until stopped or changed.
+            ElapsedText.Text = "IMAGE";
+            DurationText.Text = "ON AIR";
+            ScrubBar.IsEnabled = false;
+            if (!_syncingBar)
+            {
+                _syncingBar = true;
+                try { ScrubBar.Maximum = 1; ScrubBar.Value = 0; }
+                finally { _syncingBar = false; }
+            }
+            return;
+        }
         ScrubBar.IsEnabled = true;
         ElapsedText.Text = Stamp(TimeSpan.FromSeconds(_session.Position));
         var duration = _session.Duration;
@@ -1593,7 +1607,7 @@ public partial class MediaDock : UserControl
         {
             Title = "Import media",
             Multiselect = true,
-            Filter = "Audio & video|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.mp3;*.wav;*.m4a;*.aac;*.wma|Video (*.mp4;*.mov;*.mkv;*.webm)|*.mp4;*.mov;*.mkv;*.webm|Audio (*.mp3;*.wav;*.m4a;*.aac)|*.mp3;*.wav;*.m4a;*.aac|All files (*.*)|*.*"
+            Filter = "Audio, video & images|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.mp3;*.wav;*.m4a;*.aac;*.wma;*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|Video (*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v)|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v|Images (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|Audio (*.mp3;*.wav;*.m4a;*.aac;*.wma)|*.mp3;*.wav;*.m4a;*.aac;*.wma|All files (*.*)|*.*"
         };
         if (dialog.ShowDialog() != true) return;
         // Import into the folder on screen; "All" means unfiled.

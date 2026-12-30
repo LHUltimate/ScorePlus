@@ -29,6 +29,11 @@ public sealed class ScorebugCanvasView : Grid
     // artwork and backdrop, never the MASTER A/B video.
     readonly Border _backdrop = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     readonly Grid _masterHost = new() { IsHitTestVisible = false, ClipToBounds = true, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+    // A full-frame on-air image sits above all artwork and hand-overs: when a still is put on
+    // air it is the whole picture until it is stopped, cleared or replaced.
+    readonly Grid _imageHost = new() { IsHitTestVisible = false, ClipToBounds = true, Background = Brushes.Black, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+    readonly Image _onAirImage = new() { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+    string _onAirImagePath = "";
     // Everything the view draws sits on this stage, so a layout hand-over can hold the outgoing
     // artwork on top of the incoming one while it slides or dissolves away.
     readonly Grid _stage = new() { ClipToBounds = true };
@@ -193,6 +198,11 @@ public sealed class ScorebugCanvasView : Grid
         _stage.Children.Add(_backdrop);
         _stage.Children.Add(_masterHost);
         _stage.Children.Add(_canvas);
+        RenderOptions.SetBitmapScalingMode(_onAirImage, BitmapScalingMode.HighQuality);
+        _imageHost.Children.Add(_onAirImage);
+        _imageHost.Visibility = Visibility.Collapsed;
+        Panel.SetZIndex(_imageHost, 100000);
+        _stage.Children.Add(_imageHost);
         _viewbox=new Viewbox { Stretch=fillBox?Stretch.Fill:Stretch.Uniform, Child=_stage };
         // The whole artwork is drawn at design size and scaled by this Viewbox. High-quality bitmap
         // scaling keeps downscaled videos and stills clean in previews, multiview tiles and 4K -> HD.
@@ -488,8 +498,35 @@ public sealed class ScorebugCanvasView : Grid
     {
         if (_disposed || _playback is null) return;
         // Adds a master layer when its channel is cued, removes it when the cue ends, and keeps
-        // the newer channel above the older one.
+        // the newer channel above the older one. The on-air still follows the same change event.
         SyncMasterLayers(Layout, []);
+        SyncOnAirImage(Layout);
+    }
+
+    /// <summary>Shows an on-air still as the whole picture above the layout, or hides the layer
+    /// when the still leaves the air or another cue replaces it.</summary>
+    void SyncOnAirImage(ScorebugLayout layout)
+    {
+        if (_disposed) return;
+        _imageHost.Width = Math.Max(1, layout.Width);
+        _imageHost.Height = Math.Max(1, layout.Height);
+        var image = _playback?.OnAirImage;
+        if (image is null || !System.IO.File.Exists(image.Path))
+        {
+            _imageHost.Visibility = Visibility.Collapsed;
+            if (_onAirImagePath.Length > 0)
+            {
+                _onAirImage.Source = null;
+                _onAirImagePath = "";
+            }
+            return;
+        }
+        if (!string.Equals(_onAirImagePath, image.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            _onAirImagePath = image.Path;
+            _onAirImage.Source = Paint.TryImage(image.Path);
+        }
+        _imageHost.Visibility = _onAirImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>
@@ -608,6 +645,7 @@ public sealed class ScorebugCanvasView : Grid
         _stage.Width=layout.Width;_stage.Height=layout.Height;
         _backdrop.Width=layout.Width;_backdrop.Height=layout.Height;
         _masterHost.Width=layout.Width;_masterHost.Height=layout.Height;
+        _imageHost.Width=layout.Width;_imageHost.Height=layout.Height;
         _canvas.Width=layout.Width;_canvas.Height=layout.Height;
         // The artwork backdrop belongs to the layout, so a green-screen design and the studio agree.
         // It is a separate layer under the master host; the artwork canvas itself is transparent.
@@ -662,6 +700,7 @@ public sealed class ScorebugCanvasView : Grid
             ApplyLayerEffect(item,host);
         }
         SyncMasterLayers(layout, live);
+        SyncOnAirImage(layout);
         ApplyTimelineToVisuals();
         if (layout.Elements.Any(item => item.HasTimeline) && !_timelineSuppressed)
         {
@@ -2992,6 +3031,10 @@ public sealed class ScorebugCanvasView : Grid
         _videoSurfaces.Clear();
         RemoveAllMasterLayers();
         _masterHost.Children.Clear();
+        _onAirImage.Source = null;
+        _onAirImagePath = "";
+        _imageHost.Visibility = Visibility.Collapsed;
+        _imageHost.Children.Clear();
         foreach(var page in _htmlSurfaces.Values) page.Dispose();
         _htmlSurfaces.Clear();
         ReleasePreparedTransition();

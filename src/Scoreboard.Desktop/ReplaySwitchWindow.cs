@@ -41,7 +41,12 @@ public sealed class ReplaySwitchWindow : Window
     // to the front: the update choice applies without reopening the window.
     UserPreferences _preferences;
 
-    readonly WrapPanel _wall = new() { Margin = new Thickness(0, 4, 0, 0) };
+    // Source tiles are sized so exactly two rows fit in the wall at once. More sources scroll
+    // vertically; the fills below stay visible without the wall pushing them off the window.
+    const double WallTileWidth = 212;
+    const double WallTileHeight = 106;
+    const double WallTileGap = 6;
+    readonly WrapPanel _wall = new() { Margin = new Thickness(0, 0, 0, 0) };
     readonly TextBlock _wallCount = new() { FontSize = 10, Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
     readonly TextBlock _status = new() { FontSize = 11, Foreground = Solid("#B8C4D4"), TextWrapping = TextWrapping.Wrap };
     readonly TextBlock _onAir = new() { FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#FF9B9B") };
@@ -83,7 +88,7 @@ public sealed class ReplaySwitchWindow : Window
     // The timecode readout under each fill's tag follows the frame at 50 ms and only touches the
     // text block whose value changed, so a rolling replay stays smooth.
     readonly DispatcherTimer _timecodeWatch = new() { Interval = TimeSpan.FromMilliseconds(50) };
-    readonly List<(int Index, TextBlock Depth)> _tileDepths = [];
+    readonly List<(int Index, TextBlock Depth, string Prefix)> _tileDepths = [];
     // When the timed update is on, this is when the cameras were last read.
     DateTime _autoUpdateAt;
     bool _disposed;
@@ -118,6 +123,14 @@ public sealed class ReplaySwitchWindow : Window
     readonly Grid _fillMonitors = new() { Margin = new Thickness(0, 10, 0, 0) };
     int _page;
 
+    /// <summary>One Feed Manager source resolved to the camera its footage comes from. The source
+    /// name is what the desk switches; OutputTag is the source a Default take lands in (a master
+    /// feed's MASTER A/B channel for a master feed).</summary>
+    sealed record ReplaySource(string Name, int CameraIndex, string CameraLabel, string OutputTag, bool IsMaster = false)
+    {
+        public override string ToString() => Name;
+    }
+
     /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
     sealed class Fill
     {
@@ -146,6 +159,12 @@ public sealed class ReplaySwitchWindow : Window
         public Button? LoopButton { get; init; }
         public int CameraIndex { get; set; } = -1;
         public string CameraLabel { get; set; } = "";
+        // The Feed Manager source the fill was loaded from (empty for a legacy raw-camera load).
+        public string SourceName { get; set; } = "";
+        // Empty means Default: the take follows the loaded source's assigned output source. Any
+        // value is an explicit override chosen off Default (GLOBAL, a master feed, another source).
+        public string Tag { get; set; } = "";
+        public string TagSignature { get; set; } = "\u0000";
         // False: the fill follows the live camera. True once the operator touches the rewind bar
         // (or takes/rolls the replay): the fill holds the scrubbed replay until removed or taken.
         public bool ScrubLocked { get; set; }
@@ -155,7 +174,6 @@ public sealed class ReplaySwitchWindow : Window
         public Action<BitmapSource>? LiveHandler { get; set; }
         public int LiveGeneration { get; set; }
         public double RewindSeconds { get; set; }
-        public string Tag { get; set; } = ReplaySelection.DefaultTag;
         public string TransitionKey { get; set; } = "Cut";
         public string TransitionText { get; set; } = "a cut";
         // The fill's own decoder: it shows this angle at this rewind point, so the fill shows the
@@ -181,9 +199,10 @@ public sealed class ReplaySwitchWindow : Window
     {
         public int CameraIndex { get; init; } = -1;
         public string CameraLabel { get; init; } = "";
+        public string SourceName { get; init; } = "";
         public double Rewind { get; init; }
         public double Speed { get; init; } = 1;
-        public string Tag { get; init; } = ReplaySelection.DefaultTag;
+        public string Tag { get; init; } = "";
         public string Transition { get; init; } = "Cut";
         public bool Loop { get; init; }
         public bool Scrubbed { get; init; }
@@ -248,8 +267,9 @@ public sealed class ReplaySwitchWindow : Window
     {
         public int Camera { get; set; } = -1;
         public string Label { get; set; } = "";
+        public string Source { get; set; } = "";
         public double Rewind { get; set; } = 6;
-        public string Tag { get; set; } = ReplaySelection.DefaultTag;
+        public string Tag { get; set; } = "";
         public string Transition { get; set; } = "Cut";
         public double Speed { get; set; } = 1;
         public bool Scrubbed { get; set; }
@@ -391,6 +411,9 @@ public sealed class ReplaySwitchWindow : Window
         Activated += (_, _) =>
         {
             _preferences = PreferencesStore.Load();
+            // Feed Manager sources may have changed while another window was in front; rebuild
+            // the wall when the source list or a source's assigned camera changed.
+            RefreshWall();
             ReplayControllerInput.Shared.Activate(this);
             ReplayControllerInput.Shared.RefreshIfEmpty();
         };
@@ -551,28 +574,36 @@ public sealed class ReplaySwitchWindow : Window
         return true;
     }
 
-    ReplayBoothCamera? ResolveReplayCamera(string cameraTarget)
+    ReplaySource? ResolveReplaySource(string sourceTarget)
     {
-        var cameras = Cameras();
-        if (cameras.Count == 0) return null;
-        var clean = (cameraTarget ?? "").Trim();
+        var sources = ReplaySources();
+        var clean = (sourceTarget ?? "").Trim();
         if (clean.Length == 0) return null;
+        // A source name wins over numeric and camera-name matching, so the switcher can target
+        // "Wide" or "PGM Out" exactly as the wall labels it.
+        var byName = sources.FirstOrDefault(source =>
+            string.Equals(MediaLibrary.NormalizeSource(source.Name), MediaLibrary.NormalizeSource(clean), StringComparison.OrdinalIgnoreCase));
+        if (byName is not null) return byName;
         var first = clean.Split([' ', '·', '.', ':'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
         if (int.TryParse(first, out var number))
         {
-            if (number >= 1 && number <= cameras.Count) return cameras[number - 1];
-            var byIndex = cameras.FirstOrDefault(camera => camera.Index == Math.Max(0, number - 1));
+            // Preserve the switcher's camera-number meaning: 1 is camera 0. Source order is only
+            // a fallback when no source resolves to that camera index.
+            var byIndex = sources.FirstOrDefault(source => source.CameraIndex == Math.Max(0, number - 1));
             if (byIndex is not null) return byIndex;
+            if (number >= 1 && number <= sources.Count) return sources[number - 1];
         }
-        return cameras.FirstOrDefault(camera => string.Equals(camera.Label, clean, StringComparison.OrdinalIgnoreCase)
-                   || camera.Label.Contains(clean, StringComparison.OrdinalIgnoreCase)
-                   || clean.Contains(camera.Label, StringComparison.OrdinalIgnoreCase))
-            ?? (cameras.Count == 1 ? cameras[0] : null);
+        var partial = sources.FirstOrDefault(source =>
+            string.Equals(source.CameraLabel, clean, StringComparison.OrdinalIgnoreCase)
+            || source.CameraLabel.Contains(clean, StringComparison.OrdinalIgnoreCase)
+            || clean.Contains(source.CameraLabel, StringComparison.OrdinalIgnoreCase));
+        if (partial is not null) return partial;
+        return sources.Count == 1 ? sources[0] : null;
     }
 
     /// <summary>
-    /// Loads a replay camera into a Replay Switch fill for the production switcher. The target is a
-    /// camera number or name; the fill is A..L or 1..12 (empty uses the current target).
+    /// Loads a source (or a legacy camera number/name) into a Replay Switch fill for the production
+    /// switcher. The fill is A..L or 1..12 (empty uses the current target).
     /// </summary>
     public bool AssignCamera(string cameraTarget, string fillTarget = "")
     {
@@ -585,12 +616,36 @@ public sealed class ReplaySwitchWindow : Window
             else return false;
             if (fill < 0 || fill >= FillCount) return false;
         }
-        var camera = ResolveReplayCamera(cameraTarget);
-        if (camera is null) return false;
+        var source = ResolveReplaySource(cameraTarget);
+        if (source is null)
+        {
+            // Legacy callers can still name a raw booth camera that is not assigned to a source.
+            var cameras = Cameras();
+            if (cameras.Count == 0) return false;
+            var clean = (cameraTarget ?? "").Trim();
+            var first = clean.Split([' ', '·', '.', ':'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? clean;
+            ReplayBoothCamera? camera = null;
+            if (int.TryParse(first, out var number))
+            {
+                if (number >= 1 && number <= cameras.Count) camera = cameras[number - 1];
+                else camera = cameras.FirstOrDefault(item => item.Index == Math.Max(0, number - 1));
+            }
+            camera ??= cameras.FirstOrDefault(item => string.Equals(item.Label, clean, StringComparison.OrdinalIgnoreCase)
+                           || item.Label.Contains(clean, StringComparison.OrdinalIgnoreCase)
+                           || clean.Contains(item.Label, StringComparison.OrdinalIgnoreCase));
+            if (camera is null) return false;
+            while (_pages.Count <= fill / FillsPerPage && _pages.Count < MaxPages) _pages.Add(NewPage());
+            if (_pages.Count == 0) _pages.Add(NewPage());
+            SelectTarget(fill);
+            PickCamera(camera.Index, camera.Label);
+            SavePage(_page);
+            SaveDesk();
+            return true;
+        }
         while (_pages.Count <= fill / FillsPerPage && _pages.Count < MaxPages) _pages.Add(NewPage());
         if (_pages.Count == 0) _pages.Add(NewPage());
         SelectTarget(fill);
-        PickCamera(camera.Index, camera.Label);
+        LoadSource(source);
         SavePage(_page);
         SaveDesk();
         return true;
@@ -771,6 +826,9 @@ public sealed class ReplaySwitchWindow : Window
         fill.ScrubLocked = false;
         fill.CameraIndex = -1;
         fill.CameraLabel = "";
+        fill.SourceName = "";
+        fill.Tag = "";
+        fill.TagSignature = "\u0000";
         fill.Loop = false;
         fill.RewindSeconds = 6;
         _syncingFills = true;
@@ -781,6 +839,7 @@ public sealed class ReplaySwitchWindow : Window
         }
         finally { _syncingFills = false; }
         fill.Preview.Source = null;
+        SyncTagBox(fill);
         PublishFill(fill);
         SavePage(fill.Index / FillsPerPage);
         SaveDesk();
@@ -901,7 +960,7 @@ public sealed class ReplaySwitchWindow : Window
         titles.Children.Add(new TextBlock { Text = "REPLAY SWITCH", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB") });
         titles.Children.Add(new TextBlock
         {
-            Text = "Every replay camera on one wall · pick a camera into a fill · rewind it to the moment · TAKE it on that fill's own transition",
+            Text = "Every source on one wall · pick a source into a fill · rewind it to the moment · TAKE it on that fill's own transition",
             FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
         // The timecode box at the top of the desk: the target fill's replay timecode plus where
@@ -939,7 +998,7 @@ public sealed class ReplaySwitchWindow : Window
         stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 130 });
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var head = new DockPanel { LastChildFill = false };
-        head.Children.Add(Section("REPLAY CAMERAS"));
+        head.Children.Add(Section("REPLAY SOURCES"));
         DockPanel.SetDock(_wallCount, Dock.Right);
         head.Children.Add(_wallCount);
         var nav = new StackPanel { Orientation = Orientation.Horizontal };
@@ -957,13 +1016,22 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(head);
         var hint = new TextBlock
         {
-            Text = "Click a camera to load it into the target fill · double-click to load and take it",
+            Text = "Click a source to load it into the target fill · double-click to load and take it",
             FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 0, 0, 2)
         };
         Grid.SetRow(hint, 1);
         stack.Children.Add(hint);
 
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // Exactly two rows of source tiles are visible at once; more sources wrap below and
+        // scroll inside this fixed-height viewport instead of squeezing the fills out.
+        stack.RowDefinitions[2] = new RowDefinition { Height = new GridLength(2 * (WallTileHeight + WallTileGap) + 8) };
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Height = 2 * (WallTileHeight + WallTileGap) + 6,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
         scroll.Content = _wall;
         Grid.SetRow(scroll, 2);
         stack.Children.Add(scroll);
@@ -1004,16 +1072,29 @@ public sealed class ReplaySwitchWindow : Window
         };
         stack.Children.Add(camera);
 
-        // The picture of the chosen angle at its rewind point, rolling: the operator confirms the
-        // source and the action before rewinding it and taking it. The drawing layer moves into
-        // this host for the target fill.
+        // The fill card is two compact columns so the source wall can show two full rows above it:
+        // picture, start bar and transport on the left; hand-over, source, take and tools on the right.
+        var columns = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        var left = new StackPanel();
+        var right = new StackPanel();
+        Grid.SetColumn(left, 0);
+        Grid.SetColumn(right, 2);
+        columns.Children.Add(left);
+        columns.Children.Add(right);
+        stack.Children.Add(columns);
+
+        // The picture of the chosen source at its rewind point, rolling: the operator confirms the
+        // source and the action before rewinding it and taking it.
         var preview = new Image { Stretch = Stretch.Uniform };
         var pictureHost = new Grid
         {
-            Background = Solid("#0B0B0B"), Height = 168, Margin = new Thickness(0, 0, 0, 4), ClipToBounds = true
+            Background = Solid("#0B0B0B"), Height = 112, Margin = new Thickness(0, 0, 0, 4), ClipToBounds = true
         };
         pictureHost.Children.Add(preview);
-        stack.Children.Add(pictureHost);
+        left.Children.Add(pictureHost);
 
         // A rewind is a tape position, so it reads left to right: live at the right, further back at
         // the left, with the value in its own pill under the bar.
@@ -1028,7 +1109,7 @@ public sealed class ReplaySwitchWindow : Window
         rewindValue.Child = rewindValueText;
         DockPanel.SetDock(rewindValue, Dock.Right);
         rewindHead.Children.Add(rewindValue);
-        stack.Children.Add(rewindHead);
+        left.Children.Add(rewindHead);
 
         var rewind = new Slider
         {
@@ -1036,15 +1117,15 @@ public sealed class ReplaySwitchWindow : Window
             VerticalAlignment = VerticalAlignment.Center, IsMoveToPointEnabled = true,
             Style = ReplaySliderStyle(), ToolTip = "Drag left for an earlier moment, right for one closer to live"
         };
-        stack.Children.Add(rewind);
+        left.Children.Add(rewind);
         var scale = new DockPanel { LastChildFill = false, Margin = new Thickness(2, 0, 2, 0) };
         scale.Children.Add(new TextBlock { Text = "live", FontSize = 8, Foreground = Solid("#5C6B7E"), HorizontalAlignment = HorizontalAlignment.Right });
         var scaleBack = new TextBlock { Text = "further back", FontSize = 8, Foreground = Solid("#5C6B7E") };
         DockPanel.SetDock(scaleBack, Dock.Left);
         scale.Children.Add(scaleBack);
-        stack.Children.Add(scale);
+        left.Children.Add(scale);
         var rewindText = new TextBlock { Text = "starts 6.0s back", FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 0, 0, 4) };
-        stack.Children.Add(rewindText);
+        left.Children.Add(rewindText);
 
         // The fill's transport: press play to roll it from the start point, press it again to hold it
         // on a frame, and drag the speed bar to replay it slower or faster. A take never starts it
@@ -1061,7 +1142,7 @@ public sealed class ReplaySwitchWindow : Window
         speedValue.Child = speedValueText;
         DockPanel.SetDock(speedValue, Dock.Right);
         speedHead.Children.Add(speedValue);
-        stack.Children.Add(speedHead);
+        left.Children.Add(speedHead);
         var transport = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 2) };
         var play = new Button
         {
@@ -1091,13 +1172,13 @@ public sealed class ReplaySwitchWindow : Window
             ToolTip = "Replay speed: left is slow motion, right is double speed"
         };
         transport.Children.Add(speed);
-        stack.Children.Add(transport);
+        left.Children.Add(transport);
         var transportText = new TextBlock
         {
             Text = "Press ▶ to roll this fill's replay at the chosen speed", FontSize = 9, Foreground = Solid("#5C6B7E"),
             Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis
         };
-        stack.Children.Add(transportText);
+        left.Children.Add(transportText);
         var speedPresets = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
         var presetButtons = new List<(double Value, Button Button)>();
         foreach (var rate in new[] { 0.25, 0.5, 1.0, 2.0 })
@@ -1110,15 +1191,17 @@ public sealed class ReplaySwitchWindow : Window
             presetButtons.Add((preset, presetButton));
             speedPresets.Children.Add(presetButton);
         }
-        stack.Children.Add(speedPresets);
+        left.Children.Add(speedPresets);
 
         var transition = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), Tag = index, ToolTip = "The hand-over this fill arrives on: a preset, a saved video transition, or the camera's own switch" };
         transition.ItemsSource = BuildTransitionChoices();
         transition.SelectedIndex = 0;
-        stack.Children.Add(transition);
+        right.Children.Add(transition);
 
-        var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The source this replay goes out on" };
-        stack.Children.Add(tag);
+        // Default follows the loaded source; any other row (GLOBAL, a MASTER feed or another source)
+        // overrides the assigned source for this fill's take.
+        var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The source this replay goes out on. Default follows the loaded source; GLOBAL plays in every video source; MASTER A/B drive the full-display master layers." };
+        right.Children.Add(tag);
 
         // The real clock time of the frame this fill is showing, right under the tag.
         var timecode = new TextBlock
@@ -1127,7 +1210,7 @@ public sealed class ReplaySwitchWindow : Window
             Foreground = Solid("#8DEBCB"), Margin = new Thickness(2, 0, 0, 6),
             ToolTip = "The venue timecode of the replay frame this fill is showing, or the current venue timecode when no camera is selected"
         };
-        stack.Children.Add(timecode);
+        right.Children.Add(timecode);
 
         var buttons = new Grid();
         buttons.ColumnDefinitions.Add(new ColumnDefinition());
@@ -1137,14 +1220,14 @@ public sealed class ReplaySwitchWindow : Window
         Grid.SetColumn(cut, 1);
         buttons.Children.Add(take);
         buttons.Children.Add(cut);
-        stack.Children.Add(buttons);
+        right.Children.Add(buttons);
         var clear = new Button
         {
             Content = "CLEAR FILL", MinHeight = 26, FontSize = 9, Margin = new Thickness(0, 4, 0, 0),
             ToolTip = "Remove this fill's camera and replay, stop its decoder and clear its preview"
         };
         clear.Click += (_, _) => ClearFill(index);
-        stack.Children.Add(clear);
+        right.Children.Add(clear);
         var tools = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
         var loopButton = CardButton("LOOP · OFF", "Loop this fill's replay from its start point back to the live edge", marginRight: 4);
         var liveEdgeButton = CardButton("LIVE EDGE", "Jump this fill's replay start to the live edge", marginRight: 4);
@@ -1154,10 +1237,10 @@ public sealed class ReplaySwitchWindow : Window
         tools.Children.Add(liveEdgeButton);
         tools.Children.Add(copyButton);
         tools.Children.Add(pasteButton);
-        stack.Children.Add(tools);
+        right.Children.Add(tools);
 
-        var state = new TextBlock { Text = "Pick a camera from the wall", FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
-        stack.Children.Add(state);
+        var state = new TextBlock { Text = "Pick a source from the wall", FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
+        right.Children.Add(state);
         card.Child = stack;
 
         // The fill starts on the show's replay rate, so its SPEED bar matches what a take will play.
@@ -1204,8 +1287,13 @@ public sealed class ReplaySwitchWindow : Window
             if (_syncingFills) return;
             if (tag.SelectedItem is MediaTagChoice choice)
             {
-                fill.Tag = string.IsNullOrWhiteSpace(choice.Tag) ? ReplaySelection.DefaultTag : choice.Tag;
+                // Null is the Default row: the take follows the loaded source's own source.
+                fill.Tag = string.IsNullOrWhiteSpace(choice.Tag) ? "" : MediaLibrary.NormalizeTag(choice.Tag);
+                SavePage(_page);
+                SaveDesk();
                 RefreshFills();
+                _status.Text = $"FILL {fill.Name} · replay source {EffectiveOutputTag(fill)}"
+                    + (fill.Tag.Length == 0 ? " · Default" : " · override");
             }
         };
         play.Click += (_, _) => ToggleTransport(fill);
@@ -1291,7 +1379,7 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(Section("QUICK GUIDE"));
         stack.Children.Add(new TextBlock
         {
-            Text = "1 · Click a camera from the wall.\n2 · Drag its rewind bar to the moment.\n"
+            Text = "1 · Click a source from the wall.\n2 · Drag its rewind bar to the moment.\n"
                 + "3 · Pick its hand-over and source.\n4 · TAKE sends that fill to programme.\n"
                 + "Every action here has a key: Settings · Keybinds · Replay Switch.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, LineHeight = 18
@@ -1379,7 +1467,7 @@ public sealed class ReplaySwitchWindow : Window
         _target = next;
         for (var step = 0; step < _fills.Count; step++)
             _fills[step].Badge.Visibility = step == _target ? Visibility.Visible : Visibility.Collapsed;
-        _targetLabel.Text = $"Cameras load into FILL {FillLetter(_target)}.";
+        _targetLabel.Text = $"Sources load into FILL {FillLetter(_target)}.";
         RefreshFills();
         NotifyShared();
     }
@@ -1422,63 +1510,67 @@ public sealed class ReplaySwitchWindow : Window
     }
 
     /// <summary>
-    /// The camera list: every angle the booth records, or every capture device when the booth is not
-    /// open. Rebuilding only happens when the list itself changes, so the live pictures keep their
-    /// handlers instead of re-opening a camera on each refresh.
+    /// The source list: every Feed Manager source that resolves to a camera, rebuilt only when the
+    /// source names or their assigned cameras change so live pictures keep their handlers.
     /// </summary>
     void RefreshWall()
     {
-        var cameras = Cameras();
-        var signature = string.Join("|", cameras.Select(camera => $"{camera.Index}:{camera.Label}"));
+        var sources = ReplaySources();
+        var signature = string.Join("|", sources.Select(source =>
+            $"{source.Name}:{source.CameraIndex}:{source.CameraLabel}:{source.OutputTag}:{source.IsMaster}"));
         if (signature == _wallSignature) return;
         _wallSignature = signature;
         DetachWall();
         _wall.Children.Clear();
-        WallCountLabel(cameras.Count);
-        if (cameras.Count == 0)
+        WallCountLabel(sources.Count);
+        if (sources.Count == 0)
         {
             _wall.Children.Add(new TextBlock
             {
-                Text = (_booth is null ? "The replay booth is not open. " : "")
-                    + "No replay cameras found. Connect a camera and press REFRESH.",
+                Text = "No camera sources found. Assign a camera to a source in Feed Manager, or connect a camera and press REFRESH.",
                 FontSize = 11, Foreground = Solid("#8A98AA"), Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap
             });
             return;
         }
-        foreach (var camera in cameras) _wall.Children.Add(CameraTile(camera));
+        foreach (var source in sources) _wall.Children.Add(SourceTile(source));
     }
 
-    void WallCountLabel(int count) => _wallCount.Text = $"{count} CAMERA{(count == 1 ? "" : "S")}";
+    void WallCountLabel(int count) => _wallCount.Text = $"{count} SOURCE{(count == 1 ? "" : "S")}";
 
-    /// <summary>One wall tile: the live picture, the angle's name and the depth it can rewind.</summary>
-    UIElement CameraTile(ReplayBoothCamera camera)
+    /// <summary>One wall tile: a source name, the camera its footage comes from and the rewind depth.</summary>
+    UIElement SourceTile(ReplaySource source)
     {
         var card = new Border
         {
-            Width = 236, Height = 168, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(6),
-            Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
-            Cursor = System.Windows.Input.Cursors.Hand, Tag = camera.Index
+            Width = WallTileWidth, Height = WallTileHeight, Margin = new Thickness(0, 0, WallTileGap, WallTileGap),
+            CornerRadius = new CornerRadius(6), Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"),
+            BorderThickness = new Thickness(1), Cursor = System.Windows.Input.Cursors.Hand, Tag = source.Name,
+            ToolTip = $"{source.Name}\nCamera: {source.CameraLabel}\nDefault take source: {source.OutputTag}"
+                + (source.IsMaster ? "\nMaster feed · drives its full-display master channel" : "")
         };
         var stack = new StackPanel();
-        var picture = new Image { Stretch = Stretch.Uniform, Height = 110 };
-        var frame = new Border { Background = Solid("#080808"), Height = 110, Child = picture, CornerRadius = new CornerRadius(4, 4, 0, 0) };
+        var picture = new Image { Stretch = Stretch.Uniform, Height = 62 };
+        var frame = new Border { Background = Solid("#080808"), Height = 62, Child = picture, CornerRadius = new CornerRadius(4, 4, 0, 0) };
         stack.Children.Add(frame);
         stack.Children.Add(new TextBlock
         {
-            Text = camera.Label, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB"),
-            Margin = new Thickness(6, 4, 6, 0), TextTrimming = TextTrimming.CharacterEllipsis
+            Text = source.Name, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB"),
+            Margin = new Thickness(6, 3, 6, 0), TextTrimming = TextTrimming.CharacterEllipsis
         });
-        var depth = _booth?.CameraDepth(camera.Index) ?? 0;
+        var prefix = source.IsMaster ? $"MASTER · {source.OutputTag}" : source.CameraLabel;
+        var depth = _booth?.CameraDepth(source.CameraIndex) ?? 0;
         var depthText = new TextBlock
         {
-            Text = depth > 0.5 ? $"{depth:0}s rewindable" : "recording now",
-            FontSize = 9, Foreground = depth > 0.5 ? Solid("#8DEBCB") : Solid("#8C9AAC"), Margin = new Thickness(6, 0, 6, 4)
+            Text = depth > 0.5 ? $"{prefix} · {depth:0}s" : $"{prefix} · recording",
+            FontSize = 9, Foreground = depth > 0.5 ? Solid("#8DEBCB") : Solid("#8C9AAC"),
+            Margin = new Thickness(6, 0, 6, 2), TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = $"{source.CameraLabel} · rewindable footage"
         };
         stack.Children.Add(depthText);
-        _tileDepths.Add((camera.Index, depthText));
+        _tileDepths.Add((source.CameraIndex, depthText, prefix));
         card.Child = stack;
 
-        var feed = CameraFeed.Get(camera.Index);
+        var feed = CameraFeed.Get(source.CameraIndex);
         if (feed.LastFrame is { } latest) picture.Source = latest;
         Action<BitmapSource> handler = bitmap =>
         {
@@ -1488,14 +1580,13 @@ public sealed class ReplaySwitchWindow : Window
         feed.FrameReady += handler;
         _wallHandlers.Add((feed, handler));
 
-        // One click loads the angle; a second click on the same tile loads and takes it, which is
-        // the camera switch's grammar on a surface that has no double-click event of its own.
+        // One click loads the source; a second click on the same tile loads and takes it.
         card.MouseLeftButtonDown += (_, e) =>
         {
-            Load(camera);
+            LoadSource(source);
             if (e.ClickCount >= 2) Take(_target);
         };
-        card.MouseRightButtonUp += (_, _) => { Load(camera); Take(_target, cut: true); };
+        card.MouseRightButtonUp += (_, _) => { LoadSource(source); Take(_target, cut: true); };
         return card;
     }
 
@@ -1520,24 +1611,183 @@ public sealed class ReplaySwitchWindow : Window
             .ToArray();
     }
 
-    /// <summary>Loads one camera into the target fill and points the booth at the same angle.</summary>
-    void Load(ReplayBoothCamera camera) => PickCamera(camera.Index, camera.Label);
+    /// <summary>
+    /// Every source the desk can switch that resolves to a replayable camera. Sources come from
+    /// Feed Manager (built-ins, custom sources, feeds and camera route tags); a regular feed uses
+    /// its input source, while a master feed Defaults to its MASTER A/B channel. When no source is
+    /// assigned to any camera yet, the raw cameras remain as a fallback so the desk still works.
+    /// </summary>
+    IReadOnlyList<ReplaySource> ReplaySources()
+    {
+        var result = new List<ReplaySource>();
+        if (_session is not null)
+        {
+            var store = FeedManagerStore.Load();
+            store.Normalize();
+            var names = store.AllSourceNames(_session, _preferences, _catalog);
+            var feeds = store.Feeds.Where(feed => feed.Kind != MediaFeedKind.Program)
+                .GroupBy(feed => FeedManagerStore.CleanName(feed.Name), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rawName in names)
+            {
+                var name = MediaLibrary.NormalizeSource(rawName);
+                if (name.Length == 0 || !seen.Add(name)) continue;
+                feeds.TryGetValue(FeedManagerStore.CleanName(name), out var feed);
+                var input = name;
+                var output = name;
+                var isMaster = false;
+                if (feed is not null)
+                {
+                    if (feed.Kind == MediaFeedKind.Master)
+                    {
+                        isMaster = true;
+                        output = MediaLibrary.CanonicalMasterTag(feed.Channel);
+                        if (output.Length == 0) output = MediaLibrary.CanonicalMasterTag(feed.Name);
+                        if (output.Length == 0) output = MediaLibrary.MasterATag;
+                        input = string.IsNullOrWhiteSpace(feed.Source) ? feed.Name : MediaLibrary.NormalizeSource(feed.Source);
+                    }
+                    else
+                    {
+                        output = MediaLibrary.NormalizeSource(feed.Name);
+                        input = string.IsNullOrWhiteSpace(feed.Source) ? feed.Name : MediaLibrary.NormalizeSource(feed.Source);
+                    }
+                }
+                else if (MediaLibrary.CanonicalMasterTag(name) is { Length: > 0 } master)
+                {
+                    isMaster = true;
+                    output = master;
+                }
+                var camera = FindSourceCamera(input, store);
+                if (camera is null && !string.Equals(input, name, StringComparison.OrdinalIgnoreCase))
+                    camera = FindSourceCamera(name, store);
+                if (camera is null) continue;
+                result.Add(new ReplaySource(name, camera.CameraIndex, camera.Label,
+                    MediaLibrary.NormalizeTag(output), isMaster));
+            }
+        }
+        if (result.Count > 0) return result;
+        // No source resolves to a camera yet: keep the desk usable with the booth's cameras and
+        // preserve the legacy REPLAY output source for a Default take.
+        return Cameras().Select(camera => new ReplaySource(
+            string.IsNullOrWhiteSpace(camera.Label) ? $"Camera {camera.Index + 1}" : camera.Label,
+            camera.Index,
+            string.IsNullOrWhiteSpace(camera.Label) ? CameraFeed.CameraName(camera.Index) : camera.Label,
+            ReplaySelection.DefaultTag)).ToArray();
+    }
+
+    /// <summary>Finds the camera assigned to one source: a registered source path, a camera's own
+    /// source list, or a Camera Switch route tag that names the source.</summary>
+    MediaEntry? FindSourceCamera(string source, FeedManagerStore store)
+    {
+        if (_session is null) return null;
+        var wanted = MediaLibrary.NormalizeSource(source);
+        if (wanted.Length == 0) return null;
+        var registered = store.Sources.FirstOrDefault(item =>
+            string.Equals(MediaLibrary.NormalizeSource(item.Name), wanted, StringComparison.OrdinalIgnoreCase));
+        if (registered is not null && !string.IsNullOrWhiteSpace(registered.Path))
+        {
+            var byPath = _session.Library.FirstOrDefault(entry => entry.IsCamera
+                && string.Equals(entry.Path, registered.Path, StringComparison.OrdinalIgnoreCase));
+            if (byPath is not null) return byPath;
+            if (MediaLibrary.CameraIndex(registered.Path) is int device)
+            {
+                var existing = _session.Library.FirstOrDefault(entry => entry.IsCamera && entry.CameraIndex == device);
+                if (existing is not null) return existing;
+                return new MediaEntry(MediaLibrary.CameraPath(device), wanted, Name: registered.Name, CameraDevice: device);
+            }
+        }
+        // GLOBAL is an output tag, not a camera: only a camera explicitly tagged GLOBAL belongs to
+        // it. SourceMatches(GLOBAL, tag) would otherwise match every non-master camera.
+        var anyWanted = MediaLibrary.IsAnyTag(wanted);
+        var matching = _session.Library.Where(entry => entry.IsCamera
+            && entry.TagList.Any(tag => anyWanted
+                ? MediaLibrary.IsAnyTag(tag)
+                : MediaLibrary.SourceMatches(wanted, tag))).ToList();
+        if (matching.Count > 0) return matching[^1];
+        var route = _preferences.CameraRoutes.FirstOrDefault(item => item?.TagOverride is { Length: > 0 } tags
+            && MediaLibrary.SplitTags(tags).Any(tag => MediaLibrary.SourceMatches(wanted, tag)));
+        if (route is not null)
+        {
+            var byIndex = _session.Library.LastOrDefault(entry => entry.IsCamera && entry.CameraIndex == route.CameraIndex);
+            if (byIndex is not null) return byIndex;
+            return new MediaEntry(MediaLibrary.CameraPath(route.CameraIndex), wanted,
+                Name: CameraFeed.CameraName(route.CameraIndex), CameraDevice: route.CameraIndex);
+        }
+        return null;
+    }
+
+    /// <summary>Loads one Feed Manager source into the target fill by its source name.</summary>
+    public bool PickSource(string sourceName)
+    {
+        if (string.IsNullOrWhiteSpace(sourceName))
+        {
+            _status.Text = "SOURCE · choose a source first";
+            return false;
+        }
+        var source = ReplaySources().FirstOrDefault(item =>
+            string.Equals(item.Name, MediaLibrary.NormalizeSource(sourceName), StringComparison.OrdinalIgnoreCase));
+        if (source is null)
+        {
+            _status.Text = $"SOURCE · {sourceName} has no replay camera assigned";
+            return false;
+        }
+        LoadSource(source);
+        return true;
+    }
+
+    /// <summary>Loads one source into the target fill and points the booth at its camera.</summary>
+    void LoadSource(ReplaySource source)
+    {
+        var fill = _fills[_target];
+        // Replacing a source in an occupied fill: stop its old live subscription and decoder first,
+        // so stale frames from the previous camera can never overwrite the new picture.
+        DetachLive(fill);
+        ClosePreview(fill);
+        fill.Playing = false;
+        fill.ScrubLocked = false;
+        fill.SourceName = source.Name;
+        fill.CameraIndex = source.CameraIndex;
+        fill.CameraLabel = source.CameraLabel;
+        fill.Preview.Source = null;
+        if (CameraFeed.Get(source.CameraIndex).LastFrame is { } latest) fill.Preview.Source = latest;
+        _booth?.SelectCamera(source.CameraIndex);
+        var depth = Math.Max(1, Depth(source.CameraIndex));
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = depth;
+            fill.RewindSeconds = Math.Clamp(fill.RewindSeconds <= 0 ? Math.Min(6, depth) : fill.RewindSeconds, 0, depth);
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        SyncTagBox(fill);
+        // The untouched fill keeps playing the source's live camera as normal.
+        EnsureLive(fill);
+        if (fill.Preview.Source is null && CameraFeed.Get(source.CameraIndex).LastFrame is { } frame) fill.Preview.Source = frame;
+        RefreshFills();
+        PublishFill(fill);
+        SavePage(_page);
+        _status.Text = $"FILL {fill.Name} · {source.Name} · {source.CameraLabel} · LIVE · touch the scrub bar to rewind it.";
+        NotifyShared();
+    }
 
     /// <summary>
-    /// Loads one camera index into the target fill. The wall calls this with the tile's own angle,
-    /// and a smoke test calls it without a mouse, so both use exactly the same path. The fill
-    /// follows that camera live until its scrub bar is touched.
+    /// Loads one camera index into the target fill (legacy callers and switcher bindings). The fill
+    /// follows that camera live until its scrub bar is touched; the source picker stays on Default
+    /// with the legacy REPLAY output source until the operator chooses another source.
     /// </summary>
     public void PickCamera(int cameraIndex, string label = "")
     {
         var camera = new ReplayBoothCamera(cameraIndex, string.IsNullOrWhiteSpace(label) ? CameraFeed.CameraName(cameraIndex) : label);
         var fill = _fills[_target];
-        // Replacing a camera in an occupied fill: stop its old live subscription and decoder first,
-        // so stale frames from the previous angle can never overwrite the new picture.
         DetachLive(fill);
         ClosePreview(fill);
         fill.Playing = false;
         fill.ScrubLocked = false;
+        fill.SourceName = "";
         fill.CameraIndex = camera.Index;
         fill.CameraLabel = camera.Label;
         fill.Preview.Source = null;
@@ -1554,7 +1804,7 @@ public sealed class ReplaySwitchWindow : Window
         finally { _syncingFills = false; }
         fill.RewindText.Text = RewindLabel(fill);
         fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
-        // The untouched fill keeps playing the live camera as normal.
+        SyncTagBox(fill);
         EnsureLive(fill);
         if (fill.Preview.Source is null && CameraFeed.Get(camera.Index).LastFrame is { } frame) fill.Preview.Source = frame;
         RefreshFills();
@@ -1735,10 +1985,10 @@ public sealed class ReplaySwitchWindow : Window
             if ((DateTime.UtcNow - _autoUpdateAt).TotalSeconds >= seconds) RefreshFootage(reopen: false);
         }
         if (_session is null || !_session.IsReplaying) _transportFill = -1;
-        foreach (var (index, text) in _tileDepths)
+        foreach (var (index, text, prefix) in _tileDepths)
         {
             var depth = _booth?.CameraDepth(index) ?? 0;
-            var next = depth > 0.5 ? $"{depth:0}s rewindable" : "recording now";
+            var next = depth > 0.5 ? $"{prefix} · {depth:0}s" : $"{prefix} · recording";
             if (!string.Equals(text.Text, next, StringComparison.Ordinal))
             {
                 text.Text = next;
@@ -1829,11 +2079,15 @@ public sealed class ReplaySwitchWindow : Window
     void PublishFill(Fill fill)
     {
         if (_disposed) return;
-        var label = !fill.Ready ? "No replay camera"
-            : _onAirFill == fill.Index ? $"{fill.CameraLabel} · ON AIR"
-            : $"{fill.CameraLabel} · {fill.RewindSeconds:0.0}s back";
+        var name = FillDisplayName(fill);
+        var label = !fill.Ready ? "No replay source"
+            : _onAirFill == fill.Index ? $"{name} · ON AIR"
+            : $"{name} · {fill.RewindSeconds:0.0}s back";
         ReplaySwitchBus.Shared.SetFill(fill.Index, label, fill.Preview.Source, FillMoment(fill), FillFrameRate(fill));
     }
+
+    string FillDisplayName(Fill fill) =>
+        !string.IsNullOrWhiteSpace(fill.SourceName) ? fill.SourceName : fill.CameraLabel;
 
     /// <summary>
     /// The real recording time of the moment one fill is showing. A replay that this fill took (or
@@ -2085,6 +2339,7 @@ public sealed class ReplaySwitchWindow : Window
         {
             CameraIndex = fill.CameraIndex,
             CameraLabel = fill.CameraLabel,
+            SourceName = fill.SourceName,
             Rewind = fill.RewindSeconds,
             Speed = fill.Speed.Value,
             Tag = fill.Tag,
@@ -2092,15 +2347,18 @@ public sealed class ReplaySwitchWindow : Window
             Loop = fill.Loop,
             Scrubbed = fill.ScrubLocked
         };
-        _status.Text = $"FILL {fill.Name} copied · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
+        _status.Text = $"FILL {fill.Name} copied · {FillDisplayName(fill)} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
     }
 
     void PasteFill(Fill fill)
     {
         if (_fillClipboard is not { } copy) { _status.Text = "PASTE · copy a fill first"; return; }
-        if (copy.CameraIndex < 0 || !Cameras().Any(camera => camera.Index == copy.CameraIndex))
+        var sourceAvailable = string.IsNullOrWhiteSpace(copy.SourceName)
+            ? ReplaySources().Any(source => source.CameraIndex == copy.CameraIndex)
+            : ReplaySources().Any(source => string.Equals(source.Name, copy.SourceName, StringComparison.OrdinalIgnoreCase));
+        if (copy.CameraIndex < 0 || !sourceAvailable)
         {
-            _status.Text = $"PASTE · camera {copy.CameraLabel} is no longer available";
+            _status.Text = $"PASTE · source {(string.IsNullOrWhiteSpace(copy.SourceName) ? copy.CameraLabel : copy.SourceName)} is no longer available";
             return;
         }
         if (fill.Index == _onAirFill || (_transportFill == fill.Index && _session is { IsReplaying: true }))
@@ -2111,13 +2369,16 @@ public sealed class ReplaySwitchWindow : Window
         DetachLive(fill);
         ClosePreview(fill);
         fill.Playing = false;
-        fill.CameraIndex = copy.CameraIndex;
-        fill.CameraLabel = copy.CameraLabel;
+        var pastedSource = string.IsNullOrWhiteSpace(copy.SourceName) ? null
+            : ReplaySources().FirstOrDefault(source => string.Equals(source.Name, copy.SourceName, StringComparison.OrdinalIgnoreCase));
+        fill.SourceName = pastedSource?.Name ?? copy.SourceName;
+        fill.CameraIndex = pastedSource?.CameraIndex ?? copy.CameraIndex;
+        fill.CameraLabel = pastedSource?.CameraLabel ?? copy.CameraLabel;
         fill.Loop = copy.Loop;
         fill.ScrubLocked = copy.Scrubbed;
-        fill.Tag = string.IsNullOrWhiteSpace(copy.Tag) ? ReplaySelection.DefaultTag : copy.Tag;
+        fill.Tag = string.IsNullOrWhiteSpace(copy.Tag) ? "" : MediaLibrary.NormalizeTag(copy.Tag);
         ApplyTransitionSelection(fill, copy.Transition);
-        var depth = Math.Max(1, Depth(copy.CameraIndex));
+        var depth = Math.Max(1, Depth(fill.CameraIndex));
         _syncingFills = true;
         try
         {
@@ -2131,13 +2392,13 @@ public sealed class ReplaySwitchWindow : Window
         finally { _syncingFills = false; }
         fill.RewindText.Text = RewindLabel(fill);
         SyncTagBox(fill);
-        fill.Preview.Source = CameraFeed.Get(copy.CameraIndex).LastFrame is { } latest ? latest : null;
-        _booth?.SelectCamera(copy.CameraIndex);
+        fill.Preview.Source = CameraFeed.Get(fill.CameraIndex).LastFrame is { } latest ? latest : null;
+        _booth?.SelectCamera(fill.CameraIndex);
         if (fill.ScrubLocked) ShowRewound(fill); else EnsureLive(fill);
         RefreshFills();
         SavePage(fill.Index / FillsPerPage);
         SaveDesk();
-        _status.Text = $"FILL {fill.Name} pasted · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
+        _status.Text = $"FILL {fill.Name} pasted · {FillDisplayName(fill)} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
     }
 
     void CheckReplayLoop()
@@ -2319,10 +2580,85 @@ public sealed class ReplaySwitchWindow : Window
 
     string RewindLabel(Fill fill)
     {
-        // The start point is what the operator set; the window is how far back this angle reaches
+        // The start point is what the operator set; the window is how far back this source reaches
         // now, so the readout keeps moving while the recording is still being written.
         var depth = Math.Max(0, Depth(fill.CameraIndex));
-        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {fill.TransitionText} · source {fill.Tag}";
+        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {fill.TransitionText} · source {EffectiveOutputTag(fill)}";
+    }
+
+    /// <summary>The output source a Default take uses: the loaded source's own source, or the
+    /// legacy REPLAY source when a raw camera was loaded without a Feed Manager source.</summary>
+    string DefaultOutputTag(Fill fill)
+    {
+        if (!string.IsNullOrWhiteSpace(fill.SourceName))
+        {
+            var source = ReplaySources().FirstOrDefault(item =>
+                string.Equals(item.Name, fill.SourceName, StringComparison.OrdinalIgnoreCase));
+            if (source is not null) return MediaLibrary.NormalizeTag(source.OutputTag);
+            return ResolveOutputTag(fill.SourceName);
+        }
+        return ReplaySelection.DefaultTag;
+    }
+
+    /// <summary>Maps a chosen source name to the source a replay cue must carry. GLOBAL stays
+    /// GLOBAL (every video source); MASTER A/B and custom master feed names resolve to the master
+    /// channel they drive so the full-display master layers work.</summary>
+    string ResolveOutputTag(string? value)
+    {
+        var clean = MediaLibrary.NormalizeSource(value);
+        if (string.IsNullOrWhiteSpace(clean)) return ReplaySelection.DefaultTag;
+        var master = MediaLibrary.CanonicalMasterTag(clean);
+        if (master.Length > 0) return master;
+        var store = FeedManagerStore.Load();
+        store.Normalize();
+        var feed = store.Feeds.FirstOrDefault(item => item.Kind == MediaFeedKind.Master
+            && string.Equals(MediaLibrary.NormalizeSource(item.Name), clean, StringComparison.OrdinalIgnoreCase));
+        if (feed is not null)
+        {
+            var channel = MediaLibrary.CanonicalMasterTag(feed.Channel);
+            if (channel.Length == 0) channel = MediaLibrary.CanonicalMasterTag(feed.Name);
+            return channel.Length > 0 ? channel : MediaLibrary.MasterATag;
+        }
+        return MediaLibrary.NormalizeTag(clean);
+    }
+
+    string EffectiveOutputTag(Fill fill)
+    {
+        var chosen = (fill.Tag ?? "").Trim();
+        return chosen.Length == 0 ? DefaultOutputTag(fill) : ResolveOutputTag(chosen);
+    }
+
+    IReadOnlyList<MediaTagChoice> BuildTagChoices(Fill fill)
+    {
+        var defaultLabel = $"Default · {DefaultOutputTag(fill)}";
+        var choices = MediaTagPicker.Build(_session, defaultLabel).ToList();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var choice in choices)
+            if (!string.IsNullOrWhiteSpace(choice.Tag)) seen.Add(MediaLibrary.NormalizeTag(choice.Tag));
+        // Add any source the desk/route list knows that the shared picker did not see, so every
+        // override the wall can switch to is also selectable in the fill card.
+        try
+        {
+            var store = FeedManagerStore.Load();
+            store.Normalize();
+            foreach (var raw in store.AllSourceNames(_session, _preferences, _catalog))
+            {
+                var source = MediaLibrary.NormalizeSource(raw);
+                if (source.Length == 0 || !seen.Add(source)) continue;
+                choices.Add(new MediaTagChoice(source, MediaLibrary.IsAnyTag(source)
+                    ? $"{MediaLibrary.AnyTag} · every video source" : source));
+            }
+        }
+        catch { }
+        var wanted = (fill.Tag ?? "").Trim();
+        if (wanted.Length > 0 && !choices.Any(choice => choice.Tag is not null
+                && (string.Equals(choice.Tag, wanted, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(MediaLibrary.NormalizeTag(choice.Tag), wanted, StringComparison.OrdinalIgnoreCase))))
+        {
+            var normalized = MediaLibrary.NormalizeTag(wanted);
+            choices.Add(new MediaTagChoice(normalized, $"{normalized} · remembered"));
+        }
+        return choices;
     }
 
     /// <summary>Points one fill's hand-over list at the saved choice, rebuilding the list from the
@@ -2344,13 +2680,14 @@ public sealed class ReplaySwitchWindow : Window
     {
         foreach (var fill in _fills)
         {
-            fill.CameraName.Text = fill.Ready ? fill.CameraLabel : "NO CAMERA";
+            fill.CameraName.Text = fill.Ready ? FillDisplayName(fill) : "NO SOURCE";
             fill.CameraName.Foreground = fill.Ready ? Solid("#F4F7FB") : Solid("#3E4C5C");
             fill.Take.IsEnabled = fill.Ready && _session is not null;
             fill.Clear.IsEnabled = fill.Ready;
             fill.State.Text = !fill.Ready
-                ? (_booth is null ? "Replay booth is not open" : "Pick a camera from the wall")
-                : _onAirFill == fill.Index ? $"ON AIR · source {fill.Tag}" : $"READY · source {fill.Tag}";
+                ? (_booth is null ? "Replay booth is not open" : "Pick a source from the wall")
+                : _onAirFill == fill.Index ? $"ON AIR · source {EffectiveOutputTag(fill)}"
+                : $"READY · source {EffectiveOutputTag(fill)}";
             fill.Card.BorderBrush = _onAirFill == fill.Index ? Solid("#FF9B9B")
                 : _target == fill.Index ? Solid("#8DEBCB") : Solid("#2A2A2A");
             fill.Card.BorderThickness = new Thickness(_onAirFill == fill.Index || _target == fill.Index ? 2 : 1);
@@ -2370,25 +2707,39 @@ public sealed class ReplaySwitchWindow : Window
     }
 
     /// <summary>
-    /// The tag list, from the same builder the camera switch uses. It is filled once per fill so the
-    /// operator's own choice is never reset by a refresh.
+    /// The source list: Default follows the loaded source's assigned source, then GLOBAL, master
+    /// feeds and every other source. The list is rebuilt only when its rows or Default label change,
+    /// so a live refresh never resets the operator's own override.
     /// </summary>
     void RefreshTagBox(Fill fill)
     {
-        if (fill.TagBox.Items.Count > 0) return;
-        var choices = MediaTagPicker.Build(_session, $"Default · {fill.Tag}");
-        fill.TagBox.ItemsSource = choices;
-        fill.TagBox.SelectedItem = choices.FirstOrDefault(choice =>
-            string.Equals(choice.Tag, fill.Tag, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+        var choices = BuildTagChoices(fill);
+        var signature = string.Join("|", choices.Select(choice => $"{choice.Tag}\u001f{choice.Label}"));
+        if (signature == fill.TagSignature) return;
+        fill.TagSignature = signature;
+        var wanted = (fill.Tag ?? "").Trim();
+        var selected = wanted.Length == 0
+            ? choices.FirstOrDefault()
+            : choices.FirstOrDefault(choice => choice.Tag is not null
+                    && string.Equals(choice.Tag, wanted, StringComparison.OrdinalIgnoreCase))
+                ?? choices.FirstOrDefault(choice => choice.Tag is not null
+                    && string.Equals(ResolveOutputTag(choice.Tag), ResolveOutputTag(wanted), StringComparison.OrdinalIgnoreCase))
+                ?? choices.FirstOrDefault();
+        var previous = _syncingFills;
+        _syncingFills = true;
+        try
+        {
+            fill.TagBox.ItemsSource = choices;
+            fill.TagBox.SelectedItem = selected;
+        }
+        finally { _syncingFills = previous; }
     }
 
-    /// <summary>Points the tag list at the fill's tag after a page load, without rebuilding it.</summary>
+    /// <summary>Points the tag list at the fill's saved source after a page load or source change.</summary>
     void SyncTagBox(Fill fill)
     {
+        fill.TagSignature = "\u0000";
         RefreshTagBox(fill);
-        if (fill.TagBox.ItemsSource is not IEnumerable<MediaTagChoice> choices) return;
-        fill.TagBox.SelectedItem = choices.FirstOrDefault(choice =>
-            string.Equals(choice.Tag, fill.Tag, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
     }
 
     // ---- Pages -------------------------------------------------------------------------------
@@ -2526,8 +2877,9 @@ public sealed class ReplaySwitchWindow : Window
         {
             Camera = fill.CameraIndex,
             Label = fill.CameraLabel,
+            Source = fill.SourceName,
             Rewind = fill.RewindSeconds,
-            Tag = fill.Tag,
+            Tag = fill.Tag ?? "",
             Transition = fill.TransitionKey,
             Speed = fill.Speed.Value,
             Scrubbed = fill.ScrubLocked,
@@ -2561,10 +2913,18 @@ public sealed class ReplaySwitchWindow : Window
                 if (fill.Index != _onAirFill) fill.Playing = false;
                 fill.CameraIndex = saved.Camera;
                 fill.CameraLabel = saved.Label ?? "";
+                fill.SourceName = saved.Source ?? "";
                 fill.Loop = saved.Loop;
                 fill.ScrubLocked = fill.Index == _onAirFill ? fill.ScrubLocked : saved.Scrubbed;
                 fill.RewindSeconds = Math.Max(0, saved.Rewind);
-                fill.Tag = string.IsNullOrWhiteSpace(saved.Tag) ? ReplaySelection.DefaultTag : saved.Tag;
+                // Empty is Default. An older saved desk stored REPLAY as the default; when it has
+                // no source either, keep that equivalent Default row instead of an override.
+                var savedTag = (saved.Tag ?? "").Trim();
+                if (savedTag.Length == 0
+                    || (saved.Source is null or "" && string.Equals(savedTag, ReplaySelection.DefaultTag, StringComparison.OrdinalIgnoreCase)))
+                    savedTag = "";
+                fill.Tag = savedTag.Length == 0 ? "" : MediaLibrary.NormalizeTag(savedTag);
+                fill.TagSignature = "\u0000";
                 ApplyTransitionSelection(fill, saved.Transition);
                 var depth = Math.Max(1, Depth(fill.CameraIndex));
                 fill.Rewind.Maximum = depth;
@@ -2666,7 +3026,7 @@ public sealed class ReplaySwitchWindow : Window
         var fill = _fills.ElementAtOrDefault(index);
         if (fill is null) return;
         if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return; }
-        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no camera. Click one on the wall first."; return; }
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no source. Pick one from the wall first."; return; }
 
         var entry = CameraEntry(fill.CameraIndex, fill.CameraLabel);
         // CUT ignores the fill's picker and always hard cuts. TAKE uses the fill's own choice: a
@@ -2696,9 +3056,10 @@ public sealed class ReplaySwitchWindow : Window
         var replacedAutoClipEnd = _autoClip.CurrentMoment();
         _inAutoClipTake = true;
         var takenOnAir = false;
+        var outputTag = EffectiveOutputTag(fill);
         try
         {
-            _session.SetReplayTag(fill.Tag);
+            _session.SetReplayTag(outputTag);
             // The green camera is what Replay will use, so the take can come from an angle that is not on
             // air. Selecting it only previews it; the audience sees nothing until the replay starts.
             _session.Select(entry);
@@ -2717,7 +3078,7 @@ public sealed class ReplaySwitchWindow : Window
 
             if (!_session.BeginReplay(keepDeskHandover: true))
             {
-                _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
+                _status.Text = $"FILL {fill.Name} · {FillDisplayName(fill)} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
                 return;
             }
             // BeginReplay opens on the newest frame; the start bar is what the operator set, so seek
@@ -2745,10 +3106,11 @@ public sealed class ReplaySwitchWindow : Window
         OpenPreview(fill, fill.RewindSeconds, fill.Playing);
         _transportFill = index;
         _onAirFill = index;
-        _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · source {fill.Tag}";
+        SavePage(_page);
+        _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {FillDisplayName(fill)} · {fill.RewindSeconds:0.0}s back · source {outputTag}";
         var autoClipNote = _autoClip.IsRecording ? " · AUTO CLIP recording" : "";
-        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {fill.CameraLabel} is replaying {fill.RewindSeconds:0.0}s back · "
-            + $"{choice.Description} · source {fill.Tag}.{autoClipNote}";
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {FillDisplayName(fill)} is replaying {fill.RewindSeconds:0.0}s back · "
+            + $"{choice.Description} · source {outputTag}.{autoClipNote}";
         RefreshFills();
         NotifyShared();
         if (takenOnAir) MacroTriggerBus.NotifyTransition(choice.Key, "replay");
@@ -2763,15 +3125,15 @@ public sealed class ReplaySwitchWindow : Window
     bool EnsureTransport(Fill fill)
     {
         if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return false; }
-        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no camera. Click one on the wall first."; return false; }
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no source. Pick one from the wall first."; return false; }
         if (_transportFill == fill.Index && _session.IsReplaying) return true;
-        _session.SetReplayTag(fill.Tag);
+        _session.SetReplayTag(EffectiveOutputTag(fill));
         _session.Select(CameraEntry(fill.CameraIndex, fill.CameraLabel));
         // PLAY only stages a preview; do not carry an earlier take's one-take video hand-over
         // into it. TAKE sets its own hand-over again before BeginReplay.
         if (!_session.BeginReplay())
         {
-            _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
+            _status.Text = $"FILL {fill.Name} · {FillDisplayName(fill)} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
             return false;
         }
         if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
@@ -2830,7 +3192,7 @@ public sealed class ReplaySwitchWindow : Window
                 MarkOutBack = 0,
                 Rating = 3
             };
-            selection.SetTags(fill?.Tag ?? ReplaySelection.DefaultTag);
+            selection.SetTags(fill is { Ready: true } readyFill ? EffectiveOutputTag(readyFill) : ReplaySelection.DefaultTag);
             var state = hub.Engine.State;
             selection.GameClock = state.GameClockText;
             selection.Period = PeriodDisplay.Format(state);
@@ -2935,16 +3297,17 @@ public sealed class ReplaySwitchWindow : Window
         }
     }
 
-    /// <summary>Steps the wall and loads the next angle into the target fill.</summary>
+    /// <summary>Steps the wall and loads the next source into the target fill.</summary>
     void LoadNextCamera(int delta)
     {
-        var cameras = Cameras();
-        if (cameras.Count == 0) { _status.Text = "No replay cameras found. Connect a camera and press REFRESH."; return; }
-        var current = -1;
-        for (var index = 0; index < cameras.Count; index++)
-            if (cameras[index].Index == _fills[_target].CameraIndex) { current = index; break; }
-        var next = current < 0 ? 0 : (current + delta + cameras.Count) % cameras.Count;
-        Load(cameras[next]);
+        var sources = ReplaySources();
+        if (sources.Count == 0) { _status.Text = "No camera sources found. Assign a camera in Feed Manager and press REFRESH."; return; }
+        var fill = _fills[_target];
+        var current = fill.SourceName.Length == 0 ? -1 : sources.ToList().FindIndex(source =>
+            string.Equals(source.Name, fill.SourceName, StringComparison.OrdinalIgnoreCase));
+        if (current < 0) current = sources.ToList().FindIndex(source => source.CameraIndex == fill.CameraIndex);
+        var next = current < 0 ? 0 : (current + delta + sources.Count) % sources.Count;
+        LoadSource(sources[next]);
     }
 
     /// <summary>
@@ -2971,28 +3334,37 @@ public sealed class ReplaySwitchWindow : Window
 
     void ReturnToLive()
     {
+        // Finish the clip while the session still knows the on-air replay moment, then take the
+        // programme back live. The fills themselves are kept: only their lock/decoder is reset, so
+        // an early replay can return live, pick up the newest footage and be taken again.
         FinishAutoClip("returned to live");
         _session?.ReturnToLive();
         _onAirFill = -1;
         _transportFill = -1;
         _onAir.Text = "PROGRAMME · layout";
         ResumeFillsLive();
-        _status.Text = "Returned the programme to the published layout.";
+        SavePage(_page);
+        // Re-read the recordings so the fills' rewind windows include the footage that arrived
+        // while the replay was on air; this does not clear the loaded source or its settings.
+        RefreshFootage();
         RefreshFills();
+        _status.Text = "Returned to live · fills stay loaded on their sources and now follow the newest footage.";
         ApplyPendingSharedReload();
     }
 
-    /// <summary>Returns every ready fill to its live camera after a replay is cleared or the
-    /// programme returns to live. This removes the scrub lock and stops each fill's decoder.</summary>
+    /// <summary>Returns every ready fill to its live source after a replay is cleared or the
+    /// programme returns to live. This removes the scrub/playback lock and stops each fill's
+    /// decoder, but deliberately keeps the loaded source, camera, rewind point, output source
+    /// choice, speed, hand-over and loop so the fill is ready to replay again at once.</summary>
     void ResumeFillsLive()
     {
         foreach (var fill in _fills)
         {
             fill.Playing = false;
-            if (!fill.Ready) { DetachLive(fill); continue; }
             fill.ScrubLocked = false;
             DetachLive(fill);
             ClosePreview(fill);
+            if (!fill.Ready) continue;
             EnsureLive(fill);
             if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
                 fill.Preview.Source = live;

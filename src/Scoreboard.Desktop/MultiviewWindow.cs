@@ -34,7 +34,8 @@ public sealed record MultiviewBrowserTile(
     string Kind, string Label, string DisplayId, string LayoutId, int CameraIndex,
     string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false,
     string TextBackground = "", string TextFont = "", bool TextBottom = false,
-    bool TextTimecode = false, string TextTimecodeFormat = "", bool ShowTimecode = false);
+    bool TextTimecode = false, string TextTimecodeFormat = "", bool ShowTimecode = false,
+    int TextReplayFill = -1);
 
 /// <summary>One saved multiview tile. The source name is a string so old preference files stay readable.</summary>
 public sealed class MultiviewTileBinding
@@ -66,6 +67,9 @@ public sealed class MultiviewTileBinding
     public string TextTimecodeFormat { get; set; } = "";
     /// <summary>A Replay Switch fill tile shows the replay timecode on a corner plate.</summary>
     public bool ShowTimecode { get; set; }
+    /// <summary>A Text tile timecode follows this Replay Switch fill (0..11 = A..L); -1 uses the
+    /// live time of day.</summary>
+    public int TextReplayFill { get; set; } = -1;
 }
 
 /// <summary>
@@ -116,6 +120,7 @@ public sealed class MultiviewWindow : Window
         public bool TextTimecode { get; set; }
         public string TextTimecodeFormat { get; set; } = "";
         public bool ShowTimecode { get; set; }
+        public int TextReplayFill { get; set; } = -1;
     }
 
     sealed record TileSizeChoice(int Span, string Label)
@@ -142,6 +147,19 @@ public sealed class MultiviewWindow : Window
     {
         public override string ToString() => Label;
     }
+
+    sealed record ReplayFillChoice(int Fill, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    static readonly ReplayFillChoice[] TextReplayFillChoices =
+    [
+        new(-1, "Live clock (time of day)"),
+        ..Enumerable.Range(0, MaxFills).Select(fill => new ReplayFillChoice(fill, $"Replay Switch · Fill {FillLetter(fill)}"))
+    ];
+
+    static int NormalizeTextReplayFill(int fill) => fill is >= 0 and < MaxFills ? fill : -1;
 
     const int MaxFills = 12;
 
@@ -307,6 +325,8 @@ public sealed class MultiviewWindow : Window
     };
     readonly TextBlock _borderLabel = new() { Text = "TILE BORDERS", FontSize = 9, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) };
     readonly TextBox _borderThicknessBox = new() { Width = 44, MinHeight = 28, FontSize = 11, TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Thickness of the border gap between tiles, in pixels (0–64)" };
+    Button? _doneEditButton;
+    bool _committingBorderThickness;
     readonly TextBlock _borderPxLabel = new() { Text = "px", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
     readonly Border _borderColorChip = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), IsHitTestVisible = false };
     readonly TextBlock _borderColorText = new() { FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
@@ -489,6 +509,7 @@ public sealed class MultiviewWindow : Window
             ToolTip = "Close the edit menu and show the camera wall"
         };
         done.Click += (_, _) => ToggleEditing();
+        _doneEditButton = done;
         var add = new Button
         {
             Content = "+ Add tile",
@@ -614,13 +635,8 @@ public sealed class MultiviewWindow : Window
     UIElement BuildBorderControls()
     {
         _borderThicknessBox.Text = _borderThickness.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        _borderThicknessBox.LostFocus += (_, _) => CommitBorderThickness();
-        _borderThicknessBox.KeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            e.Handled = true;
-            CommitBorderThickness();
-        };
+        _borderThicknessBox.LostKeyboardFocus += (_, _) => CommitBorderThickness();
+        _borderThicknessBox.GotKeyboardFocus += (_, _) => _borderThicknessBox.SelectAll();
         ThemeManager.SetSkipTheme(_borderColorChip, true);
         var colorPick = new Button
         {
@@ -850,13 +866,36 @@ public sealed class MultiviewWindow : Window
     /// <summary>Reads the border-thickness box and applies a clamped whole number of pixels.</summary>
     void CommitBorderThickness()
     {
-        var parsed = int.TryParse(_borderThicknessBox.Text.Trim(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : _borderThickness;
-        var next = NormalizeBorderThickness(parsed);
-        _borderThicknessBox.Text = next.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (next == _borderThickness) return;
-        _borderThickness = next;
-        ApplyBorderSettings();
+        if (_committingBorderThickness) return;
+        _committingBorderThickness = true;
+        try
+        {
+            var parsed = int.TryParse(_borderThicknessBox.Text.Trim(), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : _borderThickness;
+            var next = NormalizeBorderThickness(parsed);
+            _borderThicknessBox.Text = next.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (next == _borderThickness) return;
+            _borderThickness = next;
+            ApplyBorderSettings();
+        }
+        finally { _committingBorderThickness = false; }
+    }
+
+    /// <summary>Moves keyboard focus out of the border px box so typing keys no longer stay trapped
+    /// in the field after Enter/Escape.</summary>
+    void LeaveBorderThicknessBox()
+    {
+        if (_doneEditButton is { IsVisible: true } done)
+        {
+            done.Focus();
+            if (!_borderThicknessBox.IsKeyboardFocusWithin) return;
+        }
+        _borderThicknessBox.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+        if (_borderThicknessBox.IsKeyboardFocusWithin)
+        {
+            Keyboard.ClearFocus();
+            Focus();
+        }
     }
 
     void SetBorderColor(string color)
@@ -1177,7 +1216,9 @@ public sealed class MultiviewWindow : Window
                 TextTimecode = kind == MultiviewSourceKind.Text && binding.TextTimecode,
                 TextTimecodeFormat = kind == MultiviewSourceKind.Text || IsReplayFillKind(kind)
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(binding.TextTimecodeFormat) : "",
-                ShowTimecode = IsReplayFillKind(kind) && binding.ShowTimecode
+                ShowTimecode = IsReplayFillKind(kind) && binding.ShowTimecode,
+                TextReplayFill = kind == MultiviewSourceKind.Text
+                    ? NormalizeTextReplayFill(binding.TextReplayFill) : -1
             });
         }
         if (_tiles.Count == 0) DefaultTiles();
@@ -1267,7 +1308,11 @@ public sealed class MultiviewWindow : Window
                     or MultiviewSourceKind.ClipFill or MultiviewSourceKind.ReplayPreviewA
                     or MultiviewSourceKind.ReplayPreviewB or MultiviewSourceKind.ReplayPreviewFill
                     or MultiviewSourceKind.CameraSwitchFill => FillSourceLabel(kind, EffectiveFill(kind, fillIndex)),
-                MultiviewSourceKind.Text => binding.TextTimecode ? "TIMECODE" : FirstLine(binding.Text),
+                MultiviewSourceKind.Text => binding.TextTimecode
+                    ? (NormalizeTextReplayFill(binding.TextReplayFill) is >= 0 and < MaxFills)
+                        ? $"TIMECODE · FILL {FillLetter(NormalizeTextReplayFill(binding.TextReplayFill))}"
+                        : "TIMECODE"
+                    : FirstLine(binding.Text),
                 _ => ""
             };
             tiles.Add(new MultiviewBrowserTile(SourceName(kind, IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1), label,
@@ -1285,7 +1330,8 @@ public sealed class MultiviewWindow : Window
                 kind == MultiviewSourceKind.Text && binding.TextTimecode,
                 kind == MultiviewSourceKind.Text || IsReplayFillKind(kind)
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(binding.TextTimecodeFormat) : "",
-                IsReplayFillKind(kind) && binding.ShowTimecode));
+                IsReplayFillKind(kind) && binding.ShowTimecode,
+                kind == MultiviewSourceKind.Text ? NormalizeTextReplayFill(binding.TextReplayFill) : -1));
         }
         if (tiles.Count == 0)
         {
@@ -1355,7 +1401,9 @@ public sealed class MultiviewWindow : Window
                         TextTimecode = tile.Kind == MultiviewSourceKind.Text && tile.TextTimecode,
                         TextTimecodeFormat = tile.Kind == MultiviewSourceKind.Text || IsReplayFillKind(tile.Kind)
                             ? ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat) : "",
-                        ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode
+                        ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode,
+                        TextReplayFill = tile.Kind == MultiviewSourceKind.Text
+                            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1
                     };
                 }).ToList()
             };
@@ -1422,7 +1470,9 @@ public sealed class MultiviewWindow : Window
                 TextTimecode = kind == MultiviewSourceKind.Text && source.TextTimecode,
                 TextTimecodeFormat = kind == MultiviewSourceKind.Text || IsReplayFillKind(kind)
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(source.TextTimecodeFormat) : "",
-                ShowTimecode = IsReplayFillKind(kind) && source.ShowTimecode
+                ShowTimecode = IsReplayFillKind(kind) && source.ShowTimecode,
+                TextReplayFill = kind == MultiviewSourceKind.Text
+                    ? NormalizeTextReplayFill(source.TextReplayFill) : -1
             });
         }
         if (imported.Count == 0) imported.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
@@ -1598,7 +1648,9 @@ public sealed class MultiviewWindow : Window
         TextTimecode = tile.Kind == MultiviewSourceKind.Text && tile.TextTimecode,
         TextTimecodeFormat = tile.Kind == MultiviewSourceKind.Text || IsReplayFillKind(tile.Kind)
             ? ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat) : "",
-        ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode
+        ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode,
+        TextReplayFill = tile.Kind == MultiviewSourceKind.Text
+            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1
     }).ToList();
 
     /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
@@ -2260,16 +2312,26 @@ public sealed class MultiviewWindow : Window
         tile.TextTimecode || (tile.Text ?? "").Contains("{{TIMECODE}}", StringComparison.Ordinal);
 
     /// <summary>The words a text tile shows now: the live time of day for a timecode tile, or the
-    /// custom text with every {{TIMECODE}} token replaced by the live timecode.</summary>
+    /// replay timecode of the chosen Replay Switch fill, or the custom text with every {{TIMECODE}}
+    /// token replaced by that timecode.</summary>
     static string LiveText(TileConfig tile)
     {
-        var format = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
-        var timecode = ScoreboardTemplates.TimecodeNow(format);
+        var timecode = TextTimecodeFor(tile);
         if (tile.TextTimecode) return timecode;
         var raw = tile.Text ?? "";
         if (raw.Contains("{{TIMECODE}}", StringComparison.Ordinal))
             raw = raw.Replace("{{TIMECODE}}", timecode, StringComparison.Ordinal);
         return string.IsNullOrWhiteSpace(raw) ? "TEXT" : raw;
+    }
+
+    /// <summary>The timecode a Text tile shows: a chosen Replay Switch fill's recorded moment, or
+    /// the live local time of day when no fill is chosen.</summary>
+    static string TextTimecodeFor(TileConfig tile)
+    {
+        var fill = NormalizeTextReplayFill(tile.TextReplayFill);
+        return fill >= 0
+            ? ReplayFillTimecode(tile, fill)
+            : ScoreboardTemplates.TimecodeNow(ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat));
     }
 
     /// <summary>Adds one timecode text block to the fast timer. Only that text is touched, and only
@@ -2327,7 +2389,7 @@ public sealed class MultiviewWindow : Window
     /// <summary>The replay timecode of one fill: the real recording time of the moment the fill has
     /// backed up to. Every camera records the same clock, so the same moment shows the same
     /// timecode on every angle.</summary>
-    static string ReplayTimecodeText(TileConfig tile, int fill)
+    static string ReplayFillTimecode(TileConfig tile, int fill)
     {
         var format = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
         if (ReplaySwitchBus.Shared.MomentFor(fill) is not { } moment) return TimecodePlaceholder(format);
@@ -2337,6 +2399,8 @@ public sealed class MultiviewWindow : Window
         var fps = ReplaySwitchBus.Shared.FrameRateFor(fill);
         return VenueControlRuntime.TimecodeFor(moment, fps > 1 ? fps : (double?)null, format);
     }
+
+    static string ReplayTimecodeText(TileConfig tile, int fill) => ReplayFillTimecode(tile, fill);
 
     /// <summary>A replay timecode plate pinned to the top-left corner of a fill tile, clear of the
     /// bottom-left tile name plate.</summary>
@@ -2470,7 +2534,7 @@ public sealed class MultiviewWindow : Window
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(7, 0, 8, 4),
-            ToolTip = "Show the live time of day on this tile instead of the text. You can also type {{TIMECODE}} in the text to place the timecode inside your own words."
+            ToolTip = "Show a timecode on this tile instead of the text. TIMECODE FROM picks the live time of day or a Replay Switch fill (A–L). You can also type {{TIMECODE}} in the text to place the timecode inside your own words."
         };
         timecodeCheck.Checked += (_, _) =>
         {
@@ -2501,6 +2565,37 @@ public sealed class MultiviewWindow : Window
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4)
         });
         timecodeRow.Children.Add(timecodeFormat);
+        // Which clock the timecode follows: live time of day, or the recorded moment a chosen
+        // Replay Switch fill has rewound to (so the text tile shows where that replay is playing).
+        var replayFillBox = new ComboBox
+        {
+            FontSize = 11,
+            MinHeight = 26,
+            MinWidth = 200,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ItemsSource = TextReplayFillChoices,
+            SelectedIndex = NormalizeTextReplayFill(tile.TextReplayFill) + 1,
+            ToolTip = "Live clock uses the time of day. A Replay Switch fill (A–L) shows the recorded replay timecode of the moment that fill has backed up to."
+        };
+        replayFillBox.SelectionChanged += (_, _) =>
+        {
+            if (_rendering || replayFillBox.SelectedItem is not ReplayFillChoice choice) return;
+            var next = NormalizeTextReplayFill(choice.Fill);
+            if (tile.TextReplayFill == next) return;
+            tile.TextReplayFill = next;
+            if (next >= 0) tile.TextTimecode = true;
+            if (timecodeCheck.IsChecked != tile.TextTimecode) timecodeCheck.IsChecked = tile.TextTimecode;
+            RefreshTextBody(bodyContent, tile);
+            BuildBottomBanner();
+            SaveTiles();
+        };
+        var replayFillRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        replayFillRow.Children.Add(new TextBlock
+        {
+            Text = "TIMECODE FROM", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        replayFillRow.Children.Add(replayFillBox);
         // Text colour: a colour chooser button with a live swatch (no hex box). Empty means the
         // default light text; the quick swatches and the 'A' reset dot change it at once.
         var textChip = new Border
@@ -2798,6 +2893,7 @@ public sealed class MultiviewWindow : Window
         var panel = new StackPanel();
         panel.Children.Add(words);
         panel.Children.Add(timecodeRow);
+        panel.Children.Add(replayFillRow);
         panel.Children.Add(colorRow);
         panel.Children.Add(sizeRow);
         panel.Children.Add(bgRow);
@@ -2999,6 +3095,32 @@ public sealed class MultiviewWindow : Window
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
+        // The border px box used to keep keyboard focus after Enter, so keys typed for the wall
+        // stayed in the field (and Escape did nothing). Commit and explicitly leave the field.
+        if (_editing && _borderThicknessBox.IsKeyboardFocusWithin)
+        {
+            var borderKey = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (borderKey == Key.Enter)
+            {
+                e.Handled = true;
+                CommitBorderThickness();
+                LeaveBorderThicknessBox();
+                return;
+            }
+            if (borderKey == Key.Escape)
+            {
+                e.Handled = true;
+                _borderThicknessBox.Text = _borderThickness.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                LeaveBorderThicknessBox();
+                return;
+            }
+            if (borderKey == Key.Tab)
+            {
+                // Commit the value, then let WPF move focus to the next control normally.
+                CommitBorderThickness();
+            }
+            return;
+        }
         if (!_editing && _tiles.Count > 0)
         {
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -3084,7 +3206,11 @@ public sealed class MultiviewWindow : Window
         tile.CameraIndex = choice.Kind == MultiviewSourceKind.Camera ? choice.CameraIndex : -1;
         tile.LayoutId = choice.Kind == MultiviewSourceKind.ProgramPreview ? choice.LayoutId : "";
         if (choice.Kind == MultiviewSourceKind.Text && string.IsNullOrWhiteSpace(tile.Text)) tile.Text = "TEXT";
-        if (choice.Kind != MultiviewSourceKind.Text) tile.TextTimecode = false;
+        if (choice.Kind != MultiviewSourceKind.Text)
+        {
+            tile.TextTimecode = false;
+            tile.TextReplayFill = -1;
+        }
         if (!IsReplayFillKind(choice.Kind)) tile.ShowTimecode = false;
         if (choice.Kind != MultiviewSourceKind.Text && !IsReplayFillKind(choice.Kind)) tile.TextTimecodeFormat = "";
     }

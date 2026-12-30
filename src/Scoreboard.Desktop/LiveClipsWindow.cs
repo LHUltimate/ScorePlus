@@ -102,10 +102,23 @@ public sealed class LiveClipsWindow : Window
     string _outputViewKey = "";
     string _clipSignature = "";
     string _cameraSignature = "";
+
+    /// <summary>One Feed Manager source shown on the Live Clips wall, with its assigned media.</summary>
+    sealed class LiveSourceInfo
+    {
+        public string Name { get; init; } = "";
+        /// <summary>The source a take defaults to: a feed name or its master channel (MASTER A/B).</summary>
+        public string OutputSource { get; init; } = "";
+        public string Detail { get; init; } = "";
+        public MediaEntry? Assigned { get; init; }
+    }
     int _target;
     DateTime _lastSessionRefresh = DateTime.MinValue;
     DateTime _lastCameraScan = DateTime.MinValue;
     readonly int?[] _cameraIndex = new int?[FillCount];
+    // True when the take entry was chosen from a source tile. A source tile already names the
+    // assigned source, so the camera route tag must not silently override that default.
+    readonly bool[] _sourcePicked = new bool[FillCount];
     readonly MediaEntry?[] _entries = new MediaEntry?[FillCount];
     // What a filled channel will take next. Loading a clip never disturbs a fill that is already
     // on air: the new clip waits here until TAKE.
@@ -138,8 +151,6 @@ public sealed class LiveClipsWindow : Window
     };
     readonly DispatcherTimer _drawWatch = new() { Interval = TimeSpan.FromMilliseconds(100) };
     TelestrationToolbar? _drawToolbar;
-    Button? _drawToggle;
-    Button? _exportDraw;
     MediaEntry? _drawEntry;
     MediaEntry? _stillEntry;
     BitmapSource? _stillBitmap;
@@ -433,13 +444,13 @@ public sealed class LiveClipsWindow : Window
         return root;
     }
 
-    /// <summary>Clips and cameras are one wall with a divider, not two modes. A replay operator
-    /// scrolls one page, the same way the media dock lists one library.</summary>
+    /// <summary>Sources and cameras are one wall with a divider, not two modes. Each source tile
+    /// loads the media or camera assigned to that Feed Manager source.</summary>
     UIElement BuildWallSections()
     {
         var stack = new StackPanel();
-        stack.Children.Add(SectionHeader("CLIPS",
-            "A clip plays in a video source whose Media source matches the clip's source · GLOBAL plays in every source"));
+        stack.Children.Add(SectionHeader("SOURCES",
+            "Feed Manager sources · click a source to load what it carries · GLOBAL plays in every ordinary source · a master feed drives MASTER A/B"));
         stack.Children.Add(_clipPanel);
         stack.Children.Add(new Border
         {
@@ -493,38 +504,8 @@ public sealed class LiveClipsWindow : Window
         monitors.Children.Add(OutputMonitor(_previewLabel, stage, "#2B7A62"));
         monitors.Children.Add(OutputMonitor(_audienceLabel, _audienceHost, "#7A2B2B"));
         section.Children.Add(monitors);
-        section.Children.Add(BuildDrawBar());
         section.Children.Add(_outputChoices);
         return section;
-    }
-
-    UIElement BuildDrawBar()
-    {
-        var stack = new StackPanel { Margin = new Thickness(2, 6, 2, 0) };
-        var row = new WrapPanel();
-        _drawToggle = SmallButton("DRAW: OFF", ToggleDraw);
-        _drawToggle.ToolTip = "Draw frame-anchored marks over the loaded clip, replay or still";
-        row.Children.Add(_drawToggle);
-        var still = SmallButton("STILL…", ChooseStill);
-        still.ToolTip = "Open a still picture to draw on and export";
-        row.Children.Add(still);
-        _exportDraw = SmallButton("EXPORT ANNOTATED", ExportAnnotated);
-        _exportDraw.ToolTip = "Burn the drawing into the clip or still and save the drawing beside it";
-        _exportDraw.IsEnabled = false;
-        row.Children.Add(_exportDraw);
-        stack.Children.Add(row);
-        _drawToolbar = new TelestrationToolbar(_drawLayer)
-        {
-            Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        _drawToolbar.Status += message => _status.Text = message;
-        stack.Children.Add(new ScrollViewer
-        {
-            Content = _drawToolbar, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 84
-        });
-        return stack;
     }
 
     static Border OutputMonitor(TextBlock label, UIElement host, string accent)
@@ -618,11 +599,6 @@ public sealed class LiveClipsWindow : Window
         _drawOn = !_drawOn;
         _drawLayer.DrawEnabled = _drawOn;
         if (_drawToolbar is not null) _drawToolbar.Visibility = _drawOn ? Visibility.Visible : Visibility.Collapsed;
-        if (_drawToggle is not null)
-        {
-            _drawToggle.Content = _drawOn ? "DRAW: ON" : "DRAW: OFF";
-            _drawToggle.Background = _drawOn ? Solid("#10231D") : Solid("#1D2A38");
-        }
         _status.Text = _drawOn
             ? $"TELESTRATION ON · {_drawEntry.Label} · frame {Math.Max(0, _drawFrame)} · draw over the picture"
             : "TELESTRATION OFF · marks stay on their frames";
@@ -684,7 +660,6 @@ public sealed class LiveClipsWindow : Window
                 _drawFrame = -1;
                 _drawLayer.Visibility = Visibility.Collapsed;
                 _drawLayer.DrawEnabled = false;
-                if (_exportDraw is not null) _exportDraw.IsEnabled = false;
                 if (_drawPublishedRemote) { AnnotationRemote.Clear(); _drawPublishedRemote = false; }
                 _drawPublished = "";
             }
@@ -707,7 +682,6 @@ public sealed class LiveClipsWindow : Window
             finally { _drawLoading = false; }
             _drawFrame = -1;
             _drawPublished = "";
-            if (_exportDraw is not null) _exportDraw.IsEnabled = true;
         }
         var frame = 0;
         var duration = 0.0;
@@ -1190,7 +1164,11 @@ public sealed class LiveClipsWindow : Window
     {
         var entry = TakeEntry(channel);
         var box = _tagBoxes[channel];
-        var fallback = entry is { IsCamera: true } ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
+        // A source-tile load already carries its assigned source on the entry. A raw camera from
+        // the camera wall keeps the old route fallback. Changing the picker off Default always
+        // overrides whichever source was assigned.
+        var fallback = entry is { IsCamera: true } && !_sourcePicked[channel]
+            ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
         _tagLoading = true;
         try
         {
@@ -1198,8 +1176,8 @@ public sealed class LiveClipsWindow : Window
                 MediaTagPicker.Saved(_preferences, entry));
             box.IsEnabled = entry is not null;
             box.ToolTip = entry is null
-                ? "Load a clip or camera to choose the source it takes to"
-                : $"Which scorebug video source this take lands in. Default uses {MediaLibrary.NormalizeTag(fallback ?? entry.Tag)}.";
+                ? "Load a source to choose the source it takes to"
+                : $"Which scorebug video source this take lands in. Default uses {MediaLibrary.NormalizeTag(fallback ?? entry.Tag)}; choosing another source overrides it (GLOBAL plays in every source).";
         }
         finally { _tagLoading = false; }
     }
@@ -1212,16 +1190,43 @@ public sealed class LiveClipsWindow : Window
         if (entry is null || box.SelectedItem is not MediaTagChoice choice) return;
         MediaTagPicker.Remember(_preferences, entry, choice.Tag);
         try { PreferencesStore.Save(_preferences); } catch { }
-        var tag = MediaLibrary.NormalizeTag(Tagged(entry).Tag);
+        var tag = MediaLibrary.NormalizeTag(Tagged(entry, channel).Tag);
         _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} will take to source {tag}";
     }
 
-    /// <summary>The library item as it should go to air: its own tag, or the chosen output tag.</summary>
-    MediaEntry Tagged(MediaEntry entry)
+    /// <summary>The item as it should go to air: its assigned source, or the source chosen in the
+    /// fill's dropdown. Choosing a master feed in the picker still lands on MASTER A/B.</summary>
+    MediaEntry Tagged(MediaEntry entry, int channel = -1)
     {
-        var fallback = entry.IsCamera ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
+        var fromSource = channel >= 0 && _sourcePicked[channel];
+        var fallback = entry.IsCamera && !fromSource
+            ? MediaTagPicker.RouteTag(_preferences, entry.CameraIndex) : null;
         var tag = MediaTagPicker.Resolve(_preferences, entry, fallback);
+        if (!string.IsNullOrWhiteSpace(tag)) tag = ResolveFeedOutputSource(tag);
         return tag is null ? entry : entry with { Tag = tag };
+    }
+
+    /// <summary>A master feed drives its MASTER A/B channel even when the source is chosen by the
+    /// feed's own name rather than the built-in master channel.</summary>
+    static string ResolveFeedOutputSource(string? source)
+    {
+        var normalized = MediaLibrary.NormalizeTag(source);
+        var master = MediaLibrary.CanonicalMasterTag(normalized);
+        if (master.Length > 0) return master;
+        try
+        {
+            var store = FeedManagerStore.Load();
+            var feed = store.Feeds.FirstOrDefault(item => item.Kind == MediaFeedKind.Master
+                && string.Equals(MediaLibrary.NormalizeSource(item.Name), normalized, StringComparison.OrdinalIgnoreCase));
+            if (feed is not null)
+            {
+                var channel = MediaLibrary.CanonicalMasterTag(feed.Channel);
+                if (channel.Length == 0) channel = MediaLibrary.CanonicalMasterTag(feed.Name);
+                if (channel.Length > 0) return channel;
+            }
+        }
+        catch { }
+        return normalized;
     }
 
     /// <summary>
@@ -1262,7 +1267,7 @@ public sealed class LiveClipsWindow : Window
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(CatalogChanged); return; }
         _outputSignature = "";
-        UpdateOutputSection();
+        RefreshChoices();
         _previewView?.Rebuild();
         _audienceView?.Rebuild();
     }
@@ -1279,20 +1284,23 @@ public sealed class LiveClipsWindow : Window
     void RefreshChoices()
     {
         if (_session is null) return;
-        var clips = _session.Library
-            .Where(entry => entry is { IsCamera: false, IsMicrophone: false, IsScreen: false, IsSpeaker: false }
-                && (entry.IsVideo || entry.IsAudio))
-            .OrderBy(entry => entry.Label, StringComparer.OrdinalIgnoreCase).ToList();
-        var signature = string.Join("|", clips.Select(entry => entry.Path));
+        var store = FeedManagerStore.Load();
+        var sources = BuildLiveSources(store);
+        var signature = string.Join("|", sources.Select(source =>
+        {
+            var entry = source.Assigned;
+            return $"{source.Name}>{source.OutputSource}>{source.Detail}:"
+                + (entry is null ? "-" : $"{entry.Path}:{entry.CameraIndex}:{entry.Tag}:{entry.Label}");
+        }));
         if (signature != _clipSignature)
         {
             _clipSignature = signature;
             _clipPanel.Children.Clear();
-            foreach (var entry in clips) _clipPanel.Children.Add(ClipTile(entry));
-            if (clips.Count == 0)
+            foreach (var source in sources) _clipPanel.Children.Add(SourceTile(source));
+            if (sources.Count == 0)
                 _clipPanel.Children.Add(new TextBlock
                 {
-                    Text = "No clips in the media library yet. Import clips in the MEDIA dock.",
+                    Text = "No sources found in Feed Manager.",
                     FontSize = 10, Foreground = Solid("#8A98AA"), Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap
                 });
         }
@@ -1300,44 +1308,182 @@ public sealed class LiveClipsWindow : Window
         UpdateOutputSection();
     }
 
-    UIElement ClipTile(MediaEntry entry)
+    /// <summary>Every Feed Manager source, with the media or camera assigned to it. A feed carries
+    /// its input source; a master feed maps to MASTER A/B even when it has its own name.</summary>
+    List<LiveSourceInfo> BuildLiveSources(FeedManagerStore store)
     {
+        var result = new List<LiveSourceInfo>();
+        foreach (var raw in store.AllSourceNames(_session, _preferences, _catalog))
+        {
+            var name = MediaLibrary.NormalizeSource(raw);
+            if (name.Length == 0) continue;
+            var feed = store.Feeds.FirstOrDefault(item => item.Kind != MediaFeedKind.Program
+                && string.Equals(MediaLibrary.NormalizeSource(item.Name), name, StringComparison.OrdinalIgnoreCase));
+            if (feed is { Kind: MediaFeedKind.Master })
+            {
+                var channel = MediaLibrary.CanonicalMasterTag(feed.Channel);
+                if (channel.Length == 0) channel = MediaLibrary.CanonicalMasterTag(feed.Name);
+                if (channel.Length == 0) channel = MediaLibrary.MasterATag;
+                var input = string.IsNullOrWhiteSpace(feed.Source) ? name : MediaLibrary.NormalizeSource(feed.Source);
+                var assigned = EntryForSource(store, input) ?? EntryForSource(store, channel);
+                result.Add(new LiveSourceInfo
+                {
+                    Name = name,
+                    OutputSource = channel,
+                    Detail = $"MASTER FEED · drives {channel}" + (string.Equals(input, name, StringComparison.OrdinalIgnoreCase) ? "" : $" · input {input}"),
+                    Assigned = assigned
+                });
+                continue;
+            }
+            if (feed is not null)
+            {
+                var input = string.IsNullOrWhiteSpace(feed.Source) ? name : MediaLibrary.NormalizeSource(feed.Source);
+                var assigned = EntryForSource(store, input)
+                    ?? (string.Equals(input, name, StringComparison.OrdinalIgnoreCase) ? null : EntryForSource(store, name));
+                result.Add(new LiveSourceInfo
+                {
+                    Name = name,
+                    OutputSource = name,
+                    Detail = string.Equals(input, name, StringComparison.OrdinalIgnoreCase) ? "FEED" : $"FEED · input {input}",
+                    Assigned = assigned
+                });
+                continue;
+            }
+            var master = MediaLibrary.CanonicalMasterTag(name);
+            result.Add(new LiveSourceInfo
+            {
+                Name = name,
+                OutputSource = name,
+                Detail = master.Length > 0 ? $"MASTER · drives {master}"
+                    : MediaLibrary.IsAnyTag(name) ? "SOURCE · plays in every ordinary source" : "SOURCE",
+                Assigned = EntryForSource(store, name)
+            });
+        }
+        return result;
+    }
+
+    /// <summary>Resolves the media or camera assigned to a source. GLOBAL deliberately matches
+    /// only items tagged GLOBAL, not every item in the library (an output tagged GLOBAL already
+    /// plays in every ordinary scorebug box).</summary>
+    MediaEntry? EntryForSource(FeedManagerStore store, string? source)
+    {
+        if (_session is null || string.IsNullOrWhiteSpace(source)) return null;
+        var wanted = MediaLibrary.NormalizeSource(source);
+        var registered = store.Sources.FirstOrDefault(item =>
+            string.Equals(MediaLibrary.NormalizeSource(item.Name), wanted, StringComparison.OrdinalIgnoreCase));
+        if (registered is not null && !string.IsNullOrWhiteSpace(registered.Path))
+        {
+            var byPath = _session.Library.FirstOrDefault(entry =>
+                string.Equals(entry.Path, registered.Path, StringComparison.OrdinalIgnoreCase));
+            if (byPath is not null) return byPath;
+        }
+        var anyWanted = MediaLibrary.IsAnyTag(wanted);
+        var matches = _session.Library.Where(entry => !entry.IsMicrophone && !entry.IsSpeaker
+                && entry.TagList.Any(tag => anyWanted
+                    ? MediaLibrary.IsAnyTag(tag)
+                    : MediaLibrary.SourceMatches(wanted, tag)))
+            .ToList();
+        return matches.LastOrDefault(entry => entry.IsVideo)
+            ?? matches.LastOrDefault(entry => entry.IsImage)
+            ?? matches.LastOrDefault();
+    }
+
+    UIElement SourceTile(LiveSourceInfo source)
+    {
+        var entry = source.Assigned;
+        var kind = entry is null ? "EMPTY"
+            : entry.IsCamera ? $"CAMERA · LIVE"
+            : source.Detail.StartsWith("MASTER", StringComparison.Ordinal) ? $"MASTER · {source.OutputSource}"
+            : source.Detail.StartsWith("FEED", StringComparison.Ordinal) ? "FEED"
+            : MediaLibrary.IsAnyTag(source.Name) ? "GLOBAL"
+            : entry.KindLabel;
+        var assigned = entry is null ? "No media or camera assigned"
+            : $"{entry.Label}" + (string.Equals(source.OutputSource, source.Name, StringComparison.OrdinalIgnoreCase)
+                ? "" : $" → {source.OutputSource}");
         var tile = new Border
         {
             Width = 190, Margin = new Thickness(0, 0, 8, 8), Background = Solid("#0A0A0A"),
-            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), BorderBrush = Solid("#383838"),
-            Cursor = System.Windows.Input.Cursors.Hand, Tag = entry,
-            ToolTip = $"{entry.Label}\nMedia source: {entry.Tag}\nPlays in video boxes set to source {entry.Tag}; GLOBAL plays in every box\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
+            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
+            BorderBrush = Solid(entry is null ? "#2A2A2A" : "#383838"),
+            Cursor = System.Windows.Input.Cursors.Hand, Tag = source,
+            ToolTip = $"{source.Name}\n{source.Detail}\nAssigned: {assigned}\nDefault take source: {source.OutputSource}\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
         };
         var stack = new StackPanel();
         var picture = new Grid { Height = 106, Background = Brushes.Black, ClipToBounds = true };
-        var thumb = new Image { Stretch = Stretch.UniformToFill, Source = _session?.Thumbnail(entry) };
-        RenderOptions.SetBitmapScalingMode(thumb, BitmapScalingMode.HighQuality);
-        picture.Children.Add(thumb);
+        if (entry is not null)
+        {
+            var thumb = new Image
+            {
+                Stretch = Stretch.UniformToFill,
+                Source = entry.IsCamera
+                    ? CameraFeed.Get(entry.CameraIndex).LastFrame
+                    : _session?.Thumbnail(entry)
+            };
+            RenderOptions.SetBitmapScalingMode(thumb, BitmapScalingMode.HighQuality);
+            picture.Children.Add(thumb);
+        }
+        else
+        {
+            picture.Children.Add(new TextBlock
+            {
+                Text = "NO MEDIA ASSIGNED", FontSize = 9, FontWeight = FontWeights.Bold,
+                Foreground = Solid("#6C7A8C"), HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
         picture.Children.Add(new Border
         {
             Background = Solid("#CC000000"), CornerRadius = new CornerRadius(3), Padding = new Thickness(4, 1, 4, 1),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(4),
-            Child = new TextBlock { Text = entry.KindLabel, FontSize = 8, FontWeight = FontWeights.Bold, Foreground = Solid("#BFE7FA") }
+            Child = new TextBlock
+            {
+                Text = kind, FontSize = 8, FontWeight = FontWeights.Bold,
+                Foreground = Solid(entry is null ? "#93A0B2" : source.Detail.StartsWith("MASTER", StringComparison.Ordinal) ? "#FFD27A" : "#BFE7FA")
+            }
         });
         stack.Children.Add(picture);
         stack.Children.Add(new TextBlock
         {
-            Text = entry.Label, FontSize = 10, Margin = new Thickness(6, 4, 6, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis
+            Text = source.Name, FontSize = 10, FontWeight = FontWeights.Bold,
+            Margin = new Thickness(6, 4, 6, 0), TextTrimming = TextTrimming.CharacterEllipsis
         });
         stack.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(entry.ReplayBadge) ? entry.Tag : $"{entry.Tag} · {entry.ReplayBadge}",
-            FontSize = 8, Foreground = Solid("#8A98AA"), Margin = new Thickness(6, 1, 6, 5)
+            Text = assigned, FontSize = 8, Foreground = Solid("#8A98AA"),
+            Margin = new Thickness(6, 1, 6, 5), TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = $"{source.Detail} · default {source.OutputSource}"
         });
         tile.Child = stack;
         tile.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.ClickCount >= 2) { LoadClip(entry, _target); Take(_target); }
-            else LoadClip(entry, _target);
+            if (e.ClickCount >= 2)
+            {
+                if (LoadSource(source, _target)) Take(_target);
+            }
+            else LoadSource(source, _target);
         };
         return tile;
+    }
+
+    /// <summary>Loads the media or camera assigned to a source into a fill. The fill's source
+    /// picker starts on Default, which shows the assigned source; changing it overrides this.</summary>
+    bool LoadSource(LiveSourceInfo source, int channel)
+    {
+        if (source.Assigned is not { } assigned)
+        {
+            _status.Text = $"SOURCE {source.Name} · no media or camera assigned";
+            return false;
+        }
+        var entry = assigned with { Tag = MediaLibrary.NormalizeTag(source.OutputSource) };
+        if (entry.IsScreen)
+        {
+            _status.Text = $"SOURCE {source.Name} · screen sources are not loaded by Live Clips";
+            return false;
+        }
+        if (entry.IsCamera) LoadCamera(entry, channel, fromSource: true);
+        else if (entry.IsImage) LoadImage(entry, channel, fromSource: true);
+        else LoadClip(entry, channel, fromSource: true);
+        return true;
     }
 
     void RefreshCameras()
@@ -1475,9 +1621,10 @@ public sealed class LiveClipsWindow : Window
             : "Carry the loaded clip on from where it stopped";
     }
 
-    void LoadClip(MediaEntry entry, int channel)
+    void LoadClip(MediaEntry entry, int channel, bool fromSource = false)
     {
         ClearStillPreview();
+        _sourcePicked[channel] = fromSource;
         var player = _channels[channel];
         var camera = _cameraImages[channel];
         if (FillIsLive(channel))
@@ -1510,12 +1657,13 @@ public sealed class LiveClipsWindow : Window
         SyncTransport(channel);
         UpdateDrawSurface();
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry, channel).Tag)} · press TAKE (or double-click) to go live";
     }
 
-    void LoadCamera(MediaEntry entry, int channel)
+    void LoadCamera(MediaEntry entry, int channel, bool fromSource = false)
     {
         ClearStillPreview();
+        _sourcePicked[channel] = fromSource;
         if (FillIsLive(channel))
         {
             // Same rule as a clip: the live picture stays until TAKE.
@@ -1558,7 +1706,64 @@ public sealed class LiveClipsWindow : Window
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry, channel).Tag)} · press TAKE to go live";
+    }
+
+    /// <summary>Loads an image assigned to a source into a fill monitor. The image stays as the
+    /// fill picture and goes on air through the media session until it is stopped or replaced.</summary>
+    void LoadImage(MediaEntry entry, int channel, bool fromSource = false)
+    {
+        ClearStillPreview();
+        _sourcePicked[channel] = fromSource;
+        if (FillIsLive(channel))
+        {
+            _staged[channel] = entry;
+            SetBadge(channel, "NEXT", "#FFD27A", "#2A2212");
+            RefreshTagBox(channel);
+            NotifyShared();
+            _status.Text = $"FILL {FillLetter(channel)} · image {entry.Label} staged · press TAKE to cut to it";
+            return;
+        }
+        var player = _channels[channel];
+        if (_channelCameras[channel].Handler is { } old)
+        {
+            _channelCameras[channel].Feed?.FrameReady -= old;
+            _channelCameras[channel] = default;
+        }
+        player.Pause();
+        player.Open(null);
+        ResetMark(channel, player);
+        player.Visual.Visibility = Visibility.Collapsed;
+        var camera = _cameraImages[channel];
+        camera.Source = LoadImageSource(entry);
+        camera.Visibility = Visibility.Visible;
+        _entries[channel] = entry;
+        _staged[channel] = null;
+        _cameraIndex[channel] = null;
+        _channelStatus[channel].Text = $"{entry.Label} · image";
+        SetBadge(channel, "PREVIEW", "#8DEBCB", "#10231D");
+        LiveClipsBus.Shared.SetChannel(channel, entry.Label, camera.Source);
+        RefreshTagBox(channel);
+        SyncTransport(channel);
+        UpdateDrawSurface();
+        NotifyShared();
+        _status.Text = $"FILL {FillLetter(channel)} · loaded image {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry, channel).Tag)} · press TAKE to put it on air";
+    }
+
+    static BitmapSource? LoadImageSource(MediaEntry entry)
+    {
+        if (string.IsNullOrWhiteSpace(entry.Path) || !File.Exists(entry.Path)) return null;
+        try
+        {
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.UriSource = new Uri(entry.Path);
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch { return null; }
     }
 
     /// <summary>This window's own keys: take and clear each fill, so a clip can go to air without
@@ -1635,6 +1840,8 @@ public sealed class LiveClipsWindow : Window
         _entries[channel] = null;
         _staged[channel] = null;
         _cameraIndex[channel] = null;
+        _sourcePicked[channel] = false;
+        camera.Source = null;
         _channelStatus[channel].Text = "No clip loaded";
         SetBadge(channel, "CLEAR", "#93A0B2", "#0B0B0B");
         LiveClipsBus.Shared.SetChannel(channel, "", null);
@@ -1660,7 +1867,7 @@ public sealed class LiveClipsWindow : Window
             _status.Text = $"FILL {FillLetter(channel)} · nothing loaded";
             return;
         }
-        var routed = Tagged(entry);
+        var routed = Tagged(entry, channel);
         // The programme plays the clip through the media session; the fill's own monitor follows
         // it silently. Playing both unmuted was the same clip heard twice, from two decoders.
         // The mark is where the take starts. Clamp it to the clip when its length is known, and
@@ -1668,7 +1875,18 @@ public sealed class LiveClipsWindow : Window
         var mark = player.Duration > 0.1
             ? Math.Clamp(_markIn[channel], 0, player.Duration)
             : Math.Max(0, _markIn[channel]);
-        if (!entry.IsCamera)
+        if (entry.IsImage)
+        {
+            if (!ReferenceEquals(player.Entry, entry)) player.Open(null);
+            player.Visual.Visibility = Visibility.Collapsed;
+            var image = _cameraImages[channel];
+            image.Source = LoadImageSource(entry) ?? _session?.Thumbnail(entry);
+            image.Visibility = Visibility.Visible;
+            _entries[channel] = entry;
+            _staged[channel] = null;
+            SyncTransport(channel);
+        }
+        else if (!entry.IsCamera)
         {
             if (!ReferenceEquals(player.Entry, entry)) player.Open(entry, play: false, startSeconds: mark);
             // The fill rolls in preview, so the take always returns to the mark: the picture on air
@@ -1691,8 +1909,11 @@ public sealed class LiveClipsWindow : Window
         if (entry.IsCamera) RouteCameraTake(entry);
         // The take is the live picture now, so previews stop looking at the staged selection.
         _playback?.SetPreview(null);
-        var onProgramme = entry.IsCamera || (_session?.Playback.ActiveFiles.Any(active =>
-            string.Equals(active.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) ?? false);
+        var onProgramme = entry.IsCamera
+            || (_session?.Current is { IsImage: true } imageCue
+                && string.Equals(imageCue.Path, entry.Path, StringComparison.OrdinalIgnoreCase))
+            || (_session?.Playback.ActiveFiles.Any(active =>
+                string.Equals(active.Path, entry.Path, StringComparison.OrdinalIgnoreCase)) ?? false);
         _onAirFill = channel;
         SetBadge(channel, "ON AIR", "#FF9B9B", "#2A1214");
         var other = channel ^ 1;
@@ -1756,6 +1977,9 @@ public sealed class LiveClipsWindow : Window
     void RefreshProduction()
     {
         if (!IsVisible) return;
+        // Feed Manager saves to its own file; this keeps the source wall fresh when the operator
+        // edits feeds or assigns media while Live Clips stays open.
+        RefreshChoices();
         var settings = _venue.State.Broadcast;
         settings.Normalize();
         var fill = settings.Destinations.FirstOrDefault(item => item.Kind == BroadcastDestinationKind.FillKey);

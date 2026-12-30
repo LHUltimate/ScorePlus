@@ -551,6 +551,10 @@ public sealed class MediaSession
     /// <summary>How far behind live the replay playhead is, in seconds. 0 is the live edge.</summary>
     public double ReplayBack => HasReplayPreview ? _previewReplayBack : _replayBack;
 
+    /// <summary>How far behind its fixed live edge the on-air replay playhead is, even while a
+    /// newer replay is being prepared in the preview. Auto Clip follows this, not the preview.</summary>
+    public double OnAirReplayBack => _replayBack;
+
     /// <summary>How much recorded material the scrubber covers, in seconds (up to two minutes).</summary>
     public double ReplayDepth => HasReplayPreview ? _previewReplayDepth : _replayDepth;
 
@@ -2612,6 +2616,12 @@ public sealed class MediaSession
     {
         if (!ReferenceEquals(Current, before)) return;
         Current = after;
+        if (after.IsImage)
+        {
+            Playback.Stop(before);
+            Playback.Start(after);
+            return;
+        }
         if (!after.IsVideo) return;
         // Retagging or re-filing the clip that is on air must not restart it from frame one.
         var wasPlaying = Playback.IsPlaying;
@@ -2686,6 +2696,7 @@ public sealed class MediaSession
         if (entry.IsCamera) return IsCameraOnAir(entry);
         if (entry.IsMicrophone) return IsMicrophoneOnAir(entry);
         if (entry.IsSpeaker) return entry.IsSpeakerOnAir;
+        if (entry.IsImage) return SameClip(Current, entry) || SameClip(Playback.OnAirImage, entry);
         return Playback.IsActive(entry) || SameAiringCue(Current, entry) || SameClip(_backgroundAudio, entry);
     }
 
@@ -2719,7 +2730,7 @@ public sealed class MediaSession
             StateChanged?.Invoke();
             return false;
         }
-        if (SameAiringCue(Current, entry)) { StopFileOnly(); return false; }
+        if (SameAiringCue(Current, entry) || (entry.IsImage && SameClip(Current, entry))) { StopFileOnly(); return false; }
         Play(entry);
         return true;
     }
@@ -2998,11 +3009,9 @@ public sealed class MediaSession
         if (entry.IsMicrophone) { PlayMicrophone(entry); return; }
         if (entry.IsImage)
         {
-            // A still is a media-library picture, not a transport clip. Selecting it shows its
-            // preview without handing WPF an image file as if it were audio or video.
-            Selected = entry;
-            StateChanged?.Invoke();
-            Status?.Invoke($"IMAGE · {entry.Label} · assigned to a roster player");
+            // A still is a full-frame picture, not a transport clip. It goes on air until it is
+            // stopped, cleared or replaced by another cue, and never opens through the video player.
+            PlayImage(entry, playlist, index, cueTag);
             return;
         }
         // A desktop has no file to open. It is a live source like a camera: the transport is put
@@ -3021,7 +3030,7 @@ public sealed class MediaSession
         }
         // Audio is a bed, not a replacement: while a video, camera or microphone is on air the
         // audio keeps playing underneath it instead of cutting off when the picture changes.
-        var liveSourceOnAir = Current is { IsVideo: true } or { IsCamera: true } or { IsMicrophone: true };
+        var liveSourceOnAir = Current is { IsVideo: true } or { IsImage: true } or { IsCamera: true } or { IsMicrophone: true };
         if (!entry.IsVideo && liveSourceOnAir)
         {
             Selected = libraryEntry;
@@ -3080,8 +3089,52 @@ public sealed class MediaSession
         Status?.Invoke($"PLAYING · {(entry.IsVideo ? "VIDEO" : "AUDIO")} · {entry.Label} · source {entry.Tag}{where}");
     }
 
+    void PlayImage(MediaEntry entry, MediaPlaylist? playlist, int index, string? cueTag)
+    {
+        entry = Resolve(entry);
+        var libraryEntry = entry;
+        if (cueTag is not null) entry = entry with { Tag = cueTag };
+        if (!File.Exists(entry.Path))
+        {
+            Status?.Invoke("MEDIA FILE IS MISSING");
+            return;
+        }
+        // Keep an audio bed playing underneath the still; a video clip is replaced by the picture.
+        PreserveCurrentAudio();
+        FinishMainAdRun(completed: false);
+        try { _player.Stop(); _player.Close(); } catch { }
+        _seekApply.Stop();
+        _seekTarget = 0;
+        _playlist = playlist;
+        _playlistIndex = index;
+        ResetReplaySessions();
+        _duration = 0;
+        _pendingSeek = null;
+        Selected = libraryEntry;
+        Current = entry;
+        // Drop any tagged video cues so the still is the whole picture; live cameras stay live
+        // underneath and come back when the still leaves the air.
+        Playback.Stop();
+        Playback.Start(entry);
+        SetTransportPlaying(true);
+        PruneClipRouters();
+        StateChanged?.Invoke();
+        Status?.Invoke($"IMAGE ON AIR · {entry.Label} · full-frame until stopped or changed");
+    }
+
     public void TogglePlayPause()
     {
+        // A still has no playhead. It stays on the whole display until it is taken off air or
+        // another cue replaces it; Play with another selection still switches to that selection.
+        if (Current is { IsImage: true } image)
+        {
+            if (Selected is not null && !SameClip(Selected, image)) { Play(Selected); return; }
+            if (!_playing) SetTransportPlaying(true);
+            Status?.Invoke($"IMAGE ON AIR · {image.Label} · stays until stopped or changed");
+            StateChanged?.Invoke();
+            TransportChanged?.Invoke();
+            return;
+        }
         // A live microphone has no playhead: pause stops listening, play opens the device again.
         if (Current?.IsMicrophone == true)
         {
@@ -3188,7 +3241,7 @@ public sealed class MediaSession
     /// </summary>
     public bool PauseVideoBoxes()
     {
-        if (!_playing || HasReplayPreview || IsReplaying || Current?.IsMicrophone == true) return false;
+        if (!_playing || HasReplayPreview || IsReplaying || Current?.IsMicrophone == true || Current?.IsImage == true) return false;
         try { _player.Pause(); } catch { }
         foreach (var routed in _clipRouters.Values) routed.Router.Pause();
         SetTransportPlaying(false);
@@ -3199,7 +3252,7 @@ public sealed class MediaSession
     /// <summary>Carries the same clip on from the frame it was held on, on every output.</summary>
     public bool ResumeVideoBoxes()
     {
-        if (_playing || Current is null || HasReplayPreview || IsReplaying || Current.IsMicrophone) return false;
+        if (_playing || Current is null || HasReplayPreview || IsReplaying || Current.IsMicrophone || Current.IsImage) return false;
         var (resumeDevice, resumeGain) = OutputFor(Current);
         _player.Volume = Current.IsVideo || !string.IsNullOrWhiteSpace(resumeDevice)
             ? 0

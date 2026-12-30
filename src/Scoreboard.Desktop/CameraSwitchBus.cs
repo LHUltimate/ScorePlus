@@ -11,7 +11,7 @@ public sealed class CameraSwitchBus
 {
     public static CameraSwitchBus Shared { get; } = new();
     public const int FillCount = 12;
-    const string Empty = "No camera loaded";
+    const string Empty = "No source loaded";
 
     public event Action? Changed;
     /// <summary>Raised when only a fill's picture changes, so live video does not repaint every

@@ -493,6 +493,10 @@ public sealed class MediaPlayback
 {
     public MediaEntry? NowPlaying { get; private set; }
 
+    /// <summary>The image on air as a full-frame still, or null. Images are not tagged video cues:
+    /// they cover the whole display until stopped, cleared or replaced by another cue.</summary>
+    public MediaEntry? OnAirImage => NowPlaying is { IsImage: true } ? NowPlaying : null;
+
     /// <summary>The frame-anchored drawing that belongs to the clip or replay on this playback.</summary>
     public AnnotationDocument? CurrentAnnotations { get; private set; }
 

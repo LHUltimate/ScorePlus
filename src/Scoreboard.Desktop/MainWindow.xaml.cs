@@ -456,7 +456,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             textBottom = tile.TextBottom,
                             textTimecode = tile.TextTimecode,
                             textTimecodeFormat = tile.TextTimecodeFormat,
-                            showTimecode = tile.ShowTimecode
+                            showTimecode = tile.ShowTimecode,
+                            textReplayFill = tile.TextReplayFill
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 // The multiview border look travels with the wall state so the browser wall matches
@@ -464,6 +465,15 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 node["multiviewBorderThickness"] = MultiviewWindow.NormalizeBorderThickness(_preferences.MultiviewBorderThickness);
                 node["multiviewBorderColor"] = MultiviewWindow.NormalizeBorderColor(_preferences.MultiviewBorderColor);
                 node["multiviewBorderImage"] = MultiviewWindow.BorderPhotoDataUrl(_preferences.MultiviewBorderImagePath);
+                // Replay fill moments travel to the browser wall so a text tile that follows a
+                // Replay Switch fill can print the recorded timecode the fill has rewound to.
+                node["replayFills"] = JsonSerializer.SerializeToNode(
+                    Enumerable.Range(0, ReplaySwitchBus.FillCount).Select(fill => new
+                    {
+                        moment = ReplaySwitchBus.Shared.MomentFor(fill)?.ToString("O"),
+                        frameRate = ReplaySwitchBus.Shared.FrameRateFor(fill)
+                    }),
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 node["tilesVersion"] = _watchVersion;
                 return node.ToJsonString();
             }

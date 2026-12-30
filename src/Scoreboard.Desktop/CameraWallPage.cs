@@ -133,24 +133,54 @@ public static class CameraWallPage
           // ScoreboardTemplates.TimecodeAt (full HH:MM:SS:TT, Seconds, Minutes and the 12-hour forms).
           var timecodeNodes=[];
           function pad2(n){return n<10?'0'+n:''+n;}
-          function timecodeText(format){
-            var now=new Date(), ms=now.getMilliseconds(), fmt=String(format||'').trim().toLowerCase();
+          function padWidth(n,width){var s=''+n;while(s.length<width)s='0'+s;return s;}
+          function timecodeText(format,moment,fps){
+            var now=moment?new Date(moment):new Date();
+            if(isNaN(now.getTime()))return timecodePlaceholder(format);
+            var ms=now.getMilliseconds(), fmt=String(format||'').trim().toLowerCase();
             var h=now.getHours(), m=pad2(now.getMinutes()), s=pad2(now.getSeconds());
             var tenths=Math.floor(ms/100), hundredths=Math.floor((ms%100)/10);
+            var rate=Number(fps)||0, finer;
+            if(rate>1){var frames=Math.floor(ms/1000*rate);finer=padWidth(frames,rate>99?3:2);}
+            else finer=''+tenths+hundredths;
             function hour12(){var hh=h%12;return pad2(hh===0?12:hh);}
             var ampm=h<12?'AM':'PM';
             if(fmt==='minutes')return pad2(h)+':'+m;
             if(fmt==='seconds')return pad2(h)+':'+m+':'+s;
             if(fmt==='twelveminutes')return hour12()+':'+m+' '+ampm;
             if(fmt==='twelveseconds')return hour12()+':'+m+':'+s+' '+ampm;
-            if(fmt==='twelve')return hour12()+':'+m+':'+s+':'+tenths+''+hundredths+' '+ampm;
-            return pad2(h)+':'+m+':'+s+':'+tenths+''+hundredths;
+            if(fmt==='twelve')return hour12()+':'+m+':'+s+':'+finer+' '+ampm;
+            return pad2(h)+':'+m+':'+s+':'+finer;
+          }
+          function timecodePlaceholder(format){
+            var fmt=String(format||'').trim().toLowerCase();
+            if(fmt==='seconds')return '--:--:--';
+            if(fmt==='minutes')return '--:--';
+            if(fmt==='twelve')return '--:--:--:-- --';
+            if(fmt==='twelveseconds')return '--:--:-- --';
+            if(fmt==='twelveminutes')return '--:-- --';
+            return '--:--:--:--';
           }
           function usesTimecode(item){return !!item&&(item.textTimecode===true||String(item.text||'').indexOf('{{TIMECODE}}')>=0);}
+          function replayFillIndex(item){
+            if(!item||item.kind!=='text')return -1;
+            var fill=Number(item.textReplayFill);
+            return isFinite(fill)&&fill>=0&&fill<12?Math.floor(fill):-1;
+          }
+          function textTimecode(item){
+            var fill=replayFillIndex(item);
+            if(fill>=0){
+              var info=((state&&state.replayFills)||[])[fill];
+              if(!info||!info.moment)return timecodePlaceholder(item.textTimecodeFormat);
+              return timecodeText(item.textTimecodeFormat,info.moment,info.frameRate);
+            }
+            return timecodeText(item.textTimecodeFormat);
+          }
           function textContent(item){
             var raw=item.text||item.label||'';
-            if(item.textTimecode===true)return timecodeText(item.textTimecodeFormat);
-            if(raw.indexOf('{{TIMECODE}}')>=0)return raw.replace(/\{\{TIMECODE\}\}/g,timecodeText(item.textTimecodeFormat));
+            var tc=textTimecode(item);
+            if(item.textTimecode===true)return tc;
+            if(raw.indexOf('{{TIMECODE}}')>=0)return raw.replace(/\{\{TIMECODE\}\}/g,tc);
             return raw;
           }
           function refreshTimecodes(){
@@ -201,7 +231,7 @@ public static class CameraWallPage
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
             var gridItems=items.filter(function(item){return !isBottomText(item);});
             var bannerItems=items.filter(isBottomText);
-            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0')+'|'+(item.textTimecode?'1':'0')+'|'+(item.textTimecodeFormat||'')+'|'+(item.showTimecode?'1':'0');}).join('~');
+            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0')+'|'+(item.textTimecode?'1':'0')+'|'+(item.textTimecodeFormat||'')+'|'+(item.showTimecode?'1':'0')+'|'+(item.textReplayFill==null?'':item.textReplayFill);}).join('~');
             if(sig!==signature||wall.children.length!==gridItems.length||banner.children.length!==bannerItems.length){signature=sig;wall.innerHTML='';banner.innerHTML='';imageNodes={};
               if(!gridItems.length&&!bannerItems.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
               gridItems.forEach(function(item){

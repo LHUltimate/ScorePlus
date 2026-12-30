@@ -28,6 +28,10 @@ public sealed class ReplayAutoClipper
         public DateTimeOffset LastMoment { get; set; }
         public DateTimeOffset StartedWall { get; init; }
         public int ReplayCue { get; init; }
+        // The session's ReplayBack when the take went on air. ReplayBack is measured against the
+        // replay buffer's fixed live edge, so (StartBack - current back) is the exact recorded
+        // time played since Start even while the live camera keeps recording behind it.
+        public double StartBack { get; init; }
         public List<AiredSpan> Spans { get; } = [];
         public AiredSpan? OpenSpan { get; set; }
     }
@@ -75,7 +79,23 @@ public sealed class ReplayAutoClipper
     public DateTimeOffset? CurrentMoment()
     {
         if (_recording is not { } recording) return null;
-        return SessionMoment(recording.CameraIndex) ?? recording.LastMoment;
+        return TrackedMoment(recording) ?? recording.LastMoment;
+    }
+
+    /// <summary>
+    /// The recorded moment of the frame on air right now, anchored to the take's StartMoment and
+    /// the session's fixed-buffer ReplayBack. ReplayBack does not drift when the camera keeps
+    /// recording behind a paused or finished replay; converting it through the current live edge
+    /// did, which stretched the clip's end past the frame that actually aired. While a newer replay
+    /// is staged in the preview, ReplayBack belongs to that preview, so the last tracked frame is
+    /// always follows the on-air fill's own playhead (OnAirReplayBack) even while another replay
+    /// waits in the preview.
+    /// </summary>
+    DateTimeOffset? TrackedMoment(Recording recording)
+    {
+        if (_session is not { ReplayOnAir: true }) return null;
+        var back = Math.Max(0, _session.OnAirReplayBack);
+        return recording.StartMoment.AddSeconds(recording.StartBack - back);
     }
 
     /// <summary>Starts a clip for a replay that is on air from <paramref name="cameraIndex"/>.</summary>
@@ -84,7 +104,7 @@ public sealed class ReplayAutoClipper
         if (!Enabled || cameraIndex < 0 || _session is not { ReplayOnAir: true }) return false;
         // A new clip must never silently replace a running one: finish the old range first.
         if (_recording is not null) Finish("taken off air", null, preferSession: false);
-        if (SessionMoment(cameraIndex) is not { } start) return false;
+        if (ExactStartMoment(cameraIndex) is not { } start) return false;
         var label = string.IsNullOrWhiteSpace(cameraLabel) ? $"Camera {cameraIndex + 1}" : cameraLabel.Trim();
         var recording = new Recording
         {
@@ -93,7 +113,8 @@ public sealed class ReplayAutoClipper
             StartMoment = start,
             LastMoment = start,
             StartedWall = DateTimeOffset.Now,
-            ReplayCue = _session.OnAirReplayEntry?.ReplayCue ?? 0
+            ReplayCue = _session.OnAirReplayEntry?.ReplayCue ?? 0,
+            StartBack = Math.Max(0, _session.ReplayBack)
         };
         // A take holds the frame it lands on. Open the first span at that held frame so playback
         // from that frame continues the same span; if the operator never rolls, Finish still sees a
@@ -110,7 +131,7 @@ public sealed class ReplayAutoClipper
     public void Track()
     {
         if (_recording is not { } recording) return;
-        if (SessionMoment(recording.CameraIndex) is not { } moment) return;
+        if (TrackedMoment(recording) is not { } moment) return;
         recording.LastMoment = moment;
         var playing = _session is { ReplayOnAir: true, HasReplayPreview: false, IsCurrentPlaying: true };
         if (!playing) return;
@@ -159,7 +180,7 @@ public sealed class ReplayAutoClipper
         _finishing = true;
         try
         {
-            var closeMoment = explicitEnd ?? (preferSession ? SessionMoment(recording.CameraIndex) : null);
+            var closeMoment = explicitEnd ?? (preferSession ? TrackedMoment(recording) : null);
             if (closeMoment is { } endMoment) ExtendOpenSpan(recording, endMoment);
             else ExtendOpenSpan(recording, recording.LastMoment);
             _recording = null;
@@ -302,10 +323,25 @@ public sealed class ReplayAutoClipper
         return aligned;
     }
 
+    DateTimeOffset? ExactStartMoment(int cameraIndex)
+    {
+        if (_session is not { ReplayOnAir: true } || _session.HasReplayPreview) return null;
+        // The replay buffer was just opened from the camera's finished segments; read its newest
+        // edge once at the take so the clip starts exactly at the frame that went on air.
+        try
+        {
+            var segments = CameraFeed.Get(cameraIndex).Snapshot();
+            if (segments.Count > 0)
+                return segments[^1].EndsAt.AddSeconds(-Math.Max(0, _session.ReplayBack));
+        }
+        catch { }
+        return SessionMoment(cameraIndex);
+    }
+
     DateTimeOffset? SessionMoment(int cameraIndex)
     {
-        // A newer replay waiting in the preview has its own ReplayBack; never let it move the end
-        // of the replay that is still on air.
+        // A newer replay waiting in the preview has its own ReplayBack; never let it move the
+        // start/end of the replay that is still on air.
         if (_session is not { ReplayOnAir: true } || _session.HasReplayPreview) return null;
         if (_booth?.MomentAt(cameraIndex, _session.ReplayBack) is { } moment) return moment;
         try
