@@ -1342,6 +1342,7 @@ public partial class LiveSwitchWindow : Window
     void AddDisplay_Click(object sender, RoutedEventArgs e)
     {
         var index = _catalog.AddDisplay($"Display {_catalog.Displays.Count + 1}");
+        _displayPinned = true;
         _displayId = _catalog.Displays[index].Id;
         _previewIndex = 0;
         _multiviewPage = 0;

@@ -2201,7 +2201,9 @@ public sealed class ReplaySwitchWindow : Window
         if (_transportFill == fill.Index && _session.IsReplaying) return true;
         _session.SetReplayTag(fill.Tag);
         _session.Select(CameraEntry(fill.CameraIndex, fill.CameraLabel));
-        if (!_session.BeginReplay(keepDeskHandover: true))
+        // PLAY only stages a preview; do not carry an earlier take's one-take video hand-over
+        // into it. TAKE sets its own hand-over again before BeginReplay.
+        if (!_session.BeginReplay())
         {
             _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
             return false;

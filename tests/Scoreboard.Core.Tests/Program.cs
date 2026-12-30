@@ -588,6 +588,18 @@ try
     displays.SetLink(program.Id,0,program.Id,interview.Id);
     Check(displays.LinkTarget(program.Id,0) is null,"a layout cannot link to its own display");
     displays.SetLink(program.Id,0,lower.Id,interview.Id);
+    displays.PublishLayout(lower.Id,0);
+    var linkedTake=new StoryboardScene{Name="Linked take",LayoutId=program.Layouts[0].Id,Transition=LayoutTransition.Wipe,TransitionSeconds=0.75};
+    Check(displays.PublishStoryboardScene(linkedTake)
+        &&displays.Displays[0].PublishedIndex==0&&displays.Displays[1].PublishedIndex==1
+        &&displays.Displays[0].Layouts[0].PublishedMotion?.Transition==LayoutTransition.Wipe
+        &&displays.Displays[1].Layouts[1].PublishedMotion?.Transition==LayoutTransition.Wipe
+        &&Math.Abs((displays.Displays[1].Layouts[1].PublishedMotion?.Seconds??0)-0.75)<0.001,
+        "taking a linked layout publishes the linked layout on the other display with the same transition");
+    displays.PublishLayout(lower.Id,0);
+    Check(displays.PublishStoryboardScene(new StoryboardScene{LayoutId=program.Layouts[0].Id,Transition=LayoutTransition.Cut,TransitionSeconds=0},followLinks:false)
+        &&displays.Displays[1].PublishedIndex==0,
+        "a storyboard take can skip linked layouts when asked");
     var reopened=new ScorebugCatalog(displaysPath);
     Check(reopened.Displays.Count==2&&reopened.LinkTarget(reopened.Displays[0].Id,0) is not null,"displays and layout links persist in scorebug.json");
     reopened.SelectDisplay(0);

@@ -1068,12 +1068,17 @@ public sealed class CameraSwitchWindow : Window
     {
         // A cut is a hard cut: no lingering switch video from an earlier cue or the camera.
         if (choice is null)
-            return entry with { Transition = "Cut", TransitionSeconds = 0, SwitchVideoPath = null, SwitchVideoCutSeconds = 0 };
+            return entry with
+            {
+                Transition = "Cut", TransitionSeconds = 0, SwitchVideoPath = null,
+                SwitchVideoStartSeconds = 0, SwitchVideoCutSeconds = 0, SwitchVideoChromaKeys = []
+            };
         if (string.Equals(choice.Label, OwnSwitch, StringComparison.Ordinal)) return entry;
         var seconds = choice.Clip is { IsEmpty: false } clip
             ? (clip.TotalSeconds > 0 ? clip.TotalSeconds : 0.5)
             : choice.Video is { } video
-                ? (video.LengthSeconds > 0 ? video.LengthSeconds : video.CutSeconds > 0 ? video.CutSeconds : 0.5)
+                ? (video.LengthSeconds > video.MarkInSeconds ? video.LengthSeconds - video.MarkInSeconds
+                    : video.CutSeconds > 0 ? video.CutSeconds : 0.5)
                 : MediaLibrary.DefaultTransitionSeconds;
         var name = choice.Kind switch
         {
@@ -1097,7 +1102,7 @@ public sealed class CameraSwitchWindow : Window
             SwitchVideoPath = switchVideo?.Path,
             SwitchVideoStartSeconds = switchVideo?.MarkInSeconds ?? 0,
             SwitchVideoCutSeconds = switchVideo is null ? 0 : Math.Clamp(switchVideo.CutSeconds, 0, 30),
-            SwitchVideoChromaKeys = switchVideo?.ChromaKeys.Select(key => key.Copy()).ToList() ?? []
+            SwitchVideoChromaKeys = switchVideo?.EffectiveKeys().Select(key => key.Copy()).ToList() ?? []
         };
     }
 

@@ -2177,6 +2177,14 @@ internal static class Program
                 Pump(TimeSpan.FromMilliseconds(120));
                 if (studioCatalog.Layout.Elements[0].Content != "LOOK TWO")
                     throw new Exception("FAIL: each state did not load its own look");
+                // State chips toggle into a shared selection. Remove Main and Look one so only
+                // Look two stays selected for the single-state auto-save check below.
+                Button ChipFor(string label) => stateStrip.Children.OfType<Button>()
+                    .First(button => (button.Content as string)?.TrimStart('✓', ' ') == label);
+                ChipFor("Main").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(120));
+                ChipFor("Look one").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump(TimeSpan.FromMilliseconds(120));
                 // Local edits auto-save to the selected state with no Update button, and leave the
                 // other state's look untouched.
                 var editLayout = typeof(ScorebugEditorWindow).GetMethod("EditLayout", BindingFlags.Instance | BindingFlags.NonPublic)
