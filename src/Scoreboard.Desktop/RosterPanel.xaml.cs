@@ -113,8 +113,8 @@ public partial class RosterPanel : UserControl
 
         var signature = string.Join('|',
             RosterStore.Version, rosterId, _roster?.Name, _player?.Id, _search,
-            selected?.PlayerId, RosterStore.All().Count,
-            string.Join(",", _roster?.Players.Select(p => $"{p.Id}:{p.Number}:{p.Name}:{p.Position}:{p.Class}:{p.Group}:{p.PhotoPath}:{p.Stats.Count}:{string.Join(';', p.MediaPaths)}") ?? []));
+            _engine.State.SportId, selected?.PlayerId, RosterStore.All().Count,
+            string.Join(",", _roster?.Players.Select(p => $"{p.Id}:{p.Number}:{p.Name}:{p.Position}:{p.Class}:{p.Group}:{p.PhotoPath}:{string.Join(';', p.Stats.Select(s => $"{s.Name}={s.Value}"))}:{string.Join(';', p.MediaPaths)}") ?? []));
         if (signature == _signature)
         {
             UpdateOnAir(selected);
@@ -539,6 +539,7 @@ public partial class RosterPanel : UserControl
         StatsHost.Children.Clear();
         StatsCountText.Text = "";
         StatsTitle.Text = _player is null ? "STATS" : $"STATS — {_player.Record.ToUpperInvariant()}";
+        BuildDerivedStats();
         if (_player is null) return;
         StatsCountText.Text = _player.Stats.Count == 1 ? "1 stat" : $"{_player.Stats.Count} stats";
         foreach (var stat in _player.Stats.ToArray())
@@ -636,6 +637,99 @@ public partial class RosterPanel : UserControl
             empty.SetResourceReference(ForegroundProperty, "RosterMutedBrush");
             StatsHost.Children.Add(empty);
         }
+    }
+
+    /// <summary>Read-only stats that are calculated from the player's base stat columns.</summary>
+    void BuildDerivedStats()
+    {
+        DerivedHost.Children.Clear();
+        DerivedCountText.Text = "";
+        DerivedTitle.Text = _player is null ? "CALCULATED" : $"CALCULATED — {_player.Record.ToUpperInvariant()}";
+        if (_player is null)
+        {
+            AddDerivedHint("Select a player to see calculated stats.");
+            return;
+        }
+        IReadOnlyList<CalculatedStat> derived;
+        try { derived = PlayerStatCalculator.Derived(_player, _engine?.State.SportId); }
+        catch { derived = []; }
+        if (derived.Count == 0)
+        {
+            AddDerivedHint("No calculated stats yet. Fill in base stats such as completions and attempts, or made and attempted shots, to see percentages and averages here.");
+            return;
+        }
+        DerivedCountText.Text = derived.Count == 1 ? "1 stat" : $"{derived.Count} stats";
+        foreach (var stat in derived)
+        {
+            var cell = new Border
+            {
+                Margin = new Thickness(0, 0, 6, 3),
+                Padding = new Thickness(7, 4, 7, 4),
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(1),
+                ToolTip = string.IsNullOrWhiteSpace(stat.Detail) ? stat.Label : $"{stat.Label} · {stat.Value} ({stat.Detail})"
+            };
+            cell.SetResourceReference(BackgroundProperty, "RosterSurfaceAltBrush");
+            cell.SetResourceReference(BorderBrushProperty, "RosterBorderBrush");
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var label = new TextBlock
+            {
+                Text = stat.Label,
+                FontSize = 10,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                ToolTip = stat.Label
+            };
+            label.SetResourceReference(ForegroundProperty, "RosterMutedBrush");
+            row.Children.Add(label);
+
+            var value = new TextBlock
+            {
+                Text = stat.Value,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = TextAlignment.Right
+            };
+            value.SetResourceReference(ForegroundProperty, "RosterTextBrush");
+            Grid.SetColumn(value, 1);
+            row.Children.Add(value);
+
+            if (!string.IsNullOrWhiteSpace(stat.Detail))
+            {
+                var detail = new TextBlock
+                {
+                    Text = stat.Detail,
+                    FontSize = 10,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(5, 0, 0, 0)
+                };
+                detail.SetResourceReference(ForegroundProperty, "RosterMutedBrush");
+                Grid.SetColumn(detail, 2);
+                row.Children.Add(detail);
+            }
+
+            cell.Child = row;
+            DerivedHost.Children.Add(cell);
+        }
+    }
+
+    void AddDerivedHint(string text)
+    {
+        var hint = new TextBlock
+        {
+            Text = text,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap
+        };
+        hint.SetResourceReference(ForegroundProperty, "RosterMutedBrush");
+        DerivedHost.Children.Add(hint);
     }
 
     Button StatStepButton(string glyph, string statName, int delta)

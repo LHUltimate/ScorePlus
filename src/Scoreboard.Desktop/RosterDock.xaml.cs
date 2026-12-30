@@ -14,6 +14,7 @@ public partial class RosterDock : UserControl
 {
     GameEngine? _engine;
     bool _showingHome = true;
+    bool _showingGame;
     // The console's Live switch is the show's live state. When a host provides it, the stats desk
     // reads and drives the same switch instead of keeping a second one that can disagree.
     Func<bool>? _getLive;
@@ -46,6 +47,7 @@ public partial class RosterDock : UserControl
         PreferencesStore.RosterStatsLive = _engine.PlayerStatsLive;
         AwayPanel.Attach(engine, home: false);
         HomePanel.Attach(engine, home: true);
+        GamePanel.Attach(engine);
         _engine.Changed += EngineChanged;
         ShowSide(_showingHome);
         SyncLiveButton();
@@ -96,12 +98,14 @@ public partial class RosterDock : UserControl
         Background = (Brush)Resources["RosterPanelBrush"];
         AwayPanel.ApplyTheme(theme);
         HomePanel.ApplyTheme(theme);
+        GamePanel.ApplyTheme(theme);
         UpdateTabs();
     }
 
     public void RefreshView()
     {
-        (ShowingHome ? HomePanel : AwayPanel).RefreshView();
+        if (_showingGame) GamePanel.RefreshView();
+        else (_showingHome ? HomePanel : AwayPanel).RefreshView();
         RefreshSummary();
     }
 
@@ -112,10 +116,13 @@ public partial class RosterDock : UserControl
         HomePanel.SetHintVisibility(show);
     }
 
-    /// <summary>The side currently on the desk, for the checks.</summary>
-    public bool ShowingHome => _showingHome;
+    /// <summary>The roster side currently on the desk, for the checks.</summary>
+    public bool ShowingHome => !_showingGame && _showingHome;
 
-    /// <summary>Which panel is on screen right now.</summary>
+    /// <summary>True while the Game stats section is on screen.</summary>
+    public bool ShowingGame => _showingGame;
+
+    /// <summary>The roster panel the desk last showed, still used by header actions.</summary>
     public RosterPanel ActivePanel => _showingHome ? HomePanel : AwayPanel;
 
     void EngineChanged()
@@ -157,16 +164,30 @@ public partial class RosterDock : UserControl
     void SideTab_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string side }) return;
+        if (side == "game") { ShowGame(); return; }
         ShowSide(side == "home");
     }
 
     void ShowSide(bool home)
     {
+        _showingGame = false;
         _showingHome = home;
         AwayPanel.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         HomePanel.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        GamePanel.Visibility = Visibility.Collapsed;
         DeskText.Text = home ? "HOME ROSTER" : "VISITORS ROSTER";
         (home ? HomePanel : AwayPanel).RefreshView();
+        UpdateTabs();
+    }
+
+    void ShowGame()
+    {
+        _showingGame = true;
+        AwayPanel.Visibility = Visibility.Collapsed;
+        HomePanel.Visibility = Visibility.Collapsed;
+        GamePanel.Visibility = Visibility.Visible;
+        DeskText.Text = "GAME STATS";
+        GamePanel.RefreshView();
         UpdateTabs();
     }
 
@@ -177,17 +198,34 @@ public partial class RosterDock : UserControl
         var selectedText = (Brush)(Resources["RosterAccentTextBrush"] ?? Brushes.Black);
         var idle = (Brush)(Resources["RosterTabBrush"] ?? Brushes.Transparent);
         var idleText = (Brush)(Resources["RosterMutedBrush"] ?? Brushes.Gray);
-        AwaySideTab.Background = _showingHome ? idle : selected;
-        HomeSideTab.Background = _showingHome ? selected : idle;
-        AwaySideTab.Foreground = _showingHome ? idleText : selectedText;
-        HomeSideTab.Foreground = _showingHome ? selectedText : idleText;
+        PaintTab(AwaySideTab, !_showingGame && !_showingHome, selected, selectedText, idle, idleText);
+        PaintTab(HomeSideTab, !_showingGame && _showingHome, selected, selectedText, idle, idleText);
+        PaintTab(GameSideTab, _showingGame, selected, selectedText, idle, idleText);
     }
 
-    void NewRoster_Click(object sender, RoutedEventArgs e) => (ShowingHome ? HomePanel : AwayPanel).CreateRoster();
+    static void PaintTab(Button tab, bool selectedTab, Brush selected, Brush selectedText, Brush idle, Brush idleText)
+    {
+        tab.Background = selectedTab ? selected : idle;
+        tab.Foreground = selectedTab ? selectedText : idleText;
+    }
 
-    /// <summary>The header's Import… button, aimed at the side currently on the desk.</summary>
-    void Import_Click(object sender, RoutedEventArgs e) => ActivePanel.ImportFromDialog();
+    void NewRoster_Click(object sender, RoutedEventArgs e)
+    {
+        if (_showingGame) return;
+        (ShowingHome ? HomePanel : AwayPanel).CreateRoster();
+    }
 
-    /// <summary>The header's Export… button, aimed at the side currently on the desk.</summary>
-    void Export_Click(object sender, RoutedEventArgs e) => ActivePanel.ExportToDialog();
+    /// <summary>The header's Import… button, aimed at the roster side currently on the desk.</summary>
+    void Import_Click(object sender, RoutedEventArgs e)
+    {
+        if (_showingGame) return;
+        ActivePanel.ImportFromDialog();
+    }
+
+    /// <summary>The header's Export… button, aimed at the roster side currently on the desk.</summary>
+    void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_showingGame) return;
+        ActivePanel.ExportToDialog();
+    }
 }

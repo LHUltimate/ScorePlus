@@ -1001,7 +1001,7 @@
                      ToolTip="Make the timeout bars smaller or larger; 1 is the natural size"/>
             <TextBlock Text="Gap between timeout bars (px · 0 = auto)" Style="{StaticResource FieldLabel}"/>
             <TextBox x:Name="IconGapInput" Style="{StaticResource FieldBox}" TextChanged="Property_Changed"
-                     ToolTip="Space between each timeout bar or dot in pixels (0–64); 0 uses the automatic gap. Large gaps shrink the bars so they stay inside the element."/>
+                     ToolTip="Space between each timeout bar or dot in pixels (0–64); 0 uses the automatic gap. A bigger gap widens the element so the bars keep their size; resize the element with its handle or size fields."/>
             <CheckBox x:Name="IconVerticalInput" Content="Stack the timeout bars vertically" Margin="10,2,10,4"
                       Checked="Property_Changed" Unchecked="Property_Changed"
                       ToolTip="Keep each bar horizontal but stack them down the box instead of across it"/>

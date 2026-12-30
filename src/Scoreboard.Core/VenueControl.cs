@@ -689,6 +689,16 @@ public sealed class MtcDecoder
         var minutes = (_pieces[4] & 0x0F) | ((_pieces[5] & 0x03) << 4);
         var hours = (_pieces[6] & 0x0F) | ((_pieces[7] & 0x01) << 4);
         Source = $"MTC {Fps:0.##}fps";
+        // Rate code 2 is 29.97 drop-frame: frame numbers skip 00 and 01 at every minute
+        // except each tenth minute, so convert the label to elapsed real time instead of
+        // treating it as a plain 30 fps count.
+        if (rate == 2)
+        {
+            var totalMinutes = hours * 60 + minutes;
+            var countedFrames = ((hours * 3600L + minutes * 60L + seconds) * 30L) + frame
+                - 2L * (totalMinutes - totalMinutes / 10);
+            return TimeSpan.FromSeconds(Math.Max(0, countedFrames) * 1001.0 / 30000.0);
+        }
         return new TimeSpan(hours, minutes, seconds) + TimeSpan.FromSeconds(frame / Math.Max(1, Fps));
     }
 }
@@ -696,17 +706,32 @@ public sealed class MtcDecoder
 /// <summary>Parses the text an external LTC reader sends: HH:MM:SS:FF or HH:MM:SS;FF.</summary>
 public static class LtcText
 {
-    public static TimeSpan? Parse(string? text)
+    public static TimeSpan? Parse(string? text) => Parse(text, 25);
+
+    /// <summary>
+    /// Parses an LTC line at the venue's own frame rate. The frame field runs 0..ceil(fps)-1,
+    /// so 240 fps accepts :000–:239 while 25 fps accepts :00–:24. A semicolon at 29.97/30 is
+    /// read as drop-frame timecode and converted to elapsed time.
+    /// </summary>
+    public static TimeSpan? Parse(string? text, double fps)
     {
         var clean = (text ?? "").Trim();
         if (clean.Length == 0) return null;
-        var separator = clean.Contains(';') ? ';' : ':';
-        var parts = clean.Split(separator);
+        var dropFrame = clean.Contains(';');
+        var parts = clean.Replace(';', ':').Split(':');
         if (parts.Length != 4) return null;
         if (!int.TryParse(parts[0], out var hours) || !int.TryParse(parts[1], out var minutes)
             || !int.TryParse(parts[2], out var seconds) || !int.TryParse(parts[3], out var frames)) return null;
-        if (hours is < 0 or > 23 || minutes is < 0 or > 59 || seconds is < 0 or > 59 || frames is < 0 or > 120) return null;
-        return new TimeSpan(hours, minutes, seconds) + TimeSpan.FromSeconds(frames / 25.0);
+        var rate = Math.Clamp(double.IsFinite(fps) && fps > 0 ? fps : 25, 1, 240);
+        var nominal = Math.Max(1, (int)Math.Ceiling(rate));
+        if (hours is < 0 or > 23 || minutes is < 0 or > 59 || seconds is < 0 or > 59
+            || frames is < 0 || frames >= nominal) return null;
+        var totalMinutes = hours * 60 + minutes;
+        var totalFrames = ((hours * 3600L + minutes * 60L + seconds) * nominal) + frames;
+        if (dropFrame && nominal == 30)
+            totalFrames -= 2L * (totalMinutes - totalMinutes / 10);
+        if (totalFrames < 0) return null;
+        return TimeSpan.FromSeconds(totalFrames / rate);
     }
 }
 

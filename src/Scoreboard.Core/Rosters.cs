@@ -286,9 +286,9 @@ public static class PlayerStatPresets
         [
             "Passing yards", "Passing TDs", "Interceptions thrown", "Completions", "Attempts",
             "Rushing yards", "Rushing TDs", "Carries", "Receiving yards", "Receptions",
-            "Receiving TDs", "Tackles", "Solo tackles", "Sacks", "Tackles for loss",
+            "Receiving TDs", "Yards after catch", "Tackles", "Solo tackles", "Sacks", "Tackles for loss",
             "Interceptions", "Passes defended", "Forced fumbles", "Fumble recoveries",
-            "Field goals", "Extra points", "Punts", "Punt return yards", "Kick return yards",
+            "Field goals", "Field goal attempts", "Extra points", "Punts", "Punt return yards", "Kick return yards",
             "Touchdowns", "Penalties", "Minutes"
         ],
         "australian-football" =>

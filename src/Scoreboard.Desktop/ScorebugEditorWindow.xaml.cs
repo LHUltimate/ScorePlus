@@ -3736,6 +3736,14 @@ public partial class ScorebugEditorWindow : Window
         // Everything below follows the same rule: a group edit carries only what this panel edit
         // actually changed, measured against the element being edited.
         var groupEdits=new List<Action<ScorebugElement>>();
+        // A timeout gap is added to the element's width (or height when stacked) so the bars keep
+        // their size instead of being squeezed. The resize handle and size fields still set the
+        // element's size as usual, and the next gap change preserves that size.
+        var timeoutIcon=item.Icon is ScorebugIcon.TimeoutBars or ScorebugIcon.TimeoutDots;
+        var timeoutGapChanged=iconGapOk&&Math.Abs(item.IconGap-iconGap)>0.001&&timeoutIcon;
+        var timeoutVertical=TimeoutBarLayout.IsVertical(item);
+        var timeoutSizeEdited=timeoutVertical?(hOk&&Math.Abs(item.Height-h)>0.001):(wOk&&Math.Abs(item.Width-w)>0.001);
+        var timeoutGapResized=timeoutGapChanged&&!timeoutSizeEdited;
         void Group(Action<ScorebugElement> edit)=>groupEdits.Add(edit);
         if(xOk&&Math.Abs(item.X-x)>0.001)Group(t=>t.X=x);
         if(yOk&&Math.Abs(item.Y-y)>0.001)Group(t=>t.Y=y);
@@ -3815,7 +3823,15 @@ public partial class ScorebugEditorWindow : Window
         if(iconOffsetXOk&&Math.Abs(item.IconOffsetX-iconOffsetX)>0.001)Group(t=>t.IconOffsetX=iconOffsetX);
         if(iconOffsetYOk&&Math.Abs(item.IconOffsetY-iconOffsetY)>0.001)Group(t=>t.IconOffsetY=iconOffsetY);
         if(iconScaleOk&&Math.Abs(item.IconScale-iconScale)>0.001)Group(t=>t.IconScale=iconScale);
-        if(iconGapOk&&Math.Abs(item.IconGap-iconGap)>0.001)Group(t=>t.IconGap=iconGap);
+        if(timeoutGapChanged)Group(t=>{
+            if(timeoutIcon&&(t.Icon is ScorebugIcon.TimeoutBars or ScorebugIcon.TimeoutDots))
+            {
+                var extra=TimeoutBarLayout.ExtraSizeForGapChange(_engine.State,t,iconGap);
+                if(TimeoutBarLayout.IsVertical(t))t.Height=Math.Max(16,Math.Min(_catalog.Layout.Height,t.Height+extra));
+                else t.Width=Math.Max(16,Math.Min(_catalog.Layout.Width,t.Width+extra));
+            }
+            t.IconGap=iconGap;
+        });
         if(iconFillOk&&!string.Equals(item.IconFillColor,iconFillText,StringComparison.OrdinalIgnoreCase))Group(t=>t.IconFillColor=iconFillText);
         if(iconFillSource is not null&&item.IconFillSource!=iconFillSource)Group(t=>t.IconFillSource=iconFillSource.Value);
         if(font is not null&&item.FontFamily!=font)Group(t=>t.FontFamily=font);
@@ -3875,6 +3891,12 @@ public partial class ScorebugEditorWindow : Window
                 target.Name=name;target.Content=content;
                 if(xOk)target.X=x; if(yOk)target.Y=y;
                 var targetW=wOk?w:target.Width; var targetH=hOk?h:target.Height;
+                if(timeoutGapChanged&&!timeoutSizeEdited)
+                {
+                    var extra=TimeoutBarLayout.ExtraSizeForGapChange(_engine.State,target,iconGap);
+                    if(timeoutVertical)targetH+=extra;
+                    else targetW+=extra;
+                }
                 // A preserved video box follows the picture's shape: moving one side moves the other.
                 if(preserveAspect&&aspectOk)
                 {
@@ -4009,7 +4031,7 @@ public partial class ScorebugEditorWindow : Window
         // The layer list is not rebuilt for an in-place property save, so a rename has to refresh
         // the rows itself; otherwise the old name stays on screen until the next move or reorder.
         RefreshLayerLabels();
-        if(preserveAspect&&aspectOk) SyncSizeBoxes();
+        if((preserveAspect&&aspectOk)||timeoutGapResized) SyncSizeBoxes();
         if(artworkChanged)Render();
     }
 

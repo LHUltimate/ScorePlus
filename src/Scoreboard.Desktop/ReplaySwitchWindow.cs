@@ -136,6 +136,11 @@ public sealed class ReplaySwitchWindow : Window
         public override string ToString() => Name;
     }
 
+    sealed record CameraChoice(int Index, string Label, string Path)
+    {
+        public override string ToString() => $"{Label} · CAM {Index + 1}";
+    }
+
     /// <summary>One fill: the camera it holds, the moment it rewinds to, its tag and its hand-over.</summary>
     sealed class Fill
     {
@@ -1016,7 +1021,20 @@ public sealed class ReplaySwitchWindow : Window
         _sourcePrevButton.Click += (_, _) => ChangeSourcePage(-1);
         _sourceNextButton = new Button { Content = "›", MinWidth = 26, MinHeight = 24, Padding = new Thickness(6, 1, 6, 1), FontSize = 11, ToolTip = "Next page of replay sources" };
         _sourceNextButton.Click += (_, _) => ChangeSourcePage(1);
+        var addSource = new Button
+        {
+            Content = "＋ ADD SOURCE", MinHeight = 24, MinWidth = 96, Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(6, 0, 0, 0), FontSize = 10, FontWeight = FontWeights.SemiBold,
+            ToolTip = "Add a replay source: give it a name and choose the camera whose footage it switches"
+        };
+        addSource.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        addSource.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        addSource.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        addSource.Click += (_, _) => AddSourceDialog();
         var refresh = new Button { Content = "REFRESH", MinHeight = 24, MinWidth = 72, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(6, 0, 0, 0), FontSize = 10 };
+        refresh.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        refresh.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        refresh.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
         refresh.Click += (_, _) =>
         {
             _booth?.RefreshCameras();
@@ -1027,6 +1045,7 @@ public sealed class ReplaySwitchWindow : Window
         nav.Children.Add(_sourcePrevButton);
         nav.Children.Add(_sourcePageLabel);
         nav.Children.Add(_sourceNextButton);
+        nav.Children.Add(addSource);
         nav.Children.Add(refresh);
         DockPanel.SetDock(nav, Dock.Right);
         head.Children.Add(nav);
@@ -1767,6 +1786,171 @@ public sealed class ReplaySwitchWindow : Window
                 Name: CameraFeed.CameraName(route.CameraIndex), CameraDevice: route.CameraIndex);
         }
         return null;
+    }
+
+    string CameraPathFor(int cameraIndex)
+    {
+        var entry = _session?.Library.FirstOrDefault(item => item.IsCamera && item.CameraIndex == cameraIndex);
+        return entry is { Path.Length: > 0 } ? entry.Path : MediaLibrary.CameraPath(cameraIndex);
+    }
+
+    /// <summary>
+    /// Creates or updates a replay source: a Feed Manager source whose path points at the chosen
+    /// camera. The source is saved to feed-manager.json, so it survives a restart and resolves in
+    /// <see cref="ReplaySources"/> like any other source.
+    /// </summary>
+    public bool AddReplaySource(string? sourceName, int cameraIndex, out string message)
+    {
+        var clean = FeedManagerStore.CleanName(sourceName);
+        if (clean.Length == 0)
+        {
+            message = "REPLAY SOURCE · type a name for the source first";
+            return false;
+        }
+        if (cameraIndex < 0)
+        {
+            message = "REPLAY SOURCE · choose a camera for the source";
+            return false;
+        }
+        var path = CameraPathFor(cameraIndex);
+        var store = FeedManagerStore.Load();
+        store.Normalize();
+        var existing = store.Sources.FirstOrDefault(source =>
+            string.Equals(source.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            existing.Kind = "Camera";
+            existing.Path = path;
+            existing.Custom = true;
+            message = $"REPLAY SOURCE · updated {clean} → CAM {cameraIndex + 1}";
+        }
+        else
+        {
+            var added = store.AddSource(clean, "Camera", path);
+            if (added is null)
+            {
+                message = "REPLAY SOURCE · could not create the source";
+                return false;
+            }
+            added.Kind = "Camera";
+            added.Path = path;
+            added.Custom = true;
+            message = $"REPLAY SOURCE · added {clean} → CAM {cameraIndex + 1}";
+        }
+        if (!store.Save())
+        {
+            message = "REPLAY SOURCE · could not save feed-manager.json";
+            return false;
+        }
+        _preferences = PreferencesStore.Load();
+        var sources = ReplaySources();
+        var index = sources.ToList().FindIndex(source =>
+            string.Equals(source.Name, clean, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) _sourcePage = index / SourcesPerPage;
+        _wallSignature = "\u0000";
+        RefreshWall();
+        RefreshFootage();
+        SaveDesk();
+        return true;
+    }
+
+    void AddSourceDialog()
+    {
+        var cameras = Cameras();
+        if (cameras.Count == 0)
+        {
+            _status.Text = "REPLAY SOURCE · no cameras available. Connect a camera or add one in Media Library first.";
+            return;
+        }
+        var choices = cameras
+            .GroupBy(camera => camera.Index)
+            .Select(group =>
+            {
+                var camera = group.First();
+                var label = string.IsNullOrWhiteSpace(camera.Label) ? CameraFeed.CameraName(camera.Index) : camera.Label;
+                return new CameraChoice(camera.Index, label, CameraPathFor(camera.Index));
+            })
+            .OrderBy(choice => choice.Index)
+            .ToList();
+        var dialog = new Window
+        {
+            Title = "Add replay source", Width = 450, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this, ShowInTaskbar = false, FontFamily = new FontFamily("Segoe UI"), FontSize = 12
+        };
+        var root = new StackPanel { Margin = new Thickness(18) };
+        root.Children.Add(new TextBlock { Text = "ADD REPLAY SOURCE", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4) });
+        root.Children.Add(new TextBlock
+        {
+            Text = "Creates a Feed Manager source assigned to a camera. It appears on the replay source wall and in the destination pickers. The source name is its direct output tag; a feed with the same name follows it.",
+            TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 0, 0, 12)
+        });
+        root.Children.Add(new TextBlock { Text = "Source name", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        var nameBox = new TextBox
+        {
+            MinHeight = 32, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "The name shown on the source wall and used as its direct destination"
+        };
+        root.Children.Add(nameBox);
+        root.Children.Add(new TextBlock { Text = "Camera", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        var cameraBox = new ComboBox
+        {
+            MinHeight = 32, ItemsSource = choices, SelectedIndex = 0, Margin = new Thickness(0, 0, 0, 10),
+            ToolTip = "The camera whose replay footage this source switches"
+        };
+        root.Children.Add(cameraBox);
+        var error = new TextBlock
+        {
+            Foreground = Solid("#FF9B9B"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed
+        };
+        root.Children.Add(error);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button
+        {
+            Content = "CANCEL", MinWidth = 88, MinHeight = 32, Padding = new Thickness(12, 4, 12, 4),
+            Margin = new Thickness(0, 0, 8, 0), IsCancel = true
+        };
+        var save = new Button
+        {
+            Content = "ADD SOURCE", MinWidth = 112, MinHeight = 32, Padding = new Thickness(12, 4, 12, 4),
+            FontWeight = FontWeights.Bold, IsDefault = true
+        };
+        save.SetResourceReference(Control.BackgroundProperty, "Accent");
+        save.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        save.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        save.Click += (_, _) =>
+        {
+            var clean = FeedManagerStore.CleanName(nameBox.Text);
+            if (clean.Length == 0)
+            {
+                error.Text = "Type a name for the replay source.";
+                error.Visibility = Visibility.Visible;
+                nameBox.Focus();
+                return;
+            }
+            if (cameraBox.SelectedItem is not CameraChoice choice)
+            {
+                error.Text = "Choose a camera for the replay source.";
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+            if (!AddReplaySource(clean, choice.Index, out var message))
+            {
+                error.Text = message;
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+            _status.Text = message;
+            dialog.DialogResult = true;
+        };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(save);
+        root.Children.Add(buttons);
+        dialog.Content = root;
+        ThemeManager.Apply(dialog, PreferencesStore.Load().Theme);
+        dialog.Loaded += (_, _) => nameBox.Focus();
+        dialog.ShowDialog();
     }
 
     /// <summary>Loads one Feed Manager source into the target fill by its source name.</summary>

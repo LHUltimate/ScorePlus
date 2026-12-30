@@ -4144,6 +4144,117 @@ Check(broadcastBack.DriftWarnMs == 50 && broadcastBack.DriftAlarmMs == 50
     && broadcastBack.LatencyBudgetCameraToReplayMs == 120 && broadcastBack.LatencyBudgetPgmToVideoboardMs == 60000,
     "broadcast settings drift thresholds and latency budgets round-trip through JSON");
 
+
+// ---------- Game stats desk and player calculations ----------
+var statsEngine = new GameEngine();
+statsEngine.NewGame("football");
+Check(statsEngine.Analytics.AutoEnabled && statsEngine.Analytics.CurrentDrive == 1,
+    "game stats start with auto tracking on and drive 1");
+statsEngine.SetFootballDistance(10);
+statsEngine.AdvanceDown();
+statsEngine.SetYardsToGo(8);
+Check(statsEngine.Analytics.TotalPlays == 1 && statsEngine.Analytics.HomePlays == 1
+    && statsEngine.Analytics.Plays[0].Down == 1 && statsEngine.Analytics.Plays[0].Distance == 8
+    && statsEngine.Analytics.Plays[0].YardsGained == 2,
+    "auto tracking turns 1st & 10 to 2nd & 8 into one 2-yard play");
+statsEngine.SetGameStatsAuto(false);
+Check(!statsEngine.Analytics.AutoEnabled, "the auto switch turns automatic play tracking off");
+var manualPlay = statsEngine.RecordGamePlay(new GamePlayRecord
+{
+    HomeHasBall = true, Down = 2, Distance = 8, PlayType = "Pass", Period = 1, ClockSeconds = 300,
+    YardsGained = 40, AirYards = 12, YardsAfterCatch = 28,
+    PasserName = "QB One", ReceiverName = "WR One",
+    IsScoring = true, ScoringHome = true, Points = 6, ScoreType = "Touchdown"
+});
+Check(statsEngine.State.HomeScore == 6 && statsEngine.Analytics.Plays.Count == 2
+    && statsEngine.Analytics.ScoreEvents.Count == 1
+    && statsEngine.Analytics.ScoreEvents[0].ScoreType == "Touchdown"
+    && statsEngine.Analytics.ScoreEvents[0].HomeScoreAfter == 6
+    && statsEngine.Analytics.ScoreEvents[0].PlayId == manualPlay.Id,
+    "a manual scoring play adds its score and its scoring-timeline entry");
+var playSummaries = GameStatCalculator.PlayerPlaySummaries(statsEngine.State);
+var qbLine = playSummaries.FirstOrDefault(line => line.PlayerName == "QB One");
+var wrLine = playSummaries.FirstOrDefault(line => line.PlayerName == "WR One");
+Check(qbLine is not null && qbLine.PassAttempts == 1 && qbLine.Completions == 1 && qbLine.CompletionPercent == 100
+    && wrLine is not null && wrLine.Receptions == 1 && Math.Abs(wrLine.AverageYardsAfterCatch - 28) < 0.001,
+    "player play summaries calculate completion percentage and average yards after catch");
+var statsRosterPlayer = new RosterPlayer { Name = "Thrower" };
+foreach (var (name, value) in new[] { ("Completions", 8), ("Attempts", 12), ("Passing yards", 120), ("Passing TDs", 2),
+             ("Interceptions thrown", 1), ("Receptions", 8), ("Yards after catch", 36), ("Rushing yards", 50), ("Carries", 10) })
+    statsRosterPlayer.SetStat(name, value);
+var derivedPlayer = PlayerStatCalculator.Derived(statsRosterPlayer, "football");
+var completionRow = derivedPlayer.FirstOrDefault(stat => stat.Label == "Completion %");
+var yacRow = derivedPlayer.FirstOrDefault(stat => stat.Label == "Average yards after catch");
+Check(completionRow is not null && completionRow.Value == "66.7%" && completionRow.Detail == "8/12"
+    && yacRow is not null && Math.Abs(double.Parse(yacRow.Value, System.Globalization.CultureInfo.InvariantCulture) - 4.5) < 0.001,
+    "player derived stats show completion percentage and average yards after catch");
+var teamStats = GameStatCalculator.Team(statsEngine.State);
+Check(teamStats.Any(stat => stat.Label == "Plays") && teamStats.Any(stat => stat.Label == "Time of possession")
+    && teamStats.Any(stat => stat.Label == "Average yards after catch"),
+    "game team stats calculate plays, possession and yards after catch");
+Check(statsEngine.RemoveGamePlay(manualPlay.Id) && statsEngine.State.HomeScore == 0
+    && statsEngine.Analytics.ScoreEvents.Count == 0,
+    "removing a scoring play takes its score and timeline entry back off");
+statsEngine.Undo();
+Check(statsEngine.State.HomeScore == 6 && statsEngine.Analytics.Plays.Any(play => play.Id == manualPlay.Id),
+    "undo puts a removed play and score back");
+var statsSavePath = Path.Combine(Path.GetTempPath(), $"game-stats-{Guid.NewGuid():N}.spg");
+try
+{
+    statsEngine.Save(statsSavePath);
+    var statsReload = new GameEngine();
+    statsReload.Load(statsSavePath);
+    Check(statsReload.Analytics.AutoEnabled == false && statsReload.Analytics.Plays.Count == 2
+        && statsReload.Analytics.ScoreEvents.Count == 1 && statsReload.State.HomeScore == 6,
+        "game stats, plays and the scoring timeline save with the game");
+}
+finally { if (File.Exists(statsSavePath)) File.Delete(statsSavePath); }
+
+var topEngine = new GameEngine();
+topEngine.NewGame("football");
+topEngine.State.ClockSeconds = 600;
+topEngine.State.ClockRunning = true;
+Thread.Sleep(1150);
+topEngine.Tick();
+var topBeforeScore = topEngine.Analytics.HomePossessionSeconds;
+Check(topBeforeScore >= 1, "time of possession runs with the game clock");
+topEngine.Score(true, 6);
+Check(topEngine.Analytics.ScoreEvents.Count == 1 && topEngine.State.HomeScore == 6,
+    "a game-control score lands on the scoring timeline");
+Thread.Sleep(1150);
+topEngine.Tick();
+var topLive = topEngine.Analytics.HomePossessionSeconds;
+Check(topLive > topBeforeScore, "time of possession keeps accumulating between scoring plays");
+topEngine.Undo();
+Check(topEngine.State.HomeScore == 0 && topEngine.Analytics.ScoreEvents.Count == 0
+    && topEngine.Analytics.HomePossessionSeconds >= topLive,
+    "undo removes the score and timeline entry while possession time keeps going");
+topEngine.SetPossession(false);
+Check(topEngine.Analytics.CurrentDrivePossessionSeconds == 0 && topEngine.Analytics.CurrentDrive >= 2
+    && topEngine.Analytics.AwayDrives >= 1,
+    "changing possession ends the drive and resets the current drive's possession clock");
+
+// ---------- high-frame-rate LTC and drop-frame timecode ----------
+Check(LtcText.Parse("00:00:00:239", 240) is { } ltcHigh && Math.Abs(ltcHigh.TotalSeconds - 239 / 240.0) < 0.0001,
+    "LTC parses the 240 fps frame range up to :239");
+Check(LtcText.Parse("00:00:00:240", 240) is null && LtcText.Parse("00:00:00:25", 25) is null,
+    "LTC rejects frames outside the venue's frame rate");
+var ltcDrop = LtcText.Parse("00:01:00;02", 29.97);
+Check(ltcDrop is { } dropPos && Math.Abs(dropPos.TotalSeconds - 60.06) < 0.001,
+    "LTC drop-frame timecode converts skipped frame labels to real elapsed time");
+
+// ---------- timeout bar geometry ----------
+var timeoutState = new GameState { HomeTimeoutLimit = 3, HomeTimeouts = 3 };
+var timeoutItem = new ScorebugElement { Name = "Timeouts", Icon = ScorebugIcon.TimeoutBars, Width = 160, Height = 60, IconGap = 6 };
+var timeoutCount = TimeoutBarLayout.BarCount(timeoutState, timeoutItem);
+var oldTimeoutBar = TimeoutBarLayout.BarExtent(timeoutCount, timeoutItem.Width, TimeoutBarLayout.Gap(timeoutItem, timeoutCount, timeoutItem.Width));
+var timeoutExtra = TimeoutBarLayout.ExtraSizeForGapChange(timeoutState, timeoutItem, 12);
+timeoutItem.IconGap = 12;
+timeoutItem.Width += timeoutExtra;
+var newTimeoutBar = TimeoutBarLayout.BarExtent(timeoutCount, timeoutItem.Width, TimeoutBarLayout.Gap(timeoutItem, timeoutCount, timeoutItem.Width));
+Check(timeoutExtra > 0 && timeoutItem.Width > 160 && Math.Abs(newTimeoutBar - oldTimeoutBar) < 0.01,
+    "a wider timeout gap widens the element instead of shrinking its bars");
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

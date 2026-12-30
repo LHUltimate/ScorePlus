@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -2838,22 +2838,14 @@ public sealed class ScorebugIconView : Grid
                 return;
             }
             var scale = Math.Clamp(_item.IconScale, 0.25, 3);
-            // The slot is the whole side divided by the count. A bar fills nearly the whole slot, so
-            // resizing the element vertically makes a vertical stack taller instead of leaving the
-            // old 18 px cap behind. Horizontal bars take their thickness from the element's height.
-            // The slot is the full allotment, not what is left: a bar keeps its size while the
-            // others disappear, exactly like a row of used-timeout pips.
+            // Gap sits between adjacent bars only: count * bar + (count - 1) * gap. The editor
+            // grows the element's width/height when the gap grows, so the bars keep their size
+            // instead of being squeezed. A bar still fills its slot while the others disappear,
+            // and the element remains resizable with the usual handles.
             var slots = Math.Max(1, count);
-            var slot = (vertical ? Math.Max(1, _item.Height) : Math.Max(1, _item.Width)) / slots;
-            // IconGap is the space between adjacent bars/dots in pixels; 0 keeps the old automatic
-            // slot-based gap. Clamp the gap so each bar keeps at least 1–2 px and never leaves
-            // the element, even if the operator types a gap larger than a slot.
-            var minimumBar = Math.Min(2, slot);
-            var requestedGap = _item.IconGap > 0.001 && double.IsFinite(_item.IconGap)
-                ? Math.Clamp(_item.IconGap, 0, 64)
-                : Math.Max(1, slot * 0.16);
-            var gap = Math.Clamp(requestedGap, 0, Math.Max(0, slot - minimumBar));
-            var mainSize = Math.Clamp(slot - gap, minimumBar, 400);
+            var extent = vertical ? Math.Max(1, _item.Height) : Math.Max(1, _item.Width);
+            var gap = TimeoutBarLayout.Gap(_item, slots, extent);
+            var mainSize = TimeoutBarLayout.BarExtent(slots, extent, gap);
             var maxWidth = Math.Max(1, _item.Width);
             var maxHeight = Math.Max(1, _item.Height);
             var width = vertical
@@ -2866,6 +2858,10 @@ public sealed class ScorebugIconView : Grid
             var usedBrush = ScorebugRender.ParseBrush(_item.IconUsedColor);
             var usedCount = Math.Max(0, count - remaining);
             bool IsUsed(int index) => _item.IconTimeoutFromRight ? index >= remaining : index < usedCount;
+            // Only the space between bars gets a half-gap margin; the outer edges stay flush.
+            Thickness GapMargin(int index) => vertical
+                ? new Thickness(0, index == 0 ? 0 : gap / 2, 0, index == count - 1 ? 0 : gap / 2)
+                : new Thickness(index == 0 ? 0 : gap / 2, 0, index == count - 1 ? 0 : gap / 2, 0);
             var corner = _item.IconRounded ? thickness / 2 : 0;
             if (_bars.Children.Count != count)
             {
@@ -2884,9 +2880,7 @@ public sealed class ScorebugIconView : Grid
                             RadiusY = corner,
                             Fill = IsUsed(i) ? usedBrush : barBrush
                         };
-                    bar.Margin = vertical
-                        ? new Thickness(0, gap / 2, 0, gap / 2)
-                        : new Thickness(gap / 2, 0, gap / 2, 0);
+                    bar.Margin = GapMargin(i);
                     _bars.Children.Add(bar);
                     if (animate) AnimateIn(bar);
                 }
@@ -2902,9 +2896,7 @@ public sealed class ScorebugIconView : Grid
                     child.Width = width;
                     child.Height = Icon == ScorebugIcon.TimeoutDots ? width : thickness;
                     if (child is Rectangle rounded) { rounded.RadiusX = corner; rounded.RadiusY = corner; }
-                    child.Margin = vertical
-                        ? new Thickness(0, gap / 2, 0, gap / 2)
-                        : new Thickness(gap / 2, 0, gap / 2, 0);
+                    child.Margin = GapMargin(index);
                     child.Fill = IsUsed(index) ? usedBrush : barBrush;
                     index++;
                 }

@@ -99,6 +99,8 @@
                   ToolTip="Edit the visitors' roster"/>
           <Button x:Name="HomeSideTab" Style="{StaticResource SideTab}" Content="HOME" Click="SideTab_Click" Tag="home"
                   ToolTip="Edit the home roster"/>
+          <Button x:Name="GameSideTab" Style="{StaticResource SideTab}" Content="GAME" Click="SideTab_Click" Tag="game"
+                  ToolTip="Game stats: drives, plays, possession and the scoring timeline"/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -117,6 +119,7 @@
     <Grid Margin="12">
       <local:RosterPanel x:Name="AwayPanel" Grid.Column="0"/>
       <local:RosterPanel x:Name="HomePanel" Grid.Column="0" Visibility="Collapsed"/>
+      <local:GameStatsPanel x:Name="GamePanel" Grid.Column="0" Visibility="Collapsed"/>
     </Grid>
   </DockPanel>
 </UserControl>

@@ -331,7 +331,7 @@ public sealed class VenueControlRuntime : IDisposable
         device.LastMessage = line.Length > 80 ? line[..80] : line;
         device.Online = true;
         if (State.Timecode.Enabled && State.Timecode.Source == TimecodeSource.Ltc
-            && LtcText.Parse(line) is { } position)
+            && LtcText.Parse(line, State.Timecode.Fps) is { } position)
             ApplyTimecode(position, "LTC");
         Changed?.Invoke();
     }
@@ -1204,6 +1204,9 @@ public sealed class VenueControlRuntime : IDisposable
         if (State.Timecode.WallClock) return;
         _lastFrameAt = DateTimeOffset.Now;
         _lastIncoming = position;
+        // MTC and LTC carry standard frame rates; the venue clock still runs at the venue's own
+        // configured rate, so keep the chase clock's frame field aligned with that rate.
+        Timecode.SetFps(State.Timecode.Fps);
         var adjusted = position + TimeSpan.FromSeconds(State.Timecode.OffsetSeconds);
         Timecode.Update(adjusted, _lastFrameAt);
         // Drift stays visible. With chase on, a drift over half a second is corrected on the next
@@ -1273,6 +1276,7 @@ public sealed class VenueControlRuntime : IDisposable
             Changed?.Invoke();
             return;
         }
+        Timecode.SetFps(State.Timecode.Fps);
         Timecode.ReChase(_lastIncoming + TimeSpan.FromSeconds(State.Timecode.OffsetSeconds), DateTimeOffset.Now);
         Say($"TIMECODE · re-chased at {Timecode.PositionLabel}");
         Changed?.Invoke();
@@ -1282,6 +1286,7 @@ public sealed class VenueControlRuntime : IDisposable
     {
         State.Timecode.Source = source;
         State.Timecode.Enabled = source != TimecodeSource.None || State.Timecode.WallClock;
+        Timecode.SetFps(State.Timecode.Fps);
         if (source == TimecodeSource.Mtc && !Hub.TryOpenMidiInput(out var error) && error.Length > 0) Say(error);
         _venue.Store.Save();
         Say(State.Timecode.WallClock ? $"TIMECODE · following the real-world clock · {WallClockTimecode.Label(State.Timecode.TimeZoneId)}"

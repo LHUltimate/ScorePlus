@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -315,21 +315,30 @@ public static class ScorebugHtml
                 var remaining = Math.Clamp(item.IconVisitors ? state.AwayTimeouts : state.HomeTimeouts, 0, 12);
                 var total = Math.Clamp(Math.Max(remaining, item.IconVisitors ? state.AwayTimeoutLimit : state.HomeTimeoutLimit), 0, 12);
                 if (total == 0) return string.Empty;
-                var vertical = item.IconVertical ? " vertical" : string.Empty;
+                var verticalFlag = item.IconVertical;
+                var vertical = verticalFlag ? " vertical" : string.Empty;
                 var used = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var barOutline = IconOutline(item);
-                // An explicit px gap uses fixed spacing and keeps the bars inside the element;
-                // 0 keeps the original percentage spacing so older exports look unchanged.
-                var barSlot = (item.IconVertical ? Math.Max(1, item.Height) : Math.Max(1, item.Width)) / Math.Max(1, total);
-                var barMin = Math.Min(2, barSlot);
-                var barGap = item.IconGap > 0.001 && double.IsFinite(item.IconGap)
-                    ? Math.Min(Math.Clamp(item.IconGap, 0, 64), Math.Max(0, barSlot - barMin))
-                    : 0;
+                // Match the studio's timeout geometry: gap is between adjacent bars only, so
+                // widening the element adds the bigger gap without shrinking each bar.
+                var barCount = Math.Max(1, total);
+                var barExtent = Math.Max(1, verticalFlag ? item.Height : item.Width);
+                var barGap = TimeoutBarLayout.Gap(item, barCount, barExtent);
+                var barSize = TimeoutBarLayout.BarExtent(barCount, barExtent, barGap);
+                var barScale = Math.Clamp(double.IsFinite(item.IconScale) ? item.IconScale : 1, 0.25, 3);
+                var maxBarWidth = Math.Max(1, item.Width);
+                var maxBarHeight = Math.Max(1, item.Height);
+                var barCross = verticalFlag
+                    ? Math.Clamp(maxBarWidth * 0.62 * barScale, Math.Min(2, maxBarWidth), maxBarWidth)
+                    : Math.Clamp(maxBarHeight * 0.28 * barScale, Math.Min(2, maxBarHeight), maxBarHeight);
+                var barWidth = verticalFlag ? barCross : barSize;
+                var barHeight = verticalFlag ? barSize : barCross;
                 var barGapStyle = barGap > 0.001
-                    ? (item.IconVertical
-                        ? $"box-sizing:border-box;padding:{Num(barGap / 2)}px 0;row-gap:{Num(barGap)}px;column-gap:0;"
-                        : $"box-sizing:border-box;padding:0 {Num(barGap / 2)}px;gap:{Num(barGap)}px;")
+                    ? (verticalFlag
+                        ? $"box-sizing:border-box;row-gap:{Num(barGap)}px;column-gap:0;"
+                        : $"box-sizing:border-box;gap:{Num(barGap)}px;")
                     : string.Empty;
+                var barSizeStyle = $"flex:0 0 auto;width:{Num(barWidth)}px;height:{Num(barHeight)}px;";
                 var bars = new StringBuilder($"<div class=\"sp-bars{vertical}\" style=\"color:{color};--sp-used:{used};{barGapStyle}\">");
                 var usedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < total; i++)
@@ -338,8 +347,8 @@ public static class ScorebugHtml
                     // gather at, so the row can drain from the right or from the left.
                     var isUsed = usedFirst ? i < total - remaining : i >= remaining;
                     bars.Append(isUsed
-                        ? $"<span class=\"sp-bar used\" style=\"{barOutline}\"></span>"
-                        : $"<span class=\"sp-bar\" style=\"{barOutline}\"></span>");
+                        ? $"<span class=\"sp-bar used\" style=\"{barOutline}{barSizeStyle}\"></span>"
+                        : $"<span class=\"sp-bar\" style=\"{barOutline}{barSizeStyle}\"></span>");
                 }
                 bars.Append("</div>");
                 return bars.ToString();
@@ -356,18 +365,12 @@ public static class ScorebugHtml
                 if (totalPips == 0) return string.Empty;
                 var usedPips = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var pipOutline = IconOutline(item);
-                var pipSlot = Math.Max(1, item.Width) / Math.Max(1, totalPips);
-                var pipMin = Math.Min(2, pipSlot);
-                var pipGap = item.IconGap > 0.001 && double.IsFinite(item.IconGap)
-                    ? Math.Min(Math.Clamp(item.IconGap, 0, 64), Math.Max(0, pipSlot - pipMin))
-                    : 0;
-                var pipSize = Math.Clamp(pipSlot - pipGap, pipMin, 400);
-                var pipStyle = pipOutline + (pipGap > 0.001
-                    ? $"box-sizing:border-box;width:{Num(pipSize)}px;height:{Num(pipSize)}px;padding-top:0;flex:0 0 auto;"
-                    : string.Empty);
-                var dots = new StringBuilder(pipGap > 0.001
-                    ? $"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};box-sizing:border-box;padding:0 {Num(pipGap / 2)}px;gap:{Num(pipGap)}px;\">"
-                    : $"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};\">");
+                var pipCount = Math.Max(1, totalPips);
+                var pipExtent = Math.Max(1, item.Width);
+                var pipGap = TimeoutBarLayout.Gap(item, pipCount, pipExtent);
+                var pipSize = TimeoutBarLayout.BarExtent(pipCount, pipExtent, pipGap);
+                var pipStyle = pipOutline + $"flex:0 0 auto;box-sizing:border-box;width:{Num(pipSize)}px;height:{Num(pipSize)}px;padding-top:0;";
+                var dots = new StringBuilder($"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};box-sizing:border-box;flex-wrap:nowrap;gap:{Num(pipGap)}px;\">");
                 var dotsUsedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < totalPips; i++)
                 {

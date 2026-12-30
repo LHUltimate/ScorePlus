@@ -78,7 +78,10 @@ contract, so verify exact deployments before planning an integration.
 ### ScorePlus Stage 1 deliverables
 
 - Synchronized multi-camera recording with per-camera frame rate up to **240 fps**, 3-digit frame
-  fields (`:000`–`:239`), and venue timecode chase (MTC/LTC/wall clock). *(Delivered in b1.3.)*
+  fields (`:000`–`:239`), and venue timecode chase (MTC/LTC/wall clock). *(Delivered in b1.3;
+  Stage 1 completion made LTC parsing FPS-aware up to 240 fps with drop-frame support and aligned
+  the chase clock to the venue rate. Broadcast Core's venue display trims the extra leading zero
+  on three-digit frame fields.)*
 - **Replay Switch automatic clipping:** on-air start to off-air/clear, export a media file and add
   it to the replay library when Auto Clip is on. *(Delivered in b1.3; refined in Broadcast Core
   Stage 1 to track on-air spans across pauses and scrubs, snap spans to camera frames and export
@@ -99,13 +102,18 @@ contract, so verify exact deployments before planning an integration.
 - Reference clock and latency budget for each output path (camera to replay, replay to PGM, PGM to
   stream/videoboard). *(Delivered in Broadcast Core Stage 1 in the **Broadcast Core** window:
   venue timecode, editable genlock source, four persisted latency budgets and live readings from
-  capture age and last frame render time. Hops with no sensor show NOT MEASURED.)*
+  capture age and last frame render time. Hops with no sensor show NOT MEASURED; Stage 1
+  completion gates PGM → videoboard on an active venue channel/Program output, labels render-timer
+  readings as render proxies, and shows frame-clock distribution status as a software reference
+  only.)*
 
-**Stage 1 status (b1.3):** implemented and covered by build plus core tests. The Broadcast Core
-window and Control Room card were not visually inspected; mirror recording, pause/scrub Auto Clip
-and replay-controller profiles were not tested with live cameras or controller hardware. Stage 1
-still needs a full game recording with real cameras, timecode and a controller before Stage 2
-depends on it.
+**Stage 1 status (b1.3):** software deliverables are implemented and covered by build plus core
+tests, including the latest FPS-aware LTC/MTC drop-frame parsing, chase clock alignment, gated
+PGM → videoboard latency and frame-clock status line. The Broadcast Core window and Control Room
+card were not visually inspected; mirror recording, pause/scrub Auto Clip, replay-controller
+profiles and hardware genlock/black-burst distribution were not tested with live cameras,
+timecode sources or controller hardware. Stage 1 still needs a full game recording with real
+cameras, timecode and a controller before Stage 2 depends on it.
 
 ---
 

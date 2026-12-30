@@ -44,6 +44,7 @@ public sealed class BroadcastCoreWindow : Window
     readonly TextBox _warnMs = new();
     readonly TextBox _alarmMs = new();
     readonly TextBlock _genlockSummary = new();
+    readonly TextBlock _frameClockText = new();
     readonly StackPanel _clockList = new();
     readonly StackPanel _alarmList = new();
 
@@ -353,6 +354,12 @@ public sealed class BroadcastCoreWindow : Window
         _genlockSummary.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
         content.Children.Add(_genlockSummary);
 
+        _frameClockText.FontSize = 10;
+        _frameClockText.TextWrapping = TextWrapping.Wrap;
+        _frameClockText.Margin = new Thickness(0, 0, 0, 6);
+        _frameClockText.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
+        content.Children.Add(_frameClockText);
+
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -432,7 +439,7 @@ public sealed class BroadcastCoreWindow : Window
         }
 
         return Card("LATENCY BUDGET",
-            "Reference latency target for each output path, with the live measurement when the path reports one.", content);
+            "Reference latency target for each output path, with the live measurement when the path reports one. PGM → videoboard needs an active venue channel or program output, and graphics-frame readings are marked as render proxies.", content);
     }
 
     UIElement BuildRedundantSection()
@@ -632,14 +639,37 @@ public sealed class BroadcastCoreWindow : Window
         try
         {
             var runtime = VenueControlRuntime.Current;
-            _timecodeText.Text = runtime is not null
+            var label = runtime is not null
                 ? runtime.TimecodeAt()
                 : VenueTimecode.LabelAt(_venue.State.Timecode, null, DateTimeOffset.Now);
+            _timecodeText.Text = BroadcastTimecode(label);
         }
         catch
         {
             _timecodeText.Text = "--:--:--:--";
         }
+    }
+
+    /// <summary>
+    /// Broadcast Core shows the venue timecode without the extra leading zero on a three-digit
+    /// frame field: 00:00:00:005 becomes 00:00:00:05, while frames 100..239 keep three digits and
+    /// the normal two-digit field stays as HH:MM:SS:FF. The core VenueTimecode.Format rules stay
+    /// intact for recording and replay timecode.
+    /// </summary>
+    static string BroadcastTimecode(string label)
+    {
+        if (string.IsNullOrEmpty(label)) return label;
+        var text = label;
+        var suffix = "";
+        if (text.EndsWith(" AM", StringComparison.Ordinal) || text.EndsWith(" PM", StringComparison.Ordinal))
+        {
+            suffix = text[^3..];
+            text = text[..^3];
+        }
+        var colon = text.LastIndexOf(':');
+        if (colon >= 0 && text.Length - colon - 1 == 3 && text[colon + 1] == '0')
+            text = text[..(colon + 1)] + text[(colon + 2)..];
+        return text + suffix;
     }
 
     void RefreshClock()
@@ -667,6 +697,15 @@ public sealed class BroadcastCoreWindow : Window
         _genlockSummary.Text = readings.Count == 0
             ? "No cameras configured yet. Open Camera Settings from a camera to set its capture clock offset and mirror recording."
             : $"{BroadcastClockRules.Summary(readings)} · worst {BroadcastClockRules.Worst(readings)}";
+        var enabledChannels = _venue.State.Channels.Count(channel => channel.Enabled);
+        var outputPaths = settings.Destinations.Count(destination => destination.Enabled);
+        var syncGroups = _venue.State.SyncGroups.Count(group => group.Enabled);
+        _frameClockText.Text = $"Frame clock distribution · reference {settings.GenlockSource} · "
+            + $"{outputPaths} output path{(outputPaths == 1 ? "" : "s")} · "
+            + $"{enabledChannels} venue channel{(enabledChannels == 1 ? "" : "s")} · "
+            + $"{syncGroups} sync group{(syncGroups == 1 ? "" : "s")}"
+            + (outputPaths + enabledChannels == 0 ? " · no active outputs" : " · follows venue reference")
+            + " · software reference only, no hardware pulse output";
 
         _clockList.Children.Clear();
         if (readings.Count == 0)
@@ -864,17 +903,28 @@ public sealed class BroadcastCoreWindow : Window
         return worst;
     }
 
+    static bool HasActiveVideoboard(VenueEngine venue)
+    {
+        var state = venue.State;
+        if (state.Channels.Any(channel => channel.Enabled)) return true;
+        if (state.Broadcast.Destinations.Any(destination => destination.Enabled
+            && destination.Kind == BroadcastDestinationKind.Program)) return true;
+        return BroadcastHeadend.Shared.Outputs.Any(output => output.Kind == BroadcastDestinationKind.Program);
+    }
+
     static List<BroadcastLatencyReading> LatencyReadings(VenueEngine venue, MediaSession? session)
     {
         var settings = venue.State.Broadcast;
         var render = BroadcastHeadend.Shared.LastRenderMilliseconds;
         double? renderMeasured = double.IsFinite(render) && render > 0 ? render : null;
+        var headendRunning = BroadcastHeadend.Shared.IsRunning;
+        var boardActive = HasActiveVideoboard(venue);
         var measured = new Dictionary<BroadcastLatencyPath, double?>
         {
             [BroadcastLatencyPath.CameraToReplay] = WorstCaptureAgeMs(session),
             [BroadcastLatencyPath.ReplayToPgm] = session is { ReplayOnAir: true } ? renderMeasured : null,
-            [BroadcastLatencyPath.PgmToStream] = BroadcastHeadend.Shared.IsRunning ? renderMeasured : null,
-            [BroadcastLatencyPath.PgmToVideoboard] = renderMeasured
+            [BroadcastLatencyPath.PgmToStream] = headendRunning ? renderMeasured : null,
+            [BroadcastLatencyPath.PgmToVideoboard] = boardActive && headendRunning ? renderMeasured : null
         };
         var budgets = new Dictionary<BroadcastLatencyPath, double>
         {
@@ -885,8 +935,15 @@ public sealed class BroadcastCoreWindow : Window
         };
         var rows = new List<BroadcastLatencyReading>();
         foreach (var path in LatencyPaths)
-            rows.Add(BroadcastLatencyRules.Evaluate(path, BroadcastLatencyRules.DefaultLabel(path),
-                measured[path], budgets[path]));
+        {
+            // The headend's render timer is a graphics-frame measurement, not an encoder or
+            // propagation sensor. Mark the paths that rely on it so the reading is honest.
+            var usesRenderProxy = path is BroadcastLatencyPath.ReplayToPgm or BroadcastLatencyPath.PgmToStream
+                or BroadcastLatencyPath.PgmToVideoboard;
+            var label = BroadcastLatencyRules.DefaultLabel(path)
+                + (usesRenderProxy && measured[path] is not null ? " (render proxy)" : "");
+            rows.Add(BroadcastLatencyRules.Evaluate(path, label, measured[path], budgets[path]));
+        }
         return rows;
     }
 

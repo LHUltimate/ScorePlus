@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -4342,5 +4342,69 @@ public sealed class ScorebugCatalog
         Save();
         Changed?.Invoke();
         return true;
+    }
+}
+
+/// <summary>
+/// Shared geometry for timeout bars and dots. Gap is spacing between adjacent pieces only:
+/// <c>count * bar + (count - 1) * gap</c>. Increasing the gap therefore adds width/height to
+/// the element instead of silently shrinking its bars; the editor grows the element to match.
+/// </summary>
+public static class TimeoutBarLayout
+{
+    public const double MaxGap = 64;
+
+    /// <summary>How many timeouts the element draws: the larger of the team's limit and what remains.</summary>
+    public static int BarCount(GameState? state, ScorebugElement item)
+    {
+        var remaining = Math.Clamp(item.IconVisitors ? state?.AwayTimeouts ?? 5 : state?.HomeTimeouts ?? 5, 0, 12);
+        var limit = Math.Clamp(item.IconVisitors ? state?.AwayTimeoutLimit ?? 5 : state?.HomeTimeoutLimit ?? 5, 0, 12);
+        return Math.Clamp(Math.Max(remaining, limit), 1, 12);
+    }
+
+    public static bool IsVertical(ScorebugElement item) => item.Icon == ScorebugIcon.TimeoutBars && item.IconVertical;
+
+    /// <summary>The gap actually drawn for the element's current extent, clamped so bars still fit.</summary>
+    public static double Gap(ScorebugElement item, int count, double extent)
+    {
+        count = Math.Max(1, count);
+        extent = Math.Max(1, extent);
+        if (count <= 1) return 0;
+        var slot = extent / count;
+        var minimumBar = Math.Min(2, slot);
+        var requested = item.IconGap > 0.001 && double.IsFinite(item.IconGap)
+            ? Math.Clamp(item.IconGap, 0, MaxGap)
+            : Math.Max(1, slot * 0.16);
+        var maxGap = Math.Max(0, (extent - count * minimumBar) / (count - 1));
+        return Math.Clamp(requested, 0, Math.Min(MaxGap, maxGap));
+    }
+
+    /// <summary>The size of one bar (or dot) along the row/column after the gaps are taken out.</summary>
+    public static double BarExtent(int count, double extent, double gap)
+    {
+        count = Math.Max(1, count);
+        extent = Math.Max(1, extent);
+        var minimumBar = Math.Min(2, extent / count);
+        var size = (extent - Math.Max(0, count - 1) * Math.Max(0, gap)) / count;
+        return Math.Clamp(size, minimumBar, 400);
+    }
+
+    /// <summary>
+    /// How much wider (horizontal bars/dots) or taller (vertical bars) the element must become
+    /// when its gap changes so every bar keeps the size it had before. The editor applies this
+    /// automatically; the element can still be resized afterwards with its handle or size fields.
+    /// </summary>
+    public static double ExtraSizeForGapChange(GameState? state, ScorebugElement item, double newGap)
+    {
+        if (item.Icon is not (ScorebugIcon.TimeoutBars or ScorebugIcon.TimeoutDots)) return 0;
+        var count = BarCount(state, item);
+        if (count <= 1) return 0;
+        var vertical = IsVertical(item);
+        var extent = Math.Max(1, vertical ? item.Height : item.Width);
+        var oldGap = Gap(item, count, extent);
+        // 0 means auto gap: keep the current extent so the bars only get larger, never smaller.
+        if (newGap <= 0.001 || !double.IsFinite(newGap)) return 0;
+        var requested = Math.Clamp(newGap, 0, MaxGap);
+        return (count - 1) * (requested - oldGap);
     }
 }

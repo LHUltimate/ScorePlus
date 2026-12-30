@@ -5,6 +5,16 @@ working tree for the version below.
 
 ## b1.3
 
+### Game stats tab, replay source creation, timeout gap sizing and Stage 1 completion
+
+- **Broadcast Core timecode.** The venue timecode readout drops the extra leading zero from three-digit frame fields (`:005` → `:05`) while core 240 fps formatting stays `:000`–`:239`.
+- **Replay Switch sources.** Added **＋ ADD SOURCE** to the source wall header; it creates or updates a Feed Manager camera source (`cam:N`) in `feed-manager.json` so the new replay source persists and appears in the wall and destination pickers.
+- **Timeout bar gap.** Increasing `IconGap` now widens (or heightens, when vertical) the timeout element to preserve bar size instead of shrinking the bars; desktop render, HTML export and editor share `TimeoutBarLayout`, and manual resizing still works.
+- **Game stats tab.** The Stats desk has a new **GAME** tab beside **VISITORS** and **HOME** with current drive, plays, time of possession, score timeline, an Auto ON/OFF switch, manual Add Play entry (yards, air yards, yards after catch, passer/receiver/rusher, scoring options by sport), removal of plays/scores, and calculated team/player stats from recorded plays. Game analytics and history save with the game; auto tracking counts down/distance plays, switches possession drives, and Undo removes scores/timeline entries while possession time keeps running.
+- **Player calculated stats.** The roster player sheet gains a **CALCULATED** section (completion %, yards per attempt/catch/carry, passer rating, average YAC, sport-specific shooting/save/etc. formulas). The football preset adds **Yards after catch** and **Field goal attempts**.
+- **Stage 1 gaps closed.** FPS-aware LTC parsing up to 240 fps and drop-frame timecode fixes (LTC and MTC), chase clock fps alignment, videoboard latency gated on active videoboard/program output with render-proxy labels, and a frame-clock distribution status line (software reference/status only, no hardware pulse output). Hardware genlock/black-burst and live camera/timecode/controller tests remain open.
+- **Verification note.** Desktop and UiSmoke builds and core tests passed. The new Game tab, Add Play dialog, Replay Switch dialog and timeout editor were not visually inspected; hardware was not tested.
+
 ### Replay bottom fills, Camera Switch spacing and Broadcast Core fixes
 
 - **Replay Switch layout.** The fill cards are pinned at the bottom of the window, and the source wall takes the free space above with two full star-sized rows of eight source tiles so both rows fit without clipping.

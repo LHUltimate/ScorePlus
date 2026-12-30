@@ -376,6 +376,20 @@
             </DockPanel>
             <!-- Two columns, so a sport's twenty-odd stat columns fit the desk without scrolling. -->
             <UniformGrid x:Name="StatsHost" Columns="2" Margin="0,8,0,0" VerticalAlignment="Top"/>
+            <!-- Read-only stats worked out from the base values above (percentages, averages and ratings). -->
+            <Border x:Name="DerivedSection" Margin="0,12,0,0" Padding="8,6,8,8" CornerRadius="6"
+                    BorderThickness="1" Background="{DynamicResource RosterSurfaceBrush}"
+                    BorderBrush="{DynamicResource RosterBorderBrush}">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock x:Name="DerivedCountText" DockPanel.Dock="Right" FontSize="11"
+                             Foreground="{DynamicResource RosterMutedBrush}" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="DerivedTitle" Text="CALCULATED" FontSize="11" FontWeight="Bold"
+                             Foreground="{DynamicResource RosterMutedBrush}"/>
+                </DockPanel>
+                <UniformGrid x:Name="DerivedHost" Columns="2" Margin="0,6,0,0" VerticalAlignment="Top"/>
+              </StackPanel>
+            </Border>
             <TextBlock Text="ADD A STAT COLUMN" FontSize="10" FontWeight="Bold" Margin="0,12,0,2"
                        Foreground="{DynamicResource RosterMutedBrush}"/>
             <DockPanel Margin="0,2,0,0">
