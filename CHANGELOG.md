@@ -5,6 +5,13 @@ working tree for the version below.
 
 ## b1.3
 
+### Replay bottom fills, Camera Switch spacing and Broadcast Core fixes
+
+- **Replay Switch layout.** The fill cards are pinned at the bottom of the window, and the source wall takes the free space above with two full star-sized rows of eight source tiles so both rows fit without clipping.
+- **Camera Switch spacing.** The **FILLS** strip sits lower with extra margin and clipped camera-wall bounds, so it does not clip with the camera tiles.
+- **Broadcast Core.** Timecode now updates on its own 50 ms timer that only changes the timecode text; the heavier lists refresh every 1500 ms. The Replay Controller Profile picker shows the readable profile name instead of `Scoreboard.Core.ReplayControllerProfile`. Both timers stop on close.
+- **Verification note.** Desktop and UiSmoke builds passed. The new layouts, timecode smoothness and profile picker text were not visually tested.
+
 ### Replay source pages, direct destinations, timeout gaps and T-bar fix
 
 - **Replay Switch sources.** The wall is now a fixed 4×2 page of 8 tiles that always fits above the fill cards, so thumbnails no longer clip into the background. Source pages are separate from fill pages (prev/next + PAGE n / count), save as `SourcePage` in `replay-switch.json` and shared desk state, and stay put when fill pages change.

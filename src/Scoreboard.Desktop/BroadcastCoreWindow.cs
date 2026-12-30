@@ -32,7 +32,11 @@ public sealed class BroadcastCoreWindow : Window
     readonly VenueEngine _venue;
     readonly MediaSession? _session;
     readonly string _theme;
-    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(750) };
+    // The full refresh rebuilds the clock, latency, redundant and controller lists; the timecode
+    // itself ticks on a separate fast timer so the readout stays smooth instead of lagging
+    // behind the venue clock between full refreshes.
+    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    readonly DispatcherTimer _timecodeTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
 
     readonly TextBlock _timecodeText = new();
     readonly TextBlock _timecodeSourceText = new();
@@ -53,6 +57,13 @@ public sealed class BroadcastCoreWindow : Window
     readonly StackPanel _redundantList = new();
 
     readonly ComboBox _profilePicker = new();
+
+    /// <summary>The custom ComboBox template prints the selected item directly, so wrap each
+    /// ReplayControllerProfile in an item whose ToString is the readable profile name.</summary>
+    sealed record ProfileChoice(ReplayControllerProfile Profile)
+    {
+        public override string ToString() => string.IsNullOrWhiteSpace(Profile.Name) ? Profile.Id : Profile.Name;
+    }
     readonly TextBlock _profileNotes = new();
     readonly TextBlock _mappingText = new();
     readonly TextBlock _deviceSummary = new();
@@ -94,10 +105,13 @@ public sealed class BroadcastCoreWindow : Window
         ReplayControllerInput.Shared.StatusChanged += OnControllerStatus;
         _timer.Tick += (_, _) => RefreshAll();
         _timer.Start();
+        _timecodeTimer.Tick += (_, _) => RefreshTimecode();
+        _timecodeTimer.Start();
         Closed += (_, _) =>
         {
             _closed = true;
             _timer.Stop();
+            _timecodeTimer.Stop();
             _catalog.Changed -= OnCatalogueChanged;
             _engine.Changed -= OnCatalogueChanged;
             _venue.Changed -= OnCatalogueChanged;
@@ -442,12 +456,13 @@ public sealed class BroadcastCoreWindow : Window
         label.VerticalAlignment = VerticalAlignment.Center;
         profileRow.Children.Add(label);
         _profilePicker.MinHeight = 28;
-        _profilePicker.DisplayMemberPath = "Name";
         _profilePicker.ToolTip = "Button layout used by USB replay controllers";
         _profilePicker.SetResourceReference(Control.BackgroundProperty, "OperatorInputBrush");
         _profilePicker.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
         _profilePicker.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
-        _profilePicker.ItemsSource = ReplayControllerInput.Shared.Profiles;
+        _profilePicker.ItemsSource = ReplayControllerInput.Shared.Profiles
+            .Select(profile => new ProfileChoice(profile))
+            .ToList();
         _profilePicker.SelectionChanged += Profile_SelectionChanged;
         Grid.SetColumn(_profilePicker, 1);
         profileRow.Children.Add(_profilePicker);
@@ -609,21 +624,30 @@ public sealed class BroadcastCoreWindow : Window
         }
     }
 
-    void RefreshClock()
+    /// <summary>Fast, lightweight timecode tick: only the readout text changes here.</summary>
+    void RefreshTimecode()
     {
-        var settings = _venue.State.Broadcast;
-        var timecode = _venue.State.Timecode;
-        var runtime = VenueControlRuntime.Current;
+        if (_closed) return;
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshTimecode)); return; }
         try
         {
+            var runtime = VenueControlRuntime.Current;
             _timecodeText.Text = runtime is not null
                 ? runtime.TimecodeAt()
-                : VenueTimecode.LabelAt(timecode, null, DateTimeOffset.Now);
+                : VenueTimecode.LabelAt(_venue.State.Timecode, null, DateTimeOffset.Now);
         }
         catch
         {
             _timecodeText.Text = "--:--:--:--";
         }
+    }
+
+    void RefreshClock()
+    {
+        RefreshTimecode();
+        var settings = _venue.State.Broadcast;
+        var timecode = _venue.State.Timecode;
+        var runtime = VenueControlRuntime.Current;
         var source = !timecode.Enabled
             ? "Timecode off"
             : timecode.WallClock ? "Wall clock"
@@ -737,13 +761,12 @@ public sealed class BroadcastCoreWindow : Window
         _syncing = true;
         try
         {
-            var selectedId = (_profilePicker.SelectedItem as ReplayControllerProfile)?.Id ?? "";
+            var selectedId = (_profilePicker.SelectedItem as ProfileChoice)?.Profile.Id ?? "";
             if (!string.Equals(selectedId, active.Id, StringComparison.OrdinalIgnoreCase))
             {
-                var match = _profilePicker.Items.OfType<ReplayControllerProfile>().FirstOrDefault(profile =>
-                        string.Equals(profile.Id, active.Id, StringComparison.OrdinalIgnoreCase))
-                    ?? active;
-                _profilePicker.SelectedItem = match;
+                var match = _profilePicker.Items.OfType<ProfileChoice>().FirstOrDefault(choice =>
+                    string.Equals(choice.Profile.Id, active.Id, StringComparison.OrdinalIgnoreCase));
+                if (match is not null) _profilePicker.SelectedItem = match;
             }
         }
         finally { _syncing = false; }
@@ -767,7 +790,8 @@ public sealed class BroadcastCoreWindow : Window
 
     void Profile_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_syncing || _profilePicker.SelectedItem is not ReplayControllerProfile profile) return;
+        if (_syncing || _profilePicker.SelectedItem is not ProfileChoice choice) return;
+        var profile = choice.Profile;
         ReplayControllerInput.Shared.SelectProfile(profile.Id);
         RefreshController();
         SetStatus($"REPLAY CONTROLLERS · {profile.Name} selected");

@@ -367,7 +367,9 @@ public sealed class CameraSwitchWindow : Window
 
     UIElement BuildFillPageStrip()
     {
-        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        // Keep the FILLS strip clear of the camera wall: the extra top margin drops it below
+        // the last camera row so tile content cannot visually touch or clip into its buttons.
+        var row = new DockPanel { Margin = new Thickness(0, 14, 0, 6) };
         var label = new TextBlock
         {
             Text = "FILLS", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid("#8DEBCB"),
@@ -411,11 +413,12 @@ public sealed class CameraSwitchWindow : Window
         stack.Children.Add(head);
 
         _multiview.Height = 286;
-        _multiview.Margin = new Thickness(0, 0, 0, 8);
+        _multiview.Margin = new Thickness(0, 0, 0, 10);
+        _multiview.ClipToBounds = true;
         var wall = new Border
         {
             Background = Solid("#050505"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(4), Child = _multiview
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(4), ClipToBounds = true, Child = _multiview
         };
         stack.Children.Add(wall);
 

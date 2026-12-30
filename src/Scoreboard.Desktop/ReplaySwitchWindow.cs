@@ -1001,13 +1001,14 @@ public sealed class ReplaySwitchWindow : Window
 
     UIElement BuildStage()
     {
-        // A grid, not a stack: the source wall owns exactly two fixed rows, so eight tiles always
-        // fit inside their own cells and the two fill cards keep their full thumbnail height below.
+        // A grid, not a stack: the source wall takes all free height above and always shows two
+        // full rows of four tiles, while the fill cards sit pinned at the bottom of the window.
+        // The fill cards can never squeeze or overlap the source rows.
         var stack = new Grid { Margin = new Thickness(0, 0, 10, 0) };
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2 * WallTileHeight + 2 * WallTileGap) });
-        stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 });
+        stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 2 * WallTileHeight + 2 * WallTileGap });
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var head = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 2) };
         head.Children.Add(Section("REPLAY SOURCES"));
         var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -1046,16 +1047,16 @@ public sealed class ReplaySwitchWindow : Window
         for (var column = 0; column < 4; column++)
             _wall.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var row = 0; row < 2; row++)
-            _wall.RowDefinitions.Add(new RowDefinition { Height = new GridLength(WallTileHeight) });
-        _wall.Margin = new Thickness(0, 0, 0, 4);
+            _wall.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = WallTileHeight });
+        _wall.Margin = new Thickness(0, 0, 0, 6);
         _wall.ClipToBounds = true;
         Grid.SetRow(_wall, 2);
         stack.Children.Add(_wall);
 
         _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
         _fillMonitors.ColumnDefinitions.Add(new ColumnDefinition());
-        _fillMonitors.Margin = new Thickness(0, 2, 0, 0);
-        _fillMonitors.VerticalAlignment = VerticalAlignment.Top;
+        _fillMonitors.Margin = new Thickness(0, 8, 0, 0);
+        _fillMonitors.VerticalAlignment = VerticalAlignment.Bottom;
         Grid.SetRow(_fillMonitors, 3);
         stack.Children.Add(_fillMonitors);
         ShowFillPage();
@@ -1581,25 +1582,32 @@ public sealed class ReplaySwitchWindow : Window
     {
         var card = new Border
         {
-            Height = WallTileHeight - WallTileGap, Margin = new Thickness(WallTileGap / 2), ClipToBounds = true,
+            MinHeight = WallTileHeight - WallTileGap, Margin = new Thickness(WallTileGap / 2), ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
             CornerRadius = new CornerRadius(6), Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"),
             BorderThickness = new Thickness(1), Cursor = System.Windows.Input.Cursors.Hand, Tag = source.Name,
             ToolTip = $"{source.Name}\nCamera: {source.CameraLabel}\nDirect destination: {source.OutputTag}"
                 + (source.IsMaster ? "\nMaster feed · drives its full-display master channel" : "")
         };
-        var stack = new StackPanel { ClipToBounds = true };
+        var stack = new Grid { ClipToBounds = true };
+        stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var picture = new Image { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, ClipToBounds = true };
         var frame = new Border
         {
-            Background = Solid("#080808"), Height = 40, Child = picture, ClipToBounds = true,
+            Background = Solid("#080808"), MinHeight = 38, Child = picture, ClipToBounds = true,
             CornerRadius = new CornerRadius(4, 4, 0, 0)
         };
+        Grid.SetRow(frame, 0);
         stack.Children.Add(frame);
-        stack.Children.Add(new TextBlock
+        var nameText = new TextBlock
         {
             Text = source.Name, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB"),
             Margin = new Thickness(6, 2, 6, 0), TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        };
+        Grid.SetRow(nameText, 1);
+        stack.Children.Add(nameText);
         var prefix = source.IsMaster ? $"MASTER · {source.OutputTag}" : source.CameraLabel;
         var depth = _booth?.CameraDepth(source.CameraIndex) ?? 0;
         var depthText = new TextBlock
@@ -1609,6 +1617,7 @@ public sealed class ReplaySwitchWindow : Window
             Margin = new Thickness(6, 0, 6, 1), TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = $"{source.CameraLabel} · rewindable footage"
         };
+        Grid.SetRow(depthText, 2);
         stack.Children.Add(depthText);
         _tileDepths.Add((source.CameraIndex, depthText, prefix));
         card.Child = stack;
