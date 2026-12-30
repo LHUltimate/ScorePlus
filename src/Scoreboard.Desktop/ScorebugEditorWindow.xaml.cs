@@ -2251,7 +2251,7 @@ public partial class ScorebugEditorWindow : Window
             +$"{item.Foreground}:{item.ForegroundSource}:{item.Background}:{item.BackgroundSource}:"
             +$"{item.BackgroundColor2}:{item.BackgroundSource2}:{item.BackgroundGradient}:{item.TransparentBackground}:"
             +$"{item.Opacity}:{item.TextOpacity}:{item.BackgroundOpacity}:{item.BorderOpacity}:"
-            +$"{item.BorderThickness}:{item.BorderColor}:{item.BorderSource}:{item.Icon}:{item.IconScale}:{item.IconVertical}:{item.IconRounded}:{item.IconTimeoutFromRight}:{item.PeriodFormat}:{item.PeriodLowercase}:{item.TimecodeFormat}:{item.GameClockFinalStyle}:{item.IconRotation}:"
+            +$"{item.BorderThickness}:{item.BorderColor}:{item.BorderSource}:{item.Icon}:{item.IconScale}:{item.IconGap}:{item.IconVertical}:{item.IconRounded}:{item.IconTimeoutFromRight}:{item.PeriodFormat}:{item.PeriodLowercase}:{item.TimecodeFormat}:{item.GameClockFinalStyle}:{item.IconRotation}:"
             +$"{item.IconFillColor}:{item.IconFillSource}:{item.IconBorderThickness}:{item.IconBorderColor}:{item.IconBackground}:{item.IconOpacity}:{item.IconUsedColor}:{item.GameClockLeadingZero}:{item.ClockDecimals}:"
             +$"{item.Animation}:{item.MotionAnimation?.Id}:{item.MotionTransition?.Id}:{item.TransitionShrink}:{item.TransitionJumpHeight}:{item.TransitionJumpDirection}:"
             +$"{item.Shape}:{item.CornerRadius}:{item.Visible}:{item.LogoSide}:{item.ImagePath}:"
@@ -2920,7 +2920,7 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,TextScaleXInput,TextScaleYInput,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,GameClockFinalInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,TextScaleXInput,TextScaleYInput,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,GameClockFinalInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconGapInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
@@ -3026,6 +3026,7 @@ public partial class ScorebugEditorWindow : Window
             IconOffsetYInput.Text=e.IconOffsetY.ToString("0.##");
             IconColorInput.Text=e.IconColor;
             IconScaleInput.Text=Math.Clamp(e.IconScale,0.25,3).ToString("0.##");
+            IconGapInput.Text=Math.Clamp(double.IsFinite(e.IconGap)?e.IconGap:0,0,64).ToString("0.##");
             IconFillInput.Text=e.IconFillColor;
             IconFillSourceInput.SelectedItem=ColorSources.FirstOrDefault(c=>c.Source==e.IconFillSource)??ColorSources[0];
             TextShadowInput.IsChecked=e.TextShadow;
@@ -3631,6 +3632,8 @@ public partial class ScorebugEditorWindow : Window
         var periodLowercase=PeriodLowercaseInput.IsChecked==true;
         var iconScaleOk=double.TryParse(IconScaleInput.Text,out var iconScale);
         iconScale=Math.Clamp(iconScaleOk?iconScale:1,0.25,3);
+        var iconGapOk=double.TryParse(IconGapInput.Text,out var iconGapRaw);
+        var iconGap=Math.Clamp(iconGapOk&&double.IsFinite(iconGapRaw)?iconGapRaw:0,0,64);
         var iconBorderWidthOk=double.TryParse(IconBorderWidthInput.Text,out var iconBorderWidthRaw);
         var iconBorderWidth=Math.Clamp(iconBorderWidthOk?iconBorderWidthRaw:0,0,40);
         var iconBorderColor=IconBorderColorInput.Text.Trim();
@@ -3702,6 +3705,7 @@ public partial class ScorebugEditorWindow : Window
             &&Math.Abs(item.IconOpacity-iconOpacity)<0.001
             &&(icon!=ScorebugIcon.Custom||string.Equals(item.CustomIconId,(IconCustomInput.SelectedItem as CustomIconChoice)?.Icon.Id,StringComparison.OrdinalIgnoreCase))
             &&(!iconScaleOk||Math.Abs(item.IconScale-iconScale)<0.001)
+            &&(!iconGapOk||Math.Abs(item.IconGap-iconGap)<0.001)
             &&string.Equals(item.IconToken,iconToken,StringComparison.Ordinal)
             &&(!iconColorOk||string.Equals(item.IconColor,iconColor,StringComparison.OrdinalIgnoreCase))
             &&(!iconOffsetXOk||Math.Abs(item.IconOffsetX-iconOffsetX)<0.001)
@@ -3811,6 +3815,7 @@ public partial class ScorebugEditorWindow : Window
         if(iconOffsetXOk&&Math.Abs(item.IconOffsetX-iconOffsetX)>0.001)Group(t=>t.IconOffsetX=iconOffsetX);
         if(iconOffsetYOk&&Math.Abs(item.IconOffsetY-iconOffsetY)>0.001)Group(t=>t.IconOffsetY=iconOffsetY);
         if(iconScaleOk&&Math.Abs(item.IconScale-iconScale)>0.001)Group(t=>t.IconScale=iconScale);
+        if(iconGapOk&&Math.Abs(item.IconGap-iconGap)>0.001)Group(t=>t.IconGap=iconGap);
         if(iconFillOk&&!string.Equals(item.IconFillColor,iconFillText,StringComparison.OrdinalIgnoreCase))Group(t=>t.IconFillColor=iconFillText);
         if(iconFillSource is not null&&item.IconFillSource!=iconFillSource)Group(t=>t.IconFillSource=iconFillSource.Value);
         if(font is not null&&item.FontFamily!=font)Group(t=>t.FontFamily=font);
@@ -3962,6 +3967,7 @@ public partial class ScorebugEditorWindow : Window
                 if(iconOffsetXOk)target.IconOffsetX=iconOffsetX;
                 if(iconOffsetYOk)target.IconOffsetY=iconOffsetY;
                 if(iconScaleOk)target.IconScale=iconScale;
+                if(iconGapOk)target.IconGap=iconGap;
                 if(iconFillOk)target.IconFillColor=iconFillText;
                 if(iconFillSource is not null)target.IconFillSource=iconFillSource.Value;
                 target.TextShadow=shadowOn;

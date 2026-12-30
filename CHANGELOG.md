@@ -5,6 +5,15 @@ working tree for the version below.
 
 ## b1.3
 
+### Replay source pages, direct destinations, timeout gaps and T-bar fix
+
+- **Replay Switch sources.** The wall is now a fixed 4×2 page of 8 tiles that always fits above the fill cards, so thumbnails no longer clip into the background. Source pages are separate from fill pages (prev/next + PAGE n / count), save as `SourcePage` in `replay-switch.json` and shared desk state, and stay put when fill pages change.
+- **Direct destinations.** Camera Switch lists raw capture cameras (live previews, 8 per page, migrated slots) and each fill picks a direct source or Feed Manager feed destination. Replay Switch fill pickers also list sources and feeds directly; the indirect Default/assigned-source row is gone. Regular feeds use their feed name, master feeds drive MASTER A/B, GLOBAL stays GLOBAL, and PGM feeds are excluded from Camera Switch destinations. Take/Cut, copy/paste and saved desk state use the direct destination; camera routing still drives displays/channels without replacing the chosen destination.
+- **Timeout gap in pixels.** `ScorebugElement.IconGap` (0 = old automatic gap) sets the space between timeout bars/dots; Display Studio/Editor offers **Gap between timeout bars (px · 0 = auto)**, and the desktop render and HTML export use the same clamped px gap.
+- **T-bar crossfade.** The switcher T-bar now reads Live Switch's shared preview display/layout, blends only canvases drawing that display's live layout, and on completion publishes the Live Switch preview layout on that display as a direct Cut while making the old live layout the new Live Switch preview. Other displays no longer fade, and the previous layout stays on air.
+- **Cleanup.** Removed the top-row hardware icon beside **Save Game** and deleted the old `docs/roadmap.md` (kept `docs/broadcast-roadmap.md`).
+- **Verification note.** Builds and core tests passed. The UI, camera hardware, thumbnails, timeout rendering, T-bar crossfade and release artifacts were not visually or physically tested.
+
 ### Source-driven Live Clips / Camera Switch / Replay Switch, on-air images and Multiview replay timecode
 
 - **Live Clips lists sources.** The disk clip wall is replaced by Feed Manager source tiles (built-ins, feeds, custom sources, library/route/layout sources); a tile loads the media or camera assigned to that source, and empty sources remain visible. A fill's SOURCE dropdown defaults to the assigned source; changing it off Default overrides the take's source. Master feeds map to MASTER A/B and GLOBAL still plays in every ordinary source. The DRAW, STILL… and EXPORT ANNOTATED controls are removed.

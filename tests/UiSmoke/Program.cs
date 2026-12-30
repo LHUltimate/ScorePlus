@@ -8316,8 +8316,11 @@ internal static class Program
             if (!FindAll<Button>(cameraSwitch).Any(button => (button.ToolTip as string ?? "").StartsWith("Routing ·", StringComparison.Ordinal)))
                 throw new Exception("FAIL: Camera Switch does not offer a routing control on its camera tiles");
             if (cameraSwitch.OutputTagBox is not ComboBox cameraTagBox
-                || !cameraTagBox.Items.Cast<object>().Any(item => (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal)))
-                throw new Exception("FAIL: Camera Switch does not offer a Default output tag");
+                || !cameraTagBox.Items.Cast<object>().Any(item =>
+                    (item.ToString() ?? "").StartsWith("SOURCE ·", StringComparison.Ordinal)
+                    || (item.ToString() ?? "").StartsWith("FEED ·", StringComparison.Ordinal))
+                || cameraTagBox.Items.Cast<object>().Any(item => (item.ToString() ?? "").StartsWith("Default", StringComparison.Ordinal)))
+                throw new Exception("FAIL: Camera Switch does not offer direct source and feed destinations");
             if (cameraSwitch.FillATagBox is not ComboBox || cameraSwitch.FillBTagBox is not ComboBox
                 || ReferenceEquals(cameraSwitch.FillATagBox, cameraSwitch.FillBTagBox))
                 throw new Exception("FAIL: Camera Switch does not have separate Fill A and Fill B tag pickers");
@@ -8359,9 +8362,8 @@ internal static class Program
                 throw new Exception("FAIL: a routed camera did not re-point its chosen venue channel");
             if (routeVenue.State.Channels.First(channel => channel.Id == routeChannelB.Id).CameraIndex == 0)
                 throw new Exception("FAIL: a routed camera leaked onto a channel it was not routed to");
-            if (!routeSession.LiveCameras.Any(camera => camera.Tag.Contains("Ads", StringComparison.Ordinal)
-                && camera.Tag.Contains("Highlights", StringComparison.Ordinal)))
-                throw new Exception("FAIL: a routed camera did not carry its chosen tags");
+            if (!routeSession.LiveCameras.Any(camera => string.Equals(camera.Tag, "Camera", StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("FAIL: a camera take did not go directly to its chosen source destination");
             FindAll<Button>(cameraSwitch).First(button => (button.Content as string) == "RETURN TO LIVE")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Pump(TimeSpan.FromMilliseconds(120));
@@ -8415,7 +8417,7 @@ internal static class Program
                     throw new Exception("FAIL: Stream Studio did not accept an explicitly located ffmpeg");
             }
             finally { try { File.Delete(fakeFfmpeg); } catch { } }
-            Console.WriteLine("PASS: Camera Switch routes each camera to any displays, channels and tags, pages and reorders its sources, and opens on the darker background");
+            Console.WriteLine("PASS: Camera Switch lists cameras, takes them directly to a chosen source or feed, routes displays and channels, pages and reorders its cameras, and opens on the darker background");
             if (liveSwitch.FindName("ReturnProgramButton") is not Button)
                 throw new Exception("FAIL: Vision has no return-to-layout control");
             liveSwitch.Close();

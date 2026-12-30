@@ -141,6 +141,22 @@ public sealed class ProgramSelection
         Changed?.Invoke();
     }
 
+    /// <summary>Stages one layout for a named display without links or moving the preview display.
+    /// The switcher T-bar uses this to leave the layout that was live waiting in that display's
+    /// preview after a throw completes.</summary>
+    public bool SelectLayoutForDisplay(string? displayId, int index)
+    {
+        var display = _catalog.FindDisplay(displayId);
+        if (display is null || display.Layouts.Count == 0) return false;
+        var next = Math.Clamp(index, 0, display.Layouts.Count - 1);
+        var layoutId = display.Layouts[next].Id;
+        if (_staged.TryGetValue(display.Id, out var current)
+            && string.Equals(current, layoutId, StringComparison.OrdinalIgnoreCase)) return false;
+        _staged[display.Id] = layoutId;
+        Changed?.Invoke();
+        return true;
+    }
+
     /// <summary>Follows this display's link chain, once per display, so a link loop cannot spin.</summary>
     void FollowLinks(string displayId, int layoutIndex)
     {

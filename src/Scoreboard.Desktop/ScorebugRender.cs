@@ -2845,13 +2845,23 @@ public sealed class ScorebugIconView : Grid
             // others disappear, exactly like a row of used-timeout pips.
             var slots = Math.Max(1, count);
             var slot = (vertical ? Math.Max(1, _item.Height) : Math.Max(1, _item.Width)) / slots;
-            var gap = Math.Max(1, slot * 0.16);
+            // IconGap is the space between adjacent bars/dots in pixels; 0 keeps the old automatic
+            // slot-based gap. Clamp the gap so each bar keeps at least 1–2 px and never leaves
+            // the element, even if the operator types a gap larger than a slot.
+            var minimumBar = Math.Min(2, slot);
+            var requestedGap = _item.IconGap > 0.001 && double.IsFinite(_item.IconGap)
+                ? Math.Clamp(_item.IconGap, 0, 64)
+                : Math.Max(1, slot * 0.16);
+            var gap = Math.Clamp(requestedGap, 0, Math.Max(0, slot - minimumBar));
+            var mainSize = Math.Clamp(slot - gap, minimumBar, 400);
+            var maxWidth = Math.Max(1, _item.Width);
+            var maxHeight = Math.Max(1, _item.Height);
             var width = vertical
-                ? Math.Clamp(Math.Max(1, _item.Width) * 0.62 * scale, 2, Math.Max(2, _item.Width))
-                : Math.Clamp(slot - gap, 2, 400);
+                ? Math.Clamp(maxWidth * 0.62 * scale, Math.Min(2, maxWidth), maxWidth)
+                : mainSize;
             var thickness = vertical
-                ? Math.Clamp(slot - gap, 2, 400)
-                : Math.Clamp(Math.Max(1, _item.Height) * 0.28 * scale, 2, Math.Max(2, _item.Height));
+                ? mainSize
+                : Math.Clamp(maxHeight * 0.28 * scale, Math.Min(2, maxHeight), maxHeight);
             var barBrush = ScorebugRender.ParseBrush(foreground);
             var usedBrush = ScorebugRender.ParseBrush(_item.IconUsedColor);
             var usedCount = Math.Max(0, count - remaining);

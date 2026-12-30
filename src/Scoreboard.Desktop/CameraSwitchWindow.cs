@@ -126,6 +126,9 @@ public sealed class CameraSwitchWindow : Window
     }
     sealed record TileState(SourceItem Item, Border ABadge, Border BBadge, Button RouteButton);
     sealed record SlotChoice(string Path, string Label) { public override string ToString() => Label; }
+    /// <summary>One direct destination row: a Feed Manager feed or a source name. Value is the
+    /// source/tag the camera is taken to; master feeds map to their MASTER A/B channel.</summary>
+    sealed record DestinationChoice(string Value, string Label) { public override string ToString() => Label; }
 
     static Brush Solid(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
 
@@ -184,7 +187,7 @@ public sealed class CameraSwitchWindow : Window
         titles.Children.Add(new TextBlock { Text = "LIVE CAMERA SWITCH", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB") });
         titles.Children.Add(new TextBlock
         {
-            Text = "Source switching · eight Feed Manager sources per page · Fill A/B preview · TAKE to programme. Each source resolves its assigned camera or media item; camera sources can route to any displays or venue channels. Click to load the target fill; double-click to load and take.",
+            Text = "Camera switching · eight cameras per page · Fill A/B preview · TAKE a camera directly to a chosen feed or source. Cameras can still route to displays and venue channels. Click to load the target fill; double-click to load and take.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
         header.Children.Add(titles);
@@ -265,7 +268,7 @@ public sealed class CameraSwitchWindow : Window
     public ComboBox FillDTagBox => _fillTagBoxes[3];
     public ComboBox FillTagBoxFor(int fill) => _fillTagBoxes[Math.Clamp(fill, 0, FillCount - 1)];
     public ComboBox TransitionBox => _transitionBox;
-    public int CameraTileCount => _cameraPanel.Children.Count;
+    public int CameraTileCount => _sourceOrder.Count;
     public int MultiviewTileCount => _multiview.Children.Count;
     public string? TargetChannel => FillLetter(_target);
     public string? FillALabel => _entries[0]?.Label;
@@ -317,8 +320,8 @@ public sealed class CameraSwitchWindow : Window
             if (_fillTagBoxes[fill].Parent is Panel oldParent) oldParent.Children.Remove(_fillTagBoxes[fill]);
         }
         _fillTagPanel.Children.Clear();
-        AddFillTagPicker(_fillTagPanel, $"OUTPUT SOURCE · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
-        AddFillTagPicker(_fillTagPanel, $"OUTPUT SOURCE · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
+        AddFillTagPicker(_fillTagPanel, $"DESTINATION · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
+        AddFillTagPicker(_fillTagPanel, $"DESTINATION · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
         RebuildFillPageStrip();
         if (selectTarget || _target / FillsPerPage != _fillPage) _target = first;
         RefreshFillChrome();
@@ -385,16 +388,16 @@ public sealed class CameraSwitchWindow : Window
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
         var title = new StackPanel();
         title.Children.Add(Section("CAMERA MULTIVIEW"));
-        title.Children.Add(new TextBlock { Text = "Eight sources per page · red = programme · green = target fill", FontSize = 10, Foreground = Solid("#7C8A9C") });
+        title.Children.Add(new TextBlock { Text = "Eight cameras per page · red = programme · green = target fill", FontSize = 10, Foreground = Solid("#7C8A9C") });
         head.Children.Add(title);
         var nav = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var up = new Button { Content = "↑", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Move the selected source earlier" };
+        var up = new Button { Content = "↑", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Move the selected camera earlier" };
         up.Click += (_, _) => MoveSlot(-1);
-        var down = new Button { Content = "↓", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(2, 0, 8, 0), ToolTip = "Move the selected source later" };
+        var down = new Button { Content = "↓", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(2, 0, 8, 0), ToolTip = "Move the selected camera later" };
         down.Click += (_, _) => MoveSlot(1);
-        var prev = new Button { Content = "‹", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Previous page of sources" };
+        var prev = new Button { Content = "‹", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Previous page of cameras" };
         prev.Click += (_, _) => ChangePage(-1);
-        var next = new Button { Content = "›", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Next page of sources" };
+        var next = new Button { Content = "›", MinWidth = 26, Padding = new Thickness(6, 2, 6, 2), ToolTip = "Next page of cameras" };
         next.Click += (_, _) => ChangePage(1);
         nav.Children.Add(up);
         nav.Children.Add(down);
@@ -484,10 +487,10 @@ public sealed class CameraSwitchWindow : Window
             FontSize = 10, Foreground = Solid("#7C8A9C"), TextWrapping = TextWrapping.Wrap
         });
         stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
-        stack.Children.Add(Section("SOURCE SLOTS"));
+        stack.Children.Add(Section("CAMERA SLOTS"));
         stack.Children.Add(new TextBlock
         {
-            Text = "Choose which source sits in each of the eight slots. ↑/↓ reorders the selected source; ‹ › page the wall.",
+            Text = "Choose which camera sits in each of the eight slots. ↑/↓ reorders the selected camera; ‹ › page the wall.",
             FontSize = 9, Foreground = Solid("#7C8A9C"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 5)
         });
         stack.Children.Add(_slotPanel);
@@ -507,7 +510,7 @@ public sealed class CameraSwitchWindow : Window
         stack.Children.Add(Section("QUICK GUIDE"));
         stack.Children.Add(new TextBlock
         {
-            Text = "1 · Pick Fill A or Fill B as the target.\n2 · Click a source to load its assigned camera or media item into that fill.\n3 · TAKE puts that fill on programme.\n4 · The other fill stays ready as preview. The fill SOURCE dropdown overrides the assigned source when not on Default; GLOBAL plays in every source and MASTER A/B drive their master channels.",
+            Text = "1 · Pick Fill A or Fill B as the target.\n2 · Click a camera to load it into that fill.\n3 · Choose the fill's destination: a source or Feed Manager feed.\n4 · TAKE sends that camera directly to the chosen source or feed. GLOBAL plays in every video source and master feeds drive MASTER A/B.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, LineHeight = 18
         });
         card.Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -559,7 +562,7 @@ public sealed class CameraSwitchWindow : Window
             }
         };
         stack.Children.Add(picture);
-        state.Text = "No source loaded";
+        state.Text = "No camera loaded";
         stack.Children.Add(state);
         stack.Children.Add(_fillTimecodes[fill]);
         var take = new Button { Content = $"TAKE {title}", MinHeight = 30, Margin = new Thickness(0, 6, 0, 0) };
@@ -599,16 +602,11 @@ public sealed class CameraSwitchWindow : Window
         var sources = _sourceOrder.Where(item => item.Entry is not null).ToList();
         if (sources.Count == 0)
         {
-            _status.Text = "No sources with media on the wall yet. Assign media to a source in Feed Manager.";
+            _status.Text = "No cameras on the wall yet. Add a camera in Media or connect one and reopen Camera Switch.";
             return;
         }
         var entry = _entries[_target];
-        var sourceName = _fillSources[_target];
-        var current = entry is null ? -1 : sources.FindIndex(item =>
-            SamePath(item.Entry!, entry.Path)
-            && (string.IsNullOrWhiteSpace(sourceName) || string.Equals(item.Source, sourceName, StringComparison.OrdinalIgnoreCase)));
-        if (current < 0 && entry is not null)
-            current = sources.FindIndex(item => SamePath(item.Entry!, entry.Path));
+        var current = entry is null ? -1 : sources.FindIndex(item => SamePath(item.Entry!, entry.Path));
         var next = current < 0 ? 0 : (current + delta + sources.Count) % sources.Count;
         Load(sources[next].Entry!, _target, sources[next].Source);
     }
@@ -635,10 +633,11 @@ public sealed class CameraSwitchWindow : Window
         RefreshRouteSummary();
         RefreshOutputTags();
         NotifyShared();
-        _status.Text = $"Loading sources into FILL {FillLetter(_target)}. Click a source, or double-click to take it straight to programme.";
+        _status.Text = $"Loading cameras into FILL {FillLetter(_target)}. Click a camera, or double-click to take it straight to its destination.";
     }
 
-    /// <summary>Keeps every fill tag picker current: each shows its own remembered tag, or Default.</summary>
+    /// <summary>Keeps every fill destination picker current: each shows a direct Feed Manager feed
+    /// or source, defaulting to the loaded camera's own source until the operator picks another.</summary>
     void RefreshOutputTags()
     {
         _tagLoading = true;
@@ -651,18 +650,19 @@ public sealed class CameraSwitchWindow : Window
 
     void FillFillTagBox(ComboBox box, MediaEntry? entry, int fill)
     {
-        var assigned = entry is null ? null : AssignedTag(entry, fill);
-        var defaultLabel = entry is null
-            ? "Default · source's assigned source"
-            : $"Default · {MediaLibrary.NormalizeTag(assigned ?? entry.Tag ?? "Camera")}";
-        MediaTagPicker.Fill(box, _session, defaultLabel, FillTag(fill));
-        box.IsEnabled = true;
+        var current = EffectiveDestination(fill, entry);
+        var choices = BuildDestinationChoices(current);
+        box.ItemsSource = choices;
+        box.IsEnabled = choices.Count > 0;
+        box.SelectedItem = current is null
+            ? choices.FirstOrDefault()
+            : choices.FirstOrDefault(choice => string.Equals(choice.Value, current, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
         box.ToolTip = entry is null
-            ? $"Which scorebug video source Fill {FillLetter(fill)} takes to. Default uses the loaded source's assigned source."
-            : $"Which scorebug video source Fill {FillLetter(fill)} takes to. Default uses {MediaLibrary.NormalizeTag(assigned ?? entry.Tag ?? "Camera")}; choosing another row overrides it for this fill. GLOBAL plays in every source and MASTER A/B drive their master channels.";
+            ? $"The source or Feed Manager feed Fill {FillLetter(fill)} takes its camera to. Choose a destination, then load a camera."
+            : $"The source or Feed Manager feed Fill {FillLetter(fill)} sends {entry.Label} to directly. GLOBAL plays in every video source; master feeds drive MASTER A/B.";
     }
 
-    /// <summary>The tag stored for a fill, or null when that fill follows the camera's own/route tag.</summary>
+    /// <summary>The direct destination stored for a fill, or null when it follows the camera's own source.</summary>
     string? FillTag(int fill)
     {
         var raw = _preferences.GetCameraFillTag(fill) ?? "";
@@ -671,69 +671,80 @@ public sealed class CameraSwitchWindow : Window
 
     void FillTagChanged(int fill, ComboBox box)
     {
-        if (_tagLoading || box.SelectedItem is not MediaTagChoice choice) return;
-        var saved = choice.Tag is null ? "" : MediaLibrary.NormalizeTag(choice.Tag);
+        if (_tagLoading || box.SelectedItem is not DestinationChoice choice) return;
+        var saved = ResolveOutputSource(choice.Value);
         _preferences.SetCameraFillTag(fill, saved);
         try { PreferencesStore.Save(_preferences); } catch { }
         var entry = _entries[fill];
-        if (entry is null)
-        {
-            var shown = choice.Tag is null ? "Default (the loaded source's assigned source)" : saved;
-            _status.Text = $"FILL {FillLetter(fill)} output source set to {shown}. Load a source to take this fill to that source.";
-        }
-        else
-        {
-            var tag = MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag);
-            _status.Text = $"{entry.Label} in FILL {FillLetter(fill)} will take to source {tag}.";
-        }
+        _status.Text = entry is null
+            ? $"FILL {FillLetter(fill)} destination set to {choice.Label}. Load a camera to take this fill there."
+            : $"{entry.Label} in FILL {FillLetter(fill)} will take directly to {saved} ({choice.Label}).";
         RefreshRouteSummary();
     }
 
-    /// <summary>
-    /// The source a loaded item goes to on Default: a named source's own name, a camera route's
-    /// source list, a master feed's MASTER A/B channel, GLOBAL when the source is GLOBAL, or the
-    /// library item's own source.
-    /// </summary>
-    string? AssignedTag(MediaEntry entry, int fill)
+    /// <summary>The direct destination for a fill: the saved pick, else the camera's own source name.</summary>
+    string? EffectiveDestination(int fill, MediaEntry? entry)
     {
-        var source = _fillSources[fill];
-        if (!string.IsNullOrWhiteSpace(source))
-        {
-            if (MediaLibrary.IsAnyTag(source)) return MediaLibrary.AnyTag;
-            var feed = FeedForSource(source);
-            if (feed is { Kind: MediaFeedKind.Master })
-            {
-                var channel = MediaLibrary.CanonicalMasterTag(feed.Channel);
-                if (channel.Length == 0) channel = MediaLibrary.CanonicalMasterTag(feed.Name);
-                return channel.Length > 0 ? channel : MediaLibrary.MasterATag;
-            }
-            var directMaster = MediaLibrary.CanonicalMasterTag(source);
-            if (directMaster.Length > 0) return directMaster;
-        }
-        if (entry.IsCamera)
-        {
-            var routeTag = MediaTagPicker.RouteTag(_preferences, entry.CameraIndex);
-            // A camera route's source list drives the camera's own source; an explicit custom
-            // source that carries the camera keeps its own name.
-            if (!string.IsNullOrWhiteSpace(routeTag)
-                && (string.IsNullOrWhiteSpace(source)
-                    || string.Equals(MediaLibrary.NormalizeSource(source), MediaLibrary.NormalizeSource(entry.Tag), StringComparison.OrdinalIgnoreCase)))
-                return MediaLibrary.NormalizeTag(routeTag);
-        }
-        if (!string.IsNullOrWhiteSpace(source)) return MediaLibrary.NormalizeTag(source);
-        return MediaLibrary.NormalizeTag(entry.Tag);
+        var saved = FillTag(fill);
+        if (!string.IsNullOrWhiteSpace(saved)) return ResolveOutputSource(saved);
+        return entry is null ? null : ResolveOutputSource(CameraDestination(entry));
     }
 
-    /// <summary>
-    /// The item as it goes to air in a fill: an off-Default pick in the fill's source dropdown
-    /// overrides the assigned source; otherwise the assigned source is used.
-    /// </summary>
-    MediaEntry Tagged(MediaEntry entry, int fill)
+    /// <summary>The camera's own direct source, never a multi-source route list.</summary>
+    static string CameraDestination(MediaEntry entry)
     {
-        var fillTag = FillTag(fill);
-        if (fillTag is not null) return entry with { Tag = ResolveOutputSource(fillTag) };
-        var assigned = AssignedTag(entry, fill);
-        return string.IsNullOrWhiteSpace(assigned) ? entry : entry with { Tag = ResolveOutputSource(assigned) };
+        var first = MediaLibrary.SplitTags(entry.Tag).FirstOrDefault();
+        var name = string.IsNullOrWhiteSpace(first) ? MediaLibrary.NormalizeTag(entry.Tag) : MediaLibrary.NormalizeSource(first);
+        if (name.Length == 0 || string.Equals(name, MediaLibrary.DefaultTag, StringComparison.OrdinalIgnoreCase))
+            name = "Camera";
+        return name;
+    }
+
+    /// <summary>Lists Feed Manager feeds and sources directly. Regular feeds use their feed name,
+    /// master feeds map to MASTER A/B, GLOBAL stays GLOBAL and sources keep their own names.</summary>
+    List<DestinationChoice> BuildDestinationChoices(string? current)
+    {
+        var choices = new List<DestinationChoice>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? value, string label)
+        {
+            var resolved = ResolveOutputSource(value);
+            if (resolved.Length == 0 || !seen.Add(resolved)) return;
+            choices.Add(new DestinationChoice(resolved, label.Replace("{value}", resolved, StringComparison.Ordinal)));
+        }
+        var store = FeedManagerStore.Load();
+        store.Normalize();
+        foreach (var feed in store.Feeds.Where(feed => feed.Kind != MediaFeedKind.Program))
+        {
+            if (feed.Kind == MediaFeedKind.Master)
+            {
+                var channel = ResolveOutputSource(feed.Name);
+                Add(channel, $"FEED · {feed.Name} → {{value}}");
+            }
+            else
+            {
+                var name = MediaLibrary.NormalizeSource(feed.Name);
+                if (name.Length > 0) Add(name, $"FEED · {name}");
+            }
+        }
+        Add(MediaLibrary.AnyTag, $"{MediaLibrary.AnyTag} · every video source");
+        foreach (var source in store.AllSourceNames(_session, _preferences, _catalog))
+        {
+            var normalized = MediaLibrary.NormalizeSource(source);
+            if (normalized.Length == 0 || MediaLibrary.IsAnyTag(normalized)) continue;
+            if (string.Equals(normalized, MediaLibrary.DefaultTag, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, MediaLibrary.ReplayTagName, StringComparison.OrdinalIgnoreCase)) continue;
+            Add(normalized, $"SOURCE · {normalized}");
+        }
+        foreach (var feed in store.Feeds.Where(feed => feed.Kind != MediaFeedKind.Program))
+        {
+            var input = MediaLibrary.NormalizeSource(feed.Source);
+            if (input.Length == 0 || MediaLibrary.IsAnyTag(input)
+                || string.Equals(input, MediaLibrary.DefaultTag, StringComparison.OrdinalIgnoreCase)) continue;
+            Add(input, $"SOURCE · {input}");
+        }
+        if (!string.IsNullOrWhiteSpace(current)) Add(current, "SOURCE · {value} · current");
+        return choices;
     }
 
     /// <summary>Maps a master feed name chosen as an override to the MASTER A/B channel it drives;
@@ -758,109 +769,126 @@ public sealed class CameraSwitchWindow : Window
         return normalized;
     }
 
-    MediaFeed? FeedForSource(string? source) =>
-        string.IsNullOrWhiteSpace(source) ? null : FeedManagerStore.Load().Feeds.FirstOrDefault(feed =>
-            string.Equals(feed.Name, source, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(MediaLibrary.NormalizeSource(feed.Name), MediaLibrary.NormalizeSource(source), StringComparison.OrdinalIgnoreCase));
-
-    MediaEntry? ResolveSourceEntry(FeedManagerStore store, string source)
+    /// <summary>The capture cameras Camera Switch lists: the library's camera entries plus any
+    /// device the session reports. No media clips and no Feed Manager sources are listed here.</summary>
+    List<SourceItem> BuildCameraItems()
     {
-        if (_session is null || string.IsNullOrWhiteSpace(source)) return null;
-        var feed = store.Feeds.FirstOrDefault(item =>
-            string.Equals(item.Name, source, StringComparison.OrdinalIgnoreCase));
-        var probe = source;
-        if (feed is not null)
+        var entries = new List<MediaEntry>();
+        void AddEntry(MediaEntry entry)
         {
-            if (feed.Kind == MediaFeedKind.Master)
+            if (!entry.IsCamera) return;
+            if (entries.Any(existing => existing.CameraIndex == entry.CameraIndex || SamePathText(existing.Path, entry.Path))) return;
+            entries.Add(entry);
+        }
+        if (_session is not null)
+        {
+            foreach (var entry in _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex))
+                AddEntry(entry);
+            foreach (var device in _session.CameraDevices().OrderBy(device => device.Index))
             {
-                var channel = MediaLibrary.CanonicalMasterTag(feed.Channel);
-                if (channel.Length == 0) channel = MediaLibrary.CanonicalMasterTag(feed.Name);
-                var feedSource = string.IsNullOrWhiteSpace(feed.Source) ? "" : feed.Source;
-                if (feedSource.Length > 0 && !string.Equals(feedSource, feed.Name, StringComparison.OrdinalIgnoreCase))
-                    probe = feedSource;
-                else if (channel.Length > 0) probe = channel;
+                if (entries.Any(existing => existing.CameraIndex == device.Index)) continue;
+                var label = string.IsNullOrWhiteSpace(device.Label) ? CameraFeed.CameraName(device.Index) : device.Label;
+                AddEntry(new MediaEntry(MediaLibrary.CameraPath(device.Index), "Camera", Name: label, CameraDevice: device.Index));
             }
-            else if (!string.IsNullOrWhiteSpace(feed.Source) && !string.Equals(feed.Source, feed.Name, StringComparison.OrdinalIgnoreCase))
-                probe = feed.Source;
         }
-        var controller = _catalog is null ? null : new FeedManagerController(_catalog, _session, store);
-        var entry = controller?.EntryForSource(probe) ?? EntryForSourceLocal(store, probe);
-        if (entry is null && !string.Equals(probe, source, StringComparison.OrdinalIgnoreCase))
-            entry = controller?.EntryForSource(source) ?? EntryForSourceLocal(store, source);
-        return entry;
+        return entries.OrderBy(entry => entry.CameraIndex).Select(entry =>
+            new SourceItem(CameraDestination(entry), entry.Path, entry)).ToList();
     }
 
-    MediaEntry? EntryForSourceLocal(FeedManagerStore store, string source)
+    /// <summary>Reads an old source token (source:Name, feed name, route source or tag) and returns
+    /// the camera it used to resolve to so existing CameraSlots keep working.</summary>
+    SourceItem? MigrateSlotToken(string? token, List<SourceItem> cameras)
     {
-        if (_session is null) return null;
-        var wanted = MediaLibrary.NormalizeSource(source);
-        var registered = store.Sources.FirstOrDefault(item =>
-            string.Equals(MediaLibrary.NormalizeSource(item.Name), wanted, StringComparison.OrdinalIgnoreCase));
-        if (registered is not null && !string.IsNullOrWhiteSpace(registered.Path))
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        var raw = token.Trim();
+        if (raw.StartsWith("source:", StringComparison.OrdinalIgnoreCase)) raw = raw[7..].Trim();
+        if (raw.StartsWith("camera:", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(raw[7..], out var cameraNumber))
+            return cameras.FirstOrDefault(item => item.Entry is not null && item.Entry.CameraIndex == cameraNumber);
+        var wanted = MediaLibrary.NormalizeSource(raw);
+        if (wanted.Length == 0) return null;
+        foreach (var camera in cameras)
         {
-            var byPath = _session.Library.FirstOrDefault(entry =>
-                string.Equals(entry.Path, registered.Path, StringComparison.OrdinalIgnoreCase));
-            if (byPath is not null) return byPath;
+            if (camera.Entry is not { } entry) continue;
+            if (string.Equals(CameraDestination(entry), wanted, StringComparison.OrdinalIgnoreCase)
+                || entry.TagList.Any(tag => MediaLibrary.SourceMatches(wanted, tag))) return camera;
         }
-        var matches = _session.Library.Where(entry => !entry.IsMicrophone && !entry.IsSpeaker
-                && entry.TagList.Any(tag => MediaLibrary.SourceMatches(wanted, tag)))
-            .ToList();
-        return matches.LastOrDefault(entry => entry.IsVideo) ?? matches.LastOrDefault();
+        try
+        {
+            var store = FeedManagerStore.Load();
+            store.Normalize();
+            var registered = store.Sources.FirstOrDefault(source =>
+                string.Equals(MediaLibrary.NormalizeSource(source.Name), wanted, StringComparison.OrdinalIgnoreCase));
+            if (registered is not null && !string.IsNullOrWhiteSpace(registered.Path))
+            {
+                if (MediaLibrary.CameraIndex(registered.Path) is int device)
+                {
+                    var match = cameras.FirstOrDefault(item => item.Entry is not null && item.Entry.CameraIndex == device);
+                    if (match is not null) return match;
+                }
+                var byPath = cameras.FirstOrDefault(item => item.Entry is not null && SamePathText(item.Entry.Path, registered.Path));
+                if (byPath is not null) return byPath;
+            }
+            foreach (var feed in store.Feeds.Where(feed => feed.Kind != MediaFeedKind.Program))
+            {
+                var feedName = MediaLibrary.NormalizeSource(feed.Name);
+                if (!string.Equals(feedName, wanted, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(MediaLibrary.NormalizeSource(feed.Source), wanted, StringComparison.OrdinalIgnoreCase)) continue;
+                var input = (feed.Source ?? "").Trim();
+                if (input.Length == 0) continue;
+                if (MediaLibrary.CameraIndex(input) is int inputDevice)
+                {
+                    var match = cameras.FirstOrDefault(item => item.Entry is not null && item.Entry.CameraIndex == inputDevice);
+                    if (match is not null) return match;
+                }
+                var normalized = MediaLibrary.NormalizeSource(input);
+                var byTag = cameras.FirstOrDefault(item => item.Entry is { } entry
+                    && (string.Equals(CameraDestination(entry), normalized, StringComparison.OrdinalIgnoreCase)
+                        || entry.TagList.Any(tag => MediaLibrary.SourceMatches(normalized, tag))));
+                if (byTag is not null) return byTag;
+            }
+            var route = _preferences.CameraRoutes.FirstOrDefault(item => item is not null
+                && MediaLibrary.SplitTags(item.TagOverride).Any(tag => MediaLibrary.SourceMatches(wanted, tag)));
+            if (route is not null)
+                return cameras.FirstOrDefault(item => item.Entry is not null && item.Entry.CameraIndex == route.CameraIndex);
+        }
+        catch { }
+        return null;
     }
-
-    static bool IsOutputOnlySource(string source) =>
-        MediaLibrary.IsAnyTag(source)
-        || string.Equals(MediaLibrary.NormalizeSource(source), MediaLibrary.DefaultTag, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(MediaLibrary.NormalizeSource(source), MediaLibrary.ReplayTagName, StringComparison.OrdinalIgnoreCase);
 
     void RefreshCameras()
     {
-        var store = FeedManagerStore.Load();
-        var sourceNames = store.AllSourceNames(_session, _preferences, _catalog)
-            .Where(name => !string.IsNullOrWhiteSpace(name) && !IsOutputOnlySource(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var available = new List<SourceItem>();
-        var usedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var source in sourceNames)
-        {
-            var entry = ResolveSourceEntry(store, source);
-            var normalized = MediaLibrary.NormalizeSource(source);
-            // Keep every source that resolves to assigned media/camera, plus named custom sources
-            // and regular feeds the operator created even before media is assigned to them.
-            var declared = store.Sources.Any(item =>
-                    string.Equals(MediaLibrary.NormalizeSource(item.Name), normalized, StringComparison.OrdinalIgnoreCase))
-                || store.Feeds.Any(feed => !feed.BuiltIn
-                    && string.Equals(MediaLibrary.NormalizeSource(feed.Name), normalized, StringComparison.OrdinalIgnoreCase));
-            if (entry is null && !declared) continue;
-            var token = entry is { IsCamera: true } && usedTokens.Add(entry.Path)
-                ? entry.Path
-                : $"source:{normalized}";
-            usedTokens.Add(token);
-            available.Add(new SourceItem(normalized, token, entry));
-        }
-        // Sources that carry media come first so a fresh wall opens on real inputs. Sources with no
-        // assigned media stay available as placeholders instead of disappearing from Feed Manager.
-        available = available.OrderBy(item => item.Entry is null ? 1 : 0).ToList();
-
-        // The saved slots are the source order: blank cells stay blank, and a source that has never
-        // been placed drops into the first free slot. New sources beyond eight make another page.
+        var available = BuildCameraItems();
+        // The saved slots are the camera order: blank cells stay blank, and a camera that has never
+        // been placed drops into the first free slot. New cameras beyond eight make another page.
         var slots = Slots();
+        var dirty = false;
         for (var index = 0; index < slots.Count; index++)
         {
             if (string.IsNullOrWhiteSpace(slots[index])) continue;
-            var current = available.FirstOrDefault(item => TokenMatches(item, slots[index]));
+            var current = available.FirstOrDefault(item => TokenMatches(item, slots[index]))
+                ?? MigrateSlotToken(slots[index], available);
             if (current is null || slots.Skip(index + 1).Any(other => TokenMatches(current, other)))
+            {
                 slots[index] = "";
+                dirty = true;
+                continue;
+            }
+            if (!string.Equals(slots[index], current.Token, StringComparison.OrdinalIgnoreCase))
+            {
+                slots[index] = current.Token;
+                dirty = true;
+            }
         }
         foreach (var item in available)
         {
             if (slots.Any(token => TokenMatches(item, token))) continue;
             var blank = slots.FindIndex(string.IsNullOrWhiteSpace);
-            if (blank < 0) slots.Add(item.Token);
-            else slots[blank] = item.Token;
+            if (blank < 0) { slots.Add(item.Token); dirty = true; }
+            else { slots[blank] = item.Token; dirty = true; }
         }
         _preferences.CameraSlots = slots;
+        if (dirty) SaveSlots();
         _sourceOrder.Clear();
         foreach (var token in slots)
         {
@@ -888,18 +916,14 @@ public sealed class CameraSwitchWindow : Window
             else _multiview.Children.Add(EmptyMultiviewCell(index));
         }
         _pageLabel.Text = $"{_page + 1} / {pages}";
-        _multiviewPage.Text = $"{_sourceOrder.Count} SOURCE{(_sourceOrder.Count == 1 ? "" : "S")}";
+        _multiviewPage.Text = $"{_sourceOrder.Count} CAMERA{(_sourceOrder.Count == 1 ? "" : "S")}";
         if (_sourceOrder.Count == 0)
         {
             _cameraPanel.Children.Add(new TextBlock
             {
-                Text = "No sources found. Create or assign a source in Feed Manager and it appears here immediately.",
+                Text = "No cameras found. Add a camera in Media or connect one and reopen Camera Switch.",
                 FontSize = 11, Foreground = Solid("#8A98AA"), Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap
             });
-        }
-        else
-        {
-            foreach (var item in _sourceOrder) _cameraPanel.Children.Add(SourceTile(item, compact: true));
         }
         RefreshSlotPickers();
         RefreshTileBadges();
@@ -945,8 +969,8 @@ public sealed class CameraSwitchWindow : Window
                 var choices = new List<SlotChoice> { new("", "— empty —") };
                 foreach (var item in _sourceOrder)
                     choices.Add(new SlotChoice(item.Token, item.Entry is null
-                        ? $"{item.Source} · no media assigned"
-                        : $"{item.Entry.Label} · source {item.Source}"));
+                        ? item.Source
+                        : $"{item.Entry.Label} · CAM {item.Entry.CameraIndex + 1}"));
                 box.ItemsSource = choices;
                 var current = index < slots.Count ? slots[index] : string.Empty;
                 box.SelectedItem = choices.FirstOrDefault(choice => SamePathText(choice.Path, current)) ?? choices[0];
@@ -984,8 +1008,8 @@ public sealed class CameraSwitchWindow : Window
         _cameraSignature = "\u0000";
         RefreshCameras();
         _status.Text = string.IsNullOrWhiteSpace(path)
-            ? $"SOURCE {slot + 1} cleared."
-            : $"SOURCE {slot + 1} · {_sourceOrder.FirstOrDefault(item => TokenMatches(item, path))?.Label ?? path}";
+            ? $"CAMERA SLOT {slot + 1} cleared."
+            : $"CAMERA SLOT {slot + 1} · {_sourceOrder.FirstOrDefault(item => TokenMatches(item, path))?.Label ?? path}";
     }
 
     void ChangePage(int delta)
@@ -1004,7 +1028,7 @@ public sealed class CameraSwitchWindow : Window
         var source = _selectedSlot;
         if (source < 0 || source >= slots.Count || string.IsNullOrWhiteSpace(slots[source]))
         {
-            _status.Text = "SOURCE ORDER · click a source tile first.";
+            _status.Text = "CAMERA ORDER · click a camera tile first.";
             return;
         }
         var target = source + delta;
@@ -1016,7 +1040,7 @@ public sealed class CameraSwitchWindow : Window
         SaveSlots();
         _cameraSignature = "\u0000";
         RefreshCameras();
-        _status.Text = $"SOURCE ORDER · moved to source {target + 1} of {slots.Count}.";
+        _status.Text = $"CAMERA ORDER · moved to slot {target + 1} of {slots.Count}.";
     }
 
     static bool SamePath(MediaEntry entry, string? path) => SamePathText(entry.Path, path);
@@ -1030,7 +1054,7 @@ public sealed class CameraSwitchWindow : Window
         var picture = new Grid { Width = 320, Height = 180, Background = Solid("#0A0A0A") };
         picture.Children.Add(new TextBlock
         {
-            Text = $"{slot + 1}  ·  NO SOURCE", FontSize = 9, Foreground = Solid("#3E4C5C"),
+            Text = $"{slot + 1}  ·  NO CAMERA", FontSize = 9, Foreground = Solid("#3E4C5C"),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         });
         return new Border
@@ -1170,10 +1194,10 @@ public sealed class CameraSwitchWindow : Window
         badges.Children.Add(aBadge);
         badges.Children.Add(bBadge);
         picture.Children.Add(badges);
-        picture.Children.Add(TileStrip($"{item.Source} · CAM {entry.CameraIndex + 1}", entry.Label));
+        picture.Children.Add(TileStrip($"CAM {entry.CameraIndex + 1}", entry.Label));
         var framed = TileFrame(picture, frameWidth, frameHeight);
         var button = TileButton(framed, compact,
-            $"{entry.Label}\nSource: {item.Source}\nRoute: {RouteSummaryText(entry)}\nClick: load into selected fill · double-click: load and take");
+            $"{entry.Label}\nCAM {entry.CameraIndex + 1}\nRoute: {RouteSummaryText(entry)}\nClick: load into target fill · double-click: load and take");
         var feed = CameraFeed.Get(entry.CameraIndex);
         Action<BitmapSource> handler = frame =>
         {
@@ -1214,19 +1238,12 @@ public sealed class CameraSwitchWindow : Window
         Child = new TextBlock { Text = text, FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Solid(color) }
     };
 
-    string? SourceForEntry(MediaEntry entry)
-    {
-        var match = _sourceOrder.FirstOrDefault(item =>
-            item.Entry is not null && SamePath(item.Entry, entry.Path));
-        return match?.Source ?? MediaLibrary.NormalizeSource(entry.Tag);
-    }
-
     void Load(MediaEntry entry, int fill, string? source = null)
     {
         fill = Math.Clamp(fill, 0, FillCount - 1);
         DetachFill(fill);
         _entries[fill] = entry;
-        _fillSources[fill] = string.IsNullOrWhiteSpace(source) ? SourceForEntry(entry) : MediaLibrary.NormalizeSource(source);
+        _fillSources[fill] = string.IsNullOrWhiteSpace(source) ? CameraDestination(entry) : MediaLibrary.NormalizeSource(source);
         if (entry.IsCamera)
         {
             var feed = CameraFeed.Get(entry.CameraIndex);
@@ -1250,7 +1267,8 @@ public sealed class CameraSwitchWindow : Window
         RefreshRouteSummary();
         RefreshOutputTags();
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(fill)} · loaded source {_fillSources[fill]} · {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the source.";
+        var destination = EffectiveDestination(fill, entry) ?? "Camera";
+        _status.Text = $"FILL {FillLetter(fill)} · loaded {(entry.IsCamera ? "camera" : "item")} {entry.Label} · TAKE destination {destination} · press TAKE or double-click the tile.";
     }
 
     (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(int fill, Image image, CameraFeed feed)
@@ -1286,21 +1304,28 @@ public sealed class CameraSwitchWindow : Window
         // an earlier transition clip or video, not let it linger over the new source).
         ClearCameraTransition();
         var route = entry.IsCamera ? RouteFor(entry) : null;
-        var routed = Tagged(entry, fill);
-        // A custom master feed chosen in the fill's dropdown drives its MASTER A/B channel.
-        // A source take wins over a replay, on air or waiting in the preview: the replay is cleared
-        // before the source is cued, so the programme is the live source at the live edge again.
+        // Every fill goes straight to the destination chosen in its picker: a Feed Manager feed
+        // (regular feed name or master channel), GLOBAL or a source name. No Default indirection.
+        var destination = ResolveOutputSource(EffectiveDestination(fill, entry));
+        if (destination.Length == 0)
+        {
+            _status.Text = $"FILL {FillLetter(fill)} has no destination chosen. Pick a source or feed in the fill's destination picker.";
+            return;
+        }
+        var routed = entry with { Tag = destination };
+        // A camera take wins over a replay, on air or waiting in the preview: the replay is cleared
+        // before the camera is cued, so the programme is the live source at the live edge again.
         _session?.LeaveReplay();
         var chosen = cut ? null : _transitionBox.SelectedItem as CameraTransition;
-        _session?.Play(Arrival(routed, chosen), routed.Tag);
+        _session?.Play(Arrival(routed, chosen), destination);
         if (entry.IsCamera) RouteTake(entry, route);
         _onAirFill = fill;
-        _onAir.Text = $"ON AIR · FILL {FillLetter(fill)} · {entry.Label} · source {routed.Tag}";
+        _onAir.Text = $"ON AIR · FILL {FillLetter(fill)} · {entry.Label} · destination {destination}";
         var frame = entry.IsCamera ? _fillFeeds[fill].Feed?.LastFrame : _fillImages[fill].Source;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · {(entry.IsCamera ? "LIVE CAMERA" : entry.KindLabel)}", frame);
         if (chosen?.Clip is { IsEmpty: false } clip) PlayCameraTransition(clip);
         else if (chosen?.Video is { } video) PlayCameraTransition(video);
-        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {(entry.IsCamera ? "camera" : "source")} {entry.Label} is live in fill {FillLetter(fill)} · source {routed.Tag}"
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {(entry.IsCamera ? "camera" : "item")} {entry.Label} is live in fill {FillLetter(fill)} · destination {destination}"
             + (chosen is { } pick ? $" · {pick.Label}" : "")
             + (entry.IsCamera ? $" · {RouteSummaryText(entry)}." : "");
         RefreshFillChrome();
@@ -1565,7 +1590,7 @@ public sealed class CameraSwitchWindow : Window
         DetachFill(fill);
         _entries[fill] = null;
         _fillSources[fill] = null;
-        _fillStates[fill].Text = "No source loaded";
+        _fillStates[fill].Text = "No camera loaded";
         _fillStates[fill].Foreground = Solid("#8DEBCB");
         _fillImages[fill].Source = null;
         CameraSwitchBus.Shared.SetFill(fill, "", null);
@@ -1604,10 +1629,11 @@ public sealed class CameraSwitchWindow : Window
     {
         var entry = _entries[fill];
         if (entry is null) return false;
+        // Cameras share the "Camera" source tag, so match a camera tile by its camera path/index.
+        if (tile.Entry is not null) return SameCamera(tile.Entry, entry);
         var source = _fillSources[fill];
-        if (!string.IsNullOrWhiteSpace(source))
-            return string.Equals(tile.Source, source, StringComparison.OrdinalIgnoreCase);
-        return tile.Entry is not null && SameCamera(tile.Entry, entry);
+        return !string.IsNullOrWhiteSpace(source)
+            && string.Equals(tile.Source, source, StringComparison.OrdinalIgnoreCase);
     }
 
     CameraRoute? RouteFor(MediaEntry entry) =>
@@ -1623,7 +1649,7 @@ public sealed class CameraSwitchWindow : Window
 
     string RouteSummaryText(MediaEntry entry)
     {
-        if (!entry.IsCamera) return "media source · output follows the fill's source";
+        if (!entry.IsCamera) return "media item · TAKE destination uses the fill's destination picker";
         var route = RouteFor(entry) ?? new CameraRoute { CameraIndex = entry.CameraIndex };
         return route.Summary(_catalog?.Displays.Count ?? 0, _venue?.State.Channels.Count ?? 0, _preferences.ProgrammeRoute)
             .Replace("own tag", "own source", StringComparison.OrdinalIgnoreCase)
@@ -1633,11 +1659,11 @@ public sealed class CameraSwitchWindow : Window
     void RefreshRouteSummary()
     {
         var entry = _entries[_target];
-        _routeLabel.Text = entry is null ? "No source in this fill"
+        _routeLabel.Text = entry is null ? "No camera in this fill"
             : entry.IsCamera ? $"{entry.Label} · CAM {entry.CameraIndex + 1}" : $"{entry.Label} · {entry.KindLabel}";
         _routeSummary.Text = entry is null
-            ? "Load a source, then route it to displays, channels and sources."
-            : $"{RouteSummaryText(entry)} · take source {MediaLibrary.NormalizeTag(Tagged(entry, _target).Tag)}";
+            ? "Load a camera, then choose its destination feed or source. Routing can also send it to displays and channels."
+            : $"{RouteSummaryText(entry)} · TAKE destination {EffectiveDestination(_target, entry) ?? "not chosen"}";
     }
 
     void EditRouteForTarget()
@@ -1645,7 +1671,7 @@ public sealed class CameraSwitchWindow : Window
         var entry = _entries[_target];
         if (entry is null)
         {
-            _status.Text = "Load a source into the target fill before routing it.";
+            _status.Text = "Load a camera into the target fill before routing it.";
             return;
         }
         EditRoute(entry);
@@ -1655,7 +1681,7 @@ public sealed class CameraSwitchWindow : Window
     {
         if (!entry.IsCamera)
         {
-            _status.Text = $"ROUTING · {entry.Label} is a media source; camera routing applies to camera sources.";
+            _status.Text = $"ROUTING · {entry.Label} is a media item; camera routing applies to cameras.";
             return;
         }
         var draft = RouteFor(entry)?.Copy() ?? new CameraRoute { CameraIndex = entry.CameraIndex };
@@ -1721,7 +1747,7 @@ public sealed class CameraSwitchWindow : Window
                 : _target == fill ? Solid("#8DEBCB") : Solid("#2A2A2A");
             _targetBorders[fill].Visibility = _target == fill ? Visibility.Visible : Visibility.Collapsed;
             var entry = _entries[fill];
-            _fillStates[fill].Text = entry is null ? "No source loaded"
+            _fillStates[fill].Text = entry is null ? "No camera loaded"
                 : _onAirFill == fill ? $"{entry.Label} · ON AIR" : $"{entry.Label} · {(entry.IsCamera ? "CAMERA" : entry.KindLabel)} · preview";
             _fillStates[fill].Foreground = _onAirFill == fill ? Solid("#FF9B9B") : Solid("#8DEBCB");
             _takeButtons[fill].Content = _onAirFill == fill ? $"ON AIR · {FillLetter(fill)}" : $"TAKE {FillLetter(fill)}";
@@ -1851,7 +1877,7 @@ public sealed class CameraSwitchWindow : Window
         var sources = _sourceOrder.Where(item => item.Entry is not null).ToList();
         if (sources.Count == 0 && _session is not null)
             sources = _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex)
-                .Select(entry => new SourceItem(MediaLibrary.NormalizeSource(entry.Tag), entry.Path, entry)).ToList();
+                .Select(entry => new SourceItem(CameraDestination(entry), entry.Path, entry)).ToList();
         if (sources.Count == 0) return false;
         SourceItem? picked = null;
         if (clean.Length == 0)
@@ -1862,11 +1888,12 @@ public sealed class CameraSwitchWindow : Window
         else
         {
             picked = sources.FirstOrDefault(item =>
-                string.Equals(item.Source, clean, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(item.Token, clean, StringComparison.OrdinalIgnoreCase)
+                string.Equals(item.Token, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Source, clean, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(item.Token, $"source:{MediaLibrary.NormalizeSource(clean)}", StringComparison.OrdinalIgnoreCase)
                 || (item.Entry is not null && (string.Equals(item.Entry.Label, clean, StringComparison.OrdinalIgnoreCase)
-                    || SamePathText(item.Entry.Path, clean))));
+                    || SamePathText(item.Entry.Path, clean)
+                    || string.Equals($"CAM {item.Entry.CameraIndex + 1}", clean, StringComparison.OrdinalIgnoreCase))));
             if (picked is null)
             {
                 var cameras = sources.Where(item => item.IsCamera).ToList();

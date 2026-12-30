@@ -531,7 +531,9 @@ public sealed class ScorebugCanvasView : Grid
 
     /// <summary>
     /// Shows or updates the T-bar mix overlay. The live layout stays underneath; the preview
-    /// layout sits over it at the fader's progress, so halfway is a blend of both layouts.
+    /// layout sits over it at the fader's progress, so halfway is a blend of both layouts. The
+    /// mix belongs to one display only: a canvas for another display, or for another layout on
+    /// the same display, never fades to it.
     /// </summary>
     void UpdateLiveMix()
     {
@@ -542,9 +544,32 @@ public sealed class ScorebugCanvasView : Grid
         if (!string.IsNullOrWhiteSpace(mixId) && progress > 0)
         {
             mixLayout = _catalog.FindLayout(mixId);
-            // Mixing the layout over itself changes nothing.
-            if (mixLayout is not null && string.Equals(mixLayout.Id, Layout.Id, StringComparison.OrdinalIgnoreCase))
-                mixLayout = null;
+            if (mixLayout is not null)
+            {
+                var targetDisplay = _catalog.FindDisplayOfLayout(mixLayout.Id);
+                if (targetDisplay is null || string.IsNullOrWhiteSpace(_displayId)
+                    || !string.Equals(_displayId, targetDisplay.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    mixLayout = null;
+                }
+                else
+                {
+                    // Only the canvas drawing this display's live layout is blended; the preview
+                    // canvas already draws the incoming layout and any third layout stays as is.
+                    var liveId = targetDisplay.Layouts.ElementAtOrDefault(
+                        Math.Clamp(targetDisplay.PublishedIndex, 0, Math.Max(0, targetDisplay.Layouts.Count - 1)))?.Id;
+                    var drawnId = Layout.Id;
+                    // A composite audience layout joins its published layer ids with '+'; it is
+                    // still the live picture when one of those ids is the current live layout.
+                    var drawingLive = string.Equals(drawnId, liveId, StringComparison.OrdinalIgnoreCase)
+                        || (!string.IsNullOrWhiteSpace(liveId) && drawnId.Split('+').Any(part =>
+                            string.Equals(part.Trim(), liveId, StringComparison.OrdinalIgnoreCase)));
+                    if (string.IsNullOrWhiteSpace(liveId)
+                        || !drawingLive
+                        || string.Equals(mixLayout.Id, drawnId, StringComparison.OrdinalIgnoreCase))
+                        mixLayout = null;
+                }
+            }
         }
         if (mixLayout is null) { RemoveLiveMixView(); return; }
         if (_mixView is null || !string.Equals(_mixLayoutId, mixLayout.Id, StringComparison.OrdinalIgnoreCase))

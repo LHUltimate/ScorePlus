@@ -734,6 +734,11 @@ public sealed class ScorebugElement
     /// <summary>For timeout bars: scale the bars and their gaps. 1 is the box's natural size.</summary>
     public double IconScale { get; set; } = 1;
 
+    /// <summary>For timeout bars and dots: the gap between adjacent bars or dots in pixels.
+    /// 0 keeps the automatic slot-based gap, so older shows look unchanged; positive values
+    /// are clamped to 0..64 and shrink to fit when the slot is smaller than the gap.</summary>
+    public double IconGap { get; set; }
+
     /// <summary>For timeout bars: stack the bars downward instead of in one row.</summary>
     public bool IconVertical { get; set; }
 

@@ -318,7 +318,19 @@ public static class ScorebugHtml
                 var vertical = item.IconVertical ? " vertical" : string.Empty;
                 var used = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var barOutline = IconOutline(item);
-                var bars = new StringBuilder($"<div class=\"sp-bars{vertical}\" style=\"color:{color};--sp-used:{used};\">");
+                // An explicit px gap uses fixed spacing and keeps the bars inside the element;
+                // 0 keeps the original percentage spacing so older exports look unchanged.
+                var barSlot = (item.IconVertical ? Math.Max(1, item.Height) : Math.Max(1, item.Width)) / Math.Max(1, total);
+                var barMin = Math.Min(2, barSlot);
+                var barGap = item.IconGap > 0.001 && double.IsFinite(item.IconGap)
+                    ? Math.Min(Math.Clamp(item.IconGap, 0, 64), Math.Max(0, barSlot - barMin))
+                    : 0;
+                var barGapStyle = barGap > 0.001
+                    ? (item.IconVertical
+                        ? $"box-sizing:border-box;padding:{Num(barGap / 2)}px 0;row-gap:{Num(barGap)}px;column-gap:0;"
+                        : $"box-sizing:border-box;padding:0 {Num(barGap / 2)}px;gap:{Num(barGap)}px;")
+                    : string.Empty;
+                var bars = new StringBuilder($"<div class=\"sp-bars{vertical}\" style=\"color:{color};--sp-used:{used};{barGapStyle}\">");
                 var usedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < total; i++)
                 {
@@ -344,14 +356,25 @@ public static class ScorebugHtml
                 if (totalPips == 0) return string.Empty;
                 var usedPips = Css(string.IsNullOrWhiteSpace(item.IconUsedColor) ? "#FF9AA5B2" : item.IconUsedColor);
                 var pipOutline = IconOutline(item);
-                var dots = new StringBuilder($"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};\">");
+                var pipSlot = Math.Max(1, item.Width) / Math.Max(1, totalPips);
+                var pipMin = Math.Min(2, pipSlot);
+                var pipGap = item.IconGap > 0.001 && double.IsFinite(item.IconGap)
+                    ? Math.Min(Math.Clamp(item.IconGap, 0, 64), Math.Max(0, pipSlot - pipMin))
+                    : 0;
+                var pipSize = Math.Clamp(pipSlot - pipGap, pipMin, 400);
+                var pipStyle = pipOutline + (pipGap > 0.001
+                    ? $"box-sizing:border-box;width:{Num(pipSize)}px;height:{Num(pipSize)}px;padding-top:0;flex:0 0 auto;"
+                    : string.Empty);
+                var dots = new StringBuilder(pipGap > 0.001
+                    ? $"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};box-sizing:border-box;padding:0 {Num(pipGap / 2)}px;gap:{Num(pipGap)}px;\">"
+                    : $"<div class=\"sp-dots\" style=\"color:{color};--sp-used:{usedPips};\">");
                 var dotsUsedFirst = !item.IconTimeoutFromRight;
                 for (var i = 0; i < totalPips; i++)
                 {
                     var isUsedPip = dotsUsedFirst ? i < totalPips - remainingPips : i >= remainingPips;
                     dots.Append(isUsedPip
-                        ? $"<span class=\"sp-pip used\" style=\"{pipOutline}\"></span>"
-                        : $"<span class=\"sp-pip\" style=\"{pipOutline}\"></span>");
+                        ? $"<span class=\"sp-pip used\" style=\"{pipStyle}\"></span>"
+                        : $"<span class=\"sp-pip\" style=\"{pipStyle}\"></span>");
                 }
                 dots.Append("</div>");
                 return dots.ToString();

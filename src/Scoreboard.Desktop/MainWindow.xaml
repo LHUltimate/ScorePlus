@@ -70,7 +70,6 @@
           <Button x:Name="TalkbackButton" Style="{StaticResource IconButton}" Content="🎙" Click="Talkback_Click"
                   PreviewMouseLeftButtonDown="Talkback_Down" PreviewMouseLeftButtonUp="Talkback_Up" LostMouseCapture="Talkback_Up"
                   ToolTip="Talkback — hold to talk to the assigned speaker. Release to return to air"/>
-          <Button Style="{StaticResource IconButton}" Content="🕹" Click="Hardware_Click" ToolTip="Hardware — connect a scoreboard controller and monitor its data"/>
           <!-- The league cloud and ticker icons were removed from the top row. Both windows stay
                reachable from the menu, and their click handlers still serve it. -->
           <Button Style="{StaticResource HeaderButton}" Content="Save Game" Click="Save_Click"/>
