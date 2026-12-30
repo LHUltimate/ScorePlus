@@ -87,6 +87,12 @@ public sealed class ReplaySwitchWindow : Window
     // The shared USB gamepad/joystick reader drives this desk while it is focused. "Accept any
     // controller" attaches here too, so a controller works with only the Replay Switch open.
     double _lastControllerJogAt;
+    // Auto clip: save each replay from the frame it goes on air until it leaves the programme.
+    readonly ReplayAutoClipper _autoClip;
+    Button? _autoClipButton;
+    bool _autoClipEnabled;
+    bool _wasAutoClipOnAir;
+    bool _inAutoClipTake;
 
     CutupsWindow? _reviewWindow;
 
@@ -238,6 +244,7 @@ public sealed class ReplaySwitchWindow : Window
     {
         public int Page { get; set; }
         public List<SavedPage> Pages { get; set; } = [];
+        public bool AutoClip { get; set; }
     }
 
     static string DeskPath => AppPaths.Combine("replay-switch.json");
@@ -310,6 +317,9 @@ public sealed class ReplaySwitchWindow : Window
         _booth = booth;
         _catalog = catalog;
         _preferences = preferences ?? PreferencesStore.Load();
+        _autoClip = new ReplayAutoClipper(_session, _booth, Dispatcher,
+            message => { if (!_disposed) _status.Text = message; });
+        if (_session is not null) _session.StateChanged += SessionAutoClipChanged;
         Title = "ScorePlus — Replay Switch";
         Width = 1360;
         Height = 900;
@@ -370,12 +380,16 @@ public sealed class ReplaySwitchWindow : Window
             LoadPage(_page);
             RebuildPageStrip();
             RefreshFills();
+            if (_autoClipEnabled && _session is { ReplayOnAir: true } && !_autoClip.IsRecording)
+                StartAutoClipForSession();
         };
         Closed += (_, _) =>
         {
+            FinishAutoClip("desk closed");
             SaveDesk();
             _disposed = true;
             _loaded = false;
+            if (_session is not null) _session.StateChanged -= SessionAutoClipChanged;
             ReplayLiveReload.Changed -= OnReplayLiveReload;
             PreviewSync.Changed -= SharedPreviewChanged;
             ReplayControllerInput.Shared.Detach(this);
@@ -419,7 +433,7 @@ public sealed class ReplaySwitchWindow : Window
     public string CaptureSharedWindowJson()
     {
         SavePage(_page);
-        var saved = new SavedDesk { Page = _page, Pages = _pages };
+        var saved = new SavedDesk { Page = _page, Pages = _pages, AutoClip = _autoClipEnabled };
         return JsonSerializer.Serialize(new ReplaySwitchSharedState
         {
             Desk = JsonSerializer.Serialize(saved),
@@ -494,6 +508,10 @@ public sealed class ReplaySwitchWindow : Window
             }
             if (_pages.Count == 0) _pages.Add(NewPage());
             _page = Math.Clamp(saved.Page, 0, _pages.Count - 1);
+            _autoClipEnabled = saved.AutoClip;
+            _autoClip.Enabled = _autoClipEnabled;
+            UpdateAutoClipButton();
+            _wasAutoClipOnAir = _session?.ReplayOnAir == true;
             LoadPage(_page);
             RebuildPageStrip();
             RefreshFills();
@@ -697,6 +715,7 @@ public sealed class ReplaySwitchWindow : Window
         var ownsSession = _onAirFill == index || _transportFill == index;
         if (ownsSession && _session is not null)
         {
+            FinishAutoClip("fill cleared");
             _session.LeaveReplay();
             _onAirFill = -1;
             _transportFill = -1;
@@ -824,6 +843,15 @@ public sealed class ReplaySwitchWindow : Window
         var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
         returnLive.Click += (_, _) => ReturnToLive();
         actions.Children.Add(returnLive);
+        _autoClipButton = new Button
+        {
+            Content = "AUTO CLIP · OFF", MinHeight = 32, MinWidth = 122, Margin = new Thickness(0, 0, 6, 0),
+            Background = Solid("#101010"), Foreground = Solid("#F4F7FB"), BorderBrush = Solid("#2A2A2A"),
+            BorderThickness = new Thickness(1), FontSize = 12
+        };
+        _autoClipButton.Click += (_, _) => ToggleAutoClip();
+        UpdateAutoClipButton();
+        actions.Children.Add(_autoClipButton);
         DockPanel.SetDock(actions, Dock.Right);
         header.Children.Add(actions);
         var titles = new StackPanel();
@@ -1019,7 +1047,7 @@ public sealed class ReplaySwitchWindow : Window
         transition.SelectedIndex = 0;
         stack.Children.Add(transition);
 
-        var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The tag this replay goes out on" };
+        var tag = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), ToolTip = "The source this replay goes out on" };
         stack.Children.Add(tag);
 
         // The real clock time of the frame this fill is showing, right under the tag.
@@ -1168,7 +1196,7 @@ public sealed class ReplaySwitchWindow : Window
         stack.Children.Add(new TextBlock
         {
             Text = "1 · Click a camera from the wall.\n2 · Drag its rewind bar to the moment.\n"
-                + "3 · Pick its hand-over and tag.\n4 · TAKE sends that fill to programme.\n"
+                + "3 · Pick its hand-over and source.\n4 · TAKE sends that fill to programme.\n"
                 + "Every action here has a key: Settings · Keybinds · Replay Switch.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, LineHeight = 18
         });
@@ -1548,6 +1576,7 @@ public sealed class ReplaySwitchWindow : Window
             _pendingWindowState = null;
             ApplySharedState(pendingWindowState);
         }
+        SyncAutoClipLive();
         // New footage arrives only when the operator asks for it. The timed update is a setting and
         // ships off, so the fills keep the footage they were given until REFRESH is pressed.
         if (_preferences.ReplaySwitchAutoUpdate)
@@ -1733,6 +1762,7 @@ public sealed class ReplaySwitchWindow : Window
     void UpdateTimecodes()
     {
         if (_disposed) return;
+        if (!_inAutoClipTake && _autoClip.IsRecording && _session is { ReplayOnAir: true }) _autoClip.Track();
         foreach (var fill in _fills)
         {
             var text = FillTimecode(fill);
@@ -1796,7 +1826,7 @@ public sealed class ReplaySwitchWindow : Window
         // The start point is what the operator set; the window is how far back this angle reaches
         // now, so the readout keeps moving while the recording is still being written.
         var depth = Math.Max(0, Depth(fill.CameraIndex));
-        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {fill.TransitionText} · tag {fill.Tag}";
+        return $"{fill.RewindSeconds:0.0}s back of {depth:0}s · {fill.TransitionText} · source {fill.Tag}";
     }
 
     /// <summary>Points one fill's hand-over list at the saved choice, rebuilding the list from the
@@ -1824,7 +1854,7 @@ public sealed class ReplaySwitchWindow : Window
             fill.Clear.IsEnabled = fill.Ready;
             fill.State.Text = !fill.Ready
                 ? (_booth is null ? "Replay booth is not open" : "Pick a camera from the wall")
-                : _onAirFill == fill.Index ? $"ON AIR · tag {fill.Tag}" : $"READY · tag {fill.Tag}";
+                : _onAirFill == fill.Index ? $"ON AIR · source {fill.Tag}" : $"READY · source {fill.Tag}";
             fill.Card.BorderBrush = _onAirFill == fill.Index ? Solid("#FF9B9B")
                 : _target == fill.Index ? Solid("#8DEBCB") : Solid("#2A2A2A");
             fill.Card.BorderThickness = new Thickness(_onAirFill == fill.Index || _target == fill.Index ? 2 : 1);
@@ -2074,7 +2104,7 @@ public sealed class ReplaySwitchWindow : Window
         {
             ReplayLiveReload.SuppressLocalWrites();
             Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
-            File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages }));
+            File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages, AutoClip = _autoClipEnabled }));
         }
         catch { }
         NotifyShared();
@@ -2084,11 +2114,13 @@ public sealed class ReplaySwitchWindow : Window
     {
         _pages.Clear();
         var page = 0;
+        var autoClip = false;
         try
         {
             if (File.Exists(DeskPath))
             {
                 var saved = JsonSerializer.Deserialize<SavedDesk>(File.ReadAllText(DeskPath));
+                if (saved is not null) autoClip = saved.AutoClip;
                 if (saved?.Pages is { Count: > 0 })
                 {
                     foreach (var stored in saved.Pages.Take(MaxPages))
@@ -2107,6 +2139,10 @@ public sealed class ReplaySwitchWindow : Window
         if (_pages.Count == 0) _pages.Add(NewPage());
         // A file that names a page the desk no longer has falls back to the first page.
         _page = Math.Clamp(page, 0, _pages.Count - 1);
+        _autoClipEnabled = autoClip;
+        _autoClip.Enabled = _autoClipEnabled;
+        UpdateAutoClipButton();
+        _wasAutoClipOnAir = _session?.ReplayOnAir == true;
     }
 
     /// <summary>
@@ -2145,35 +2181,53 @@ public sealed class ReplaySwitchWindow : Window
                 : Math.Max(chosenVideo.CutSeconds, MediaLibrary.DefaultTransitionSeconds))
             : MediaLibrary.NormalizeTransitionSeconds(_preferences.ReplaySwitchTransitionSeconds <= 0
                 ? MediaLibrary.DefaultTransitionSeconds : _preferences.ReplaySwitchTransitionSeconds);
-        _session.SetReplayTag(fill.Tag);
-        // The green camera is what Replay will use, so the take can come from an angle that is not on
-        // air. Selecting it only previews it; the audience sees nothing until the replay starts.
-        _session.Select(entry);
-        // The session owns the hand-over it reads when it builds the replay cue. Set it before
-        // BeginReplay so the synthetic replay entry carries it, and give the take its exact video
-        // transition (or no video) so a Cut can never inherit a leftover switch clip.
-        _session.SetReplaySwitch(sessionTransition, seconds);
-        if (video is { } selectedVideo)
-            _session.SetReplayTakeVideo(selectedVideo.Path, selectedVideo.MarkInSeconds,
-                selectedVideo.CutSeconds, selectedVideo.EffectiveKeys());
-        else
-            _session.SetReplayTakeVideo(null);
-        // Preferences only store a known preset; the fill's own page file keeps the video choice.
-        _preferences.ReplaySwitchTransition = sessionTransition;
-        try { PreferencesStore.Save(_preferences); } catch { }
-
-        if (!_session.BeginReplay(keepDeskHandover: true))
+        // Remember where the outgoing auto clip ended before the session repoints its playhead at
+        // the new replay. It is only finished once the new take really goes on air.
+        var replacedAutoClipEnd = _autoClip.CurrentMoment();
+        _inAutoClipTake = true;
+        var takenOnAir = false;
+        try
         {
-            _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
-            return;
+            _session.SetReplayTag(fill.Tag);
+            // The green camera is what Replay will use, so the take can come from an angle that is not on
+            // air. Selecting it only previews it; the audience sees nothing until the replay starts.
+            _session.Select(entry);
+            // The session owns the hand-over it reads when it builds the replay cue. Set it before
+            // BeginReplay so the synthetic replay entry carries it, and give the take its exact video
+            // transition (or no video) so a Cut can never inherit a leftover switch clip.
+            _session.SetReplaySwitch(sessionTransition, seconds);
+            if (video is { } selectedVideo)
+                _session.SetReplayTakeVideo(selectedVideo.Path, selectedVideo.MarkInSeconds,
+                    selectedVideo.CutSeconds, selectedVideo.EffectiveKeys());
+            else
+                _session.SetReplayTakeVideo(null);
+            // Preferences only store a known preset; the fill's own page file keeps the video choice.
+            _preferences.ReplaySwitchTransition = sessionTransition;
+            try { PreferencesStore.Save(_preferences); } catch { }
+
+            if (!_session.BeginReplay(keepDeskHandover: true))
+            {
+                _status.Text = $"FILL {fill.Name} · {fill.CameraLabel} has nothing recorded yet. Open its camera for a few seconds, then take it again.";
+                return;
+            }
+            // BeginReplay opens on the newest frame; the start bar is what the operator set, so seek
+            // there before going to air. A take at zero is the live edge, which is a freeze frame.
+            _session.SetReplaySpeed(fill.Speed.Value);
+            if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+            // Nothing starts on its own. The send bar takes the fill to air on the frame it holds, and
+            // ▶ is what rolls it from there, so a correction or a still frame goes out exactly as set.
+            takenOnAir = _session.PlayReplay();
         }
-        // BeginReplay opens on the newest frame; the start bar is what the operator set, so seek
-        // there before going to air. A take at zero is the live edge, which is a freeze frame.
-        _session.SetReplaySpeed(fill.Speed.Value);
-        if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
-        // Nothing starts on its own. The send bar takes the fill to air on the frame it holds, and
-        // ▶ is what rolls it from there, so a correction or a still frame goes out exactly as set.
-        _session.PlayReplay();
+        finally
+        {
+            _inAutoClipTake = false;
+            _wasAutoClipOnAir = _session.ReplayOnAir;
+        }
+        if (takenOnAir)
+        {
+            if (_autoClip.IsRecording) _autoClip.Finish("taken off air", replacedAutoClipEnd, preferSession: false);
+            if (_autoClipEnabled) StartAutoClipForFill(fill);
+        }
         // A taken fill is locked to the replay: live updates must not overwrite the on-air
         // picture. The lock lasts until the replay is cleared or returned to live.
         fill.ScrubLocked = true;
@@ -2181,9 +2235,10 @@ public sealed class ReplaySwitchWindow : Window
         OpenPreview(fill, fill.RewindSeconds, fill.Playing);
         _transportFill = index;
         _onAirFill = index;
-        _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · tag {fill.Tag}";
+        _onAir.Text = $"PROGRAMME · FILL {fill.Name} · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · source {fill.Tag}";
+        var autoClipNote = _autoClip.IsRecording ? " · AUTO CLIP recording" : "";
         _status.Text = $"{(cut ? "CUT" : "TAKEN")} · {fill.CameraLabel} is replaying {fill.RewindSeconds:0.0}s back · "
-            + $"{choice.Description} · tag {fill.Tag}.";
+            + $"{choice.Description} · source {fill.Tag}.{autoClipNote}";
         RefreshFills();
         NotifyShared();
     }
@@ -2384,6 +2439,7 @@ public sealed class ReplaySwitchWindow : Window
             _status.Text = "No media session; this window needs the main show window.";
             return;
         }
+        FinishAutoClip("replay cleared");
         _session.LeaveReplay();
         _onAirFill = -1;
         _transportFill = -1;
@@ -2396,6 +2452,7 @@ public sealed class ReplaySwitchWindow : Window
 
     void ReturnToLive()
     {
+        FinishAutoClip("returned to live");
         _session?.ReturnToLive();
         _onAirFill = -1;
         _transportFill = -1;
@@ -2421,6 +2478,96 @@ public sealed class ReplaySwitchWindow : Window
             if (fill.Preview.Source is null && CameraFeed.Get(fill.CameraIndex).LastFrame is { } live)
                 fill.Preview.Source = live;
         }
+    }
+
+    // ---- Auto clip ---------------------------------------------------------------------------
+
+    /// <summary>Turns Auto Clip on or off from the header button. Turning it off finishes and saves
+    /// the clip that is already running; turning it on during an on-air replay starts at once.</summary>
+    void ToggleAutoClip() => SetAutoClipEnabled(!_autoClipEnabled, persist: true);
+
+    void SetAutoClipEnabled(bool enabled, bool persist)
+    {
+        var changed = _autoClipEnabled != enabled;
+        if (!enabled && changed) FinishAutoClip("auto clip switched off");
+        _autoClipEnabled = enabled;
+        _autoClip.Enabled = enabled;
+        if (enabled && changed && _loaded && _session is { ReplayOnAir: true } && !_autoClip.IsRecording)
+            StartAutoClipForSession();
+        UpdateAutoClipButton();
+        if (persist && _loaded) SaveDesk();
+    }
+
+    void UpdateAutoClipButton()
+    {
+        if (_autoClipButton is null) return;
+        _autoClipButton.Content = _autoClipEnabled ? "AUTO CLIP · ON" : "AUTO CLIP · OFF";
+        _autoClipButton.Foreground = _autoClipEnabled ? Solid("#8DEBCB") : Solid("#F4F7FB");
+        _autoClipButton.BorderBrush = _autoClipEnabled ? Solid("#8DEBCB") : Solid("#2A2A2A");
+        _autoClipButton.ToolTip = _autoClipEnabled
+            ? "Auto Clip is on: each replay is saved from the moment it goes on air until it is cleared or taken off air. Click to turn it off."
+            : "Auto Clip is off: click to save each replay from the moment it goes on air until it is cleared or taken off air.";
+    }
+
+    void StartAutoClipForFill(Fill fill)
+    {
+        if (!_autoClipEnabled || !fill.Ready || _session is not { ReplayOnAir: true }) return;
+        _autoClip.Start(fill.CameraIndex, fill.CameraLabel);
+    }
+
+    void StartAutoClipForSession()
+    {
+        if (!_autoClipEnabled || _session is not { ReplayOnAir: true } || _autoClip.IsRecording) return;
+        var fill = _onAirFill >= 0 ? _fills.ElementAtOrDefault(_onAirFill) : null;
+        MediaEntry? camera;
+        if (_session.HasReplayPreview && fill is { Ready: true })
+            camera = CameraEntry(fill.CameraIndex, fill.CameraLabel);
+        else
+            camera = _session.ReplayCameraEntry ?? (fill is { Ready: true } ? CameraEntry(fill.CameraIndex, fill.CameraLabel) : null) ?? _session.CameraEntry;
+        if (camera is null) return;
+        _autoClip.Start(camera.CameraIndex, camera.Label);
+    }
+
+    void FinishAutoClip(string reason, DateTimeOffset? endMoment = null, bool preferSession = true)
+    {
+        if (!_autoClip.IsRecording) return;
+        _autoClip.Finish(reason, endMoment, preferSession);
+    }
+
+    /// <summary>Keeps the auto clip in step with the session: starts for an on-air replay while the
+    /// toggle is on, tracks the frame, finishes when the replay leaves, and splits a clip when
+    /// another replay is promoted in its place.</summary>
+    void SyncAutoClipLive()
+    {
+        if (_disposed || _inAutoClipTake || _session is null) return;
+        if (_session.ReplayOnAir)
+        {
+            if (_autoClip.IsRecording && _autoClip.CueChanged())
+            {
+                _autoClip.Finish("taken off air", null, preferSession: false);
+                if (_autoClipEnabled) StartAutoClipForSession();
+            }
+            else if (_autoClip.IsRecording)
+            {
+                _autoClip.Track();
+            }
+            else if (_autoClipEnabled && !_wasAutoClipOnAir)
+            {
+                StartAutoClipForSession();
+            }
+        }
+        else if (_autoClip.IsRecording)
+        {
+            _autoClip.Finish("taken off air");
+        }
+        _wasAutoClipOnAir = _session.ReplayOnAir;
+    }
+
+    void SessionAutoClipChanged()
+    {
+        if (_disposed || _session is null) return;
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(SessionAutoClipChanged)); return; }
+        SyncAutoClipLive();
     }
 
     void CatalogChanged()

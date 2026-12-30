@@ -13,7 +13,7 @@ namespace Scoreboard.Desktop;
 
 /// <summary>
 /// Makes a video hand-over from a clip in the media library. The operator names it, gives it an
-/// output tag, picks the file, scrubs to the mark in the take should start on, sets the beat the
+/// output source, picks the file, scrubs to the mark in the take should start on, sets the beat the
 /// incoming layout cuts in underneath the clip and paints out a chroma backdrop. The finished entry
 /// is saved in the show's transition library, so every live surface lists it by name.
 ///
@@ -32,12 +32,12 @@ public sealed class VideoTransitionWindow : Window
     readonly ComboBox _tag = new()
     {
         MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
-        ToolTip = "The output tag this clip belongs to, or the tag it is attached to when Attach to is Tag. Follows the name when left on Default."
+        ToolTip = "The output source this clip belongs to, or the source it is attached to when Attach to is Source. Follows the name when left on Default."
     };
     readonly ComboBox _attachment = new()
     {
         MinHeight = 30, Margin = new Thickness(0, 0, 0, 8), FontSize = 12,
-        ToolTip = "Whole frame plays over the whole picture. Specific object plays inside one layout object. Tag plays over the video object carrying that tag."
+        ToolTip = "Whole frame plays over the whole picture. Specific object plays inside one layout object. Source plays over the video object that listens for that source."
     };
     readonly StackPanel _objectTargetPanel = new() { Margin = new Thickness(0, 0, 0, 4) };
     readonly ComboBox _targetLayout = new()
@@ -104,8 +104,8 @@ public sealed class VideoTransitionWindow : Window
 
         body.Children.Add(Heading(_animation ? "VIDEO ANIMATION" : "VIDEO TRANSITION"));
         body.Children.Add(Caption(_animation
-            ? "A media clip saved in the Animation Manager. It starts on its mark in, plays over its chosen target, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a tag."
-            : "A clip played as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a tag."));
+            ? "A media clip saved in the Animation Manager. It starts on its mark in, plays over its chosen target, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a source."
+            : "A clip played as a hand-over. It starts on its mark in, the new layout cuts in underneath at the beat below, and any keyed color becomes transparent. Attach it to the whole frame, a specific object, or a source."));
 
         body.Children.Add(Label("Name — the label the lists show"));
         _name.Text = _draft.Name;
@@ -114,7 +114,7 @@ public sealed class VideoTransitionWindow : Window
             : "How this hand-over is listed in Live Switch, Camera Switch and Content Studio";
         body.Children.Add(_name);
 
-        body.Children.Add(Label("Tag — attached tag or optional output tag"));
+        body.Children.Add(Label("Source — attached source or optional output source"));
         body.Children.Add(_tag);
 
         body.Children.Add(Label("Attach to"));
@@ -232,7 +232,7 @@ public sealed class VideoTransitionWindow : Window
     [
         new(VideoAttachmentKind.FullFrame, "Whole frame"),
         new(VideoAttachmentKind.Object, "Specific object"),
-        new(VideoAttachmentKind.Tag, "Tag")
+        new(VideoAttachmentKind.Tag, "Source")
     ];
 
     List<LayoutTargetPick> LayoutChoices()
@@ -274,7 +274,7 @@ public sealed class VideoTransitionWindow : Window
     public static string AttachmentLabel(VideoTransition entry, ScorebugCatalog? catalog = null)
     {
         if (entry.Attachment == VideoAttachmentKind.Tag)
-            return string.IsNullOrWhiteSpace(entry.Tag) ? "Tag" : $"Tag · {entry.Tag}";
+            return string.IsNullOrWhiteSpace(entry.Tag) ? "Source" : $"Source · {entry.Tag}";
         if (entry.Attachment == VideoAttachmentKind.Object)
         {
             var layout = catalog?.FindLayout(entry.TargetLayoutId);
@@ -465,7 +465,7 @@ public sealed class VideoTransitionWindow : Window
             list.Children.Clear();
             var entries = catalog.VideoTransitions.Where(entry => entry is not null).ToArray();
             status.Text = entries.Length == 0
-                ? "No video transitions yet. Make one from a clip: it plays as the hand-over, attached to the whole frame, an object, or a tag, and the new layout cuts in underneath at the beat you set."
+                ? "No video transitions yet. Make one from a clip: it plays as the hand-over, attached to the whole frame, an object, or a source, and the new layout cuts in underneath at the beat you set."
                 : $"{entries.Length} saved. Use one for this layout, edit it, or delete it.";
             foreach (var entry in entries) list.Children.Add(Row(entry));
         }
@@ -521,7 +521,7 @@ public sealed class VideoTransitionWindow : Window
                 Text = $"{entry.FileLabel} · starts {entry.MarkInSeconds:0.##}s · cuts in {entry.CutSeconds:0.##}s"
                     + $" · {AttachmentLabel(entry, catalog)}"
                     + (string.IsNullOrWhiteSpace(entry.Tag) || entry.Attachment == VideoAttachmentKind.Tag
-                        ? "" : $" · tag {entry.Tag}"),
+                        ? "" : $" · source {entry.Tag}"),
                 FontSize = 10, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis
             };
             detail.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");

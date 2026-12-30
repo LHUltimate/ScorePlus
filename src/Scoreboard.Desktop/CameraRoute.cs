@@ -72,7 +72,7 @@ public sealed class CameraRoute
             parts.Add(channelCount > 0 && Channels.Count >= channelCount ? "all channels" : $"{Channels.Count} channel{(Channels.Count == 1 ? "" : "s")}");
         else parts.Add("no channels");
 
-        parts.Add(HasTags ? $"tags {TagOverride}" : "own tag");
+        parts.Add(HasTags ? $"sources {TagOverride}" : "own source");
         return string.Join(" · ", parts);
     }
 

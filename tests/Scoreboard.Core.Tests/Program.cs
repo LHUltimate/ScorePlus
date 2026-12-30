@@ -39,6 +39,11 @@ try
     MultiviewLayoutFiles.Save(multiviewPath,wall);
     var wallAgain=MultiviewLayoutFiles.Load(multiviewPath);
     Check(wallAgain is not null&&wallAgain.Tiles.Count==2&&wallAgain.Tiles[0].LayoutName=="Lower third"&&wallAgain.Tiles[1].CameraName=="Sideline","multiview layouts round-trip through .spml with their displays, layouts and cameras");
+    var borderPhoto=Path.Combine(Path.GetTempPath(),"wall-photo.jpg");
+    var borderWall=new MultiviewLayoutDocument{Name="Border wall",BorderThickness=12,BorderColor="#112233",BorderImagePath=borderPhoto,Tiles=[new MultiviewLayoutTile{Source="preview",DisplayId="d1"}]};
+    MultiviewLayoutFiles.Save(multiviewPath,borderWall);
+    var borderAgain=MultiviewLayoutFiles.Load(multiviewPath);
+    Check(borderAgain is not null&&borderAgain.BorderThickness==12&&borderAgain.BorderColor=="#112233"&&borderAgain.BorderImagePath==borderPhoto,"multiview layouts round-trip border thickness, colour and photo through .spml");
     var textWall=new MultiviewLayoutDocument{Name="Text wall",Columns=4,Tiles=[new MultiviewLayoutTile{Source="text",Size=2,Text="SCORE",TextColor="#FFCC00",TextSize=42,TextBold=true,TextBackground="#112233",TextFont="Segoe UI",TextBottom=true},new MultiviewLayoutTile{Source="preview",Size=1,DisplayId="d1"},new MultiviewLayoutTile{Source="text",TextTimecode=true,TextTimecodeFormat="twelveSeconds"},new MultiviewLayoutTile{Source="replay-d",ShowTimecode=true,TextTimecodeFormat=" seconds "}]};
     MultiviewLayoutFiles.Save(multiviewPath,textWall);
     var textWallAgain=MultiviewLayoutFiles.Load(multiviewPath);
@@ -3882,6 +3887,20 @@ Check(VenueTimecode.Format(new TimeSpan(1, 2, 3) + TimeSpan.FromMilliseconds(850
 Check(VenueTimecode.Format(new TimeSpan(0, 0, 0) + TimeSpan.FromMilliseconds(850), 60) == "00:00:00:51"
     && VenueTimecode.Format(new TimeSpan(0, 0, 0) + TimeSpan.FromMilliseconds(850), 30) == "00:00:00:25",
     "replay timecode frame numbers follow the clip rate (60 fps vs 30 fps)");
+Check(VenueTimecode.Format(TimeSpan.FromSeconds(0.5), 120) == "00:00:00:060"
+    && VenueTimecode.Format(TimeSpan.FromSeconds(0.5), 240) == "00:00:00:120"
+    && VenueTimecode.Format(TimeSpan.FromSeconds(0.5), 240, "Seconds") == "00:00:00",
+    "timecodes above 99 fps print a three-digit frame field and keep shorter formats short");
+Check(VenueTimecode.Format(TimeSpan.FromSeconds(1) - TimeSpan.FromTicks(10000), 240) == "00:00:00:239"
+    && VenueTimecode.Format(TimeSpan.FromSeconds(1), 240) == "00:00:01:000"
+    && VenueTimecode.Format(TimeSpan.FromSeconds(1) - TimeSpan.FromTicks(10000), 120) == "00:00:00:119",
+    "240 fps timecode runs frames 000 to 239 and rolls over at the next second");
+var highRateClock = new TimecodeClock();
+highRateClock.SetFps(240);
+var highRateSettings = new TimecodeSettings { Fps = 480 };
+highRateSettings.Normalize();
+Check(highRateClock.Fps == 240 && highRateSettings.Fps == 240,
+    "the venue timecode accepts up to 240 fps and clamps higher rates");
 var replayVenueNow = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero);
 var replayVenueClock = new TimecodeClock();
 replayVenueClock.SetFps(25);

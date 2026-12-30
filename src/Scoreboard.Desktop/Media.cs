@@ -5,9 +5,9 @@ using Scoreboard.Core;
 namespace Scoreboard.Desktop;
 
 /// <summary>
-/// One clip in the operator's media library. <see cref="Tag"/> is the scorebug routing bucket
-/// (a video element only shows clips carrying its tag) and <see cref="Folder"/> is purely for
-/// organising the library. <see cref="Loop"/> restarts the clip when it ends.
+/// One clip in the operator's media library. <see cref="Tag"/> is the source routing bucket
+/// (a video element only shows clips assigned to its source; legacy saves call this a tag) and
+/// <see cref="Folder"/> is purely for organising the library. <see cref="Loop"/> restarts the clip when it ends.
 /// <see cref="Volume"/> and <see cref="AudioDevice"/> are per-clip audio, so an anthem can play
 /// quietly on the arena speakers while an ad plays at full level on the broadcast feed.
 /// A live camera is simply another media entry (its path is <c>camera:0</c>), so it routes by tag
@@ -60,8 +60,8 @@ public sealed record MediaEntry(
     /// <summary>Where this entry came from. "Roster" items are rebuilt from player assignments and are not saved in the media library.</summary>
     public bool IsPlayerMedia => string.Equals(Source, "Roster", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Every tag this item carries. The tag field accepts a comma-separated list, so one
-    /// clip can serve several video boxes at once (for example "Ads, Highlights").</summary>
+    /// <summary>Every source this item carries. The legacy tag field accepts a comma-separated
+    /// list, so one clip can serve several video boxes at once (for example "Ads, Highlights").</summary>
     public IReadOnlyList<string> TagList => MediaLibrary.SplitTags(Tag);
     /// <summary>The full-display master channel this clip belongs to (MASTER A / MASTER B), or empty.</summary>
     public string MasterTag => MediaLibrary.MasterTagIn(Tag);
@@ -72,6 +72,9 @@ public sealed record MediaEntry(
     public string KindLabel => IsCamera ? "LIVE" : IsScreen ? "SCREEN" : IsMicrophone ? "MIC" : IsSpeaker ? "SPEAKER" : IsImage ? "IMAGE" : IsVideo ? "VIDEO" : "AUDIO";
     public string FolderLabel => string.IsNullOrWhiteSpace(Folder) ? MediaLibrary.RootFolderLabel : Folder;
     public string TagAndFolder => string.IsNullOrWhiteSpace(Folder) ? Tag : $"{Tag} · {Folder}";
+    /// <summary>The source assigned to this item (legacy Tag property is kept for saved shows).</summary>
+    [JsonIgnore]
+    public string SourceName => Tag;
 
     /// <summary>How a cut from the previous clip or camera arrives: Cut, Fade, Slide or Zoom.</summary>
     public string Transition { get; init; } = "Cut";
@@ -196,6 +199,10 @@ public static class MediaLibrary
     public static readonly string[] MasterTags = [MasterATag, MasterBTag];
 
     public static readonly string[] SuggestedTags = [AnyTag, ReplayTagName, "General", "Ads", "Highlights", "Music", "Anthem", "Sponsors", "Camera", "Microphone", MasterATag, MasterBTag];
+
+    /// <summary>Named sources are the old routing tags, now switched to by the PGM bus.</summary>
+    public static readonly string[] SuggestedSources = SuggestedTags;
+    public const string DefaultSource = DefaultTag;
 
     /// <summary>True for either spelling of the catch-all tag.</summary>
     public static bool IsAnyTag(string? tag)
@@ -335,7 +342,7 @@ public static class MediaLibrary
         entries.Select(e => NormalizeFolder(e.Folder)).Where(f => f.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
 
-    /// <summary>Moves a clip into a tag, in place, and returns the updated entry.</summary>
+    /// <summary>Moves a clip into a source (legacy tag field), in place, and returns the updated entry.</summary>
     public static MediaEntry? Retag(IList<MediaEntry> library, MediaEntry selected, string? tag)
     {
         var index = library.IndexOf(selected);
@@ -449,6 +456,12 @@ public static class MediaLibrary
         library[index] = updated;
         return updated;
     }
+
+    /// <summary>Normalizes a source name the same way legacy routing tags were normalized.</summary>
+    public static string NormalizeSource(string? source) => NormalizeTag(source);
+
+    /// <summary>True when a scorebug video source box should show a clip assigned to this source.</summary>
+    public static bool SourceMatches(string? elementSource, string clipSource) => TagMatches(elementSource, clipSource);
 
     /// <summary>True when a scorebug element with this tag should show this clip. GLOBAL and blank match everything.</summary>
     public static bool TagMatches(string? elementTag, string clipTag)

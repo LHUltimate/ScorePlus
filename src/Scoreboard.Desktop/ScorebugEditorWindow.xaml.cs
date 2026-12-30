@@ -4035,20 +4035,20 @@ public partial class ScorebugEditorWindow : Window
         foreach(var row in Layers.Items.OfType<LayerItem>())row.Refresh();
     }
 
-    /// <summary>The tag help names the tags the media library actually carries, so the operator
-    /// does not have to guess which word makes a clip land in this video box.</summary>
+    /// <summary>The source help names the sources the feed manager and media library carry, so the
+    /// operator does not have to guess which word makes a clip land in this video box.</summary>
     static string VideoTagHint()
     {
-        var tags = PreferencesStore.Load().Media
-            .Select(entry => MediaLibrary.NormalizeTag(entry.Tag))
-            .Where(tag => tag.Length > 0)
+        var preferences = PreferencesStore.Load();
+        var sources = FeedManagerStore.Load().AllSourceNames(null, preferences)
+            .Where(source => !MediaLibrary.IsAnyTag(source))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(tag => tag, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(source => source, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var list = tags.Count == 0
-            ? "No clip tags are in the media library yet."
-            : "Library tags: " + string.Join(", ", tags.Take(14)) + (tags.Count > 14 ? "…" : "");
-        return $"A clip plays in this box when its Media tag matches this box's tag. GLOBAL plays in every box; leave this empty to accept any cued clip. {list}";
+        var list = sources.Count == 0
+            ? "No sources are in the Feed Manager yet."
+            : "Known sources: " + string.Join(", ", sources.Take(14)) + (sources.Count > 14 ? "…" : "");
+        return $"A clip plays in this box when its media source matches this box's source. GLOBAL plays in every box; leave this empty to accept any cued clip. {list}";
     }
 
     /// <summary>Shows the fitted box dimensions after Preserve aspect resizes the element.</summary>
@@ -4783,16 +4783,17 @@ public partial class ScorebugEditorWindow : Window
     {
         var picker=new Window{Title="Add video element",Width=380,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=new SolidColorBrush(Color.FromRgb(23,28,37)),Foreground=Brushes.White};
         var panel=new StackPanel{Margin=new Thickness(14)};
-        panel.Children.Add(new TextBlock{Text="Which media tag should play inside this element?",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4,0,4,8)});
-        var tag=new ComboBox{IsEditable=true,Text=MediaLibrary.AnyTag,ItemsSource=MediaLibrary.SuggestedTags.ToArray(),Margin=new Thickness(4)};
+        panel.Children.Add(new TextBlock{Text="Which media source should play inside this element?",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4,0,4,8)});
+        var sourceNames = FeedManagerStore.Load().AllSourceNames(null, PreferencesStore.Load()).ToArray();
+        var tag=new ComboBox{IsEditable=true,Text=MediaLibrary.AnyTag,ItemsSource=sourceNames.Length == 0 ? MediaLibrary.SuggestedSources.ToArray() : sourceNames,Margin=new Thickness(4)};
         panel.Children.Add(tag);
-        panel.Children.Add(new TextBlock{Text="ANY plays whatever clip is cued, whatever tag it carries. Name a tag (Ads, Highlights…) to show only that tag's clips.",TextWrapping=TextWrapping.Wrap,FontSize=11,Margin=new Thickness(4,6,4,0)});
+        panel.Children.Add(new TextBlock{Text="GLOBAL plays whatever clip is cued, whatever source it carries. Name a source (Ads, Highlights…) to show only that source's clips.",TextWrapping=TextWrapping.Wrap,FontSize=11,Margin=new Thickness(4,6,4,0)});
         var add=new Button{Content="Add video box",IsDefault=true,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(4,12,4,0)};
-        add.Click+=(_,_)=>{
+        add.Click+=(_,_) => {
             var width=Math.Round(_catalog.Layout.Width*0.36); var height=Math.Round(width*9/16);
             Add(new ScorebugElement{
-                Name=$"Video · {MediaLibrary.NormalizeTag(tag.Text)}",Kind=ScorebugElementKind.Video,Content="",
-                MediaTag=MediaLibrary.NormalizeTag(tag.Text),
+                Name=$"Video · {MediaLibrary.NormalizeSource(tag.Text)}",Kind=ScorebugElementKind.Video,Content="",
+                MediaTag=MediaLibrary.NormalizeSource(tag.Text),
                 X=Math.Round((_catalog.Layout.Width-width)/2),Y=Math.Round((_catalog.Layout.Height-height)/2),
                 Width=width,Height=height,TransparentBackground=true});
             picker.DialogResult=true; picker.Close();

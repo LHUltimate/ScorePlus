@@ -38,6 +38,8 @@ public static class CameraWallPage
         .bannerStrip{position:relative;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;padding:8px 18px;background:#000000;border-radius:4px}
         .tile{position:relative;min-height:130px;background:#000;border:2px solid var(--line);border-radius:7px;overflow:hidden;cursor:pointer}
         .tile.selected{border-color:var(--accent);box-shadow:0 0 0 1px #0b5a45 inset}
+        #wall.borderless .tile{border:0;border-radius:0}
+        #wall.borderless .tile.selected{box-shadow:inset 0 0 0 2px var(--accent)}
         .tile.blank{background:#0b1118;border-style:dashed}
         .tile.text{display:flex;align-items:center;justify-content:center;padding:10px;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;background:#000000}
         .tile.text .texttile{white-space:pre-wrap;line-height:1.1;max-width:100%;max-height:100%;overflow:hidden}
@@ -173,7 +175,29 @@ public static class CameraWallPage
             if(item.kind==='audience')return '/watch.png?w=640&display='+encodeURIComponent(item.display||'')+'&v='+visualVersion();
             return '';
           }
+          // The desktop wall's border look: gap thickness, colour behind the tiles, or a photo
+          // behind the tiles that shows through the gaps as the border.
+          function applyWallStyle(){
+            if(!state)return;
+            var hasStyle=state.multiviewBorderThickness!=null||state.multiviewBorderColor!=null||state.multiviewBorderImage!=null;
+            if(!hasStyle){wall.style.gap='';wall.style.backgroundImage='';wall.style.backgroundColor='';wall.classList.remove('borderless');return;}
+            var gap=Number(state.multiviewBorderThickness);
+            if(!isFinite(gap))gap=4;
+            gap=Math.max(0,Math.min(64,Math.round(gap*10)/10));
+            wall.style.gap=gap+'px';
+            var image=String(state.multiviewBorderImage||'');
+            if(image){
+              wall.style.backgroundImage='url("'+image.replace(/["\\]/g,function(c){return '%'+c.charCodeAt(0).toString(16);})+'")';
+              wall.style.backgroundSize='cover';wall.style.backgroundPosition='center';wall.style.backgroundRepeat='no-repeat';
+              wall.style.backgroundColor='#000000';
+            }else{
+              wall.style.backgroundImage='none';
+              wall.style.backgroundColor=cssColor(state.multiviewBorderColor,'#070a0e');
+            }
+            wall.classList.add('borderless');
+          }
           function renderWall(){
+            applyWallStyle();
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
             var gridItems=items.filter(function(item){return !isBottomText(item);});
             var bannerItems=items.filter(isBottomText);

@@ -125,10 +125,14 @@ public partial class MediaDock : UserControl
         AudioDeviceBox.SelectedIndex = 0;
         // The dock paints itself from this palette; ThemeManager must not repaint parts of it.
         ThemeManager.SetSkipTheme(this, true);
-        TagBox.ItemsSource = MediaLibrary.SuggestedTags;
-        TagBox.Text = MediaLibrary.DefaultTag;
-        ReplayTagBox.ItemsSource = MediaLibrary.SuggestedTags;
+        IEnumerable<string> initialSources = FeedManagerStore.Load().AllSourceNames(null);
+        if (!initialSources.Any()) initialSources = MediaLibrary.SuggestedSources;
+        TagBox.ItemsSource = initialSources;
+        TagBox.Text = MediaLibrary.DefaultSource;
+        ReplayTagBox.ItemsSource = initialSources;
         ReplayTagBox.Text = MediaLibrary.ReplayTagName;
+        ApplySourceLabels();
+        Loaded += (_, _) => ApplySourceLabels();
         TransitionBox.ItemsSource = MediaLibrary.TransitionOptions;
         TransitionBox.SelectedItem = "Cut";
         ApplyTheme("Dark");
@@ -307,10 +311,40 @@ public partial class MediaDock : UserControl
             _session.ThumbnailReady -= ThumbnailReady;
         }
         _session = session;
+        var sourceNames = FeedManagerStore.Load().AllSourceNames(session);
+        TagBox.ItemsSource = sourceNames;
+        ReplayTagBox.ItemsSource = sourceNames;
         session.StateChanged += Refresh;
         session.TransportChanged += RefreshTransport;
         session.ThumbnailReady += ThumbnailReady;
         Refresh();
+    }
+
+    /// <summary>Renames the dock's legacy tag controls to sources without changing the XAML layout.</summary>
+    void ApplySourceLabels()
+    {
+        HintText.Text = "  sources route to the scorebug · folders organise";
+        EmptyText.Text = "No media yet — Import adds anthems, ads and clips. Assign each clip a source so scorebug video boxes know what to show.";
+        ReplayTagBox.ToolTip = "The source every replay carries — a scorebug video source set to this source shows replays";
+        TagBox.ToolTip = "One source, or several separated by commas (for example: Ads, Highlights). A scorebug video source shows the item when any source matches.";
+        if (TagBox.Parent is Grid tagGrid)
+        {
+            foreach (var child in tagGrid.Children)
+            {
+                if (child is TextBlock block && string.Equals(block.Text, "TAG", StringComparison.OrdinalIgnoreCase))
+                    block.Text = "SOURCE";
+                if (child is Button button && button.Content is string text
+                    && string.Equals(text, "Set tag", StringComparison.OrdinalIgnoreCase))
+                {
+                    button.Content = "Set source";
+                    button.ToolTip = "Apply this source to the selected clip";
+                }
+            }
+        }
+        if (ReplayTagBox.Parent is Grid replayGrid)
+            foreach (var child in replayGrid.Children)
+                if (child is TextBlock block && string.Equals(block.Text, "TAG", StringComparison.OrdinalIgnoreCase))
+                    block.Text = "SOURCE";
     }
 
     public void SetHintVisibility(bool show)
@@ -1089,7 +1123,7 @@ public partial class MediaDock : UserControl
                     ? "The library is empty — import a clip, then drag it onto this playlist."
                     : "This playlist is empty — go back to the library and drag a clip onto it, or select a clip and press +."
                 : _session.Library.Count == 0
-                    ? "No media yet — Import adds anthems, ads and clips. Give each clip a tag so scorebug video elements know what to show."
+                    ? "No media yet — Import adds anthems, ads and clips. Assign each clip a source so scorebug video elements know what to show."
                     : "This folder is empty — drag a clip onto its card, or import a clip here.";
     }
 
@@ -1109,7 +1143,7 @@ public partial class MediaDock : UserControl
             BorderBrush = isOnAir ? BorderOnAir : isSelected ? BorderSelected : _tileBorderIdle,
             Cursor = Cursors.Hand,
             Tag = entry,
-            ToolTip = $"{entry.Label}\n{entry.KindLabel} · tag {entry.Tag} · {entry.FolderLabel}{(entry.Loop ? "\nloops" : "")}\n"
+            ToolTip = $"{entry.Label}\n{entry.KindLabel} · source {entry.Tag} · {entry.FolderLabel}{(entry.Loop ? "\nloops" : "")}\n"
                 + (entry.IsCamera ? $"CAM {entry.CameraIndex + 1} · {CameraHealthLine(CameraFeed.HealthFor(entry.CameraIndex))}\n" : "")
                 + (playlist is null
                     ? "Double-click to put it on air, again to take it off air · drag onto a folder or playlist"

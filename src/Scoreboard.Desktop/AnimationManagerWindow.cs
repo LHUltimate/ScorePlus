@@ -180,8 +180,8 @@ public sealed class AnimationManagerWindow : Window
         body.Children.Add(_libraryRows);
 
         // ---------- video animations ----------
-        body.Children.Add(Section("VIDEO ANIMATIONS — WHOLE FRAME, OBJECT OR TAG"));
-        body.Children.Add(Caption("Video animations are media clips like video transitions: name it, set its mark in, cut beat and chroma keys, and choose what it attaches to — the whole frame, one specific object in a layout, or an output tag. Saved entries travel with the show and are listed on the live switchers."));
+        body.Children.Add(Section("VIDEO ANIMATIONS — WHOLE FRAME, OBJECT OR SOURCE"));
+        body.Children.Add(Caption("Video animations are media clips like video transitions: name it, set its mark in, cut beat and chroma keys, and choose what it attaches to — the whole frame, one specific object in a layout, or an output source. Saved entries travel with the show and are listed on the live switchers."));
         var videoButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         videoButtons.Children.Add(ButtonAction("New video animation…", (_, _) =>
         {

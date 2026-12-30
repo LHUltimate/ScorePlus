@@ -355,7 +355,9 @@ public sealed class ReplayFeed : IDisposable
         try
         {
             var fps = capture.Fps;
-            if (double.IsFinite(fps) && fps > 1 && fps < 121) return fps;
+            // Cameras record up to 240 fps; a higher rate must keep its own frame numbering
+            // instead of falling back to 15 fps and showing the wrong frame number.
+            if (double.IsFinite(fps) && fps > 1 && fps <= 240) return fps;
         }
         catch { }
         return FallbackFps;

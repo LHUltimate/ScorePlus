@@ -1623,7 +1623,7 @@ public partial class MacroDock : UserControl
     {
         var selected = (VolumeMediaBox.SelectedItem as MediaChoice)?.Path;
         var choices = _session.Library
-            .Select(entry => new MediaChoice(entry.Path, $"{entry.KindLabel} · {entry.Label} · {entry.Tag}"))
+            .Select(entry => new MediaChoice(entry.Path, $"{entry.KindLabel} · {entry.Label} · source {entry.Tag}"))
             .ToList();
         VolumeMediaBox.ItemsSource = choices;
         VolumeMediaBox.SelectedItem = choices.FirstOrDefault(choice =>
@@ -1647,7 +1647,7 @@ public partial class MacroDock : UserControl
     {
         var selectedPath = (MediaBox.SelectedItem as MediaChoice)?.Path ?? VideoPathBox.Text.Trim();
         var choices = _session.Library
-            .Select(entry => new MediaChoice(entry.Path, $"{entry.KindLabel} · {entry.Label} · {entry.Tag}"))
+            .Select(entry => new MediaChoice(entry.Path, $"{entry.KindLabel} · {entry.Label} · source {entry.Tag}"))
             .ToList();
         MediaBox.ItemsSource = choices;
         MediaBox.SelectedItem = choices.FirstOrDefault(choice =>

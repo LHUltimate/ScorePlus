@@ -1200,7 +1200,7 @@ public sealed class AutomationWindow : Window
             };
             panel.Children.Add(markIn);
 
-            panel.Children.Add(FieldLabel("Output tag (blank uses the clip's own)"));
+            panel.Children.Add(FieldLabel("Output source (blank uses the clip's own)"));
             var tagBox = new TextBox
             {
                 Text = action.MediaTag, FontSize = 11, MinHeight = 28, Margin = new Thickness(0, 0, 0, 5),
@@ -1259,7 +1259,7 @@ public sealed class AutomationWindow : Window
             panel.Children.Add(toleranceBox);
             panel.Children.Add(new TextBlock
             {
-                Text = "Plays the clip on the programme output from the mark in. The key is put on the boxes showing that tag while it plays and taken off again when it leaves the air.",
+                Text = "Plays the clip on the programme output from the mark in. The key is put on the boxes showing that source while it plays and taken off again when it leaves the air.",
                 Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
             });
         }

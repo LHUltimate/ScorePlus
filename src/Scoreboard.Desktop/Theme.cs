@@ -204,6 +204,15 @@ public sealed class UserPreferences
     /// </summary>
     public int MultiviewColumns { get; set; }
 
+    /// <summary>Thickness in pixels of the border gap between multiview tiles (0–64).</summary>
+    public int MultiviewBorderThickness { get; set; } = 4;
+
+    /// <summary>Colour behind the multiview tiles that shows as the tile border; empty uses the theme border colour.</summary>
+    public string MultiviewBorderColor { get; set; } = "";
+
+    /// <summary>Optional photo behind the multiview tiles that shows through the tile gaps; empty is no photo.</summary>
+    public string MultiviewBorderImagePath { get; set; } = "";
+
     /// <summary>Show the camera name in each Replay Booth tile's bottom corner.</summary>
     public bool ReplayBoothShowLabels { get; set; } = true;
 
@@ -371,6 +380,9 @@ public sealed class UserPreferences
         QuickMediaPublish = QuickMediaPublish,
         MultiviewShowLabels = MultiviewShowLabels,
         MultiviewColumns = MultiviewColumns,
+        MultiviewBorderThickness = MultiviewBorderThickness,
+        MultiviewBorderColor = MultiviewBorderColor,
+        MultiviewBorderImagePath = MultiviewBorderImagePath,
         CameraRoutes = CameraRoutes.Select(route => route.Copy()).ToList(),
         ProgrammeRoute = ProgrammeRoute.Copy(),
         CameraSlots = [.. CameraSlots],
@@ -544,6 +556,9 @@ public static class PreferencesStore
         // Only the wall sizes the UI offers are legal: automatic, quarter screen, or a quarter of
         // a quarter. A hand-edited file cannot ask for a grid the window cannot draw.
         preferences.MultiviewColumns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
+        preferences.MultiviewBorderThickness = MultiviewWindow.NormalizeBorderThickness(preferences.MultiviewBorderThickness);
+        preferences.MultiviewBorderColor = MultiviewWindow.NormalizeBorderColor(preferences.MultiviewBorderColor);
+        preferences.MultiviewBorderImagePath = MultiviewWindow.NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);
         // A malformed speed must not make the replay run at zero or a thousand times real time.
         if (!double.IsFinite(preferences.ReplaySpeed) || preferences.ReplaySpeed <= 0) preferences.ReplaySpeed = 1;
         preferences.ReplaySpeed = Math.Clamp(preferences.ReplaySpeed, 0.1, 2.0);

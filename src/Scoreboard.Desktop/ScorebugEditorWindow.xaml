@@ -113,11 +113,11 @@
             </StackPanel>
           </DockPanel>
           <!-- Per-display choice: MASTER A/B either cover the whole screen behind the artwork, or
-               only show inside layout video boxes tagged MASTER A or MASTER B. -->
+               only show inside layout video boxes set to source MASTER A or MASTER B. -->
           <CheckBox x:Name="MasterFullFrameInput" Content="MASTER A/B fills this display's whole screen"
                     FontSize="10" Foreground="{DynamicResource OperatorTextBrush}" HorizontalAlignment="Left"
                     Margin="10,6,0,0" Checked="MasterFullFrame_Changed" Unchecked="MasterFullFrame_Changed"
-                    ToolTip="On: videos tagged MASTER A or MASTER B cover this display's whole screen behind the artwork; taking one master takes the other off video. Off: put video boxes tagged MASTER A or MASTER B in the layout instead, and both masters can show."/>
+                    ToolTip="On: videos on source MASTER A or MASTER B cover this display's whole screen behind the artwork; taking one master takes the other off video. Off: put video boxes set to source MASTER A or MASTER B in the layout instead, and both masters can show."/>
           <!-- One thumbnail per display, the way a production switcher shows its outputs: what is
                on air, which display is being edited, and a click to move the studio there. -->
           <ScrollViewer Margin="0,7,0,0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
@@ -1028,10 +1028,10 @@
 
         <StackPanel x:Name="VideoPanel">
           <TextBlock Text="VIDEO" Style="{StaticResource SectionTitle}"/>
-          <TextBlock Text="Media tag" Style="{StaticResource FieldLabel}"/>
+          <TextBlock Text="Media source" Style="{StaticResource FieldLabel}"/>
           <TextBox x:Name="MediaTagInput" Style="{StaticResource FieldBox}" TextChanged="Property_Changed"
-                   ToolTip="Leave empty to show any playing clip, or name a tag so only that tag's clips appear"/>
-          <TextBlock x:Name="VideoTagHintText" Text="A clip plays in this box when its Media tag matches this box's tag. GLOBAL plays in every box; leave this empty to accept any cued clip. Set a clip's tag in the MEDIA dock's Tag field before importing it."
+                   ToolTip="Leave empty to show any playing clip, or name a source so only clips assigned to that source appear"/>
+          <TextBlock x:Name="VideoTagHintText" Text="A clip plays in this box when its media source matches this box's source. GLOBAL plays in every box; leave this empty to accept any cued clip. Assign clips to sources in the FEED MANAGER or the MEDIA dock."
                      Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap" Margin="10,0,10,6"/>
           <CheckBox x:Name="PreserveAspectInput" Content="Preserve the video's aspect ratio" Margin="10,2,10,2"
                     Checked="Property_Changed" Unchecked="Property_Changed"

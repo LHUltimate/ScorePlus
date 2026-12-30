@@ -21,6 +21,12 @@ public enum MultiviewSourceKind { ProgramPreview, AudienceOutput, Camera, Replay
 public sealed class MultiviewWallMessage
 {
     public int Columns { get; set; }
+    /// <summary>Border gap between tiles in pixels; 0 removes the gap.</summary>
+    public int BorderThickness { get; set; } = 4;
+    /// <summary>Colour behind the tiles that shows through the gaps; empty uses the theme border colour.</summary>
+    public string BorderColor { get; set; } = "";
+    /// <summary>Optional photo behind the tiles that shows through the gaps; empty is a flat colour.</summary>
+    public string BorderImagePath { get; set; } = "";
     public List<MultiviewTileBinding> Tiles { get; set; } = [];
 }
 
@@ -299,6 +305,13 @@ public sealed class MultiviewWindow : Window
         Margin = new Thickness(0, 0, 8, 0),
         ToolTip = "How much of the screen one source uses"
     };
+    readonly TextBlock _borderLabel = new() { Text = "TILE BORDERS", FontSize = 9, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) };
+    readonly TextBox _borderThicknessBox = new() { Width = 44, MinHeight = 28, FontSize = 11, TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Thickness of the border gap between tiles, in pixels (0–64)" };
+    readonly TextBlock _borderPxLabel = new() { Text = "px", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+    readonly Border _borderColorChip = new() { Width = 16, Height = 16, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), IsHitTestVisible = false };
+    readonly TextBlock _borderColorText = new() { FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
+    readonly Button _borderPhotoClear = new() { Content = "Remove photo", MinHeight = 28, Padding = new Thickness(9, 0, 9, 0), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Remove the photo behind the tiles and use the border colour again" };
+    readonly TextBlock _borderPhotoText = new() { FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     readonly CheckBox _soundToggle = new()
     {
         Content = "Sound bars on cameras with a microphone",
@@ -339,6 +352,11 @@ public sealed class MultiviewWindow : Window
     // This window's own DEFAULT CELL column choice (0 automatic, 2 or 4 fixed columns). A second
     // or third wall keeps its own choice instead of following the first window.
     int _columns;
+    // This window's own tile border look: gap thickness, colour behind the tiles, and an optional
+    // photo behind the tiles. Only the first open wall writes these to preferences and wall files.
+    int _borderThickness = 4;
+    string _borderColor = "";
+    string _borderImagePath = "";
     // Guards the size picker while its selection is set from code (import, shared wall, inbox).
     bool _sizeBoxLoading;
     bool _maximized;
@@ -393,6 +411,9 @@ public sealed class MultiviewWindow : Window
         _automation = automation;
         _playback = playback;
         _columns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
+        _borderThickness = NormalizeBorderThickness(preferences.MultiviewBorderThickness);
+        _borderColor = NormalizeBorderColor(preferences.MultiviewBorderColor);
+        _borderImagePath = NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);
         // This is the recipe for an identical wall: another window needs no extra arguments.
         _factory = () => new MultiviewWindow(session, preferences, catalog, engine, publishedEngine, program, automation, playback);
         OpenWalls.Add(this);
@@ -564,9 +585,11 @@ public sealed class MultiviewWindow : Window
         };
         layoutActions.Children.Add(_sizeBox);
 
+        var borderActions = BuildBorderControls();
         var top = new StackPanel();
         top.Children.Add(header);
         top.Children.Add(layoutActions);
+        top.Children.Add(borderActions);
         DockPanel.SetDock(top, Dock.Top);
         _editorChrome.Children.Add(top);
 
@@ -583,6 +606,76 @@ public sealed class MultiviewWindow : Window
         Panel.SetZIndex(_editButton, 20);
         root.Children.Add(_editButton);
         return root;
+    }
+
+    /// <summary>The wall border controls: gap thickness, colour behind the tiles, and a photo
+    /// behind the tiles that shows through the gaps. Sits under the default-cell row in the
+    /// edit menu; the wall itself updates when Done shows it again.</summary>
+    UIElement BuildBorderControls()
+    {
+        _borderThicknessBox.Text = _borderThickness.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _borderThicknessBox.LostFocus += (_, _) => CommitBorderThickness();
+        _borderThicknessBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            CommitBorderThickness();
+        };
+        ThemeManager.SetSkipTheme(_borderColorChip, true);
+        var colorPick = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _borderColorChip, _borderColorText }
+            },
+            MinHeight = 28,
+            Padding = new Thickness(7, 0, 9, 0),
+            Margin = new Thickness(6, 0, 0, 0),
+            ToolTip = "Choose the color shown between the tiles"
+        };
+        colorPick.Click += (_, _) =>
+        {
+            var initial = _borderColor.Length > 0 ? _borderColor : "#383838";
+            if (ColorPickerWindow.Pick(this, initial) is not string picked) return;
+            SetBorderColor(picked);
+        };
+        var themeColor = new Button
+        {
+            Content = "Theme color",
+            MinHeight = 28,
+            Padding = new Thickness(9, 0, 9, 0),
+            Margin = new Thickness(6, 0, 0, 0),
+            ToolTip = "Use the selected theme's border color between the tiles"
+        };
+        themeColor.Click += (_, _) => SetBorderColor("");
+        var photoPick = new Button
+        {
+            Content = "Choose photo…",
+            MinHeight = 28,
+            Padding = new Thickness(9, 0, 9, 0),
+            Margin = new Thickness(10, 0, 0, 0),
+            ToolTip = "Choose a photo to sit behind all tiles; the border gaps show part of it"
+        };
+        photoPick.Click += (_, _) => PickBorderPhoto();
+        _borderPhotoClear.Click += (_, _) => SetBorderPhoto("");
+        var panel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(14, 0, 14, 8),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        panel.Children.Add(_borderLabel);
+        panel.Children.Add(_borderThicknessBox);
+        panel.Children.Add(_borderPxLabel);
+        panel.Children.Add(colorPick);
+        panel.Children.Add(themeColor);
+        panel.Children.Add(photoPick);
+        panel.Children.Add(_borderPhotoClear);
+        panel.Children.Add(_borderPhotoText);
+        RefreshBorderChrome();
+        return panel;
     }
 
     void ToggleEditing()
@@ -740,13 +833,221 @@ public sealed class MultiviewWindow : Window
         _mutedBrush = Solid(light ? "#586576" : "#B0B0B0");
         Background = _windowBrush;
         Foreground = _textBrush;
-        _wall.Background = Brushes.Black;
         _editorChrome.Background = _windowBrush;
         _title.Foreground = _textBrush;
         _status.Foreground = _mutedBrush;
         _labelsToggle.Foreground = _textBrush;
         _replayTitle.Foreground = _mutedBrush;
         _replayHint.Foreground = _mutedBrush;
+        _borderLabel.Foreground = _mutedBrush;
+        _borderPxLabel.Foreground = _mutedBrush;
+        _borderPhotoText.Foreground = _mutedBrush;
+        _borderColorChip.BorderBrush = _borderBrush;
+        ApplyWallAppearance();
+        RefreshBorderChrome();
+    }
+
+    /// <summary>Reads the border-thickness box and applies a clamped whole number of pixels.</summary>
+    void CommitBorderThickness()
+    {
+        var parsed = int.TryParse(_borderThicknessBox.Text.Trim(), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : _borderThickness;
+        var next = NormalizeBorderThickness(parsed);
+        _borderThicknessBox.Text = next.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (next == _borderThickness) return;
+        _borderThickness = next;
+        ApplyBorderSettings();
+    }
+
+    void SetBorderColor(string color)
+    {
+        var next = NormalizeBorderColor(color);
+        if (string.Equals(next, _borderColor, StringComparison.OrdinalIgnoreCase)) return;
+        _borderColor = next;
+        ApplyBorderSettings();
+    }
+
+    void PickBorderPhoto()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Choose a photo behind the multiview tiles",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (_borderImagePath.Length > 0)
+        {
+            try
+            {
+                var folder = Path.GetDirectoryName(_borderImagePath);
+                if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
+            }
+            catch { }
+        }
+        if (dialog.ShowDialog(this) != true) return;
+        SetBorderPhoto(dialog.FileName);
+    }
+
+    void SetBorderPhoto(string path)
+    {
+        var next = NormalizeBorderImagePath(path);
+        if (string.Equals(next, _borderImagePath, StringComparison.OrdinalIgnoreCase)) return;
+        _borderImagePath = next;
+        ApplyBorderSettings();
+    }
+
+    void ApplyBorderSettings()
+    {
+        ApplyWallAppearance();
+        ApplyTileGaps();
+        RefreshBorderChrome();
+        SaveTiles();
+    }
+
+    /// <summary>Paints the surface behind all tiles: the photo when one is chosen and readable,
+    /// otherwise the chosen border colour, otherwise the theme border colour. Tiles leave a gap
+    /// around their edges so this surface shows as the border between them.</summary>
+    void ApplyWallAppearance()
+    {
+        if (_borderImagePath.Length > 0 && LoadWallImageBrush(_borderImagePath) is { } photo)
+        {
+            _wall.Background = photo;
+            return;
+        }
+        if (_borderColor.Length > 0 && TrySolidColor(_borderColor, out var color))
+        {
+            _wall.Background = new SolidColorBrush(color);
+            return;
+        }
+        _wall.Background = _borderBrush;
+    }
+
+    /// <summary>Applies the border gap to the live wall tiles without rebuilding them.</summary>
+    void ApplyTileGaps()
+    {
+        foreach (var border in _wallTiles.Children.OfType<Border>())
+        {
+            if (border.Tag is not TileConfig) continue;
+            border.Margin = _editing ? new Thickness(6)
+                : _maximized ? new Thickness(0) : new Thickness(_borderThickness / 2.0);
+        }
+    }
+
+    void RefreshBorderChrome()
+    {
+        if (!_borderThicknessBox.IsKeyboardFocusWithin)
+            _borderThicknessBox.Text = _borderThickness.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (_borderColor.Length > 0 && TrySolidColor(_borderColor, out var color))
+        {
+            _borderColorChip.Background = new SolidColorBrush(color);
+            _borderColorText.Text = _borderColor;
+        }
+        else
+        {
+            _borderColorChip.Background = _borderBrush;
+            _borderColorText.Text = "Theme color";
+        }
+        _borderPhotoText.Text = _borderImagePath.Length == 0 ? "No photo"
+            : File.Exists(_borderImagePath) ? Path.GetFileName(_borderImagePath) : $"Missing: {Path.GetFileName(_borderImagePath)}";
+        _borderPhotoClear.IsEnabled = _borderImagePath.Length > 0;
+    }
+
+    static ImageBrush? LoadWallImageBrush(string? path)
+    {
+        try
+        {
+            var clean = NormalizeBorderImagePath(path);
+            if (clean.Length == 0 || !File.Exists(clean) || !MediaLibrary.IsImageFile(clean)) return null;
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.UriSource = new Uri(clean, UriKind.Absolute);
+            bitmap.EndInit();
+            bitmap.Freeze();
+            var brush = new ImageBrush(bitmap)
+            {
+                Stretch = Stretch.UniformToFill,
+                AlignmentX = AlignmentX.Center,
+                AlignmentY = AlignmentY.Center
+            };
+            brush.Freeze();
+            return brush;
+        }
+        catch { return null; }
+    }
+
+    public const int MaxBorderThickness = 64;
+
+    public static int NormalizeBorderThickness(int value) => Math.Clamp(value, 0, MaxBorderThickness);
+
+    public static string NormalizeBorderColor(string? value) => NormalizeTextColor(value);
+
+    public static string NormalizeBorderImagePath(string? value)
+    {
+        var clean = (value ?? "").Trim();
+        if (clean.Length == 0 || clean.Length > 1024 || clean.Any(char.IsControl)) return "";
+        try { return Path.GetFullPath(clean); }
+        catch { return clean; }
+    }
+
+    static readonly Dictionary<string, (string Key, string Data)> BorderPhotoDataCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The chosen multiview border photo as a data URL for the browser wall. The image is
+    /// scaled to a sensible size and cached until the file changes, so the 600 ms state poll does
+    /// not decode the photo every time. Returns empty when there is no readable image.</summary>
+    public static string BorderPhotoDataUrl(string? path)
+    {
+        var clean = NormalizeBorderImagePath(path);
+        if (clean.Length == 0 || !File.Exists(clean)) return "";
+        try
+        {
+            var info = new FileInfo(clean);
+            var key = $"{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            lock (BorderPhotoDataCache)
+                if (BorderPhotoDataCache.TryGetValue(clean, out var cached) && cached.Key == key)
+                    return cached.Data;
+            string data = "";
+            try
+            {
+                var bitmap = new BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.UriSource = new Uri(clean, UriKind.Absolute);
+                bitmap.EndInit();
+                bitmap.Freeze();
+                BitmapSource frame = bitmap;
+                var longest = Math.Max(bitmap.PixelWidth, bitmap.PixelHeight);
+                if (longest > 1600)
+                {
+                    var scale = 1600.0 / longest;
+                    var resized = new TransformedBitmap(bitmap, new ScaleTransform(scale, scale));
+                    resized.Freeze();
+                    frame = resized;
+                }
+                var encoder = new JpegBitmapEncoder { QualityLevel = 80 };
+                encoder.Frames.Add(BitmapFrame.Create(frame));
+                using var stream = new MemoryStream();
+                encoder.Save(stream);
+                data = "data:image/jpeg;base64," + Convert.ToBase64String(stream.ToArray());
+            }
+            catch
+            {
+                // An image WPF cannot decode may still work in the browser when it is small.
+                var bytes = File.ReadAllBytes(clean);
+                if (bytes.Length <= 3 * 1024 * 1024)
+                {
+                    var mime = Path.GetExtension(clean).ToLowerInvariant() switch
+                    {
+                        ".png" => "image/png", ".gif" => "image/gif", ".bmp" => "image/bmp",
+                        ".webp" => "image/webp", _ => "image/jpeg"
+                    };
+                    data = $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
+                }
+            }
+            lock (BorderPhotoDataCache) BorderPhotoDataCache[clean] = (key, data);
+            return data;
+        }
+        catch { return ""; }
     }
 
     static Brush Solid(string hex)
@@ -829,7 +1130,9 @@ public sealed class MultiviewWindow : Window
             File.WriteAllText(temp, JsonSerializer.Serialize(new
             {
                 sentAt = DateTimeOffset.UtcNow, from = "work-together", wall = json,
-                columns = message.Columns, tiles = message.Tiles
+                columns = message.Columns, borderThickness = message.BorderThickness,
+                borderColor = message.BorderColor, borderImagePath = message.BorderImagePath,
+                tiles = message.Tiles
             }));
             File.Move(temp, path, true);
             return true;
@@ -1018,6 +1321,9 @@ public sealed class MultiviewWindow : Window
             {
                 Name = Path.GetFileNameWithoutExtension(dialog.FileName),
                 Columns = _columns is 2 or 4 ? _columns : 0,
+                BorderThickness = _borderThickness,
+                BorderColor = _borderColor,
+                BorderImagePath = _borderImagePath,
                 Tiles = _tiles.Select(tile =>
                 {
                     var display = tile.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
@@ -1126,9 +1432,15 @@ public sealed class MultiviewWindow : Window
             _columns = document.Columns;
             SelectSizeChoice(_columns);
         }
+        // Border settings are nullable so an older .spml file leaves the wall's own border alone.
+        if (document.BorderThickness is int thickness) _borderThickness = NormalizeBorderThickness(thickness);
+        if (document.BorderColor is not null) _borderColor = NormalizeBorderColor(document.BorderColor);
+        if (document.BorderImagePath is not null) _borderImagePath = NormalizeBorderImagePath(document.BorderImagePath);
         _tiles.Clear();
         _tiles.AddRange(imported);
         SaveTiles();
+        ApplyWallAppearance();
+        RefreshBorderChrome();
         UpdateWallColumns();
         RenderTiles();
         _status.Text = $"LAYOUT IMPORTED · {Path.GetFileName(dialog.FileName)} · {_tiles.Count} tiles";
@@ -1259,6 +1571,9 @@ public sealed class MultiviewWindow : Window
         if (!IsPrimary) return;
         _preferences.MultiviewTiles = Bindings();
         _preferences.MultiviewColumns = _columns;
+        _preferences.MultiviewBorderThickness = _borderThickness;
+        _preferences.MultiviewBorderColor = _borderColor;
+        _preferences.MultiviewBorderImagePath = _borderImagePath;
         PreferencesStore.Save(_preferences);
         // Keep the latest wall in the shared inbox too, so a Work Together capture while no wall
         // window is open still carries the wall the operator last built.
@@ -1290,6 +1605,9 @@ public sealed class MultiviewWindow : Window
     public string WallJson() => JsonSerializer.Serialize(new MultiviewWallMessage
     {
         Columns = _columns,
+        BorderThickness = _borderThickness,
+        BorderColor = _borderColor,
+        BorderImagePath = _borderImagePath,
         Tiles = Bindings()
     });
 
@@ -1314,6 +1632,9 @@ public sealed class MultiviewWindow : Window
             SelectSizeChoice(_columns);
             UpdateWallColumns();
         }
+        _borderThickness = NormalizeBorderThickness(message.BorderThickness);
+        _borderColor = NormalizeBorderColor(message.BorderColor);
+        _borderImagePath = NormalizeBorderImagePath(message.BorderImagePath);
         SetTilesFrom(message.Tiles);
         // Keep the wall on this machine's next open, without saving through SaveTiles (which would
         // broadcast it back to peers). The wall is window state, not a personal preference. Only
@@ -1322,10 +1643,15 @@ public sealed class MultiviewWindow : Window
         {
             _preferences.MultiviewColumns = _columns;
             _preferences.MultiviewTiles = Bindings();
+            _preferences.MultiviewBorderThickness = _borderThickness;
+            _preferences.MultiviewBorderColor = _borderColor;
+            _preferences.MultiviewBorderImagePath = _borderImagePath;
             try { PreferencesStore.Save(_preferences); } catch { }
         }
         _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
         UpdateWallColumns();
+        ApplyWallAppearance();
+        RefreshBorderChrome();
         RenderTiles();
         return true;
     }
@@ -1692,12 +2018,14 @@ public sealed class MultiviewWindow : Window
             }
         }
         stack.Children.Add(bodyBorder);
+        var gap = _maximized ? 0 : _borderThickness;
         var border = new Border
         {
             Width = editing ? 420 : double.NaN,
-            // A wall tile touches its neighbours: any inset makes the four quarters read as
-            // four smaller pictures with black seams instead of one full screen.
-            Margin = editing ? new Thickness(6) : new Thickness(0),
+            // The tile keeps half the border gap on each side, so two neighbours leave the full
+            // thickness between them and the chosen colour or photo behind shows as the border.
+            // In the edit menu the cards keep their own margin; maximized, the picture fills all.
+            Margin = editing ? new Thickness(6) : new Thickness(gap / 2.0),
             Background = editing ? _surfaceBrush : Brushes.Black,
             BorderBrush = editing ? _borderBrush : IsFocused(tile) ? Solid("#38D7A3") : Brushes.Transparent,
             // Keep the border thickness constant. Toggling it on selection shifted the picture by

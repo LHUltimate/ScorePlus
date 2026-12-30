@@ -41,6 +41,7 @@ public partial class ControlRoomWindow : Window
     GraphicsOutputWindow? _graphics;
     CameraSwitchWindow? _cameraSwitch;
     ReplaySwitchWindow? _replaySwitch;
+    FeedManagerWindow? _feedManager;
     MotionMakerWindow? _animationMaker;
     MotionMakerWindow? _transitionMaker;
     OperationsWindow? _operationsWindow;
@@ -102,6 +103,7 @@ public partial class ControlRoomWindow : Window
             _graphics?.Close();
             _cameraSwitch?.Close();
             _replaySwitch?.Close();
+            _feedManager?.Close();
             _animationMaker?.Close();
             _transitionMaker?.Close();
             _operationsWindow?.Close();
@@ -150,7 +152,13 @@ public partial class ControlRoomWindow : Window
         StudioStatus.Text = stream is null ? "no stream destination"
             : $"{stream.Provider} · {(stream.DisplayId.Length > 0 ? _catalog.FindDisplay(stream.DisplayId)?.Name ?? "assigned display" : "venue programme")}";
         CameraSwitchStatus.Text = $"{cameras} cameras · Fill A / Fill B";
-        ReplaySwitchStatus.Text = _booth is null ? "replay booth not open" : $"Fill A / Fill B · tag per fill";
+        ReplaySwitchStatus.Text = _booth is null ? "replay booth not open" : $"Fill A / Fill B · source per fill";
+        if (FindName("FeedManagerStatus") is TextBlock feedStatus)
+        {
+            var feedStore = FeedManagerStore.Load();
+            var sources = feedStore.AllSourceNames(_session, PreferencesStore.Load(), _catalog);
+            feedStatus.Text = $"{feedStore.Feeds.Count} feeds · {sources.Count} sources · {(feedStore.ProgramOnAir && feedStore.ActiveProgramSource.Length > 0 ? $"PGM {feedStore.ActiveProgramSource}" : "PGM off")}";
+        }
         MultiviewStatus.Text = $"{cameras} cameras · preview, audience, replay";
         AnimationStatus.Text = $"{_catalog.Animations.Count} saved animation{(_catalog.Animations.Count == 1 ? "" : "s")}";
         TransitionStatus.Text = $"{_catalog.Transitions.Count} saved transition{(_catalog.Transitions.Count == 1 ? "" : "s")}";
@@ -291,6 +299,15 @@ public partial class ControlRoomWindow : Window
         if (_openMultiview is null) { StatusText.Text = "Open MULTIVIEW from the main console."; return; }
         _openMultiview(this);
         StatusText.Text = "MULTIVIEW opened · every source on one wall";
+    }
+
+    void FeedManager_Click(object sender, RoutedEventArgs e)
+    {
+        if (_feedManager is { IsVisible: true }) { App.ActivateQuiet(_feedManager); return; }
+        _feedManager = new FeedManagerWindow(_catalog, _session, _theme) { Owner = this };
+        _feedManager.Closed += (_, _) => { _feedManager = null; Refresh(); };
+        App.ShowQuiet(_feedManager);
+        StatusText.Text = "FEED MANAGER opened · feeds, sources and PGM buses";
     }
 
     void SwitcherConsole_Click(object sender, RoutedEventArgs e)

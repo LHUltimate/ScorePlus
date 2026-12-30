@@ -214,7 +214,7 @@ public sealed class TransitionManagerWindow : Window
 
         // ---------- video transitions ----------
         body.Children.Add(Section("VIDEO TRANSITIONS — MARK IN, CUT AND KEYS"));
-        body.Children.Add(Caption("A video hand-over plays over the outgoing picture. Attach it to the whole frame, a specific object, or a tag; edit its mark in, the beat the new layout cuts in underneath and its chroma keys in the video transition editor."));
+        body.Children.Add(Caption("A video hand-over plays over the outgoing picture. Attach it to the whole frame, a specific object, or a source; edit its mark in, the beat the new layout cuts in underneath and its chroma keys in the video transition editor."));
         var videoButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         var newVideo = ButtonAction("New video transition…", (_, _) =>
         {
@@ -382,7 +382,7 @@ public sealed class TransitionManagerWindow : Window
     string PairAttachmentLabel(LayoutTransitionRule rule)
     {
         if (rule.VideoAttachment == VideoAttachmentKind.Tag && !string.IsNullOrWhiteSpace(rule.VideoTargetTag))
-            return $" · tag {rule.VideoTargetTag}";
+            return $" · source {rule.VideoTargetTag}";
         if (rule.VideoAttachment == VideoAttachmentKind.Object && !string.IsNullOrWhiteSpace(rule.VideoTargetElementId))
         {
             var layout = _catalog.FindLayout(rule.VideoTargetLayoutId);

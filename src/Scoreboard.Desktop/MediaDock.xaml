@@ -263,7 +263,7 @@
           <StackPanel Orientation="Horizontal">
             <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource DockAccent}" Margin="0,0,6,0"/>
             <TextBlock Text="MEDIA" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource DockMuted}" VerticalAlignment="Center"/>
-            <TextBlock x:Name="HintText" Text="  tags route to the scorebug · folders organise" FontSize="10" Foreground="{DynamicResource DockMuted}" Opacity="0.7" VerticalAlignment="Center" Visibility="Collapsed"/>
+            <TextBlock x:Name="HintText" Text="  sources route to the scorebug · folders organise" FontSize="10" Foreground="{DynamicResource DockMuted}" Opacity="0.7" VerticalAlignment="Center" Visibility="Collapsed"/>
           </StackPanel>
         </DockPanel>
       </StackPanel>
@@ -280,7 +280,7 @@
             <!-- One add row and one route row: four sections used to cost six lines of labels and
                  buttons, which pushed the rail past the dock. -->
             <WrapPanel Margin="0,0,0,1">
-              <Button Content="+ Camera" Style="{StaticResource DockAction}" Click="Camera_Click" ToolTip="Add the next capture device to the library — it routes by tag like any other clip"/>
+              <Button Content="+ Camera" Style="{StaticResource DockAction}" Click="Camera_Click" ToolTip="Add the next capture device to the library — it routes by source like any other clip"/>
               <Button Content="+ Mic" Style="{StaticResource DockAction}" Click="Microphone_Click"
                       ToolTip="Add a capture device to the library. Cue it and its sound goes live on its output"/>
               <Button Content="+ Speaker" Style="{StaticResource DockAction}" Click="Speaker_Click"
@@ -367,11 +367,11 @@
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
               <TextBlock Text="REPLAY" Style="{StaticResource DockLabel}"/>
-              <TextBlock Grid.Column="1" Text="TAG" Style="{StaticResource DockLabel}" Margin="0,0,4,0"/>
+              <TextBlock Grid.Column="1" Text="SOURCE" Style="{StaticResource DockLabel}" Margin="0,0,4,0"/>
               <ComboBox x:Name="ReplayTagBox" Grid.Column="2" Width="102" MinHeight="22" Style="{StaticResource DockCombo}"
                         IsEditable="True" SelectionChanged="ReplayTag_Changed"
                         LostKeyboardFocus="ReplayTag_LostFocus" KeyDown="ReplayTag_KeyDown"
-                        ToolTip="The tag every replay carries — a scorebug video element with this tag shows replays"/>
+                        ToolTip="The source every replay carries — a scorebug video element set to this source shows replays"/>
             </Grid>
             <WrapPanel>
               <Button x:Name="ReplayButton" Content="Replay" Style="{StaticResource DockAction}" Click="Replay_Click"
@@ -441,7 +441,7 @@
           <Button Content="+ Playlist" Style="{StaticResource DockAction}" Click="NewPlaylist_Click"
                   ToolTip="Make a playlist of clips that run one after another"/>
           <Button Content="Import folder…" Style="{StaticResource DockAction}" Click="ImportFolder_Click"
-                  ToolTip="Bring in a ScorePlus Folder (.spf) — clips, nested folders, tags and all"/>
+                  ToolTip="Bring in a ScorePlus Folder (.spf) — clips, nested folders, sources and all"/>
           <Button x:Name="ExportFolderButton" Content="Export folder…" Style="{StaticResource DockAction}" Click="ExportFolder_Click"
                   ToolTip="Save the selected folder and everything inside it as a ScorePlus Folder (.spf)"/>
         </WrapPanel>
@@ -476,7 +476,7 @@
         </ScrollViewer.Resources>
         <WrapPanel x:Name="Tiles"/>
       </ScrollViewer>
-      <TextBlock x:Name="EmptyText" Grid.Column="0" Grid.Row="5" Text="No media yet — Import adds anthems, ads and clips. Give each clip a tag so scorebug video elements know what to show."
+      <TextBlock x:Name="EmptyText" Grid.Column="0" Grid.Row="5" Text="No media yet — Import adds anthems, ads and clips. Assign each clip a source so scorebug video elements know what to show."
                  Foreground="{DynamicResource DockMuted}" FontSize="11" TextWrapping="Wrap" Margin="2,6,8,0"/>
 
       <Grid Grid.Column="0" Grid.Row="6" Margin="0,0,0,6">
@@ -505,10 +505,10 @@
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <TextBlock Text="TAG" Style="{StaticResource DockLabel}"/>
+        <TextBlock Text="SOURCE" Style="{StaticResource DockLabel}"/>
         <ComboBox x:Name="TagBox" Grid.Column="1" Style="{StaticResource DockCombo}" IsEditable="True"
-                  ToolTip="One tag, or several separated by commas (for example: Ads, Highlights). A scorebug video element shows the item when any tag matches."/>
-        <Button Grid.Column="2" Content="Set tag" Style="{StaticResource DockAction}" Click="TagApply_Click" ToolTip="Apply this tag to the selected clip"/>
+                  ToolTip="One source, or several separated by commas (for example: Ads, Highlights). A scorebug video element shows the item when any source matches."/>
+        <Button Grid.Column="2" Content="Set source" Style="{StaticResource DockAction}" Click="TagApply_Click" ToolTip="Apply this source to the selected clip"/>
       </Grid>
 
       <Grid Grid.Column="0" Grid.Row="8" Margin="0,0,0,0">

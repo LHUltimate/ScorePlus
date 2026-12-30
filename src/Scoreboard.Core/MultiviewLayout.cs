@@ -50,6 +50,12 @@ public sealed class MultiviewLayoutDocument
     /// <summary>The wall's DEFAULT CELL column preset: 2 or 4 columns; 0 keeps the current wall's
     /// choice (also what older .spml files without the field mean).</summary>
     public int Columns { get; set; }
+    /// <summary>Thickness in pixels of the border gap between tiles; null keeps the current wall's choice.</summary>
+    public int? BorderThickness { get; set; }
+    /// <summary>Colour behind the tiles that shows as the border; null keeps the current wall's choice.</summary>
+    public string? BorderColor { get; set; }
+    /// <summary>Optional photo behind the tiles that shows through the gaps; null keeps the current wall's choice.</summary>
+    public string? BorderImagePath { get; set; }
     public List<MultiviewLayoutTile> Tiles { get; set; } = [];
 }
 

@@ -449,6 +449,11 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             showTimecode = tile.ShowTimecode
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                // The multiview border look travels with the wall state so the browser wall matches
+                // the desktop: gap thickness, colour behind the tiles, and a local photo as a data URL.
+                node["multiviewBorderThickness"] = MultiviewWindow.NormalizeBorderThickness(_preferences.MultiviewBorderThickness);
+                node["multiviewBorderColor"] = MultiviewWindow.NormalizeBorderColor(_preferences.MultiviewBorderColor);
+                node["multiviewBorderImage"] = MultiviewWindow.BorderPhotoDataUrl(_preferences.MultiviewBorderImagePath);
                 node["tilesVersion"] = _watchVersion;
                 return node.ToJsonString();
             }

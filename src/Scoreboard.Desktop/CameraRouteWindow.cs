@@ -18,7 +18,7 @@ public sealed class CameraRouteWindow : Window
     readonly CheckBox _allDisplays = new() { Content = "All displays", FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) };
     readonly CheckBox _defaultChannels = new() { Content = "Default (programme)", FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 3) };
     readonly CheckBox _allChannels = new() { Content = "All channels", FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) };
-    readonly CheckBox _allTags = new() { Content = "All tags (GLOBAL)", FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) };
+    readonly CheckBox _allTags = new() { Content = "All sources (GLOBAL)", FontSize = 11, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) };
     readonly ProgrammeRoute _programme;
     readonly WrapPanel _displayPanel = new();
     readonly WrapPanel _channelPanel = new();
@@ -62,7 +62,7 @@ public sealed class CameraRouteWindow : Window
         });
         header.Children.Add(new TextBlock
         {
-            Text = $"{camera.Label} · CAM {camera.CameraIndex + 1} · pick any number of displays, channels and tags, or route to all.",
+            Text = $"{camera.Label} · CAM {camera.CameraIndex + 1} · pick any number of displays, channels and sources, or route to all.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0)
         });
         root.Children.Add(header);
@@ -105,10 +105,11 @@ public sealed class CameraRouteWindow : Window
         if (channels.Count == 0)
             body.Children.Add(Empty("No venue channels configured. Add them in Venue."));
 
-        body.Children.Add(Section("TAGS", "A scorebug video box shows this camera when its tag matches any chosen tag."));
+        body.Children.Add(Section("SOURCES", "A scorebug video box shows this camera when its source matches any chosen source."));
         body.Children.Add(_allTags);
         body.Children.Add(_tagPanel);
-        var knownTags = MediaLibrary.SuggestedTags.Where(tag => !MediaLibrary.IsAnyTag(tag)).ToList();
+        var knownTags = FeedManagerStore.Load().AllSourceNames(null, PreferencesStore.Load())
+            .Where(tag => !MediaLibrary.IsAnyTag(tag)).ToList();
         foreach (var tag in draft.Tags.Where(tag => !knownTags.Contains(tag, StringComparer.OrdinalIgnoreCase)))
             knownTags.Add(tag);
         foreach (var tag in knownTags)
@@ -122,7 +123,7 @@ public sealed class CameraRouteWindow : Window
             _tagPanel.Children.Add(box);
         }
         var addRow = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var add = new Button { Content = "ADD TAG", MinHeight = 28, MinWidth = 82, Margin = new Thickness(0, 6, 0, 0) };
+        var add = new Button { Content = "ADD SOURCE", MinHeight = 28, MinWidth = 96, Margin = new Thickness(0, 6, 0, 0) };
         add.Click += (_, _) => AddTag(_tagInput.Text);
         _tagInput.KeyDown += (_, e) =>
         {
@@ -135,7 +136,7 @@ public sealed class CameraRouteWindow : Window
         addRow.Children.Add(_tagInput);
         body.Children.Add(addRow);
         body.Children.Add(_tagHint);
-        _tagHint.Text = "Type a tag the list does not show, then press ADD TAG. Tags are comma-safe.";
+        _tagHint.Text = "Type a source the list does not show, then press ADD SOURCE. Source names are comma-safe.";
 
         _defaultDisplays.IsChecked = draft.UseProgrammeDisplays;
         _defaultChannels.IsChecked = draft.UseProgrammeChannels;
@@ -190,14 +191,14 @@ public sealed class CameraRouteWindow : Window
         var tag = MediaLibrary.NormalizeTag(text);
         if (string.IsNullOrWhiteSpace(text) || MediaLibrary.IsAnyTag(tag))
         {
-            _tagHint.Text = "Type a tag name first. GLOBAL is the All tags choice above.";
+            _tagHint.Text = "Type a source name first. GLOBAL is the All sources choice above.";
             return;
         }
         var existing = _tagChecks.FirstOrDefault(check => string.Equals(check.Tag, tag, StringComparison.OrdinalIgnoreCase));
         if (existing.Box is not null)
         {
             existing.Box.IsChecked = true;
-            _tagHint.Text = $"{tag} is already in the list and is now selected.";
+            _tagHint.Text = $"{tag} source is already in the list and is now selected.";
         }
         else
         {
@@ -208,7 +209,7 @@ public sealed class CameraRouteWindow : Window
             };
             _tagChecks.Add((tag, box));
             _tagPanel.Children.Add(box);
-            _tagHint.Text = $"{tag} added and selected.";
+            _tagHint.Text = $"{tag} source added and selected.";
         }
         _tagInput.Text = "";
         SyncEnabled();

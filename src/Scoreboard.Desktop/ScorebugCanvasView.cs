@@ -1724,11 +1724,11 @@ public sealed class ScorebugCanvasView : Grid
             if(tag.Length==0)return false;
             var matches=incoming.Elements.Where(element=>element.Kind==ScorebugElementKind.Video
                 &&(MediaLibrary.IsAnyTag(tag)
-                    ||(!string.IsNullOrWhiteSpace(element.MediaTag)&&MediaLibrary.TagMatches(element.MediaTag,tag)))).ToList();
+                    ||(!string.IsNullOrWhiteSpace(element.MediaTag)&&MediaLibrary.SourceMatches(element.MediaTag,tag)))).ToList();
             if(matches.Count==0)
             {
                 matches=incoming.Elements.Where(element=>!string.IsNullOrWhiteSpace(element.MediaTag)
-                    &&MediaLibrary.TagMatches(element.MediaTag,tag)).ToList();
+                    &&MediaLibrary.SourceMatches(element.MediaTag,tag)).ToList();
             }
             if(matches.Count==0)return false;
             var left=matches.Min(element=>element.X);

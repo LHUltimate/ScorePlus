@@ -733,7 +733,7 @@ public sealed class VenueControlWindow : Window
         editor.Children.Add(Form(
             ("Name", _audioName),
             ("Action", _audioAction),
-            ("Media file or speaker tag", _audioPath),
+            ("Media file or speaker source", _audioPath),
             ("Level 0–100", _audioLevel),
             ("Fade seconds", _audioFade)));
         editor.Children.Add(_audioEnabled);
@@ -748,7 +748,7 @@ public sealed class VenueControlWindow : Window
         editor.Children.Add(new TextBlock
         {
             Text = "Play starts the clip at its level. Fade and Duck ramp to the level over the fade time. Restore returns it to full. " +
-                   "A speaker tag names a speaker bus such as HOUSE.",
+                   "A speaker source names a speaker bus such as HOUSE.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4),
             Foreground = Muted
         });
@@ -1251,6 +1251,7 @@ public sealed class VenueControlWindow : Window
             .ToArray();
         _timecodeZone.SelectedIndex = 0;
         _timecodeZone.ToolTip = "The time zone whose real time of day the timecode plate shows";
+        _timecodeFps.ToolTip = "Frames per second, 1–240. Frame numbers run 0 to fps−1, so 240 fps shows a three-digit field from 000 to 239.";
         var panel = new StackPanel { Margin = new Thickness(8), Width = 520, HorizontalAlignment = HorizontalAlignment.Left };
         panel.Children.Add(new Border
         {
@@ -1260,7 +1261,7 @@ public sealed class VenueControlWindow : Window
         });
         panel.Children.Add(Form(
             ("Source", _timecodeSource),
-            ("Frames per second", _timecodeFps),
+            ("Frames per second (1–240)", _timecodeFps),
             ("Offset seconds", _timecodeOffset)));
         panel.Children.Add(_timecodeChase);
         panel.Children.Add(new TextBlock
@@ -1277,7 +1278,8 @@ public sealed class VenueControlWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = "MTC arrives on MIDI input 0. LTC is read from a serial LTC reader that sends HH:MM:SS:FF lines. " +
-                   "Drift is the incoming position minus where this clock expected to be; a growing drift is shown in red " +
+                   "Frame rates from 1 to 240 fps are accepted; above 99 fps the frame field uses three digits (for 240 fps, " +
+                   "frames 000–239). Drift is the incoming position minus where this clock expected to be; a growing drift is shown in red " +
                    "so a stopped source is never mistaken for a locked one. With the real-world clock on, the plate is " +
                    "the actual time of day in the chosen zone (plus the offset) and incoming frames are ignored until it " +
                    "is switched off.",

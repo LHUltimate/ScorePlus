@@ -3,41 +3,41 @@ using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
-/// <summary>One row in an output-tag picker. A null tag is the Default row, which follows the item.</summary>
+/// <summary>One row in an output-source picker. A null tag is the Default row, which follows the item.</summary>
 public sealed record MediaTagChoice(string? Tag, string Label)
 {
+    /// <summary>The chosen source name (legacy property name Tag is kept for compatibility).</summary>
+    public string? Source => Tag;
     public override string ToString() => Label;
 }
 
 /// <summary>
-/// The shared output-tag chooser for Live Clips and Camera Switch. A take normally carries the
-/// item's own tag; an operator can point it at another tag (or GLOBAL) so the clip or camera lands
-/// in a different scorebug video box. Default follows the item, which is what a show wants almost
-/// every time, and the choice is remembered per library path so the next take is one press.
+/// The shared output-source chooser for Live Clips and Camera Switch. A take normally carries the
+/// item's own source; an operator can point it at another source (or GLOBAL) so the clip or camera
+/// lands in a different scorebug video box. Default follows the item, which is what a show wants
+/// almost every time, and the choice is remembered per library path so the next take is one press.
 /// </summary>
 public static class MediaTagPicker
 {
     /// <summary>
-    /// Default first, then GLOBAL, the shipped tags, and every tag already used in the library.
+    /// Default first, then GLOBAL, then every feed, source and library source name.
     /// Duplicates are removed case-insensitively so "ads" and "Ads" cannot split the list.
     /// </summary>
     public static IReadOnlyList<MediaTagChoice> Build(MediaSession? session, string defaultLabel)
     {
         var choices = new List<MediaTagChoice> { new(null, defaultLabel) };
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void Add(string? tag)
+        void Add(string? source)
         {
-            var normalized = MediaLibrary.NormalizeTag(tag);
+            if (string.IsNullOrWhiteSpace(source)) return;
+            var normalized = MediaLibrary.NormalizeSource(source);
             if (!seen.Add(normalized)) return;
             choices.Add(new MediaTagChoice(normalized, MediaLibrary.IsAnyTag(normalized)
-                ? $"{MediaLibrary.AnyTag} · every video box"
+                ? $"{MediaLibrary.AnyTag} · every video source"
                 : normalized));
         }
         Add(MediaLibrary.AnyTag);
-        foreach (var tag in MediaLibrary.SuggestedTags) Add(tag);
-        if (session is not null)
-            foreach (var entry in session.Library.OrderBy(item => item.Tag, StringComparer.OrdinalIgnoreCase))
-                foreach (var tag in MediaLibrary.SplitTags(entry.Tag)) Add(tag);
+        foreach (var source in FeedManagerStore.Load().AllSourceNames(session)) Add(source);
         return choices;
     }
 
@@ -90,7 +90,7 @@ public static class MediaTagPicker
     public static string? RouteTag(UserPreferences preferences, int cameraIndex) =>
         preferences.CameraRoutes.FirstOrDefault(route => route.CameraIndex == cameraIndex)?.TagOverride;
 
-    /// <summary>The label for a Default row: names the tag the item would carry on its own.</summary>
+    /// <summary>The label for a Default row: names the source the item would carry on its own.</summary>
     public static string DefaultLabel(MediaEntry? entry, string? routeTag = null)
     {
         if (entry is null) return "Default";

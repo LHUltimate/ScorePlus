@@ -439,7 +439,7 @@ public sealed class LiveClipsWindow : Window
     {
         var stack = new StackPanel();
         stack.Children.Add(SectionHeader("CLIPS",
-            "A clip plays in a video box whose Media tag matches the clip's tag · GLOBAL plays in every box"));
+            "A clip plays in a video source whose Media source matches the clip's source · GLOBAL plays in every source"));
         stack.Children.Add(_clipPanel);
         stack.Children.Add(new Border
         {
@@ -1118,7 +1118,7 @@ public sealed class LiveClipsWindow : Window
         var tagRow = new DockPanel { Margin = new Thickness(2, 4, 0, 0) };
         var tagLabel = new TextBlock
         {
-            Text = "TAG", Width = 30, FontSize = 9, FontWeight = FontWeights.Bold,
+            Text = "SOURCE", Width = 48, FontSize = 9, FontWeight = FontWeights.Bold,
             Foreground = Solid("#7C8A9C"), VerticalAlignment = VerticalAlignment.Center
         };
         DockPanel.SetDock(tagLabel, Dock.Left);
@@ -1198,8 +1198,8 @@ public sealed class LiveClipsWindow : Window
                 MediaTagPicker.Saved(_preferences, entry));
             box.IsEnabled = entry is not null;
             box.ToolTip = entry is null
-                ? "Load a clip or camera to choose the tag it takes to"
-                : $"Which scorebug video box this take lands in. Default uses {MediaLibrary.NormalizeTag(fallback ?? entry.Tag)}.";
+                ? "Load a clip or camera to choose the source it takes to"
+                : $"Which scorebug video source this take lands in. Default uses {MediaLibrary.NormalizeTag(fallback ?? entry.Tag)}.";
         }
         finally { _tagLoading = false; }
     }
@@ -1213,7 +1213,7 @@ public sealed class LiveClipsWindow : Window
         MediaTagPicker.Remember(_preferences, entry, choice.Tag);
         try { PreferencesStore.Save(_preferences); } catch { }
         var tag = MediaLibrary.NormalizeTag(Tagged(entry).Tag);
-        _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} will take to tag {tag}";
+        _status.Text = $"FILL {FillLetter(channel)} · {entry.Label} will take to source {tag}";
     }
 
     /// <summary>The library item as it should go to air: its own tag, or the chosen output tag.</summary>
@@ -1307,7 +1307,7 @@ public sealed class LiveClipsWindow : Window
             Width = 190, Margin = new Thickness(0, 0, 8, 8), Background = Solid("#0A0A0A"),
             CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), BorderBrush = Solid("#383838"),
             Cursor = System.Windows.Input.Cursors.Hand, Tag = entry,
-            ToolTip = $"{entry.Label}\nMedia tag: {entry.Tag}\nPlays in video boxes tagged {entry.Tag}; GLOBAL plays in every box\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
+            ToolTip = $"{entry.Label}\nMedia source: {entry.Tag}\nPlays in video boxes set to source {entry.Tag}; GLOBAL plays in every box\nClick: load into fill {FillLetter(_target)} · double-click: take to air"
         };
         var stack = new StackPanel();
         var picture = new Grid { Height = 106, Background = Brushes.Black, ClipToBounds = true };
@@ -1510,7 +1510,7 @@ public sealed class LiveClipsWindow : Window
         SyncTransport(channel);
         UpdateDrawSurface();
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · loaded {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE (or double-click) to go live";
     }
 
     void LoadCamera(MediaEntry entry, int channel)
@@ -1558,7 +1558,7 @@ public sealed class LiveClipsWindow : Window
         LiveClipsBus.Shared.SetChannel(channel, entry.Label, feed.LastFrame is { } still ? still : null);
         RefreshTagBox(channel);
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
+        _status.Text = $"FILL {FillLetter(channel)} · camera {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry).Tag)} · press TAKE to go live";
     }
 
     /// <summary>This window's own keys: take and clear each fill, so a clip can go to air without
@@ -1700,11 +1700,11 @@ public sealed class LiveClipsWindow : Window
             _entries[other] is null ? "#93A0B2" : "#8DEBCB",
             _entries[other] is null ? "#0B0B0B" : "#10231D");
         _onAir.Text = onProgramme
-            ? $"ON AIR · FILL {FillLetter(channel)} · {routed.Label} · tag {routed.Tag}"
+            ? $"ON AIR · FILL {FillLetter(channel)} · {routed.Label} · source {routed.Tag}"
             : $"NOT ON AIR · FILL {FillLetter(channel)} · the programme refused {routed.Label}";
         LiveClipsBus.Shared.SetLive($"{routed.Label} · {routed.KindLabel}", _session?.Thumbnail(entry));
         NotifyShared();
-        _status.Text = $"TAKEN · {routed.Label} · tag {routed.Tag} · fill {FillLetter(channel)} is on the programme bus";
+        _status.Text = $"TAKEN · {routed.Label} · source {routed.Tag} · fill {FillLetter(channel)} is on the programme bus";
     }
 
     void ChannelChanged(int channel)

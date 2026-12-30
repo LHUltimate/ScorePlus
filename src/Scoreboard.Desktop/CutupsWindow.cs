@@ -274,7 +274,7 @@ public sealed class CutupsWindow : Window
         AddFilter(filterWrap, "PERIOD", _period, "period");
         AddFilter(filterWrap, "SCORE", _scoreSituation, "score");
         AddFilter(filterWrap, "RATING", _minRating, "rating");
-        AddFilter(filterWrap, "TAG", _tag, "tag");
+        AddFilter(filterWrap, "SOURCE", _tag, "tag");
         AddFilter(filterWrap, "FROM", _fromDate, "from");
         AddFilter(filterWrap, "TO", _toDate, "to");
         var toggles = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };

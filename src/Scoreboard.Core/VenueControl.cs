@@ -488,7 +488,7 @@ public sealed class TimecodeSettings
     public void Normalize()
     {
         if (!Enum.IsDefined(Source)) Source = TimecodeSource.None;
-        Fps = Math.Clamp(double.IsFinite(Fps) ? Fps : 25, 1, 120);
+        Fps = Math.Clamp(double.IsFinite(Fps) ? Fps : 25, 1, 240);
         OffsetSeconds = Math.Clamp(double.IsFinite(OffsetSeconds) ? OffsetSeconds : 0, -3600, 3600);
         LastSource = (LastSource ?? "").Trim();
         TimeZoneId = (TimeZoneId ?? "").Trim();
@@ -548,7 +548,7 @@ public sealed class TimecodeClock
     public DateTimeOffset? LastAt { get; private set; }
     public double Fps { get; private set; } = 25;
 
-    public void SetFps(double fps) => Fps = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 120);
+    public void SetFps(double fps) => Fps = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 240);
 
     /// <summary>Applies an incoming frame. The drift is the incoming position minus where this
     /// clock expected to be, so a slow source shows a growing lag rather than a false lock.</summary>
@@ -612,6 +612,12 @@ public sealed class TimecodeClock
 /// </summary>
 public static class VenueTimecode
 {
+    /// <summary>
+    /// Formats a venue clock as HH:MM:SS:FF. Frames run 0..fps-1 at the clip's own rate, so 240
+    /// fps ends on frame 239; rates above 99 fps use a three-digit frame field (000..239) and
+    /// rates up to 99 fps keep two digits. Shorter and 12-hour formats drop the frame field or
+    /// keep it in the same width.
+    /// </summary>
     public static string Format(TimeSpan position, double fps, string? format = null)
     {
         var ticks = position.Ticks % TimeSpan.TicksPerDay;
@@ -621,6 +627,8 @@ public static class VenueTimecode
         var rate = Math.Clamp(double.IsFinite(fps) ? fps : 25, 1, 240);
         var maxFrame = Math.Max(0, (int)Math.Ceiling(rate) - 1);
         var frames = Math.Clamp((int)Math.Floor(fraction * rate / TimeSpan.TicksPerSecond), 0, maxFrame);
+        var frameWidth = rate > 99 ? 3 : 2;
+        var frameText = frames.ToString("D" + frameWidth, CultureInfo.InvariantCulture);
         var at = TimeSpan.FromSeconds(whole);
         var clock = DateTime.MinValue.Add(at);
         var normalized = (format ?? "").Trim();
@@ -629,8 +637,8 @@ public static class VenueTimecode
         if (string.Equals(normalized, "TwelveMinutes", StringComparison.OrdinalIgnoreCase)) return clock.ToString("hh:mm tt");
         if (string.Equals(normalized, "TwelveSeconds", StringComparison.OrdinalIgnoreCase)) return clock.ToString("hh:mm:ss tt");
         if (string.Equals(normalized, "Twelve", StringComparison.OrdinalIgnoreCase))
-            return $"{clock:hh:mm:ss}:{frames:00} {clock:tt}";
-        return $"{at.Hours:00}:{at.Minutes:00}:{at.Seconds:00}:{frames:00}";
+            return $"{clock:hh:mm:ss}:{frameText} {clock:tt}";
+        return $"{at.Hours:00}:{at.Minutes:00}:{at.Seconds:00}:{frameText}";
     }
 
     /// <summary>The venue timecode position at <paramref name="moment"/> (null = now).</summary>

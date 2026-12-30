@@ -522,7 +522,7 @@ public sealed class MediaSession
             Playback.Stage(_previewReplayEntry);
         }
         StateChanged?.Invoke();
-        Status?.Invoke($"REPLAY TAG · {normalized}");
+        Status?.Invoke($"REPLAY SOURCE · {normalized}");
     }
 
     public bool IsBackgroundPlaying => _backgroundPlaying;
@@ -895,7 +895,7 @@ public sealed class MediaSession
         // A different tag can mean a different speaker: follow it without stopping the clip.
         if (SameClip(Current, updated)) ApplySpeakerGains();
         StateChanged?.Invoke();
-        Status?.Invoke($"TAG · {updated.Label} → {normalized}");
+        Status?.Invoke($"SOURCE · {updated.Label} → {normalized}");
     }
 
     /// <summary>Moves the selected clip into a folder (or the unfiled bucket with an empty name).</summary>
@@ -1251,7 +1251,7 @@ public sealed class MediaSession
         {
             Selected = existing;
             StateChanged?.Invoke();
-            Status?.Invoke($"{existing.Label} is already in the library · tag {existing.Tag}");
+            Status?.Invoke($"{existing.Label} is already in the library · source {existing.Tag}");
             return existing;
         }
         var entry = new MediaEntry(path, MediaLibrary.NormalizeTag(string.IsNullOrWhiteSpace(tag) ? "Camera" : tag));
@@ -1259,7 +1259,7 @@ public sealed class MediaSession
         Selected = entry;
         Save();
         StateChanged?.Invoke();
-        Status?.Invoke($"CAMERA ADDED · {entry.Label} · tag {entry.Tag}");
+        Status?.Invoke($"CAMERA ADDED · {entry.Label} · source {entry.Tag}");
         return entry;
     }
 
@@ -1336,7 +1336,7 @@ public sealed class MediaSession
         ScreenFeed.Get(entry.ScreenIndex).Start();
         Save();
         StateChanged?.Invoke();
-        Status?.Invoke($"SCREEN ADDED · {entry.Label} · tag {entry.Tag}");
+        Status?.Invoke($"SCREEN ADDED · {entry.Label} · source {entry.Tag}");
         return entry;
     }
 
@@ -1824,7 +1824,7 @@ public sealed class MediaSession
         Playback.Start(entry);
         Playback.ReportAudio(null, 1);
         StateChanged?.Invoke();
-        Status?.Invoke($"SCREEN ON AIR · {entry.Label} · tag {entry.Tag} · {ScreenFeed.ScreenName(entry.ScreenIndex)}");
+        Status?.Invoke($"SCREEN ON AIR · {entry.Label} · source {entry.Tag} · {ScreenFeed.ScreenName(entry.ScreenIndex)}");
     }
 
     /// <summary>Points a screen item at another monitor and restarts its capture.</summary>
@@ -1895,7 +1895,7 @@ public sealed class MediaSession
         Playback.Start(entry);
         Playback.SetPlayingFor(entry, true);
         StateChanged?.Invoke();
-        Status?.Invoke($"LIVE · {entry.Label} · tag {entry.Tag}");
+        Status?.Invoke($"LIVE · {entry.Label} · source {entry.Tag}");
     }
 
     /// <summary>
@@ -2631,7 +2631,7 @@ public sealed class MediaSession
         // would put on air, without changing the audience cue.
         Playback.SetPreview(entry);
         StateChanged?.Invoke();
-        Status?.Invoke($"{entry.KindLabel} · {entry.Label} · tag {entry.Tag} · {entry.FolderLabel}");
+        Status?.Invoke($"{entry.KindLabel} · {entry.Label} · source {entry.Tag} · {entry.FolderLabel}");
     }
 
     // A quick-media press with the bypass preference off lands here: the item is previewed and
@@ -3077,7 +3077,7 @@ public sealed class MediaSession
         PruneClipRouters();
         StateChanged?.Invoke();
         var where = playlist is null ? "" : $" · {playlist.Name} {index + 1}/{playlist.Count}";
-        Status?.Invoke($"PLAYING · {(entry.IsVideo ? "VIDEO" : "AUDIO")} · {entry.Label} · tag {entry.Tag}{where}");
+        Status?.Invoke($"PLAYING · {(entry.IsVideo ? "VIDEO" : "AUDIO")} · {entry.Label} · source {entry.Tag}{where}");
     }
 
     public void TogglePlayPause()

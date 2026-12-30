@@ -178,7 +178,7 @@ public sealed class CameraSwitchWindow : Window
         titles.Children.Add(new TextBlock { Text = "LIVE CAMERA SWITCH", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Solid("#F4F7FB") });
         titles.Children.Add(new TextBlock
         {
-            Text = "Camera-only switching · eight camera inputs · Fill A/B preview · TAKE to programme. Each camera can carry tags and route to any displays or venue channels. Click to load the target fill; double-click to load and take.",
+            Text = "Camera-only switching · eight camera inputs · Fill A/B preview · TAKE to programme. Each camera can carry sources and route to any displays or venue channels. Click to load the target fill; double-click to load and take.",
             FontSize = 10, Foreground = Solid("#8C9AAC"), Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
         header.Children.Add(titles);
@@ -304,8 +304,8 @@ public sealed class CameraSwitchWindow : Window
             if (_fillTagBoxes[fill].Parent is Panel oldParent) oldParent.Children.Remove(_fillTagBoxes[fill]);
         }
         _fillTagPanel.Children.Clear();
-        AddFillTagPicker(_fillTagPanel, $"OUTPUT TAG · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
-        AddFillTagPicker(_fillTagPanel, $"OUTPUT TAG · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
+        AddFillTagPicker(_fillTagPanel, $"OUTPUT SOURCE · FILL {FillLetter(first)}", _fillTagBoxes[first], first);
+        AddFillTagPicker(_fillTagPanel, $"OUTPUT SOURCE · FILL {FillLetter(first + 1)}", _fillTagBoxes[first + 1], first + 1);
         RebuildFillPageStrip();
         if (selectTarget || _target / FillsPerPage != _fillPage) _target = first;
         RefreshFillChrome();
@@ -483,7 +483,7 @@ public sealed class CameraSwitchWindow : Window
         stack.Children.Add(_routeLabel);
         stack.Children.Add(_routeSummary);
         var editRoute = new Button { Content = "EDIT ROUTING", MinHeight = 30, Margin = new Thickness(0, 7, 0, 0) };
-        editRoute.ToolTip = "Choose any number of displays, venue channels and tags — or follow the programme default";
+        editRoute.ToolTip = "Choose any number of displays, venue channels and sources — or follow the programme default";
         editRoute.Click += (_, _) => EditRouteForTarget();
         stack.Children.Add(editRoute);
         var editProgramme = new Button { Content = "PROGRAMME ROUTING", MinHeight = 28, Margin = new Thickness(0, 4, 0, 0) };
@@ -634,13 +634,13 @@ public sealed class CameraSwitchWindow : Window
     {
         var routeTag = entry is null ? null : MediaTagPicker.RouteTag(_preferences, entry.CameraIndex);
         var defaultLabel = entry is null
-            ? "Default · camera's own tag"
+            ? "Default · camera's own source"
             : MediaTagPicker.DefaultLabel(entry, routeTag);
         MediaTagPicker.Fill(box, _session, defaultLabel, FillTag(fill));
         box.IsEnabled = true;
         box.ToolTip = entry is null
-            ? $"Which scorebug video box Fill {FillLetter(fill)} takes to. Default uses the loaded camera's own tag."
-            : $"Which scorebug video box Fill {FillLetter(fill)} takes to. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
+            ? $"Which scorebug video source Fill {FillLetter(fill)} takes to. Default uses the loaded camera's own source."
+            : $"Which scorebug video source Fill {FillLetter(fill)} takes to. Default uses {MediaLibrary.NormalizeTag(routeTag ?? entry.Tag ?? "Camera")}.";
     }
 
     /// <summary>The tag stored for a fill, or null when that fill follows the camera's own/route tag.</summary>
@@ -659,13 +659,13 @@ public sealed class CameraSwitchWindow : Window
         var entry = _entries[fill];
         if (entry is null)
         {
-            var shown = choice.Tag is null ? "Default (the camera's own tag)" : saved;
-            _status.Text = $"FILL {FillLetter(fill)} output tag set to {shown}. Load a camera to take this fill to that tag.";
+            var shown = choice.Tag is null ? "Default (the camera's own source)" : saved;
+            _status.Text = $"FILL {FillLetter(fill)} output source set to {shown}. Load a camera to take this fill to that source.";
         }
         else
         {
             var tag = MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag);
-            _status.Text = $"{entry.Label} in FILL {FillLetter(fill)} will take to tag {tag}.";
+            _status.Text = $"{entry.Label} in FILL {FillLetter(fill)} will take to source {tag}.";
         }
         RefreshRouteSummary();
     }
@@ -1002,7 +1002,7 @@ public sealed class CameraSwitchWindow : Window
         RefreshRouteSummary();
         RefreshOutputTags();
         NotifyShared();
-        _status.Text = $"FILL {FillLetter(fill)} · loaded camera {entry.Label} · tag {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
+        _status.Text = $"FILL {FillLetter(fill)} · loaded camera {entry.Label} · source {MediaLibrary.NormalizeTag(Tagged(entry, fill).Tag)} · press TAKE or double-click the camera.";
     }
 
     (CameraFeed Feed, Action<BitmapSource> Handler) AttachFill(int fill, Image image, CameraFeed feed)
@@ -1046,12 +1046,12 @@ public sealed class CameraSwitchWindow : Window
         _session?.Play(Arrival(routed, chosen));
         RouteTake(entry, route);
         _onAirFill = fill;
-        _onAir.Text = $"ON AIR · FILL {FillLetter(fill)} · {entry.Label} · tag {routed.Tag}";
+        _onAir.Text = $"ON AIR · FILL {FillLetter(fill)} · {entry.Label} · source {routed.Tag}";
         var frame = _fillFeeds[fill].Feed?.LastFrame;
         LiveClipsBus.Shared.SetLive($"{entry.Label} · LIVE CAMERA", frame);
         if (chosen?.Clip is { IsEmpty: false } clip) PlayCameraTransition(clip);
         else if (chosen?.Video is { } video) PlayCameraTransition(video);
-        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {FillLetter(fill)} · tag {routed.Tag}"
+        _status.Text = $"{(cut ? "CUT" : "TAKEN")} · camera {entry.Label} is live in fill {FillLetter(fill)} · source {routed.Tag}"
             + (chosen is { } pick ? $" · {pick.Label}" : "")
             + $" · {RouteSummaryText(entry)}.";
         RefreshFillChrome();
@@ -1364,7 +1364,9 @@ public sealed class CameraSwitchWindow : Window
     string RouteSummaryText(MediaEntry entry)
     {
         var route = RouteFor(entry) ?? new CameraRoute { CameraIndex = entry.CameraIndex };
-        return route.Summary(_catalog?.Displays.Count ?? 0, _venue?.State.Channels.Count ?? 0, _preferences.ProgrammeRoute);
+        return route.Summary(_catalog?.Displays.Count ?? 0, _venue?.State.Channels.Count ?? 0, _preferences.ProgrammeRoute)
+            .Replace("own tag", "own source", StringComparison.OrdinalIgnoreCase)
+            .Replace("tags ", "sources ", StringComparison.OrdinalIgnoreCase);
     }
 
     void RefreshRouteSummary()
@@ -1372,8 +1374,8 @@ public sealed class CameraSwitchWindow : Window
         var entry = _entries[_target];
         _routeLabel.Text = entry is null ? "No camera in this fill" : $"{entry.Label} · CAM {entry.CameraIndex + 1}";
         _routeSummary.Text = entry is null
-            ? "Load a camera, then route it to displays, channels and tags."
-            : $"{RouteSummaryText(entry)} · take tag {MediaLibrary.NormalizeTag(Tagged(entry, _target).Tag)}";
+            ? "Load a camera, then route it to displays, channels and sources."
+            : $"{RouteSummaryText(entry)} · take source {MediaLibrary.NormalizeTag(Tagged(entry, _target).Tag)}";
     }
 
     void EditRouteForTarget()
@@ -1402,7 +1404,7 @@ public sealed class CameraSwitchWindow : Window
             tile.RouteButton.ToolTip = $"Routing · {RouteSummaryText(tile.Entry)}";
         _status.Text = saved.IsConfigured
             ? $"ROUTING · {entry.Label} · {RouteSummaryText(entry)}"
-            : $"ROUTING CLEARED · {entry.Label} keeps its own tag";
+            : $"ROUTING CLEARED · {entry.Label} keeps its own source";
     }
 
     void EditProgrammeRoute()

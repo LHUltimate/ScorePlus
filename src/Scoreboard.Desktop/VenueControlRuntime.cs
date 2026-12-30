@@ -83,7 +83,7 @@ public sealed class VenueControlRuntime : IDisposable
     /// <summary>Venue timecode at <paramref name="moment"/> (null = now), for camera and replay
     /// timecode readouts. Uses the open venue runtime when there is one, otherwise the venue's
     /// default clock settings. A replay can pass the recorded clip's own fps so the frame field is
-    /// the frame number at that rate (60 fps: 00..59), and a shorter display format is kept.</summary>
+    /// the frame number at that rate (60 fps: 00..59; 240 fps: 000..239), and a shorter display format is kept.</summary>
     public static string TimecodeFor(DateTimeOffset? moment = null, double? fps = null, string? format = null)
     {
         var runtime = Current;
