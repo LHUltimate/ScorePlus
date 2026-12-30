@@ -54,6 +54,12 @@ public partial class ShowWindow : Window
         PreviewKeyDown += (_, e) =>
         {
             if (Keyboard.FocusedElement is TextBox or ComboBox) return;
+            if (e.Key == Key.F2)
+            {
+                ShowBoard.ToggleEditorVisibility();
+                e.Handled = true;
+                return;
+            }
             if (ShowBoard.HandleTransportKey(e.Key)) e.Handled = true;
         };
         Background = Frozen(Color.FromRgb(0x00, 0x00, 0x00));

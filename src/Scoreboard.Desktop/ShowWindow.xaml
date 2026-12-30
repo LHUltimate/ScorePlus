@@ -35,7 +35,7 @@
 
     <DockPanel Grid.Row="2" Margin="2,8,2,0">
       <TextBlock x:Name="StatusText" DockPanel.Dock="Left" Text="SHOW READY" Foreground="#93A0B2" FontSize="10"/>
-      <TextBlock DockPanel.Dock="Right" Text="Click a macro to run it · F2 edits"
+      <TextBlock DockPanel.Dock="Right" Text="Click a macro to run it · F2 or Show editor edits &amp; automation"
                  Foreground="#5C6B7E" FontSize="10" HorizontalAlignment="Right"/>
     </DockPanel>
   </Grid>

@@ -428,12 +428,20 @@ public sealed class MacroRunner
     bool SwitchLayout(MacroAction action)
     {
         if (_catalog is null || string.IsNullOrWhiteSpace(action.Path)) return false;
-        var display = _catalog.FindDisplay(action.DisplayId)
-            ?? _catalog.FindDisplayOfLayout(action.Path);
+        // An explicit display wins. Old macros saved before the display picker have no DisplayId,
+        // so they still follow the layout's owning display.
+        var display = !string.IsNullOrWhiteSpace(action.DisplayId) ? _catalog.FindDisplay(action.DisplayId) : null;
+        display ??= _catalog.FindDisplayOfLayout(action.Path);
         if (display is null) return false;
-        var layout = _catalog.FindLayout(display.Id, action.Path);
-        if (layout is null) return false;
-        return _catalog.ActivateLayout(display.Id, layout.Id, publish: true);
+        var index = display.Layouts.FindIndex(layout =>
+            string.Equals(layout.Id, action.Path, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(action.Label)
+                && string.Equals(layout.Name, action.Label, StringComparison.OrdinalIgnoreCase)));
+        if (index < 0) return false;
+        // PublishLayout uses the layout's own / pair transition, so a macro take matches an
+        // operator take and appears on the show spine.
+        _catalog.PublishLayout(display.Id, index);
+        return true;
     }
 
     bool TakeOffAir(string path)

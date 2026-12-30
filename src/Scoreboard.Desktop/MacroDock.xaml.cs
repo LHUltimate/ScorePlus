@@ -72,6 +72,9 @@ public partial class MacroDock : UserControl
     Point _dragOrigin;
     bool _syncing;
     bool _dirty;
+    bool _searchSync;
+    bool _refreshingLayouts;
+    string _macroSearch = "";
     // Every macro and step edit is a whole-board snapshot. Macros live in the game state, so one
     // JSON copy of the board plus the open draft is enough to step back and forward safely.
     readonly Stack<string> _historyUndo = new();
@@ -150,6 +153,21 @@ public partial class MacroDock : UserControl
     sealed record LayoutChoice(string DisplayId, string LayoutId, string Label)
     {
         public override string ToString() => Label;
+    }
+
+    sealed record LayoutDisplayChoice(string DisplayId, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record MacroTriggerKindChoice(MacroTriggerKind Kind, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    sealed record TriggerCameraChoice(int Index, string Label)
+    {
+        public override string ToString() => Index < 0 ? "Any camera" : $"Camera {Index + 1} · {Label}";
     }
 
     sealed record DataFieldChoice(string Token, string Label)
@@ -262,7 +280,7 @@ public partial class MacroDock : UserControl
             new KindChoice(MacroActionKind.SetPeriod, "Period — set the current period"),
             new KindChoice(MacroActionKind.PutOnAir, "Media — take a clip, mic, speaker or camera on air"),
             new KindChoice(MacroActionKind.TakeOffAir, "Media — take a clip, mic, speaker or camera off air"),
-            new KindChoice(MacroActionKind.SwitchLayout, "Layout — switch a display to a layout"),
+            new KindChoice(MacroActionKind.SwitchLayout, "Display layout — switch a chosen display to another layout"),
             new KindChoice(MacroActionKind.StoryboardScene, "Storyboard scene — take a scene and its transition"),
             new KindChoice(MacroActionKind.LayerEffect, "Layer effect — set blur or glow on one layer"),
             new KindChoice(MacroActionKind.LayoutLayer, "Layer — show or hide one layer of a layout"),
@@ -301,6 +319,12 @@ public partial class MacroDock : UserControl
             "Change the replay speed"
         };
         ReplayActionBox.SelectedIndex = 0;
+        TriggerKindBox.ItemsSource = new[]
+        {
+            new MacroTriggerKindChoice(MacroTriggerKind.CameraTaken, "Camera taken on a feed, source or PGM"),
+            new MacroTriggerKindChoice(MacroTriggerKind.TransitionUsed, "A transition is used")
+        };
+        TriggerKindBox.SelectedIndex = 0;
         PreviewKeyDown += MacroDock_PreviewKeyDown;
         UpdateHistoryButtons();
         SideBox.ItemsSource = new[] { "Home", "Visitors" };
@@ -378,6 +402,7 @@ public partial class MacroDock : UserControl
         {
             _draft = null;
             _dirty = false;
+            ClearMacroSearch();
             // A different game's board is a different history.
             _historyUndo.Clear();
             _historyRedo.Clear();
@@ -683,6 +708,7 @@ public partial class MacroDock : UserControl
     {
         if (string.Equals(_outputSlot, slot, StringComparison.OrdinalIgnoreCase)) return;
         SaveDraft(false);
+        ClearMacroSearch();
         _outputSlot = slot;
         _draft = MacrosOnPage.FirstOrDefault()?.Copy();
         _dirty = false;
@@ -702,6 +728,7 @@ public partial class MacroDock : UserControl
     {
         if (_outputSlot is null) return;
         SaveDraft(false);
+        ClearMacroSearch();
         _outputSlot = null;
         _draft = MacrosOnPage.FirstOrDefault()?.Copy();
         _dirty = false;
@@ -719,6 +746,7 @@ public partial class MacroDock : UserControl
         var target = Math.Clamp(_page + delta, 0, _pageCount - 1);
         if (target == _page) return;
         SaveDraft(false);
+        ClearMacroSearch();
         _page = target;
         _draft = MacrosOnPage.FirstOrDefault()?.Copy();
         _dirty = false;
@@ -754,6 +782,7 @@ public partial class MacroDock : UserControl
         _dirty = false;
         StoreBoard();
         _engine.StorePageNames(names);
+        ClearMacroSearch();
         RenderMacros();
         LoadEditor();
         Status?.Invoke($"MACRO · Removed page · {_pageCount} left");
@@ -767,12 +796,17 @@ public partial class MacroDock : UserControl
         _pageCount++;
         _page = _pageCount - 1;
         _draft = null;
+        ClearMacroSearch();
         _dirty = false;
         StoreBoard();
         RenderMacros();
         LoadEditor();
         Status?.Invoke($"MACRO · Added blank page {_page + 1}");
     }
+
+    public bool EditorVisible => _editorVisible;
+
+    public void ToggleEditorVisibility() => SetEditorVisible(!_editorVisible);
 
     public void SetEditorVisible(bool visible)
     {
@@ -915,6 +949,26 @@ public partial class MacroDock : UserControl
         : _macros.Where(macro => string.Equals(macro.OutputSlot, _outputSlot, StringComparison.OrdinalIgnoreCase));
 
     IEnumerable<SavedMacro> PageMacros => _macros.Where(macro => string.IsNullOrEmpty(macro.OutputSlot));
+
+    bool MacroMatchesSearch(SavedMacro macro) =>
+        _macroSearch.Length == 0 || (macro.Label ?? "").Contains(_macroSearch, StringComparison.OrdinalIgnoreCase);
+
+    void MacroSearch_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_searchSync) return;
+        _macroSearch = (MacroSearchBox?.Text ?? "").Trim();
+        RenderMacros();
+    }
+
+    void ClearMacroSearch()
+    {
+        _macroSearch = "";
+        if (MacroSearchBox is null) return;
+        if (MacroSearchBox.Text.Length == 0) return;
+        _searchSync = true;
+        try { MacroSearchBox.Text = ""; }
+        finally { _searchSync = false; }
+    }
 
     static string OutputSlotName(string slot) => slot switch
     {
@@ -1134,16 +1188,22 @@ public partial class MacroDock : UserControl
         MacroButtons.Children.Clear();
         MacroButtons.RowDefinitions.Clear();
         MacroButtons.ColumnDefinitions.Clear();
-        EmptyText.Visibility = MacrosOnPage.Any() ? Visibility.Collapsed : Visibility.Visible;
-        EmptyText.Text = _outputSlot is not null
-            ? $"{OutputSlotName(_outputSlot)} has no macros yet. Press + New macro to build this output's own section."
-            : _pageCount > 1
-                ? $"Page {_page + 1} is empty. Press + New macro to put a button here, or use ◀ / ▶ to change pages."
-                : "No macros yet. Choose New macro, add a few steps, then press the macro card to run them together.";
         var columns = MacroColumns();
         for (var column = 0; column < columns; column++)
             MacroButtons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var placements = LayoutMacros(columns);
+        var allPlacements = LayoutMacros(columns);
+        var placements = _macroSearch.Length == 0
+            ? allPlacements
+            : allPlacements.Where(placement => MacroMatchesSearch(placement.Macro)).ToList();
+        var pageHasMacros = MacrosOnPage.Any();
+        EmptyText.Visibility = placements.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyText.Text = pageHasMacros && _macroSearch.Length > 0 && placements.Count == 0
+            ? $"No macros match “{_macroSearch}”. Clear FIND to see all macros on this page."
+            : _outputSlot is not null
+                ? $"{OutputSlotName(_outputSlot)} has no macros yet. Press + New macro to build this output's own section."
+                : _pageCount > 1
+                    ? $"Page {_page + 1} is empty. Press + New macro to put a button here, or use ◀ / ▶ to change pages."
+                    : "No macros yet. Choose New macro, add a few steps, then press the macro card to run them together.";
         var rows = placements.Count == 0 ? 0 : placements.Max(placement => placement.Row + EffectiveRowSpan(placement.Macro));
         for (var row = 0; row < rows; row++)
             MacroButtons.RowDefinitions.Add(new RowDefinition { Height = new GridLength(MacroCellHeight) });
@@ -1340,6 +1400,9 @@ public partial class MacroDock : UserControl
             });
             runContent = content;
         }
+        var tips = macro.Actions.Select(action => action.Summary).ToList();
+        if (macro.AutomationEnabled && macro.Triggers.Count > 0)
+            tips.Add("AUTO · " + string.Join("; ", macro.Triggers.Select(trigger => trigger.Summary)));
         var run = new Button
         {
             Style = (Style)Resources["MacroAccent"],
@@ -1347,7 +1410,7 @@ public partial class MacroDock : UserControl
             Tag = macro,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
-            ToolTip = string.Join(Environment.NewLine, macro.Actions.Select(action => action.Summary))
+            ToolTip = string.Join(Environment.NewLine, tips)
         };
         if (_compact)
         {
@@ -1458,6 +1521,12 @@ public partial class MacroDock : UserControl
                 : _draft.ColumnSpan > 1 ? 1 : _draft.RowSpan > 1 ? 2 : 0;
             StepList.ItemsSource = _draft?.Actions;
             SaveButton.IsEnabled = DeleteButton.IsEnabled = _draft is not null;
+            DuplicateButton.IsEnabled = _draft is not null;
+            AutomationEnabledBox.IsEnabled = _draft is not null;
+            AutomationEnabledBox.IsChecked = _draft?.AutomationEnabled ?? true;
+            RefreshTriggerChoices();
+            RefreshTriggerList();
+            UpdateTriggerFields();
             EditStatus.Text = _draft is null ? "NEW" : _dirty ? "UNSAVED" : "SAVED";
             if (_draft is not null && StepList.Items.Count > 0) StepList.SelectedIndex = 0;
             UpdateFields();
@@ -1668,18 +1737,215 @@ public partial class MacroDock : UserControl
         FlagTypeBox.SelectedItem = types.Contains(selected) ? selected : types.FirstOrDefault();
     }
 
-    void RefreshLayoutChoices()
+    void RefreshLayoutChoices(string? preferredDisplayId = null, string? preferredLayoutId = null)
     {
-        var selectedDisplay = (LayoutBox.SelectedItem as LayoutChoice)?.DisplayId;
-        var selectedLayout = (LayoutBox.SelectedItem as LayoutChoice)?.LayoutId;
-        var choices = _catalog?.Displays
-            .SelectMany(display => display.Layouts.Select(layout =>
-                new LayoutChoice(display.Id, layout.Id, $"{display.Name} · {layout.Name}")))
-            .ToList() ?? [];
-        LayoutBox.ItemsSource = choices;
-        LayoutBox.SelectedItem = choices.FirstOrDefault(choice =>
-            string.Equals(choice.DisplayId, selectedDisplay, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(choice.LayoutId, selectedLayout, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+        if (LayoutDisplayBox is null || LayoutBox is null) return;
+        _refreshingLayouts = true;
+        try
+        {
+            var currentDisplay = (LayoutDisplayBox.SelectedItem as LayoutDisplayChoice)?.DisplayId ?? "";
+            var currentLayout = (LayoutBox.SelectedItem as LayoutChoice)?.LayoutId ?? "";
+            var wantDisplay = preferredDisplayId ?? currentDisplay;
+            var wantLayout = preferredLayoutId ?? currentLayout;
+            var displays = new List<LayoutDisplayChoice>
+            {
+                new("", "Automatic · layout's own display")
+            };
+            if (_catalog is not null)
+                foreach (var display in _catalog.Displays)
+                    displays.Add(new LayoutDisplayChoice(display.Id, display.Name));
+            LayoutDisplayBox.ItemsSource = displays;
+            var chosenDisplay = displays.FirstOrDefault(choice =>
+                    string.Equals(choice.DisplayId, wantDisplay, StringComparison.OrdinalIgnoreCase))
+                ?? displays[0];
+            LayoutDisplayBox.SelectedItem = chosenDisplay;
+            var displayId = chosenDisplay.DisplayId;
+            var layouts = _catalog?.Displays
+                .Where(display => displayId.Length == 0
+                    || string.Equals(display.Id, displayId, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(display => display.Layouts.Select(layout =>
+                    new LayoutChoice(display.Id, layout.Id, $"{display.Name} · {layout.Name}")))
+                .ToList() ?? [];
+            LayoutBox.ItemsSource = layouts;
+            LayoutBox.SelectedItem = layouts.FirstOrDefault(choice =>
+                    string.Equals(choice.LayoutId, wantLayout, StringComparison.OrdinalIgnoreCase))
+                ?? layouts.FirstOrDefault(choice =>
+                    string.Equals(choice.DisplayId, wantDisplay, StringComparison.OrdinalIgnoreCase))
+                ?? layouts.FirstOrDefault();
+        }
+        finally { _refreshingLayouts = false; }
+    }
+
+    void LayoutDisplay_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing || _refreshingLayouts) return;
+        var displayId = (LayoutDisplayBox.SelectedItem as LayoutDisplayChoice)?.DisplayId ?? "";
+        var layoutId = (LayoutBox.SelectedItem as LayoutChoice)?.LayoutId ?? "";
+        RefreshLayoutChoices(displayId, layoutId);
+    }
+
+    // ---- automation triggers -------------------------------------------------------------
+
+    void RefreshTriggerChoices()
+    {
+        if (TriggerCameraBox is null || TriggerOutputBox is null || TriggerTransitionBox is null) return;
+        var selectedCamera = (TriggerCameraBox.SelectedItem as TriggerCameraChoice)?.Index ?? -1;
+        var cameras = new List<TriggerCameraChoice> { new(-1, "Any camera") };
+        if (_session is not null)
+        {
+            foreach (var entry in _session.Library.Where(entry => entry.IsCamera).OrderBy(entry => entry.CameraIndex))
+            {
+                if (entry.CameraIndex < 0) continue;
+                if (cameras.Any(choice => choice.Index == entry.CameraIndex)) continue;
+                cameras.Add(new TriggerCameraChoice(entry.CameraIndex, entry.Label));
+            }
+        }
+        TriggerCameraBox.ItemsSource = cameras;
+        TriggerCameraBox.SelectedItem = cameras.FirstOrDefault(choice => choice.Index == selectedCamera) ?? cameras[0];
+
+        var outputText = (TriggerOutputBox.Text ?? "").Trim();
+        var outputs = new List<string> { "Any output", "PGM" };
+        void AddOutput(string? raw)
+        {
+            var clean = MediaLibrary.NormalizeSource(raw);
+            if (clean.Length == 0) return;
+            if (outputs.Any(item => string.Equals(item, clean, StringComparison.OrdinalIgnoreCase))) return;
+            outputs.Add(clean);
+        }
+        foreach (var master in MediaLibrary.MasterTags) AddOutput(master);
+        try
+        {
+            var store = FeedManagerStore.Load();
+            foreach (var feed in store.Feeds)
+            {
+                if (feed.Kind == MediaFeedKind.Program) continue;
+                AddOutput(feed.Name);
+                AddOutput(feed.Source);
+                if (feed.Kind == MediaFeedKind.Master) AddOutput(feed.Channel);
+            }
+            foreach (var source in store.Sources) AddOutput(source.Name);
+        }
+        catch { }
+        if (_session is not null)
+            foreach (var entry in _session.Library)
+                foreach (var source in MediaLibrary.SplitTags(entry.Tag))
+                    AddOutput(source);
+        TriggerOutputBox.ItemsSource = outputs;
+        TriggerOutputBox.Text = outputText.Length == 0 ? "Any output" : outputText;
+
+        var transitionText = (TriggerTransitionBox.Text ?? "").Trim();
+        var transitions = new List<string> { "Any transition" };
+        void AddTransition(string? raw)
+        {
+            var clean = (raw ?? "").Trim();
+            if (clean.Length == 0) return;
+            if (transitions.Any(item => string.Equals(item, clean, StringComparison.OrdinalIgnoreCase))) return;
+            transitions.Add(clean);
+        }
+        foreach (var name in Enum.GetNames<LayoutTransition>()) AddTransition(name);
+        if (_catalog is not null)
+        {
+            foreach (var clip in _catalog.Transitions)
+                if (clip is not null && !clip.IsEmpty) AddTransition(clip.Name);
+            foreach (var video in _catalog.VideoTransitions.Concat(_catalog.VideoAnimations))
+                if (video is not null) AddTransition(video.Name);
+        }
+        TriggerTransitionBox.ItemsSource = transitions;
+        TriggerTransitionBox.Text = transitionText.Length == 0 ? "Any transition" : transitionText;
+    }
+
+    void RefreshTriggerList()
+    {
+        if (TriggerList is null) return;
+        var selected = TriggerList.SelectedIndex;
+        var summaries = (_draft?.Triggers ?? []).Select(trigger => trigger.Summary).ToList();
+        TriggerList.ItemsSource = summaries;
+        if (summaries.Count > 0 && selected >= 0 && selected < summaries.Count)
+            TriggerList.SelectedIndex = selected;
+        else
+            TriggerList.SelectedIndex = -1;
+        if (RemoveTriggerButton is not null)
+            RemoveTriggerButton.IsEnabled = _draft is not null && TriggerList.SelectedIndex >= 0;
+    }
+
+    void UpdateTriggerFields()
+    {
+        if (TriggerKindBox is null || TriggerCameraPanel is null || TriggerTransitionPanel is null) return;
+        var kind = (TriggerKindBox.SelectedItem as MacroTriggerKindChoice)?.Kind ?? MacroTriggerKind.CameraTaken;
+        TriggerCameraPanel.Visibility = kind == MacroTriggerKind.CameraTaken ? Visibility.Visible : Visibility.Collapsed;
+        TriggerTransitionPanel.Visibility = kind == MacroTriggerKind.TransitionUsed ? Visibility.Visible : Visibility.Collapsed;
+        var hasDraft = _draft is not null;
+        TriggerKindBox.IsEnabled = hasDraft;
+        TriggerCameraBox.IsEnabled = hasDraft;
+        TriggerOutputBox.IsEnabled = hasDraft;
+        TriggerTransitionBox.IsEnabled = hasDraft;
+    }
+
+    void TriggerKind_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+        UpdateTriggerFields();
+    }
+
+    void TriggerList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (RemoveTriggerButton is not null)
+            RemoveTriggerButton.IsEnabled = _draft is not null && TriggerList.SelectedIndex >= 0;
+    }
+
+    void AutomationEnabled_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncing || _draft is null) return;
+        _draft.AutomationEnabled = AutomationEnabledBox.IsChecked == true;
+        _dirty = true;
+        EditStatus.Text = "UNSAVED";
+    }
+
+    void AddTrigger_Click(object sender, RoutedEventArgs e)
+    {
+        if (_draft is null) return;
+        _draft.Triggers ??= [];
+        if (_draft.Triggers.Count >= 12)
+        {
+            Status?.Invoke("AUTOMATION · a macro can have up to 12 triggers");
+            return;
+        }
+        var kind = (TriggerKindBox.SelectedItem as MacroTriggerKindChoice)?.Kind ?? MacroTriggerKind.CameraTaken;
+        var trigger = new MacroAutomationTrigger { Kind = kind };
+        if (kind == MacroTriggerKind.CameraTaken)
+        {
+            var camera = TriggerCameraBox.SelectedItem as TriggerCameraChoice;
+            trigger.CameraIndex = camera?.Index ?? -1;
+            trigger.CameraLabel = camera is { Index: >= 0 } ? camera.Label : "";
+            trigger.Output = (TriggerOutputBox.Text ?? "").Trim();
+        }
+        else
+        {
+            trigger.Transition = (TriggerTransitionBox.Text ?? "").Trim();
+        }
+        trigger.Normalize();
+        PushHistory();
+        _draft.AutomationEnabled = AutomationEnabledBox.IsChecked == true;
+        _draft.Triggers.Add(trigger);
+        _dirty = true;
+        RefreshTriggerList();
+        TriggerList.SelectedIndex = _draft.Triggers.Count - 1;
+        EditStatus.Text = "UNSAVED";
+        Status?.Invoke($"AUTOMATION · added {trigger.Summary}");
+    }
+
+    void RemoveTrigger_Click(object sender, RoutedEventArgs e)
+    {
+        if (_draft is null || _draft.Triggers is null) return;
+        var index = TriggerList.SelectedIndex;
+        if (index < 0 || index >= _draft.Triggers.Count) return;
+        PushHistory();
+        var removed = _draft.Triggers[index];
+        _draft.Triggers.RemoveAt(index);
+        _dirty = true;
+        RefreshTriggerList();
+        EditStatus.Text = "UNSAVED";
+        Status?.Invoke($"AUTOMATION · removed {removed.Summary}");
     }
 
     /// <summary>Every saved scene, so a cue can take the scene with its own transition.</summary>
@@ -2017,6 +2283,8 @@ public partial class MacroDock : UserControl
         };
         var edit = new MenuItem { Header = "Edit macro", Foreground = (Brush)Resources["MacroTextBrush"] };
         edit.Click += (_, _) => EditMacroCard(macro);
+        var duplicate = new MenuItem { Header = "Duplicate macro", Foreground = (Brush)Resources["MacroTextBrush"] };
+        duplicate.Click += (_, _) => DuplicateMacro(macro);
         var row = new MenuItem
         {
             Header = "Move to next empty cell",
@@ -2026,6 +2294,7 @@ public partial class MacroDock : UserControl
         var delete = new MenuItem { Header = "Delete macro", Foreground = (Brush)Resources["MacroTextBrush"] };
         delete.Click += (_, _) => DeleteMacroCard(macro);
         menu.Items.Add(edit);
+        menu.Items.Add(duplicate);
         menu.Items.Add(row);
         menu.Items.Add(delete);
         element.ContextMenu = menu;
@@ -2170,6 +2439,7 @@ public partial class MacroDock : UserControl
     {
         PushHistory();
         SaveDraft(false);
+        ClearMacroSearch();
         var macro = new SavedMacro
         {
             Label = $"Macro {MacrosOnPage.Count() + 1}",
@@ -2182,6 +2452,39 @@ public partial class MacroDock : UserControl
         _dirty = false;
         RenderMacros();
         LoadEditor();
+    }
+
+    void Duplicate_Click(object sender, RoutedEventArgs e) => DuplicateMacro(_draft);
+
+    void DuplicateMacro(SavedMacro? source)
+    {
+        if (source is null) return;
+        PushHistory();
+        if (_draft is not null && _dirty) SaveDraft(false);
+        var original = _macros.FirstOrDefault(item => item.Id == source.Id) ?? source;
+        var copy = original.Copy();
+        copy.Id = Guid.NewGuid().ToString("N");
+        var baseLabel = string.IsNullOrWhiteSpace(original.Label) ? "Macro" : original.Label.Trim();
+        var label = $"{baseLabel} copy";
+        var suffix = 2;
+        while (_macros.Any(item => string.Equals(item.Label, label, StringComparison.OrdinalIgnoreCase)))
+            label = $"{baseLabel} copy {suffix++}";
+        copy.Label = label;
+        // Let the board place the copy in the next free cell on this page; the copied steps and
+        // automation triggers travel with it, but the card starts in an open cell.
+        copy.Row = -1;
+        copy.Column = -1;
+        copy.StartNewRow = false;
+        copy.Page = original.Page;
+        copy.OutputSlot = original.OutputSlot;
+        ClearMacroSearch();
+        _macros.Add(copy);
+        StoreBoard();
+        _draft = copy.Copy();
+        _dirty = false;
+        RenderMacros();
+        LoadEditor();
+        Status?.Invoke($"MACRO · {copy.Label} duplicated");
     }
 
     void Delete_Click(object sender, RoutedEventArgs e)
@@ -2203,6 +2506,8 @@ public partial class MacroDock : UserControl
         if (history) PushHistory();
         if (_draft is null) return;
         _draft.Label = string.IsNullOrWhiteSpace(NameBox.Text) ? "Macro" : NameBox.Text.Trim();
+        _draft.AutomationEnabled = AutomationEnabledBox.IsChecked == true;
+        _draft.Triggers ??= [];
         (_draft.ColumnSpan, _draft.RowSpan) = TileSizeBox.SelectedIndex switch
         {
             1 => (2, 1),
@@ -2684,7 +2989,8 @@ public partial class MacroDock : UserControl
                     && string.Equals(media.Path, VideoPathBox.Text.Trim(), StringComparison.OrdinalIgnoreCase)
                     ? media.Label
                     : "",
-            DisplayId = kind == MacroActionKind.SwitchLayout ? layout?.DisplayId ?? ""
+            DisplayId = kind == MacroActionKind.SwitchLayout
+                    ? (LayoutDisplayBox.SelectedItem as LayoutDisplayChoice)?.DisplayId ?? ""
                 : kind == MacroActionKind.LayerEffect ? effectLayout?.DisplayId ?? ""
                 : layerKind ? layerLayout?.DisplayId ?? "" : "",
             LayoutId = kind == MacroActionKind.LayerEffect ? effectLayout?.LayoutId ?? ""
@@ -2814,10 +3120,10 @@ public partial class MacroDock : UserControl
             }
             if (action.Kind == MacroActionKind.SwitchLayout)
             {
-                RefreshLayoutChoices();
-                LayoutBox.SelectedItem = LayoutBox.Items.OfType<LayoutChoice>().FirstOrDefault(choice =>
-                    string.Equals(choice.DisplayId, action.DisplayId, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(choice.LayoutId, action.Path, StringComparison.OrdinalIgnoreCase));
+                RefreshLayoutChoices(action.DisplayId, action.Path);
+                if (LayoutBox.SelectedItem is null && !string.IsNullOrWhiteSpace(action.Path))
+                    LayoutBox.SelectedItem = LayoutBox.Items.OfType<LayoutChoice>().FirstOrDefault(choice =>
+                        string.Equals(choice.LayoutId, action.Path, StringComparison.OrdinalIgnoreCase));
             }
             if (action.Kind == MacroActionKind.StoryboardScene)
             {

@@ -5,6 +5,22 @@ working tree for the version below.
 
 ## b1.3
 
+### Replay Switch Go To TC, broadcast desk tools and macro automation
+
+- **Research note.** Live web lookup failed again in this chat. The feature list below comes from common broadcast replay/switcher and macro software patterns (Go To TC, frame stepping, loop, live edge, fill copy/paste, macro triggers and macro keybinds) from established knowledge; vendor-specific claims were not verified online. The checklist was implemented as 12+ features; the UI and camera paths were not visually or physically tested.
+- **Replay Switch Go To TC and recent timecodes.** A new GO TO TC box jumps the target fill to a typed `HH:MM:SS:FF` timecode (up to `:239` at 240 fps) or to a seconds-back value such as `12.5`, with frame and recording-window checks. Successful entries save as the last 6 recent timecodes in `replay-switch.json`. `T` focuses the box; Enter applies.
+- **Replay Switch frame step.** Buttons and `,` / `.` step the target fill one frame back or forward.
+- **Replay Switch speed steps.** `[` and `]` change replay speed in 0.25× steps (clamped 0.1–2.0×), and `0` resets it to 1×; the chosen speed stays saved on the fill.
+- **Per-fill replay loop.** Each fill has a LOOP toggle (`L`) saved with the desk; when a taken fill loops and reaches the live edge, it seeks back to its rewind start and keeps rolling.
+- **Jump to live edge.** A LIVE EDGE button and `End` key jump the target fill back to 0.0 s behind live.
+- **Fill copy and paste.** COPY/PASTE copies a fill's camera, rewind point, speed, source tag, transition, loop and scrub state to another fill, refusing an on-air or previewing fill.
+- **Replay Switch take starts macro transition triggers.** An on-air Replay Switch take reports its chosen transition through `MacroTriggerBus.NotifyTransition`, so automation can react to replay transitions too.
+- **Macro Automation section on the Show window editor.** The macro editor has an AUTOMATION section with an enable/pause checkbox and up to 12 saved triggers. A camera trigger runs the macro when a chosen camera (or any camera) is taken on a chosen feed, source or PGM (or any output); a transition trigger runs it when a transition is used, including layout takes and Replay Switch hand-overs. The editor saves triggers with the macro in the show file; `MacroAutomation` matches live events, avoids recursive or duplicate runs, and shows `AUTO MACRO · …` status. Show window `F2` (or Show editor) toggles the editor. The section and automatic firing were not visually tested with cameras.
+- **Display-layout macro step.** A Switch Layout macro step now picks a specific display and a layout on that display (or Automatic to follow the layout's owning display). Running the macro switches that display to the chosen layout with the layout's normal transition; older macros keep working.
+- **Keybinds that run macros.** Saved macros appear under **Macros** in the Keybinds window as `Run macro · name`, and assigning a key runs that macro from the console. Remote keybinds get the same macro ids.
+- **New Replay Switch default keybinds, migrated once.** Go To TC (`T`), frame back/forward (`,` / `.`), loop (`L`), live edge (`End`), slower/faster (`[` / `]`) and speed 1× (`0`) join the Replay Switch keybind list. Existing `keybinds.json` files gain these defaults once without overwriting custom keys or later clears.
+- **Macro board search and duplicate.** A FIND box filters macros by name, and Duplicate (button or right-click menu) copies a macro with its steps and automation triggers to the next free cell on the page.
+
 ### High-frame-rate timecode, Feed Manager, Multiview borders, replay auto-clip and broadcast roadmap
 
 - **High-frame-rate timecode up to 240 fps.** Venue timecode now accepts up to 240 fps and prints a three-digit frame field above 99 fps (`HH:MM:SS:FFF`). Frames stay zero-based, so 240 fps runs `:000` to `:239` and rolls over at the next second. Replay clip timecode uses the clip's own rate up to 240 fps. The formatting was checked by core tests; the desk was not visually inspected.

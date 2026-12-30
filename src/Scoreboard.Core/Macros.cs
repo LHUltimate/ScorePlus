@@ -75,6 +75,67 @@ public enum MacroActionKind
     VenueSend
 }
 
+/// <summary>What starts a macro automatically when its automation triggers match.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MacroTriggerKind
+{
+    /// <summary>A camera is taken on air. The output filter can name a feed, source or PGM.</summary>
+    CameraTaken,
+    /// <summary>A switching transition is used.</summary>
+    TransitionUsed
+}
+
+/// <summary>
+/// One automatic trigger saved on a macro. The macro editor writes these; the desktop automation
+/// service matches them against camera takes and transitions while the show runs.
+/// </summary>
+public sealed class MacroAutomationTrigger
+{
+    public MacroTriggerKind Kind { get; set; }
+    public bool Enabled { get; set; } = true;
+    /// <summary>Camera index for a CameraTaken trigger; -1 matches any camera.</summary>
+    public int CameraIndex { get; set; } = -1;
+    /// <summary>Readable camera name kept beside the index for older or rebuilt shows.</summary>
+    public string CameraLabel { get; set; } = "";
+    /// <summary>Empty matches any output; "PGM" matches the programme bus; otherwise a feed, source or master name.</summary>
+    public string Output { get; set; } = "";
+    /// <summary>Empty matches any transition; otherwise a transition key, enum name, saved clip or video name.</summary>
+    public string Transition { get; set; } = "";
+
+    public MacroAutomationTrigger Copy() => new()
+    {
+        Kind = Kind,
+        Enabled = Enabled,
+        CameraIndex = CameraIndex,
+        CameraLabel = CameraLabel,
+        Output = Output,
+        Transition = Transition
+    };
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Kind)) Kind = MacroTriggerKind.CameraTaken;
+        CameraIndex = Math.Clamp(CameraIndex, -1, 999);
+        CameraLabel = CleanName(CameraLabel, 80);
+        if (CameraLabel is "Any" or "Any camera" or "*") CameraLabel = "";
+        Output = CleanName(Output, 120);
+        if (Output is "Any" or "Any output" or "*") Output = "";
+        Transition = CleanName(Transition, 120);
+        if (Transition is "Any" or "Any transition" or "*") Transition = "";
+    }
+
+    static string CleanName(string? value, int max)
+    {
+        var text = string.Join(" ", (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return text.Length > max ? text[..max] : text;
+    }
+
+    [JsonIgnore]
+    public string Summary => Kind == MacroTriggerKind.TransitionUsed
+        ? $"Transition · {(Transition.Length == 0 ? "any transition" : Transition)}"
+        : $"Camera taken · {(CameraIndex < 0 ? "any camera" : $"Camera {CameraIndex + 1}{(CameraLabel.Length == 0 ? "" : " · " + CameraLabel)}")} · {(Output.Length == 0 ? "any feed/source/PGM" : Output)}";
+}
+
 /// <summary>A single console, media or roster change saved inside a macro.</summary>
 public sealed class MacroAction
 {
@@ -198,7 +259,7 @@ public sealed class MacroAction
         MacroActionKind.CopyValue => $"Copy {SourceLabel} → {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.Wait => $"Wait {WaitSeconds:0.##}s",
         MacroActionKind.PutOnAir => $"On air · {(string.IsNullOrWhiteSpace(Label) ? System.IO.Path.GetFileName(Path) : Label)}",
-        MacroActionKind.SwitchLayout => $"Layout · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
+        MacroActionKind.SwitchLayout => $"Display layout · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.PenaltyFlag => Value == 0
             ? $"Clear flag · {(Home ? "Home" : "Visitors")}"
             : $"Flag down · {(Home ? "Home" : "Visitors")} · {(string.IsNullOrWhiteSpace(Path) ? "flag" : Path)}",
@@ -358,6 +419,10 @@ public sealed class SavedMacro
     /// <summary>How many board rows this tile spans: 1 or 2. A tall tile suits a show step.</summary>
     public int RowSpan { get; set; } = 1;
     public List<MacroAction> Actions { get; set; } = [];
+    /// <summary>False pauses this macro's automatic triggers without deleting them.</summary>
+    public bool AutomationEnabled { get; set; } = true;
+    /// <summary>Automatic triggers that run this macro when a camera is taken or a transition is used.</summary>
+    public List<MacroAutomationTrigger> Triggers { get; set; } = [];
 
     public SavedMacro Copy() => new()
     {
@@ -371,7 +436,9 @@ public sealed class SavedMacro
         OutputSlot = OutputSlot,
         ColumnSpan = ColumnSpan,
         RowSpan = RowSpan,
-        Actions = (Actions ?? []).Select(action => action.Copy()).ToList()
+        Actions = (Actions ?? []).Select(action => action.Copy()).ToList(),
+        AutomationEnabled = AutomationEnabled,
+        Triggers = (Triggers ?? []).Select(trigger => trigger.Copy()).ToList()
     };
 
     public void Normalize()
@@ -392,6 +459,9 @@ public sealed class SavedMacro
         Actions ??= [];
         Actions = Actions.Where(action => action is not null).Take(80).ToList();
         foreach (var action in Actions) action.Normalize();
+        Triggers ??= [];
+        Triggers = Triggers.Where(trigger => trigger is not null).Take(12).ToList();
+        foreach (var trigger in Triggers) trigger.Normalize();
     }
 
     [JsonIgnore]

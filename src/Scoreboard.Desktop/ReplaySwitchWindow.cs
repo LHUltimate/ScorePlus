@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Markup;
 using System.Windows.Media.Imaging;
@@ -61,6 +63,11 @@ public sealed class ReplaySwitchWindow : Window
     string _wallSignature = "\u0000";
     int _target;
     int _onAirFill = -1;
+    ComboBox? _goToBox;
+    readonly List<string> _goToHistory = [];
+    bool _syncingGoTo;
+    FillClipboard? _fillClipboard;
+    DateTime _lastLoopAt;
     // Dragging a rewind bar seeks the booth's shared playhead, which reopens its feeds. A short
     // settle timer keeps one drag to one seek instead of one seek per pixel.
     readonly DispatcherTimer _rewindPreview = new() { Interval = TimeSpan.FromMilliseconds(140) };
@@ -136,6 +143,7 @@ public sealed class ReplaySwitchWindow : Window
         public required Button Take { get; init; }
         public required Button Clear { get; init; }
         public required TextBlock State { get; init; }
+        public Button? LoopButton { get; init; }
         public int CameraIndex { get; set; } = -1;
         public string CameraLabel { get; set; } = "";
         // False: the fill follows the live camera. True once the operator touches the rewind bar
@@ -156,6 +164,8 @@ public sealed class ReplaySwitchWindow : Window
         // A fill never rolls on its own: the operator presses play, or takes it. Adding a camera
         // starts on a held frame.
         public bool Playing { get; set; }
+        // Loop this fill's replay from its start point back to the live edge when it reaches the end.
+        public bool Loop { get; set; }
         // The real recording time of the moment the fill has backed up to. MomentAtStart is the
         // wall-clock time of the point OpenPreview opened, and FeedStartOffset the offset inside the
         // clip it opened at, so the moment follows the feed as it rolls.
@@ -163,6 +173,20 @@ public sealed class ReplaySwitchWindow : Window
         public double FeedStartOffset { get; set; }
 
         public bool Ready => CameraIndex >= 0;
+    }
+
+    /// <summary>In-memory COPY/PASTE payload for one fill: camera, position, rate, source,
+    /// hand-over, loop and scrub state.</summary>
+    sealed class FillClipboard
+    {
+        public int CameraIndex { get; init; } = -1;
+        public string CameraLabel { get; init; } = "";
+        public double Rewind { get; init; }
+        public double Speed { get; init; } = 1;
+        public string Tag { get; init; } = ReplaySelection.DefaultTag;
+        public string Transition { get; init; } = "Cut";
+        public bool Loop { get; init; }
+        public bool Scrubbed { get; init; }
     }
 
     sealed record TransitionChoice(string Key, string Label, VideoTransition? Video = null)
@@ -229,6 +253,7 @@ public sealed class ReplaySwitchWindow : Window
         public string Transition { get; set; } = "Cut";
         public double Speed { get; set; } = 1;
         public bool Scrubbed { get; set; }
+        public bool Loop { get; set; }
     }
 
     /// <summary>One page of the desk: the two fills on that page and which one the wall loads into
@@ -245,6 +270,8 @@ public sealed class ReplaySwitchWindow : Window
         public int Page { get; set; }
         public List<SavedPage> Pages { get; set; } = [];
         public bool AutoClip { get; set; }
+        /// <summary>Recent successful GO TO TC entries, newest first; old files simply have none.</summary>
+        public List<string>? GoToHistory { get; set; } = [];
     }
 
     static string DeskPath => AppPaths.Combine("replay-switch.json");
@@ -433,7 +460,7 @@ public sealed class ReplaySwitchWindow : Window
     public string CaptureSharedWindowJson()
     {
         SavePage(_page);
-        var saved = new SavedDesk { Page = _page, Pages = _pages, AutoClip = _autoClipEnabled };
+        var saved = new SavedDesk { Page = _page, Pages = _pages, AutoClip = _autoClipEnabled, GoToHistory = _goToHistory.ToList() };
         return JsonSerializer.Serialize(new ReplaySwitchSharedState
         {
             Desk = JsonSerializer.Serialize(saved),
@@ -510,6 +537,7 @@ public sealed class ReplaySwitchWindow : Window
             _page = Math.Clamp(saved.Page, 0, _pages.Count - 1);
             _autoClipEnabled = saved.AutoClip;
             _autoClip.Enabled = _autoClipEnabled;
+            LoadGoToHistory(saved.GoToHistory);
             UpdateAutoClipButton();
             _wasAutoClipOnAir = _session?.ReplayOnAir == true;
             LoadPage(_page);
@@ -681,9 +709,9 @@ public sealed class ReplaySwitchWindow : Window
         }
     }
 
-    double OneFrameSeconds()
+    double OneFrameSeconds(Fill? fill = null)
     {
-        var fill = _fills.ElementAtOrDefault(_target);
+        fill ??= _fills.ElementAtOrDefault(_target);
         var fps = fill is { Ready: true } ? FillFrameRate(fill) : 0;
         return 1.0 / Math.Max(1, fps > 1 ? fps : 30);
     }
@@ -729,6 +757,7 @@ public sealed class ReplaySwitchWindow : Window
         fill.ScrubLocked = false;
         fill.CameraIndex = -1;
         fill.CameraLabel = "";
+        fill.Loop = false;
         fill.RewindSeconds = 6;
         _syncingFills = true;
         try
@@ -1027,6 +1056,20 @@ public sealed class ReplaySwitchWindow : Window
         };
         DockPanel.SetDock(play, Dock.Left);
         transport.Children.Add(play);
+        var stepBack = new Button
+        {
+            Content = "◀|", MinWidth = 30, MinHeight = 28, FontSize = 10, Margin = new Thickness(0, 0, 4, 0),
+            ToolTip = "Step one recorded frame back"
+        };
+        DockPanel.SetDock(stepBack, Dock.Left);
+        transport.Children.Add(stepBack);
+        var stepForward = new Button
+        {
+            Content = "|▶", MinWidth = 30, MinHeight = 28, FontSize = 10, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Step one recorded frame forward"
+        };
+        DockPanel.SetDock(stepForward, Dock.Left);
+        transport.Children.Add(stepForward);
         var speed = new Slider
         {
             Minimum = 0.1, Maximum = 2, Value = 1, Height = 24, VerticalAlignment = VerticalAlignment.Center,
@@ -1041,6 +1084,19 @@ public sealed class ReplaySwitchWindow : Window
             Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis
         };
         stack.Children.Add(transportText);
+        var speedPresets = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
+        var presetButtons = new List<(double Value, Button Button)>();
+        foreach (var rate in new[] { 0.25, 0.5, 1.0, 2.0 })
+        {
+            var preset = rate;
+            var presetButton = CardButton(preset == 1.0 ? "1×" : $"{preset:0.##}×",
+                $"Set the replay speed to {preset:0.##}×", marginRight: 4);
+            presetButton.MinHeight = 22;
+            presetButton.Padding = new Thickness(7, 1, 7, 1);
+            presetButtons.Add((preset, presetButton));
+            speedPresets.Children.Add(presetButton);
+        }
+        stack.Children.Add(speedPresets);
 
         var transition = new ComboBox { MinHeight = 26, FontSize = 10, Margin = new Thickness(0, 0, 0, 4), Tag = index, ToolTip = "The hand-over this fill arrives on: a preset, a saved video transition, or the camera's own switch" };
         transition.ItemsSource = BuildTransitionChoices();
@@ -1075,6 +1131,16 @@ public sealed class ReplaySwitchWindow : Window
         };
         clear.Click += (_, _) => ClearFill(index);
         stack.Children.Add(clear);
+        var tools = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var loopButton = CardButton("LOOP · OFF", "Loop this fill's replay from its start point back to the live edge", marginRight: 4);
+        var liveEdgeButton = CardButton("LIVE EDGE", "Jump this fill's replay start to the live edge", marginRight: 4);
+        var copyButton = CardButton("COPY", "Copy this fill's camera, position, speed, source, hand-over and loop", marginRight: 4);
+        var pasteButton = CardButton("PASTE", "Paste the copied fill settings into this fill", marginRight: 4);
+        tools.Children.Add(loopButton);
+        tools.Children.Add(liveEdgeButton);
+        tools.Children.Add(copyButton);
+        tools.Children.Add(pasteButton);
+        stack.Children.Add(tools);
 
         var state = new TextBlock { Text = "Pick a camera from the wall", FontSize = 10, Foreground = Solid("#7C8A9C"), Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
         stack.Children.Add(state);
@@ -1089,7 +1155,8 @@ public sealed class ReplaySwitchWindow : Window
             PictureHost = pictureHost,
             Rewind = rewind, RewindText = rewindText, RewindValue = rewindValueText,
             Play = play, Speed = speed, SpeedValue = speedValueText, TransportText = transportText,
-            Transition = transition, TagBox = tag, Timecode = timecode, Take = take, Clear = clear, State = state
+            Transition = transition, TagBox = tag, Timecode = timecode, Take = take, Clear = clear, State = state,
+            LoopButton = loopButton
         };
         _fills.Add(fill);
 
@@ -1128,6 +1195,17 @@ public sealed class ReplaySwitchWindow : Window
             }
         };
         play.Click += (_, _) => ToggleTransport(fill);
+        stepBack.Click += (_, _) => StepFillFrame(fill, back: true);
+        stepForward.Click += (_, _) => StepFillFrame(fill, back: false);
+        foreach (var (value, button) in presetButtons)
+        {
+            var preset = value;
+            button.Click += (_, _) => SetFillSpeed(fill, preset);
+        }
+        loopButton.Click += (_, _) => ToggleFillLoop(fill);
+        liveEdgeButton.Click += (_, _) => JumpFillToLiveEdge(fill);
+        copyButton.Click += (_, _) => CopyFill(fill);
+        pasteButton.Click += (_, _) => PasteFill(fill);
         speed.ValueChanged += (_, _) =>
         {
             if (_syncingFills) return;
@@ -1135,7 +1213,10 @@ public sealed class ReplaySwitchWindow : Window
             // It is the show's replay rate, so every fill and the audience decoder move together.
             _session?.SetReplaySpeed(speed.Value);
             if (fill.Feed is { } feed) feed.Speed = speed.Value;
+            SavePage(_page);
         };
+        speed.LostMouseCapture += (_, _) => { if (!_syncingFills) SaveDesk(); };
+        speed.LostKeyboardFocus += (_, _) => { if (!_syncingFills) SaveDesk(); };
         take.Click += (_, _) => Take(index);
         cut.Click += (_, _) => Take(index, cut: true);
         return fill;
@@ -1157,6 +1238,7 @@ public sealed class ReplaySwitchWindow : Window
             Margin = new Thickness(0, 0, 0, 6)
         });
         stack.Children.Add(_onAir);
+        stack.Children.Add(BuildGoToTcPanel());
 
         stack.Children.Add(new Separator { Margin = new Thickness(0, 12, 0, 10), Opacity = 0.3 });
         stack.Children.Add(Section("TARGET FILL"));
@@ -1203,6 +1285,60 @@ public sealed class ReplaySwitchWindow : Window
         card.Child = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         return card;
     }
+
+    UIElement BuildGoToTcPanel()
+    {
+        var panel = new Border
+        {
+            Background = Solid("#101010"), BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(8), Margin = new Thickness(0, 10, 0, 0)
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(Section("GO TO TC"));
+        var row = new DockPanel { LastChildFill = true };
+        var apply = new Button
+        {
+            Content = "APPLY", MinHeight = 28, MinWidth = 58, Margin = new Thickness(6, 0, 0, 0), FontSize = 10,
+            ToolTip = "Jump the target fill to this timecode or seconds-back value"
+        };
+        apply.Click += (_, _) => ApplyGoToTc();
+        DockPanel.SetDock(apply, Dock.Right);
+        row.Children.Add(apply);
+        _goToBox = new ComboBox
+        {
+            IsEditable = true, IsTextSearchEnabled = false, StaysOpenOnEdit = true,
+            MinHeight = 28, FontSize = 12, FontFamily = new FontFamily("Consolas"),
+            ItemsSource = _goToHistory.ToArray(),
+            ToolTip = "Type a venue timecode HH:MM:SS:FF, or seconds back from live (for example 12 or 12.5). Pick a recent entry from the list."
+        };
+        _goToBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            ApplyGoToTc();
+            e.Handled = true;
+        };
+        _goToBox.SelectionChanged += (_, _) =>
+        {
+            if (_syncingGoTo) return;
+            if (_goToBox?.SelectedItem is string value) _goToBox.Text = value;
+        };
+        row.Children.Add(_goToBox);
+        stack.Children.Add(row);
+        stack.Children.Add(new TextBlock
+        {
+            Text = "HH:MM:SS:FF or seconds back from live. Successful entries stay in the list.",
+            FontSize = 9, Foreground = Solid("#7C8A9C"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
+        });
+        panel.Child = stack;
+        return panel;
+    }
+
+    static Button CardButton(string content, string tip, double marginRight = 4) => new()
+    {
+        Content = content, MinHeight = 24, FontSize = 9, Padding = new Thickness(7, 1, 7, 1),
+        Margin = new Thickness(0, 0, marginRight, 4), Background = Solid("#141414"), Foreground = Solid("#F4F7FB"),
+        BorderBrush = Solid("#2A2A2A"), BorderThickness = new Thickness(1), ToolTip = tip
+    };
 
     static TextBlock Section(string text)
     {
@@ -1715,6 +1851,15 @@ public sealed class ReplaySwitchWindow : Window
         return _booth?.FrameRateAt(fill.CameraIndex, back) ?? 0;
     }
 
+    /// <summary>The rewind point the fill's displayed timecode currently represents. An untouched
+    /// fill shows the live edge (0s back) even though its saved start bar is still the default.</summary>
+    double CurrentFillRewind(Fill fill)
+    {
+        if (_session is { IsReplaying: true } && _transportFill == fill.Index)
+            return Math.Max(0, _session.ReplayBack);
+        return fill.ScrubLocked ? fill.RewindSeconds : 0;
+    }
+
     /// <summary>
     /// REFRESH: read every camera's recordings again, then put each fill back on its own rewind
     /// point, so the footage recorded since the last read is in the fills and in their sliders.
@@ -1763,6 +1908,7 @@ public sealed class ReplaySwitchWindow : Window
     {
         if (_disposed) return;
         if (!_inAutoClipTake && _autoClip.IsRecording && _session is { ReplayOnAir: true }) _autoClip.Track();
+        CheckReplayLoop();
         foreach (var fill in _fills)
         {
             var text = FillTimecode(fill);
@@ -1803,9 +1949,10 @@ public sealed class ReplaySwitchWindow : Window
     double Depth(int cameraIndex) =>
         cameraIndex < 0 ? 0 : _booth?.CameraWindow(cameraIndex) ?? CameraFeed.ReplayWindowSeconds;
 
-    void Jog(double seconds)
+    void Jog(double seconds) => JogFill(_fills[_target], seconds);
+
+    void JogFill(Fill fill, double seconds)
     {
-        var fill = _fills[_target];
         if (!fill.Ready) { _status.Text = "Pick a camera first: click one on the wall."; return; }
         fill.RewindSeconds = Math.Clamp(fill.RewindSeconds - seconds, 0, fill.Rewind.Maximum);
         _syncingFills = true;
@@ -1813,10 +1960,345 @@ public sealed class ReplaySwitchWindow : Window
         finally { _syncingFills = false; }
         fill.RewindText.Text = RewindLabel(fill);
         fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        if (_session is { IsReplaying: true } && _transportFill == fill.Index)
+            _session.SeekReplay(fill.RewindSeconds);
         // The picture follows the new start, so a jog shows the moment it moved to.
         ShowRewound(fill);
         NotifyShared();
         _status.Text = $"FILL {fill.Name} · {RewindLabel(fill)}";
+    }
+
+    /// <summary>Moves one fill to an explicit point back from live and saves the desk.</summary>
+    void SetFillRewind(Fill fill, double secondsBack, bool show = true)
+    {
+        if (!fill.Ready) return;
+        var depth = Math.Max(0, Depth(fill.CameraIndex));
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = Math.Max(1, depth);
+            fill.RewindSeconds = Math.Clamp(double.IsFinite(secondsBack) ? secondsBack : 0, 0, depth);
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+        if (_session is { IsReplaying: true } && _transportFill == fill.Index)
+            _session.SeekReplay(fill.RewindSeconds);
+        if (show) ShowRewound(fill);
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        NotifyShared();
+    }
+
+    void StepFillFrame(Fill fill, bool back)
+    {
+        if (!fill.Ready) { _status.Text = "Pick a camera first: click one on the wall."; return; }
+        var step = OneFrameSeconds(fill);
+        JogFill(fill, back ? step : -step);
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        _status.Text = $"FILL {fill.Name} · {(back ? "back" : "forward")} 1 frame · {fill.RewindSeconds:0.0}s back";
+    }
+
+    public void StepTargetFrameBack()
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) StepFillFrame(fill, back: true);
+    }
+
+    public void StepTargetFrameForward()
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) StepFillFrame(fill, back: false);
+    }
+
+    void SetFillSpeed(Fill fill, double speed)
+    {
+        var value = Math.Clamp(double.IsFinite(speed) ? Math.Round(speed, 2) : 1.0, 0.1, 2.0);
+        _syncingFills = true;
+        try { fill.Speed.Value = value; }
+        finally { _syncingFills = false; }
+        fill.SpeedValue.Text = $"{value:0.0}×";
+        _session?.SetReplaySpeed(value);
+        if (fill.Feed is { } feed) feed.Speed = value;
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        _status.Text = $"FILL {fill.Name} · replay speed {value:0.0}×";
+    }
+
+    public void StepTargetSpeed(double delta)
+    {
+        if (_fills.ElementAtOrDefault(_target) is not { } fill) return;
+        SetFillSpeed(fill, fill.Speed.Value + delta);
+    }
+
+    public void SetTargetSpeed(double speed)
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) SetFillSpeed(fill, speed);
+    }
+
+    void ToggleFillLoop(Fill fill)
+    {
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} · pick a replay camera first"; return; }
+        fill.Loop = !fill.Loop;
+        RefreshFills();
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        _status.Text = $"FILL {fill.Name} · LOOP {(fill.Loop ? "ON" : "OFF")}"
+            + (fill.Loop ? $" · from {fill.RewindSeconds:0.0}s back to the live edge" : "");
+    }
+
+    public void ToggleTargetLoop()
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) ToggleFillLoop(fill);
+    }
+
+    void JumpFillToLiveEdge(Fill fill)
+    {
+        if (!fill.Ready) { _status.Text = "Pick a camera first: click one on the wall."; return; }
+        SetFillRewind(fill, 0);
+        _status.Text = $"FILL {fill.Name} · LIVE EDGE · 0.0s back";
+    }
+
+    public void JumpTargetToLiveEdge()
+    {
+        if (_fills.ElementAtOrDefault(_target) is { } fill) JumpFillToLiveEdge(fill);
+    }
+
+    void CopyFill(Fill fill)
+    {
+        if (!fill.Ready) { _status.Text = $"FILL {fill.Name} · pick a replay camera first"; return; }
+        _fillClipboard = new FillClipboard
+        {
+            CameraIndex = fill.CameraIndex,
+            CameraLabel = fill.CameraLabel,
+            Rewind = fill.RewindSeconds,
+            Speed = fill.Speed.Value,
+            Tag = fill.Tag,
+            Transition = fill.TransitionKey,
+            Loop = fill.Loop,
+            Scrubbed = fill.ScrubLocked
+        };
+        _status.Text = $"FILL {fill.Name} copied · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
+    }
+
+    void PasteFill(Fill fill)
+    {
+        if (_fillClipboard is not { } copy) { _status.Text = "PASTE · copy a fill first"; return; }
+        if (copy.CameraIndex < 0 || !Cameras().Any(camera => camera.Index == copy.CameraIndex))
+        {
+            _status.Text = $"PASTE · camera {copy.CameraLabel} is no longer available";
+            return;
+        }
+        if (fill.Index == _onAirFill || (_transportFill == fill.Index && _session is { IsReplaying: true }))
+        {
+            _status.Text = $"PASTE · FILL {fill.Name} is on air or playing in preview; clear it before pasting";
+            return;
+        }
+        DetachLive(fill);
+        ClosePreview(fill);
+        fill.Playing = false;
+        fill.CameraIndex = copy.CameraIndex;
+        fill.CameraLabel = copy.CameraLabel;
+        fill.Loop = copy.Loop;
+        fill.ScrubLocked = copy.Scrubbed;
+        fill.Tag = string.IsNullOrWhiteSpace(copy.Tag) ? ReplaySelection.DefaultTag : copy.Tag;
+        ApplyTransitionSelection(fill, copy.Transition);
+        var depth = Math.Max(1, Depth(copy.CameraIndex));
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = depth;
+            fill.RewindSeconds = Math.Clamp(copy.Rewind, 0, depth);
+            fill.Rewind.Value = fill.RewindSeconds;
+            fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+            fill.Speed.Value = Math.Clamp(copy.Speed <= 0 ? 1 : copy.Speed, 0.1, 2);
+            fill.SpeedValue.Text = $"{fill.Speed.Value:0.0}×";
+        }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        SyncTagBox(fill);
+        fill.Preview.Source = CameraFeed.Get(copy.CameraIndex).LastFrame is { } latest ? latest : null;
+        _booth?.SelectCamera(copy.CameraIndex);
+        if (fill.ScrubLocked) ShowRewound(fill); else EnsureLive(fill);
+        RefreshFills();
+        SavePage(fill.Index / FillsPerPage);
+        SaveDesk();
+        _status.Text = $"FILL {fill.Name} pasted · {fill.CameraLabel} · {fill.RewindSeconds:0.0}s back · {fill.Speed.Value:0.0}×";
+    }
+
+    void CheckReplayLoop()
+    {
+        if (_disposed || _session is not { ReplayOnAir: true } || _session.HasReplayPreview) return;
+        if ((DateTime.UtcNow - _lastLoopAt).TotalSeconds < 0.5) return;
+        var fill = _onAirFill >= 0 ? _fills.ElementAtOrDefault(_onAirFill) : null;
+        if (fill is not { Ready: true, Loop: true, Playing: true }) return;
+        if (fill.RewindSeconds <= 0.05) return;
+        if (_session.ReplayBack > 0.15) return;
+        _lastLoopAt = DateTime.UtcNow;
+        _session.SeekReplay(fill.RewindSeconds);
+        if (!_session.IsCurrentPlaying) _session.TogglePlayPause();
+        _status.Text = $"FILL {fill.Name} · LOOP · restarting at {fill.RewindSeconds:0.0}s back";
+    }
+
+    public bool FocusGoToTcBox()
+    {
+        if (_goToBox is null) return false;
+        _goToBox.Focus();
+        _goToBox.ApplyTemplate();
+        if (_goToBox.Template?.FindName("PART_EditableTextBox", _goToBox) is TextBox edit)
+        {
+            edit.Focus();
+            edit.SelectAll();
+        }
+        return true;
+    }
+
+    /// <summary>Jumps the target fill to a venue timecode (HH:MM:SS:FF) or a seconds-back value.</summary>
+    public bool ApplyGoToTc(string? text = null)
+    {
+        var raw = (text ?? _goToBox?.Text ?? "").Trim();
+        if (raw.Length == 0)
+        {
+            _status.Text = "GO TO TC · type a timecode (HH:MM:SS:FF) or seconds back from live";
+            return false;
+        }
+        var fill = _fills.ElementAtOrDefault(_target);
+        if (fill is null || !fill.Ready)
+        {
+            _status.Text = $"GO TO TC · FILL {FillLetter(_target)} has no camera. Pick a camera first.";
+            return false;
+        }
+        if (FillMoment(fill) is null)
+        {
+            _status.Text = $"GO TO TC · {fill.CameraLabel} has no recorded footage yet";
+            return false;
+        }
+        var depth = Math.Max(0, Depth(fill.CameraIndex));
+        double targetBack;
+        if (!raw.Contains(':'))
+        {
+            var number = raw.TrimEnd('s', 'S').Trim();
+            if (!TryParseDouble(number, out var seconds) || !double.IsFinite(seconds) || seconds < 0)
+            {
+                _status.Text = "GO TO TC · use HH:MM:SS:FF or seconds back from live (for example 12.5)";
+                return false;
+            }
+            if (seconds > depth + 0.05)
+            {
+                _status.Text = $"GO TO TC · {seconds:0.0}s back is outside the recorded {depth:0.#}s window";
+                return false;
+            }
+            targetBack = Math.Clamp(seconds, 0, depth);
+        }
+        else
+        {
+            var rate = FillFrameRate(fill);
+            if (rate <= 1) rate = VenueControlRuntime.Current?.State.Timecode.Fps ?? 25;
+            rate = Math.Clamp(rate, 1, 240);
+            if (!TryParseTimecodeSeconds(raw, rate, out var targetSeconds, out var parseError))
+            {
+                _status.Text = "GO TO TC · " + parseError;
+                return false;
+            }
+            var currentText = FillTimecode(fill);
+            if (!TryParseTimecodeSeconds(currentText, rate, out var currentSeconds, out _))
+            {
+                _status.Text = "GO TO TC · the current replay timecode could not be read";
+                return false;
+            }
+            var delta = targetSeconds - currentSeconds;
+            if (delta > 43200) delta -= 86400;
+            else if (delta < -43200) delta += 86400;
+            var next = CurrentFillRewind(fill) - delta;
+            if (!double.IsFinite(next) || next < -0.05 || next > depth + 0.05)
+            {
+                _status.Text = $"GO TO TC · {raw} is outside the recorded {depth:0.#}s window for {fill.CameraLabel}";
+                return false;
+            }
+            targetBack = Math.Clamp(next, 0, depth);
+        }
+        SetFillRewind(fill, targetBack);
+        RememberGoTo(raw);
+        SaveDesk();
+        _status.Text = $"GO TO TC · FILL {fill.Name} · {targetBack:0.0}s back · {FillTimecode(fill)}";
+        return true;
+    }
+
+    static bool TryParseDouble(string text, out double value)
+    {
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return true;
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
+    }
+
+    static bool TryParseTimecodeSeconds(string text, double rate, out double secondsOfDay, out string error)
+    {
+        secondsOfDay = 0;
+        error = "";
+        var pieces = (text ?? "").Trim().Split(':');
+        if (pieces.Length != 4
+            || !int.TryParse(pieces[0], NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
+            || !int.TryParse(pieces[1], NumberStyles.None, CultureInfo.InvariantCulture, out var minutes)
+            || !int.TryParse(pieces[2], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+            || !int.TryParse(pieces[3], NumberStyles.None, CultureInfo.InvariantCulture, out var frames))
+        {
+            error = "use HH:MM:SS:FF";
+            return false;
+        }
+        if (hours is < 0 or > 23 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
+        {
+            error = "hours 00–23, minutes and seconds 00–59";
+            return false;
+        }
+        var maxFrame = Math.Max(0, (int)Math.Ceiling(rate) - 1);
+        if (frames < 0 || frames > maxFrame)
+        {
+            var width = rate > 99 ? 3 : 2;
+            error = $"frame must be 0–{maxFrame.ToString("D" + width, CultureInfo.InvariantCulture)} at {rate:0.##} fps";
+            return false;
+        }
+        secondsOfDay = hours * 3600.0 + minutes * 60.0 + seconds + frames / rate;
+        return true;
+    }
+
+    void RememberGoTo(string raw)
+    {
+        var clean = raw.Trim();
+        if (clean.Length == 0) return;
+        _goToHistory.RemoveAll(item => string.Equals(item, clean, StringComparison.OrdinalIgnoreCase));
+        _goToHistory.Insert(0, clean);
+        if (_goToHistory.Count > 6) _goToHistory.RemoveRange(6, _goToHistory.Count - 6);
+        RefreshGoToHistory(clean);
+    }
+
+    void LoadGoToHistory(IEnumerable<string>? items)
+    {
+        _goToHistory.Clear();
+        if (items is not null)
+        {
+            foreach (var item in items)
+            {
+                var clean = (item ?? "").Trim();
+                if (clean.Length == 0
+                    || _goToHistory.Any(existing => string.Equals(existing, clean, StringComparison.OrdinalIgnoreCase))) continue;
+                _goToHistory.Add(clean);
+                if (_goToHistory.Count >= 6) break;
+            }
+        }
+        RefreshGoToHistory();
+    }
+
+    void RefreshGoToHistory(string? keepText = null)
+    {
+        if (_goToBox is null) return;
+        var text = keepText ?? _goToBox.Text;
+        _syncingGoTo = true;
+        try
+        {
+            _goToBox.ItemsSource = _goToHistory.ToArray();
+            _goToBox.SelectedIndex = -1;
+            _goToBox.Text = text ?? "";
+        }
+        finally { _syncingGoTo = false; }
     }
 
     bool _syncingFills;
@@ -1860,6 +2342,13 @@ public sealed class ReplaySwitchWindow : Window
             fill.Card.BorderThickness = new Thickness(_onAirFill == fill.Index || _target == fill.Index ? 2 : 1);
             fill.RewindText.Text = RewindLabel(fill);
             fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
+            if (fill.LoopButton is { } loopButton)
+            {
+                loopButton.Content = fill.Loop ? "LOOP · ON" : "LOOP · OFF";
+                loopButton.Foreground = fill.Loop ? Solid("#8DEBCB") : Solid("#F4F7FB");
+                loopButton.BorderBrush = fill.Loop ? Solid("#8DEBCB") : Solid("#2A2A2A");
+                loopButton.IsEnabled = fill.Ready;
+            }
             RefreshTagBox(fill);
             PublishFill(fill);
         }
@@ -2027,7 +2516,8 @@ public sealed class ReplaySwitchWindow : Window
             Tag = fill.Tag,
             Transition = fill.TransitionKey,
             Speed = fill.Speed.Value,
-            Scrubbed = fill.ScrubLocked
+            Scrubbed = fill.ScrubLocked,
+            Loop = fill.Loop
         };
         page.Fills = [Snapshot(_fills[first]), Snapshot(_fills[first + 1])];
         page.Target = Math.Clamp(_target - first, 0, FillsPerPage - 1);
@@ -2057,6 +2547,7 @@ public sealed class ReplaySwitchWindow : Window
                 if (fill.Index != _onAirFill) fill.Playing = false;
                 fill.CameraIndex = saved.Camera;
                 fill.CameraLabel = saved.Label ?? "";
+                fill.Loop = saved.Loop;
                 fill.ScrubLocked = fill.Index == _onAirFill ? fill.ScrubLocked : saved.Scrubbed;
                 fill.RewindSeconds = Math.Max(0, saved.Rewind);
                 fill.Tag = string.IsNullOrWhiteSpace(saved.Tag) ? ReplaySelection.DefaultTag : saved.Tag;
@@ -2104,7 +2595,10 @@ public sealed class ReplaySwitchWindow : Window
         {
             ReplayLiveReload.SuppressLocalWrites();
             Directory.CreateDirectory(Path.GetDirectoryName(DeskPath)!);
-            File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk { Page = _page, Pages = _pages, AutoClip = _autoClipEnabled }));
+            File.WriteAllText(DeskPath, JsonSerializer.Serialize(new SavedDesk
+            {
+                Page = _page, Pages = _pages, AutoClip = _autoClipEnabled, GoToHistory = _goToHistory.ToList()
+            }));
         }
         catch { }
         NotifyShared();
@@ -2115,12 +2609,13 @@ public sealed class ReplaySwitchWindow : Window
         _pages.Clear();
         var page = 0;
         var autoClip = false;
+        List<string>? goToHistory = null;
         try
         {
             if (File.Exists(DeskPath))
             {
                 var saved = JsonSerializer.Deserialize<SavedDesk>(File.ReadAllText(DeskPath));
-                if (saved is not null) autoClip = saved.AutoClip;
+                if (saved is not null) { autoClip = saved.AutoClip; goToHistory = saved.GoToHistory; }
                 if (saved?.Pages is { Count: > 0 })
                 {
                     foreach (var stored in saved.Pages.Take(MaxPages))
@@ -2141,6 +2636,7 @@ public sealed class ReplaySwitchWindow : Window
         _page = Math.Clamp(page, 0, _pages.Count - 1);
         _autoClipEnabled = autoClip;
         _autoClip.Enabled = _autoClipEnabled;
+        LoadGoToHistory(goToHistory);
         UpdateAutoClipButton();
         _wasAutoClipOnAir = _session?.ReplayOnAir == true;
     }
@@ -2241,6 +2737,7 @@ public sealed class ReplaySwitchWindow : Window
             + $"{choice.Description} · source {fill.Tag}.{autoClipNote}";
         RefreshFills();
         NotifyShared();
+        if (takenOnAir) MacroTriggerBus.NotifyTransition(choice.Key, "replay");
     }
 
     int _transportFill = -1;
@@ -2409,6 +2906,14 @@ public sealed class ReplaySwitchWindow : Window
             case "rswitch.playpause": ToggleTransport(_fills[_target]); return true;
             case "rswitch.rewindback": Jog(1); return true;
             case "rswitch.rewindforward": Jog(-1); return true;
+            case "rswitch.gototc": return FocusGoToTcBox();
+            case "rswitch.frameback": StepTargetFrameBack(); return true;
+            case "rswitch.frameforward": StepTargetFrameForward(); return true;
+            case "rswitch.loop": ToggleTargetLoop(); return true;
+            case "rswitch.liveedge": JumpTargetToLiveEdge(); return true;
+            case "rswitch.slower": StepTargetSpeed(-0.25); return true;
+            case "rswitch.faster": StepTargetSpeed(0.25); return true;
+            case "rswitch.speedreset": SetTargetSpeed(1.0); return true;
             case "rswitch.refresh": RefreshFootage(); return true;
             case "rswitch.clear": ClearReplay(); return true;
             case "rswitch.live": ReturnToLive(); return true;

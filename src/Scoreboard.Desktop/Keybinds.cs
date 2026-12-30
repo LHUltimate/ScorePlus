@@ -121,7 +121,15 @@ public static class WindowKeys
             new("rswitch.rewindforward", "Replay", "Move the rewind start 1 second closer to live"),
             new("rswitch.refresh", "Replay", "Read the cameras again (REFRESH)"),
             new("rswitch.clear", "Replay", "Clear the replay off the audience output"),
-            new("rswitch.live", "Replay", "Return the programme to the live layout")
+            new("rswitch.live", "Replay", "Return the programme to the live layout"),
+            new("rswitch.gototc", "Go To", "Focus the Go To TC box"),
+            new("rswitch.frameback", "Frames", "Step the target fill back one frame"),
+            new("rswitch.frameforward", "Frames", "Step the target fill forward one frame"),
+            new("rswitch.loop", "Replay", "Turn looping on / off for the target fill"),
+            new("rswitch.liveedge", "Replay", "Jump the target fill to the live edge"),
+            new("rswitch.slower", "Speed", "Slow the target fill replay down"),
+            new("rswitch.faster", "Speed", "Speed the target fill replay up"),
+            new("rswitch.speedreset", "Speed", "Set the target fill replay to 1×")
         ]),
         new(Cutups, "Review Library",
         [
@@ -186,7 +194,10 @@ public static class WindowKeys
                 ("rswitch.nextcamera", "PageDown"), ("rswitch.previouscamera", "PageUp"),
                 ("rswitch.playpause", "Space"),
                 ("rswitch.rewindback", "Left"), ("rswitch.rewindforward", "Right"),
-                ("rswitch.refresh", "F5"), ("rswitch.clear", "Ctrl+Backspace"), ("rswitch.live", "W")),
+                ("rswitch.refresh", "F5"), ("rswitch.clear", "Ctrl+Backspace"), ("rswitch.live", "W"),
+                ("rswitch.gototc", "T"), ("rswitch.frameback", ","), ("rswitch.frameforward", "."),
+                ("rswitch.loop", "L"), ("rswitch.liveedge", "End"),
+                ("rswitch.slower", "["), ("rswitch.faster", "]"), ("rswitch.speedreset", "0")),
             [Cutups] = Bindings(
                 ("review.log", "F9"), ("review.update", "Ctrl+Enter"), ("review.delete", "Delete"),
                 ("review.report", "Ctrl+R"), ("review.pregame", "Ctrl+P"), ("review.publish", "Ctrl+Shift+P")),
@@ -440,6 +451,9 @@ public static class ControlActions
 
 public sealed class KeybindSettings
 {
+    /// <summary>0 is a file from before the broadcast desk shortcuts existed; Load migrates it once.</summary>
+    public int Version { get; set; }
+
     public Dictionary<string, string> Bindings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Each window's own shortcuts, keyed by the window scope id. A window that has never
@@ -459,6 +473,7 @@ public sealed class KeybindSettings
     {
         var copy = new KeybindSettings
         {
+            Version = Version,
             Bindings = new Dictionary<string, string>(Bindings, StringComparer.OrdinalIgnoreCase)
         };
         foreach (var (window, map) in Windows)
@@ -486,11 +501,37 @@ public static class KeybindStore
     {
         try
         {
-            if (!File.Exists(FilePath)) return WithWindowDefaults(new KeybindSettings());
+            if (!File.Exists(FilePath)) return Migrate(WithWindowDefaults(new KeybindSettings()));
             var stored = JsonSerializer.Deserialize<KeybindSettings>(File.ReadAllText(FilePath)) ?? new KeybindSettings();
-            return WithWindowDefaults(IsLegacyDefaults(stored) ? new KeybindSettings() : stored);
+            return Migrate(WithWindowDefaults(IsLegacyDefaults(stored) ? new KeybindSettings() : stored));
         }
-        catch { return WithWindowDefaults(new KeybindSettings()); }
+        catch { return Migrate(WithWindowDefaults(new KeybindSettings())); }
+    }
+
+    static readonly string[] ReplaySwitchNewActions =
+    [
+        "rswitch.gototc", "rswitch.frameback", "rswitch.frameforward", "rswitch.loop",
+        "rswitch.liveedge", "rswitch.slower", "rswitch.faster", "rswitch.speedreset"
+    ];
+
+    /// <summary>Adds the broadcast desk shortcuts once to a keybind file written before they
+    /// existed. A key the operator cleared after this version stays cleared because the saved
+    /// Version is already current.</summary>
+    static KeybindSettings Migrate(KeybindSettings settings)
+    {
+        const int currentVersion = 1;
+        if (settings.Version < currentVersion)
+        {
+            if (settings.Windows.TryGetValue(WindowKeys.ReplaySwitch, out var replay) && replay is not null
+                && WindowKeys.Defaults().TryGetValue(WindowKeys.ReplaySwitch, out var defaults))
+            {
+                foreach (var id in ReplaySwitchNewActions)
+                    if (!replay.ContainsKey(id) && defaults.TryGetValue(id, out var gesture))
+                        replay[id] = gesture;
+            }
+            settings.Version = currentVersion;
+        }
+        return settings;
     }
 
     /// <summary>Fills in a window that has no entry yet. A window the operator deliberately cleared
@@ -620,7 +661,7 @@ public static class KeybindStore
     }
 
     /// <summary>No shortcuts out of the box: every binding is the operator's own choice.</summary>
-    public static KeybindSettings Defaults() => new();
+    public static KeybindSettings Defaults() => new() { Version = 1 };
 }
 
 /// <summary>

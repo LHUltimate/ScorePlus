@@ -115,6 +115,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     bool _autoHornReady;
     GameControlWindow.ConsoleTab _tab = GameControlWindow.ConsoleTab.Control;
     MacroDock? _macroDock;
+    MacroAutomation? _macroAutomation;
     // Production switcher console: buttons and faders on hardware panels or the on-screen console.
     SwitcherConsoleService? _switcherConsole;
     SwitcherConsoleWindow? _switcherWindow;
@@ -365,6 +366,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
 
         _panel = new ControlPanelView(_engine, this);
         _panel.VenueAction = HandleVenueAction;
+        _panel.MacroAction = RunMacroById;
         ControlHost.Content = _panel;
         _panel.SetHintVisibility(_preferences.ShowHeadingHints);
 
@@ -379,6 +381,12 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             venueControl: _venueControl);
         _macroDock.SetHintVisibility(_preferences.ShowHeadingHints);
         _macroDock.Status += message => StatusText.Text = message;
+        _macroAutomation = new MacroAutomation(_scorebug, _engine, _session, _panel.Execute, PublishGameState,
+            message =>
+            {
+                if (Dispatcher.CheckAccess()) StatusText.Text = message;
+                else Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
+            });
         _switcherConsole = new SwitcherConsoleService(BuildSwitcherActions());
         _switcherConsole.StatusChanged += message =>
         {
@@ -392,6 +400,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         {
             try { _scorebug.SetLiveMix(null, 0); } catch { }
             ReplayControllerInput.Shared.UnhandledAction -= OnReplayControllerUnhandled;
+            _macroAutomation?.Dispose();
+            _macroAutomation = null;
             _switcherConsole?.Dispose();
             _switcherConsole = null;
             _switcherWindow = null;
@@ -2219,6 +2229,34 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         StatusText.Text = $"SWITCHER · macro {macro.Label}";
     }
 
+    /// <summary>Runs a saved macro from a keybind or remote macro action.</summary>
+    async void RunMacroById(string target)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(() => RunMacroById(target))); return; }
+        var clean = (target ?? "").Trim();
+        if (clean.StartsWith("macro:", StringComparison.OrdinalIgnoreCase))
+            clean = clean["macro:".Length..].Trim();
+        if (clean.Length == 0) return;
+        var macros = _engine.State.Macros;
+        if (macros is null) return;
+        var macro = macros.FirstOrDefault(item =>
+                string.Equals(item.Id, clean, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Label, clean, StringComparison.OrdinalIgnoreCase))
+            ?? macros.FirstOrDefault(item => item.Label.Contains(clean, StringComparison.OrdinalIgnoreCase));
+        if (macro is null) { StatusText.Text = $"MACRO · '{target}' not found"; return; }
+        var runner = new MacroRunner(_engine, _session, _panel.Execute, _scorebug, PublishGameState);
+        StatusText.Text = $"MACRO · {macro.Label}";
+        try
+        {
+            var result = await runner.RunAsync(macro.Copy());
+            if (!string.IsNullOrWhiteSpace(result)) StatusText.Text = result;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"MACRO · {macro.Label} · {ex.Message}";
+        }
+    }
+
     /// <summary>One map for every surface. Show and Venue open from it as their own windows.</summary>
     void OpenControlRoom()
     {
@@ -2802,6 +2840,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             var actions = ControlActions.ForSport(state.SportId, state.ScoringOptions, state.Controls)
                 .GroupBy(action => action.Id, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.First().Label, StringComparer.OrdinalIgnoreCase);
+            if (state.Macros is not null)
+                foreach (var macro in state.Macros)
+                    if (macro is not null && !string.IsNullOrWhiteSpace(macro.Id))
+                        actions[$"macro:{macro.Id}"] = $"Run macro · {macro.Label}";
             var list = KeybindStore.Load().Bindings
                 .Where(pair => pair.Key.Length > 0 && pair.Value.Length > 0)
                 .OrderBy(pair => pair.Value, StringComparer.OrdinalIgnoreCase)

@@ -22,6 +22,7 @@ public sealed class KeybindsWindow : Window
     readonly string? _sportName;
     readonly IEnumerable<int>? _scoringOptions;
     readonly IEnumerable<Scoreboard.Core.SportControl>? _controls;
+    readonly IReadOnlyList<Scoreboard.Core.SavedMacro>? _macros;
     bool _capturing;
 
     /// <summary>Null for the console's own game buttons, else the window whose list is shown.</summary>
@@ -34,13 +35,15 @@ public sealed class KeybindsWindow : Window
     /// <param name="windowScope">Open straight to one window's own shortcuts (for that window's own button).</param>
     public KeybindsWindow(KeybindSettings settings, string? sportId = null, string? sportName = null,
         IEnumerable<int>? scoringOptions = null, IEnumerable<Scoreboard.Core.SportControl>? controls = null,
-        string? windowScope = null, string theme = "Dark")
+        string? windowScope = null, string theme = "Dark",
+        IReadOnlyList<Scoreboard.Core.SavedMacro>? macros = null)
     {
         _settings = settings.Clone();
         _sportId = sportId;
         _sportName = sportName;
         _scoringOptions = scoringOptions;
         _controls = controls;
+        _macros = macros;
         _windowScope = WindowKeys.Find(windowScope)?.Id;
         Title = "ScorePlus — Keybinds";
         Width = 640; Height = 700; MinWidth = 540; MinHeight = 500;
@@ -135,8 +138,19 @@ public sealed class KeybindsWindow : Window
     {
         if (_windowScope is { } window && WindowKeys.Find(window) is { } scope)
             return scope.Actions.Select(action => new ActionItem(action.Id, action.Group, action.Label));
-        return ControlActions.ForSport(_sportId, _scoringOptions, _controls)
-            .Select(action => new ActionItem(action.Id, action.Group, action.Label));
+        var items = ControlActions.ForSport(_sportId, _scoringOptions, _controls)
+            .Select(action => new ActionItem(action.Id, action.Group, action.Label))
+            .ToList();
+        if (_macros is not null)
+        {
+            foreach (var macro in _macros)
+            {
+                if (macro is null || string.IsNullOrWhiteSpace(macro.Id)) continue;
+                var label = string.IsNullOrWhiteSpace(macro.Label) ? "Macro" : macro.Label.Trim();
+                items.Add(new ActionItem($"macro:{macro.Id}", "Macros", $"Run macro · {label}"));
+            }
+        }
+        return items;
     }
 
     /// <summary>The bindings the editor is currently writing: one window's, or the console's.</summary>

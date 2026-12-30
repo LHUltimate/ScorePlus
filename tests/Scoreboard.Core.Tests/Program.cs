@@ -3981,6 +3981,65 @@ Check(hidReplayProfile is not null
     && hidBack.Count == 1 && Math.Abs(hidBack[0].Value + 0.5) < 0.001,
     "the USB gamepad/joystick replay profile maps buttons and a centered jog axis with signed deflection");
 
+// Broadcast desk tools: automation triggers and the display-layout macro step.
+var anyTrigger = new MacroAutomationTrigger
+{
+    Kind = (MacroTriggerKind)99, CameraIndex = 9999, CameraLabel = "  Any   camera ",
+    Output = " Any  output ", Transition = " Any   transition "
+};
+anyTrigger.Normalize();
+Check(anyTrigger.Kind == MacroTriggerKind.CameraTaken && anyTrigger.CameraIndex == 999
+    && anyTrigger.CameraLabel == "" && anyTrigger.Output == "" && anyTrigger.Transition == "",
+    "an automation trigger normalizes any-camera labels, clamps the camera index and drops placeholder filters");
+var cameraTrigger = new MacroAutomationTrigger
+{
+    Kind = MacroTriggerKind.CameraTaken, CameraIndex = 1, CameraLabel = " Sideline ", Output = " PGM "
+};
+cameraTrigger.Normalize();
+var transitionTrigger = new MacroAutomationTrigger { Kind = MacroTriggerKind.TransitionUsed, Transition = " Fade " };
+transitionTrigger.Normalize();
+Check(cameraTrigger.Summary.Contains("Camera 2") && cameraTrigger.Summary.Contains("Sideline")
+    && cameraTrigger.Summary.Contains("PGM") && transitionTrigger.Summary == "Transition · Fade",
+    "automation triggers describe their camera, feed/source/PGM and transition filters");
+var triggerCopy = transitionTrigger.Copy();
+triggerCopy.Transition = "Cut";
+Check(transitionTrigger.Transition == "Fade", "a copied automation trigger does not change the original");
+var autoMacro = new SavedMacro
+{
+    Id = "auto1", Label = "Auto", AutomationEnabled = false,
+    Triggers = Enumerable.Range(0, 14).Select(_ => cameraTrigger.Copy()).Append(null!).ToList()
+};
+autoMacro.Normalize();
+Check(autoMacro.Triggers.Count == 12 && autoMacro.Triggers.All(trigger => trigger.CameraIndex == 1)
+    && !autoMacro.AutomationEnabled && autoMacro.Triggers[0].Output == "PGM",
+    "a macro keeps at most 12 automation triggers, drops empty ones and keeps its pause switch");
+var autoCopy = autoMacro.Copy();
+autoCopy.Triggers[0].Output = "Feed 2";
+Check(!autoCopy.AutomationEnabled && autoCopy.Triggers.Count == 12
+    && autoMacro.Triggers[0].Output == "PGM" && autoMacro.Triggers[0] != autoCopy.Triggers[0],
+    "copying a macro copies its automation triggers independently");
+var autoMacroJson = JsonSerializer.Serialize(new SavedMacro
+{
+    Id = "auto2", Label = "Saved auto", AutomationEnabled = false,
+    Triggers = [cameraTrigger, transitionTrigger]
+});
+var autoMacroBack = JsonSerializer.Deserialize<SavedMacro>(autoMacroJson)!;
+Check(autoMacroBack.Triggers.Count == 2 && autoMacroBack.Triggers[0].Kind == MacroTriggerKind.CameraTaken
+    && autoMacroBack.Triggers[1].Kind == MacroTriggerKind.TransitionUsed
+    && autoMacroBack.Triggers[1].Transition == "Fade" && !autoMacroBack.AutomationEnabled
+    && autoMacroJson.Contains("TransitionUsed"),
+    "automation triggers save and load as readable trigger kinds in the show file");
+var oldAutoMacro = JsonSerializer.Deserialize<SavedMacro>("{\"Id\":\"old\",\"Label\":\"Old\"}")!;
+oldAutoMacro.Normalize();
+Check(oldAutoMacro.AutomationEnabled && oldAutoMacro.Triggers.Count == 0,
+    "an older macro without automation fields loads with automation enabled and no triggers");
+var displayLayoutStep = new MacroAction
+{
+    Kind = MacroActionKind.SwitchLayout, Path = "lay-2", Label = "Arena · Lower third", DisplayId = "disp-1"
+};
+Check(displayLayoutStep.Summary == "Display layout · Arena · Lower third" && displayLayoutStep.DisplayId == "disp-1",
+    "a display-layout macro step names the chosen display layout and keeps its target display");
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

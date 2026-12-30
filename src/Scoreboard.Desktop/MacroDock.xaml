@@ -319,8 +319,11 @@
                   ToolTip="Add a blank page for another board of macros"/>
           <TextBlock Text="PAGE NAME" Style="{StaticResource MacroLabel}" Margin="0,0,5,0"
                      VerticalAlignment="Center"/>
-          <TextBox x:Name="PageNameBox" Style="{StaticResource MacroBox}" Width="220" Padding="6,3"
+          <TextBox x:Name="PageNameBox" Style="{StaticResource MacroBox}" Width="170" Padding="6,3"
                    LostFocus="PageName_LostFocus" ToolTip="Name this page, e.g. Pre-game or Second half"/>
+          <TextBlock Text="FIND" Style="{StaticResource MacroLabel}" Margin="8,0,5,0" VerticalAlignment="Center"/>
+          <TextBox x:Name="MacroSearchBox" Style="{StaticResource MacroBox}" Width="130" Padding="6,3"
+                   TextChanged="MacroSearch_Changed" ToolTip="Filter macro cards on this page by name"/>
           <Button x:Name="RemovePageButton" Style="{StaticResource MacroAction}" Content="×"
                   Width="28" MinWidth="28" HorizontalAlignment="Left" Padding="6,3" Margin="6,0,0,0" Click="RemovePage_Click"
                   FontSize="13" ToolTip="Delete this page and the macros on it"/>
@@ -380,12 +383,55 @@
           <WrapPanel Margin="0,7,0,0">
             <Button x:Name="SaveButton" Style="{StaticResource MacroAccent}" Content="Save macro" Click="Save_Click"/>
             <Button x:Name="DeleteButton" Style="{StaticResource MacroAction}" Content="Delete" Click="Delete_Click"/>
+            <Button x:Name="DuplicateButton" Style="{StaticResource MacroAction}" Content="Duplicate" Click="Duplicate_Click"
+                    ToolTip="Copy this macro, its steps and its automation to the next free cell on this page"/>
             <Button x:Name="UndoButton" Style="{StaticResource MacroAction}" Content="↶ Undo" Click="Undo_Click"
                     ToolTip="Undo the last macro or step edit (Ctrl+Z)"/>
             <Button x:Name="RedoButton" Style="{StaticResource MacroAction}" Content="↷ Redo" Click="Redo_Click"
                     ToolTip="Redo the macro or step edit Undo took back (Ctrl+Y)"/>
           </WrapPanel>
 
+          <Border Height="1" Background="{DynamicResource MacroBorderBrush}" Margin="0,10,0,2"/>
+          <TextBlock Text="AUTOMATION" Style="{StaticResource MacroLabel}"/>
+          <CheckBox x:Name="AutomationEnabledBox" Content="Run this macro automatically when a trigger matches"
+                    Foreground="{DynamicResource MacroMutedBrush}" FontSize="10" Margin="0,0,0,3"
+                    Checked="AutomationEnabled_Changed" Unchecked="AutomationEnabled_Changed"
+                    ToolTip="Uncheck to pause this macro's automatic triggers without deleting them"/>
+          <TextBlock Style="{StaticResource MacroHint}" Margin="0,0,0,3"
+                     Text="Automatic triggers run this macro when the event happens. Camera triggers can match a camera and the feed, source or PGM it is taken on; transition triggers match a hand-over."/>
+          <ListBox x:Name="TriggerList" Height="74" Background="{DynamicResource MacroInputBrush}"
+                   BorderBrush="{DynamicResource MacroBorderBrush}" Foreground="{DynamicResource MacroTextBrush}"
+                   FontSize="10" ItemContainerStyle="{StaticResource MacroListItem}"
+                   SelectionChanged="TriggerList_SelectionChanged"
+                   ToolTip="Saved triggers for this macro"/>
+          <WrapPanel Margin="0,4,0,0">
+            <Button x:Name="RemoveTriggerButton" Style="{StaticResource MacroAction}" Content="Remove trigger"
+                    Padding="8,4" Click="RemoveTrigger_Click" ToolTip="Remove the selected trigger from this macro"/>
+          </WrapPanel>
+          <TextBlock Text="ADD TRIGGER" Style="{StaticResource MacroLabel}"/>
+          <ComboBox x:Name="TriggerKindBox" Style="{StaticResource MacroCombo}" SelectionChanged="TriggerKind_Changed"
+                    ToolTip="What starts this macro automatically"/>
+          <StackPanel x:Name="TriggerCameraPanel">
+            <TextBlock Text="CAMERA" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="TriggerCameraBox" Style="{StaticResource MacroCombo}"
+                      ToolTip="Any camera, or one camera from the media library"/>
+            <TextBlock Text="FEED / SOURCE / PGM" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="TriggerOutputBox" Style="{StaticResource MacroCombo}" IsEditable="True"
+                      ToolTip="Any output, PGM, or a feed/source/master name. Type a custom name if it is not listed."/>
+          </StackPanel>
+          <StackPanel x:Name="TriggerTransitionPanel" Visibility="Collapsed">
+            <TextBlock Text="TRANSITION" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="TriggerTransitionBox" Style="{StaticResource MacroCombo}" IsEditable="True"
+                      ToolTip="Any transition, or a transition name such as Fade, Cut, Wipe or a saved clip name. Type a custom name if it is not listed."/>
+          </StackPanel>
+          <WrapPanel Margin="0,6,0,0">
+            <Button Style="{StaticResource MacroAccent}" Content="+ Add trigger" Padding="9,4" Margin="0,0,6,0"
+                    Click="AddTrigger_Click" ToolTip="Add this automatic trigger to the macro"/>
+          </WrapPanel>
+          <TextBlock Style="{StaticResource MacroHint}" Margin="0,4,0,0"
+                     Text="Leave the feed/source/PGM or transition blank to match any of them. Triggers run while this macro is saved and automation is checked."/>
+
+          <Border Height="1" Background="{DynamicResource MacroBorderBrush}" Margin="0,10,0,2"/>
           <TextBlock Text="STEPS · RUN TOP TO BOTTOM" Style="{StaticResource MacroLabel}"/>
           <ListBox x:Name="StepList" Height="150" Background="{DynamicResource MacroInputBrush}"
                    BorderBrush="{DynamicResource MacroBorderBrush}" Foreground="{DynamicResource MacroTextBrush}"
@@ -494,11 +540,14 @@
                       Foreground="{DynamicResource MacroMutedBrush}" FontSize="10" Margin="0,6,0,0"/>
           </StackPanel>
           <StackPanel x:Name="LayoutPanel">
+            <TextBlock Text="DISPLAY" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="LayoutDisplayBox" Style="{StaticResource MacroCombo}" SelectionChanged="LayoutDisplay_Changed"
+                      ToolTip="Which display switches to the layout. Automatic uses the display that owns the chosen layout."/>
             <TextBlock Text="LAYOUT" Style="{StaticResource MacroLabel}"/>
             <ComboBox x:Name="LayoutBox" Style="{StaticResource MacroCombo}"
-                      ToolTip="Every display's layouts; the switch goes on air immediately"/>
+                      ToolTip="The layout the chosen display switches to"/>
             <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
-                       Text="The chosen layout is put on air as soon as this step runs."/>
+                       Text="The chosen display switches to this layout as soon as this step runs, using the layout's normal transition."/>
           </StackPanel>
 
           <StackPanel x:Name="ScenePanel">

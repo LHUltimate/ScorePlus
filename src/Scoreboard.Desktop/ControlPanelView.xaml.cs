@@ -1059,8 +1059,16 @@ public partial class ControlPanelView : UserControl
     /// <summary>The console does not own the venue runtime; the main window plugs its actions in here.</summary>
     public Action<string>? VenueAction { get; set; }
 
+    /// <summary>Runs a saved macro by id for a keybind or the phone remote; the main window plugs it in.</summary>
+    public Action<string>? MacroAction { get; set; }
+
     public void Execute(string actionId)
     {
+        if (MacroAction is not null && actionId.StartsWith("macro:", StringComparison.Ordinal))
+        {
+            MacroAction(actionId["macro:".Length..]);
+            return;
+        }
         if (VenueAction is not null && actionId.StartsWith("venue.", StringComparison.Ordinal)) { VenueAction(actionId); return; }
         switch (actionId)
         {
@@ -1226,7 +1234,8 @@ public partial class ControlPanelView : UserControl
     public void ShowKeybindsDialog()
     {
         var dialog = new KeybindsWindow(_keybinds, _engine.State.SportId, _engine.Sport.Name,
-            _engine.State.ScoringOptions, _engine.State.Controls) { Owner = Window.GetWindow(this) };
+            _engine.State.ScoringOptions, _engine.State.Controls,
+            macros: _engine.State.Macros) { Owner = Window.GetWindow(this) };
         ThemeManager.Apply(dialog, PreferencesStore.Load().Theme);
         if (dialog.ShowDialog() == true)
         {
