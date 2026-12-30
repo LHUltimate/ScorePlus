@@ -27,7 +27,12 @@ public enum ReplayControllerAction
     StepBack,
     StepForward,
     JumpPreviousMark,
-    JumpNextMark
+    JumpNextMark,
+    Loop,
+    GoToTc,
+    Slower,
+    Faster,
+    SpeedReset
 }
 
 /// <summary>
@@ -56,6 +61,7 @@ public sealed class ReplayControllerInput : IDisposable
     sealed class SavedSettings
     {
         public bool Enabled { get; set; } = true;
+        public string ProfileId { get; set; } = "generic-hid";
     }
 
     sealed class Attachment
@@ -90,20 +96,30 @@ public sealed class ReplayControllerInput : IDisposable
     double _jogRate;
     bool _enabled = true;
     bool _disposed;
+    string _profileId = "generic-hid";
     string _deviceSummary = "Replay controller not started";
 
     public ReplayControllerInput()
     {
         try
         {
+            var savedProfile = "";
             if (File.Exists(SettingsPath))
             {
                 var saved = JsonSerializer.Deserialize<SavedSettings>(File.ReadAllText(SettingsPath),
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (saved is not null) _enabled = saved.Enabled;
+                if (saved is not null)
+                {
+                    _enabled = saved.Enabled;
+                    savedProfile = saved.ProfileId ?? "";
+                }
             }
+            _profileId = ReplayControllerProfiles.Find(savedProfile)?.Id ?? ReplayControllerProfiles.Generic.Id;
         }
-        catch { }
+        catch
+        {
+            _profileId = ReplayControllerProfiles.Find(_profileId)?.Id ?? ReplayControllerProfiles.Generic.Id;
+        }
     }
 
     /// <summary>Raised on the UI thread whenever a button or axis produces a replay action.</summary>
@@ -153,9 +169,67 @@ public sealed class ReplayControllerInput : IDisposable
         get { lock (_gate) return _controllers.Select(controller => controller.Name).ToArray(); }
     }
 
+    /// <summary>The selected replay-controller profile id, saved in replay-controller.json.</summary>
+    public string ProfileId
+    {
+        get { lock (_gate) return _profileId; }
+    }
+
+    /// <summary>The profile whose button table maps USB HID buttons to replay actions.</summary>
+    public ReplayControllerProfile ActiveProfile
+    {
+        get
+        {
+            string id;
+            lock (_gate) id = _profileId;
+            return ReplayControllerProfiles.Find(id) ?? ReplayControllerProfiles.Generic;
+        }
+    }
+
+    /// <summary>Every built-in vendor and generic replay-controller profile.</summary>
+    public IReadOnlyList<ReplayControllerProfile> Profiles => ReplayControllerProfiles.All;
+
+    /// <summary>Selects a profile by id. Unknown ids are ignored and the current profile stays.</summary>
+    public void SelectProfile(string? profileId)
+    {
+        var clean = (profileId ?? "").Trim();
+        var found = ReplayControllerProfiles.All.FirstOrDefault(profile =>
+            string.Equals(profile.Id, clean, StringComparison.OrdinalIgnoreCase));
+        if (found is null) return;
+        bool changed;
+        lock (_gate)
+        {
+            changed = !string.Equals(_profileId, found.Id, StringComparison.OrdinalIgnoreCase);
+            if (changed) _profileId = found.Id;
+            if (changed) RefreshStatusLocked();
+        }
+        if (!changed) return;
+        SaveSettings();
+        PublishStatus();
+    }
+
+    /// <summary>Checks the selected profile for missing required actions and controller-name hints.</summary>
+    public ReplayControllerValidation ValidateActiveProfile() =>
+        ReplayControllerProfiles.Validate(ActiveProfile, DeviceNames);
+
+    /// <summary>The active profile's button table, axis note and a hardware-check reminder.</summary>
+    public string ActiveMappingText
+    {
+        get
+        {
+            var profile = ActiveProfile;
+            var lines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(profile.ButtonMapText)) lines.Add(profile.ButtonMapText.Trim());
+            if (!string.IsNullOrWhiteSpace(profile.AxisText)) lines.Add(profile.AxisText.Trim());
+            if (!string.IsNullOrWhiteSpace(profile.Notes)) lines.Add(profile.Notes.Trim());
+            lines.Add("Profile mappings are templates. Validate them against the controller manual and real hardware before a show.");
+            return string.Join("\n", lines);
+        }
+    }
+
     /// <summary>Plain-language button and axis mapping for the booth's tooltip.</summary>
     public const string MappingText =
-        "USB gamepad / joystick mapping\n" +
+        "USB gamepad / joystick mapping (select a vendor profile in Broadcast Core to change the button table)\n" +
         "Button 1: play / pause\n" +
         "Button 2: stop and return to live edge\n" +
         "Button 3: one frame back\n" +
@@ -331,12 +405,14 @@ public sealed class ReplayControllerInput : IDisposable
             _deviceSummary = "Replay controller off";
             return;
         }
+        var profileName = ReplayControllerProfiles.Find(_profileId)?.Name ?? ReplayControllerProfiles.Generic.Name;
         if (_controllers.Count == 0)
         {
-            _deviceSummary = "No USB gamepad / joystick found";
+            _deviceSummary = $"No USB gamepad / joystick found · {profileName}";
             return;
         }
-        _deviceSummary = "Controller · " + string.Join(", ", _controllers.Select(controller => controller.Name));
+        _deviceSummary = "Controller · " + string.Join(", ", _controllers.Select(controller => controller.Name))
+            + $" · {profileName}";
     }
 
     void PublishStatus()
@@ -349,26 +425,34 @@ public sealed class ReplayControllerInput : IDisposable
     void OnButton(UsbHidController controller, int button, bool pressed)
     {
         if (_disposed || !pressed) return;
+        var profile = ActiveProfile;
+        // USB HID reports buttons from 0; profile tables name buttons from 1.
+        if (profile.Buttons is null || !profile.Buttons.TryGetValue(button + 1, out var padAction)) return;
         ReplayControllerAction action;
         double value = 0;
-        switch (button)
+        switch (padAction)
         {
-            case 0: action = ReplayControllerAction.PlayPause; break;
-            case 1: action = ReplayControllerAction.ReturnToLive; break;
-            case 2: action = ReplayControllerAction.FrameBack; break;
-            case 3: action = ReplayControllerAction.FrameForward; break;
-            case 4: action = ReplayControllerAction.MarkIn; break;
-            case 5: action = ReplayControllerAction.MarkOut; break;
-            case 6: action = ReplayControllerAction.PreviousCamera; break;
-            case 7: action = ReplayControllerAction.NextCamera; break;
-            case 8: action = ReplayControllerAction.Take; break;
-            case 9: action = ReplayControllerAction.Clear; break;
-            case 10: action = ReplayControllerAction.FieldBack; break;
-            case 11: action = ReplayControllerAction.FieldForward; break;
-            case 12: action = ReplayControllerAction.JumpPreviousMark; break;
-            case 13: action = ReplayControllerAction.JumpNextMark; break;
-            case 14: action = ReplayControllerAction.StepBack; value = 5; break;
-            case 15: action = ReplayControllerAction.StepForward; value = 5; break;
+            case ReplayPadAction.PlayPause: action = ReplayControllerAction.PlayPause; break;
+            case ReplayPadAction.ReturnToLive: action = ReplayControllerAction.ReturnToLive; break;
+            case ReplayPadAction.FrameBack: action = ReplayControllerAction.FrameBack; break;
+            case ReplayPadAction.FrameForward: action = ReplayControllerAction.FrameForward; break;
+            case ReplayPadAction.FieldBack: action = ReplayControllerAction.FieldBack; break;
+            case ReplayPadAction.FieldForward: action = ReplayControllerAction.FieldForward; break;
+            case ReplayPadAction.MarkIn: action = ReplayControllerAction.MarkIn; break;
+            case ReplayPadAction.MarkOut: action = ReplayControllerAction.MarkOut; break;
+            case ReplayPadAction.PreviousCamera: action = ReplayControllerAction.PreviousCamera; break;
+            case ReplayPadAction.NextCamera: action = ReplayControllerAction.NextCamera; break;
+            case ReplayPadAction.Take: action = ReplayControllerAction.Take; break;
+            case ReplayPadAction.Clear: action = ReplayControllerAction.Clear; break;
+            case ReplayPadAction.StepBack: action = ReplayControllerAction.StepBack; value = 5; break;
+            case ReplayPadAction.StepForward: action = ReplayControllerAction.StepForward; value = 5; break;
+            case ReplayPadAction.JumpPreviousMark: action = ReplayControllerAction.JumpPreviousMark; break;
+            case ReplayPadAction.JumpNextMark: action = ReplayControllerAction.JumpNextMark; break;
+            case ReplayPadAction.Loop: action = ReplayControllerAction.Loop; break;
+            case ReplayPadAction.GoToTc: action = ReplayControllerAction.GoToTc; break;
+            case ReplayPadAction.Slower: action = ReplayControllerAction.Slower; break;
+            case ReplayPadAction.Faster: action = ReplayControllerAction.Faster; break;
+            case ReplayPadAction.SpeedReset: action = ReplayControllerAction.SpeedReset; break;
             default: return;
         }
         Post(() => Dispatch(action, value));
@@ -477,10 +561,18 @@ public sealed class ReplayControllerInput : IDisposable
     {
         try
         {
+            bool enabled;
+            string profileId;
+            lock (_gate)
+            {
+                enabled = _enabled;
+                profileId = _profileId;
+            }
             var folder = Path.GetDirectoryName(SettingsPath);
             if (!string.IsNullOrWhiteSpace(folder)) Directory.CreateDirectory(folder);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new SavedSettings { Enabled = IsEnabled },
-                new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(SettingsPath,
+                JsonSerializer.Serialize(new SavedSettings { Enabled = enabled, ProfileId = profileId },
+                    new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }

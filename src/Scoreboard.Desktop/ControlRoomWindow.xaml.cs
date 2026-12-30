@@ -45,6 +45,7 @@ public partial class ControlRoomWindow : Window
     MotionMakerWindow? _animationMaker;
     MotionMakerWindow? _transitionMaker;
     OperationsWindow? _operationsWindow;
+    BroadcastCoreWindow? _broadcastCore;
     Window? _ownerWindow;
     WindowState? _ownerState;
 
@@ -107,6 +108,7 @@ public partial class ControlRoomWindow : Window
             _animationMaker?.Close();
             _transitionMaker?.Close();
             _operationsWindow?.Close();
+            _broadcastCore?.Close();
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -181,6 +183,8 @@ public partial class ControlRoomWindow : Window
             var switcher = SwitcherConsoleStore.Load();
             switcherStatus.Text = $"{SwitcherProfiles.Find(switcher.ActiveProfileId)?.Name ?? switcher.ActiveProfileId} · {switcher.Bindings.Count} bindings";
         }
+        if (FindName("BroadcastCoreStatus") is TextBlock broadcastStatus)
+            broadcastStatus.Text = BroadcastCoreWindow.ControlRoomStatus(_venue, _session);
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
     }
 
@@ -315,6 +319,15 @@ public partial class ControlRoomWindow : Window
         if (_openSwitcherConsole is null) { StatusText.Text = "Open PRODUCTION SWITCHER from the main console."; return; }
         _openSwitcherConsole();
         StatusText.Text = "PRODUCTION SWITCHER opened · buttons, faders and bindings";
+    }
+
+    void BroadcastCore_Click(object sender, RoutedEventArgs e)
+    {
+        if (_broadcastCore is { IsVisible: true }) { App.ActivateQuiet(_broadcastCore); return; }
+        _broadcastCore = new BroadcastCoreWindow(_catalog, _engine, _venue, _session, _theme) { Owner = this };
+        _broadcastCore.Closed += (_, _) => { _broadcastCore = null; Refresh(); };
+        App.ShowQuiet(_broadcastCore);
+        StatusText.Text = "BROADCAST CORE opened · frame clock, genlock, latency, redundant recording and replay controllers";
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();

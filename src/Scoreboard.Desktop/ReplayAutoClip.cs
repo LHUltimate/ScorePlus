@@ -7,12 +7,19 @@ namespace Scoreboard.Desktop;
 /// <summary>
 /// Automatic replay clips for the Replay Switch. When the Auto Clip toggle is on, a replay is
 /// clipped from the frame it goes on air to the moment it leaves the programme (CLEAR, RETURN TO
-/// LIVE, another replay, the toggle turned off, or the desk closed). The exported clip uses the
-/// camera's rolling recording with the same range export as a saved replay, then joins the media
-/// library in the Replays folder.
+/// LIVE, another replay, the toggle turned off, or the desk closed). The clip records what went
+/// on air: pauses hold the last frame and scrubs start a new on-air span, so material jumped over
+/// never joins the export. Spans are snapped to camera frames and written into one AVI, which then
+/// joins the media library in the Replays folder.
 /// </summary>
 public sealed class ReplayAutoClipper
 {
+    sealed class AiredSpan
+    {
+        public DateTimeOffset Start { get; init; }
+        public DateTimeOffset End { get; set; }
+    }
+
     sealed class Recording
     {
         public int CameraIndex { get; init; }
@@ -21,7 +28,15 @@ public sealed class ReplayAutoClipper
         public DateTimeOffset LastMoment { get; set; }
         public DateTimeOffset StartedWall { get; init; }
         public int ReplayCue { get; init; }
+        public List<AiredSpan> Spans { get; } = [];
+        public AiredSpan? OpenSpan { get; set; }
     }
+
+    // A small backward step is timer jitter; a forward step up to half a second is normal playback
+    // between ticks. Anything larger is a scrub or a jump and starts a fresh on-air span.
+    const double BackJitterSeconds = 0.15;
+    const double ForwardJitterSeconds = 0.5;
+    const double FallbackFramesPerSecond = 15;
 
     readonly MediaSession? _session;
     readonly ReplayBoothController? _booth;
@@ -71,7 +86,7 @@ public sealed class ReplayAutoClipper
         if (_recording is not null) Finish("taken off air", null, preferSession: false);
         if (SessionMoment(cameraIndex) is not { } start) return false;
         var label = string.IsNullOrWhiteSpace(cameraLabel) ? $"Camera {cameraIndex + 1}" : cameraLabel.Trim();
-        _recording = new Recording
+        var recording = new Recording
         {
             CameraIndex = cameraIndex,
             CameraLabel = label,
@@ -80,15 +95,56 @@ public sealed class ReplayAutoClipper
             StartedWall = DateTimeOffset.Now,
             ReplayCue = _session.OnAirReplayEntry?.ReplayCue ?? 0
         };
+        // A take holds the frame it lands on. Open the first span at that held frame so playback
+        // from that frame continues the same span; if the operator never rolls, Finish still sees a
+        // zero-length span and reports the clip too short, as before.
+        recording.OpenSpan = new AiredSpan { Start = start, End = start };
+        recording.Spans.Add(recording.OpenSpan);
+        _recording = recording;
         Report($"AUTO CLIP · recording {label} · stop with CLEAR or RETURN TO LIVE");
         return true;
     }
 
-    /// <summary>Updates the active clip's last known frame while its replay stays on air.</summary>
+    /// <summary>Updates the active clip's last known frame while its replay stays on air. Played
+    /// frames extend the current on-air span; pauses hold it, and scrubs start a new span.</summary>
     public void Track()
     {
         if (_recording is not { } recording) return;
-        if (SessionMoment(recording.CameraIndex) is { } moment) recording.LastMoment = moment;
+        if (SessionMoment(recording.CameraIndex) is not { } moment) return;
+        recording.LastMoment = moment;
+        var playing = _session is { ReplayOnAir: true, HasReplayPreview: false, IsCurrentPlaying: true };
+        if (!playing) return;
+        ExtendOrSplit(recording, moment);
+    }
+
+    static void ExtendOrSplit(Recording recording, DateTimeOffset moment)
+    {
+        var span = recording.OpenSpan;
+        if (span is null)
+        {
+            span = new AiredSpan { Start = moment, End = moment };
+            recording.OpenSpan = span;
+            recording.Spans.Add(span);
+            return;
+        }
+        var delta = (moment - span.End).TotalSeconds;
+        if (delta < -BackJitterSeconds || delta > ForwardJitterSeconds)
+        {
+            // A forward or backward jump is a scrub; only frames played after it belong to the
+            // new on-air span. The previous span keeps the last frame it actually reached.
+            span = new AiredSpan { Start = moment, End = moment };
+            recording.OpenSpan = span;
+            recording.Spans.Add(span);
+            return;
+        }
+        if (moment > span.End) span.End = moment;
+    }
+
+    static void ExtendOpenSpan(Recording recording, DateTimeOffset end)
+    {
+        if (recording.OpenSpan is not { } span || end <= span.End) return;
+        var delta = (end - span.End).TotalSeconds;
+        if (delta <= ForwardJitterSeconds) span.End = end;
     }
 
     /// <summary>
@@ -103,7 +159,9 @@ public sealed class ReplayAutoClipper
         _finishing = true;
         try
         {
-            var end = explicitEnd ?? (preferSession ? SessionMoment(recording.CameraIndex) : null) ?? recording.LastMoment;
+            var closeMoment = explicitEnd ?? (preferSession ? SessionMoment(recording.CameraIndex) : null);
+            if (closeMoment is { } endMoment) ExtendOpenSpan(recording, endMoment);
+            else ExtendOpenSpan(recording, recording.LastMoment);
             _recording = null;
             var segments = CameraFeed.Get(recording.CameraIndex).Snapshot();
             if (segments.Count == 0)
@@ -111,10 +169,24 @@ public sealed class ReplayAutoClipper
                 Report("AUTO CLIP NOT SAVED · no recorded footage for that camera");
                 return false;
             }
-            var from = recording.StartMoment <= end ? recording.StartMoment : end;
-            var to = recording.StartMoment <= end ? end : recording.StartMoment;
-            var duration = (to - from).TotalSeconds;
-            if (duration < 0.05)
+            // Keep the order the operator played the spans, even after a backward scrub.
+            var rawSpans = recording.Spans
+                .Where(span => span.End > span.Start)
+                .ToList();
+            var rawDuration = rawSpans.Sum(span => (span.End - span.Start).TotalSeconds);
+            if (rawSpans.Count == 0 || rawDuration < 0.05)
+            {
+                Report("AUTO CLIP NOT SAVED · the replay was too short to clip");
+                return false;
+            }
+            var aligned = SnapSpans(segments, rawSpans);
+            if (aligned.Count == 0)
+            {
+                Report("AUTO CLIP NOT SAVED · no recorded footage for that camera");
+                return false;
+            }
+            var duration = aligned.Sum(span => (span.End - span.Start).TotalSeconds);
+            if (duration < 0.05 || !double.IsFinite(duration))
             {
                 Report("AUTO CLIP NOT SAVED · the replay was too short to clip");
                 return false;
@@ -124,27 +196,33 @@ public sealed class ReplayAutoClipper
             var label = SafeName(recording.CameraLabel);
             var stem = $"AutoClip-{label}-{recording.StartedWall:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..6]}";
             var path = Path.Combine(folder, stem + ".avi");
-            var live = segments[^1].EndsAt;
-            var depth = Math.Min(CameraFeed.ReplayWindowSeconds,
-                Math.Max(0, (live - segments[0].StartedAt).TotalSeconds));
             var selection = new ReplaySelection
             {
                 CameraIndex = recording.CameraIndex,
-                MarkInBack = Math.Max(0, (live - from).TotalSeconds),
-                MarkOutBack = Math.Max(0, (live - to).TotalSeconds),
+                MarkInBack = duration,
+                MarkOutBack = 0,
                 Rating = 3
             };
             selection.SetTags("REPLAY, AUTO CLIP");
-            selection.Normalize(depth);
+            selection.Normalize(Math.Max(duration, 0));
             var name = Path.GetFileName(path);
-            Report($"AUTO CLIP · saving {duration:0.0}s clip…");
+            var spanCount = rawSpans.Count;
+            var spanNote = spanCount > 1 ? $" · {spanCount} on-air spans" : "";
+            Report($"AUTO CLIP · saving {duration:0.0}s clip{spanNote}…");
             var session = _session;
             var dispatcher = _dispatcher;
             Task.Run(() =>
             {
                 var ok = false;
                 string? error = null;
-                try { ok = CameraFeed.Export(segments, from, to, path, out error); }
+                try
+                {
+                    // One continuous span keeps the existing exporter and its audio sidecar; a clip
+                    // with pauses or scrubs joins its on-air spans into one video-only file.
+                    ok = aligned.Count == 1
+                        ? CameraFeed.Export(segments, aligned[0].Start, aligned[0].End, path, out error)
+                        : ReplayRangeExport.ExportSpans(segments, aligned, path, out error);
+                }
                 catch (Exception ex) { error = ex.Message; }
                 try
                 {
@@ -158,7 +236,7 @@ public sealed class ReplayAutoClipper
                                 if (session is not null && entry is null)
                                     Report($"AUTO CLIP SAVED TO FILE · {name} · not added to the library");
                                 else
-                                    Report($"AUTO CLIP SAVED · {name} · {duration:0.0}s");
+                                    Report($"AUTO CLIP SAVED · {name} · {duration:0.0}s{spanNote}");
                             }
                             else
                             {
@@ -182,6 +260,46 @@ public sealed class ReplayAutoClipper
             return false;
         }
         finally { _finishing = false; }
+    }
+
+    /// <summary>Snaps every played span to camera frame boundaries inside the recorded clips, so
+    /// the export starts and ends on the exact frames the operator saw on air.</summary>
+    static List<ReplayExportSpan> SnapSpans(IReadOnlyList<CameraSegment> segments, IReadOnlyList<AiredSpan> spans)
+    {
+        var aligned = new List<ReplayExportSpan>();
+        var ordered = segments
+            .Where(segment => segment is not null && segment.Seconds > 0)
+            .OrderBy(segment => segment.StartedAt)
+            .ToList();
+        foreach (var span in spans)
+        {
+            foreach (var segment in ordered)
+            {
+                if (segment.EndsAt <= span.Start || segment.StartedAt >= span.End) continue;
+                if (!File.Exists(segment.Path)) continue;
+                var fps = Math.Clamp((int)Math.Round(segment.Fps > 1 ? segment.Fps : FallbackFramesPerSecond), 1, 240);
+                var frameCount = Math.Max(1, (int)Math.Round(segment.Seconds * fps));
+                var startOffset = Math.Clamp((span.Start - segment.StartedAt).TotalSeconds, 0, segment.Seconds);
+                var endOffset = Math.Clamp((span.End - segment.StartedAt).TotalSeconds, 0, segment.Seconds);
+                var firstFrame = (int)Math.Round(startOffset * fps, MidpointRounding.AwayFromZero);
+                var lastFrame = (int)Math.Round(endOffset * fps, MidpointRounding.AwayFromZero);
+                firstFrame = Math.Clamp(firstFrame, 0, frameCount);
+                lastFrame = Math.Clamp(lastFrame, 0, frameCount);
+                if (lastFrame <= firstFrame)
+                {
+                    if (endOffset <= 0 || startOffset >= segment.Seconds) continue;
+                    // A short powered span that landed inside one frame still airs that frame.
+                    if (firstFrame >= frameCount) { firstFrame = frameCount - 1; lastFrame = frameCount; }
+                    else lastFrame = Math.Min(frameCount, firstFrame + 1);
+                }
+                if (lastFrame <= firstFrame) continue;
+                var start = segment.StartedAt.AddSeconds(Math.Min(segment.Seconds, firstFrame / (double)fps));
+                var end = segment.StartedAt.AddSeconds(Math.Min(segment.Seconds, lastFrame / (double)fps));
+                if (end <= start) continue;
+                aligned.Add(new ReplayExportSpan(start, end));
+            }
+        }
+        return aligned;
     }
 
     DateTimeOffset? SessionMoment(int cameraIndex)

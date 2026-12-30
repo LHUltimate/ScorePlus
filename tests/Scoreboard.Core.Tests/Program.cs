@@ -4040,6 +4040,105 @@ var displayLayoutStep = new MacroAction
 Check(displayLayoutStep.Summary == "Display layout · Arena · Lower third" && displayLayoutStep.DisplayId == "disp-1",
     "a display-layout macro step names the chosen display layout and keeps its target display");
 
+// Broadcast Core Stage 1: genlock drift rules, latency budgets, replay controller profiles and
+// the persisted BroadcastSettings thresholds/budgets.
+var clockBase = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+var clockInputs = new[]
+{
+    new BroadcastClockInput { CameraIndex = 0, Name = "Main", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase, ConfiguredOffsetMs = 0 },
+    new BroadcastClockInput { CameraIndex = 1, Name = "Cable", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase.AddMilliseconds(-4), ConfiguredOffsetMs = 0 },
+    new BroadcastClockInput { CameraIndex = 2, Name = "End zone", Online = false, MeasuredFps = 0, TargetFps = 60, LastFrameAt = null }
+};
+var clockReadings = BroadcastClockRules.Evaluate(clockInputs, 10, 40, clockBase);
+Check(clockReadings.Count == 3 && clockReadings[0].State == GenlockState.Locked
+    && clockReadings[1].State == GenlockState.Locked && clockReadings[1].DriftMs == 4
+    && clockReadings[2].State == GenlockState.Unlocked && clockReadings[2].NeedsAttention,
+    "genlock rules lock aligned cameras, measure drift and unlock an offline camera");
+Check(BroadcastClockRules.Worst(clockReadings) == GenlockState.Unlocked
+    && BroadcastClockRules.Summary(clockReadings).Contains("Unlocked")
+    && BroadcastClockRules.Summary(clockReadings).Contains("1/3 need attention"),
+    "genlock summary reports the worst state and how many cameras need attention");
+var driftWarn = BroadcastClockRules.Evaluate([
+    new BroadcastClockInput { CameraIndex = 0, Name = "A", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase },
+    new BroadcastClockInput { CameraIndex = 1, Name = "B", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase.AddMilliseconds(-20) }
+], 10, 40, clockBase);
+Check(driftWarn[1].State == GenlockState.Warning && driftWarn[1].DriftMs == 20,
+    "genlock drift over the warning threshold but under the alarm raises Warning");
+var driftAlarm = BroadcastClockRules.Evaluate([
+    new BroadcastClockInput { CameraIndex = 0, Name = "A", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase },
+    new BroadcastClockInput { CameraIndex = 1, Name = "B", Online = true, MeasuredFps = 60, TargetFps = 60, LastFrameAt = clockBase.AddMilliseconds(-55) }
+], 10, 40, clockBase);
+Check(driftAlarm[1].State == GenlockState.Unlocked && driftAlarm[1].Detail.Contains("alarm"),
+    "genlock drift over the alarm threshold unlocks the camera with an alarm detail");
+var fpsWarning = BroadcastClockRules.Evaluate([
+    new BroadcastClockInput { CameraIndex = 0, Name = "A", Online = true, MeasuredFps = 30, TargetFps = 60, LastFrameAt = clockBase }
+], 10, 40, clockBase);
+Check(fpsWarning[0].State == GenlockState.Warning && fpsWarning[0].Detail.Contains("30 fps"),
+    "a camera running at the wrong frame rate raises a warning even when aligned");
+Check(BroadcastClockRules.Evaluate([], 10, 40).Count == 0
+    && BroadcastClockRules.Worst([]) == GenlockState.Unknown
+    && BroadcastClockRules.Summary([]).Contains("no cameras"),
+    "genlock rules handle an empty camera list");
+
+var latencyPass = BroadcastLatencyRules.Evaluate(BroadcastLatencyPath.CameraToReplay, null, 42, 120);
+var latencyWarn = BroadcastLatencyRules.Evaluate(BroadcastLatencyPath.ReplayToPgm, "Replay out", 90, 80);
+var latencyFail = BroadcastLatencyRules.Evaluate(BroadcastLatencyPath.PgmToStream, null, 1500, 1000);
+var latencyUnknown = BroadcastLatencyRules.Evaluate(BroadcastLatencyPath.PgmToVideoboard, null, null, 120);
+Check(latencyPass.State == BroadcastBudgetState.Pass && latencyPass.Label == "Camera → replay"
+    && latencyPass.Line.StartsWith("PASS") && latencyWarn.State == BroadcastBudgetState.Warn
+    && latencyFail.State == BroadcastBudgetState.Fail && latencyUnknown.State == BroadcastBudgetState.Unknown
+    && !latencyUnknown.Measured && latencyUnknown.Line.StartsWith("NOT MEASURED"),
+    "latency budget rules grade pass, warn, fail and not-measured paths");
+Check(BroadcastLatencyRules.Summary([latencyPass, latencyUnknown]).Contains("1/2 within budget")
+    && BroadcastLatencyRules.Summary([latencyPass, latencyWarn, latencyFail]).Contains("FAIL")
+    && BroadcastLatencyRules.Summary([]).Contains("no paths"),
+    "latency summary names the worst state and counts measured paths");
+
+var controllerIds = new[] { "generic-hid", "evs-lsm-via", "evertz-dreamcatcher", "sony-pws-4500", "grass-valley-k2" };
+Check(controllerIds.All(id => ReplayControllerProfiles.All.Any(profile => profile.Id == id))
+    && ReplayControllerProfiles.Generic.Buttons.Count == 21
+    && ReplayControllerProfiles.Generic.Buttons[1] == ReplayPadAction.PlayPause
+    && ReplayControllerProfiles.Generic.Buttons[21] == ReplayPadAction.SpeedReset,
+    "replay controller profiles include Generic HID and the four vendor templates with all 21 actions mapped");
+Check(controllerIds.All(id => ReplayControllerProfiles.Validate(ReplayControllerProfiles.Find(id)).Ok)
+    && ReplayControllerProfiles.Find("unknown-profile").Id == "generic-hid"
+    && ReplayControllerProfiles.ActionLabel(ReplayPadAction.GoToTc) == "Go To TC",
+    "every built-in replay controller profile validates and an unknown profile falls back to Generic HID");
+var vendorWarning = ReplayControllerProfiles.Validate(ReplayControllerProfiles.Find("evs-lsm-via"), ["Generic USB Gamepad"]);
+var vendorMatch = ReplayControllerProfiles.Validate(ReplayControllerProfiles.Find("evs-lsm-via"), ["EVS LSM-VIA Panel"]);
+Check(vendorWarning.Ok && vendorWarning.Warnings.Any(warning => warning.Contains("do not match"))
+    && !vendorMatch.Warnings.Any(warning => warning.Contains("do not match")),
+    "replay controller validation warns when connected devices do not match the selected vendor");
+var brokenProfile = new ReplayControllerProfile { Id = "broken", Name = "Broken", Buttons = new Dictionary<int, ReplayPadAction> { [70] = ReplayPadAction.Take } };
+var brokenCheck = ReplayControllerProfiles.Validate(brokenProfile);
+Check(!brokenCheck.Ok && brokenCheck.Errors.Any(error => error.Contains("1–64"))
+    && brokenCheck.Errors.Any(error => error.Contains("Play / pause"))
+    && brokenCheck.Summary.StartsWith("INVALID"),
+    "replay controller validation rejects out-of-range buttons and missing required actions");
+
+var broadcastSettings = new BroadcastSettings
+{
+    DriftWarnMs = 50, DriftAlarmMs = 20, LatencyBudgetCameraToReplayMs = 0,
+    LatencyBudgetReplayToPgmMs = double.NaN, LatencyBudgetPgmToStreamMs = 2000,
+    LatencyBudgetPgmToVideoboardMs = 999999
+};
+broadcastSettings.Normalize();
+Check(broadcastSettings.DriftWarnMs == 50 && broadcastSettings.DriftAlarmMs == 50
+    && broadcastSettings.LatencyBudgetCameraToReplayMs == 120
+    && broadcastSettings.LatencyBudgetReplayToPgmMs == 80
+    && broadcastSettings.LatencyBudgetPgmToStreamMs == 2000
+    && broadcastSettings.LatencyBudgetPgmToVideoboardMs == 60000,
+    "broadcast settings normalize drift thresholds and latency budgets");
+var broadcastCopy = broadcastSettings.Copy();
+broadcastCopy.DriftWarnMs = 1;
+broadcastCopy.LatencyBudgetPgmToStreamMs = 1;
+Check(broadcastSettings.DriftWarnMs == 50 && broadcastSettings.LatencyBudgetPgmToStreamMs == 2000,
+    "copying broadcast settings does not change the original thresholds or budgets");
+var broadcastBack = JsonSerializer.Deserialize<BroadcastSettings>(JsonSerializer.Serialize(broadcastSettings))!;
+Check(broadcastBack.DriftWarnMs == 50 && broadcastBack.DriftAlarmMs == 50
+    && broadcastBack.LatencyBudgetCameraToReplayMs == 120 && broadcastBack.LatencyBudgetPgmToVideoboardMs == 60000,
+    "broadcast settings drift thresholds and latency budgets round-trip through JSON");
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

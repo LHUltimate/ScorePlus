@@ -213,6 +213,18 @@ public sealed class BroadcastSettings
 
     public string GenlockSource { get; set; } = "System clock";
 
+    /// <summary>Camera capture clock drift that raises a genlock warning, in milliseconds.</summary>
+    public double DriftWarnMs { get; set; } = 10;
+
+    /// <summary>Camera capture clock drift that unlocks the genlock alarm, in milliseconds.</summary>
+    public double DriftAlarmMs { get; set; } = 40;
+
+    /// <summary>Reference latency budgets for each live picture path, in milliseconds.</summary>
+    public double LatencyBudgetCameraToReplayMs { get; set; } = 120;
+    public double LatencyBudgetReplayToPgmMs { get; set; } = 80;
+    public double LatencyBudgetPgmToStreamMs { get; set; } = 1000;
+    public double LatencyBudgetPgmToVideoboardMs { get; set; } = 120;
+
     public void Normalize()
     {
         Destinations ??= [];
@@ -228,7 +240,17 @@ public sealed class BroadcastSettings
         AudioAddress = NormalizeAddress(AudioAddress);
         CombinedAddress = NormalizeAddress(CombinedAddress);
         GenlockSource = string.IsNullOrWhiteSpace(GenlockSource) ? "System clock" : GenlockSource.Trim();
+        DriftWarnMs = double.IsFinite(DriftWarnMs) ? Math.Clamp(DriftWarnMs, 0, 5000) : 10;
+        DriftAlarmMs = double.IsFinite(DriftAlarmMs) ? Math.Clamp(DriftAlarmMs, 0, 10000) : 40;
+        if (DriftAlarmMs < DriftWarnMs) DriftAlarmMs = DriftWarnMs;
+        LatencyBudgetCameraToReplayMs = NormalizeBudget(LatencyBudgetCameraToReplayMs, 120);
+        LatencyBudgetReplayToPgmMs = NormalizeBudget(LatencyBudgetReplayToPgmMs, 80);
+        LatencyBudgetPgmToStreamMs = NormalizeBudget(LatencyBudgetPgmToStreamMs, 1000);
+        LatencyBudgetPgmToVideoboardMs = NormalizeBudget(LatencyBudgetPgmToVideoboardMs, 120);
     }
+
+    static double NormalizeBudget(double value, double fallback) =>
+        double.IsFinite(value) && value > 0 ? Math.Clamp(value, 1, 60000) : fallback;
 
     /// <summary>
     /// Keeps a typed host usable: a pasted URL is reduced to its host, surrounding spaces and a
@@ -267,7 +289,13 @@ public sealed class BroadcastSettings
         VideoAddress = VideoAddress,
         AudioAddress = AudioAddress,
         CombinedAddress = CombinedAddress,
-        GenlockSource = GenlockSource
+        GenlockSource = GenlockSource,
+        DriftWarnMs = DriftWarnMs,
+        DriftAlarmMs = DriftAlarmMs,
+        LatencyBudgetCameraToReplayMs = LatencyBudgetCameraToReplayMs,
+        LatencyBudgetReplayToPgmMs = LatencyBudgetReplayToPgmMs,
+        LatencyBudgetPgmToStreamMs = LatencyBudgetPgmToStreamMs,
+        LatencyBudgetPgmToVideoboardMs = LatencyBudgetPgmToVideoboardMs
     };
 }
 

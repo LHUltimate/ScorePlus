@@ -78,17 +78,34 @@ contract, so verify exact deployments before planning an integration.
 ### ScorePlus Stage 1 deliverables
 
 - Synchronized multi-camera recording with per-camera frame rate up to **240 fps**, 3-digit frame
-  fields (`:000`–`:239`), and venue timecode chase (MTC/LTC/wall clock).
+  fields (`:000`–`:239`), and venue timecode chase (MTC/LTC/wall clock). *(Delivered in b1.3.)*
 - **Replay Switch automatic clipping:** on-air start to off-air/clear, export a media file and add
-  it to the replay library when Auto Clip is on (delivered in b1.3; refine with frame-accurate
-  pause/scrub capture next).
+  it to the replay library when Auto Clip is on. *(Delivered in b1.3; refined in Broadcast Core
+  Stage 1 to track on-air spans across pauses and scrubs, snap spans to camera frames and export
+  them in played order. A single span keeps its audio sidecar; a multi-span clip is video-only.)*
 - **Feed Manager:** named Master feeds (MASTER A, MASTER B), regular feeds and PGM buses; manage
-  sources, assign them to clips and boxes, and send a feed or source to PGM.
+  sources, assign them to clips and boxes, and send a feed or source to PGM. *(Delivered in b1.3.)*
 - Hardware panels, replay controllers, macro pads and switcher protocols already exposed through
   the production switcher console; add vendor replay-controller mappings and validation.
+  *(Delivered in Broadcast Core Stage 1: Generic USB HID, EVS LSM-VIA, Evertz DreamCatcher, Sony
+  PWS-4500 and Grass Valley K2 profiles with required-action and connected-device validation.
+  Vendor button tables are templates to verify against the controller manuals; no hardware test
+  was run.)*
 - Frame-clock distribution, genlock status, timecode drift alarms and redundant recording paths.
+  *(Delivered in Broadcast Core Stage 1: live per-camera clock drift/genlock rules, configurable
+  warn/alarm thresholds, and a per-camera mirror recording path in Camera Settings. Camera clock
+  drift uses capture frame timestamps and the configured clock offset; live hardware was not
+  tested.)*
 - Reference clock and latency budget for each output path (camera to replay, replay to PGM, PGM to
-  stream/videoboard).
+  stream/videoboard). *(Delivered in Broadcast Core Stage 1 in the **Broadcast Core** window:
+  venue timecode, editable genlock source, four persisted latency budgets and live readings from
+  capture age and last frame render time. Hops with no sensor show NOT MEASURED.)*
+
+**Stage 1 status (b1.3):** implemented and covered by build plus core tests. The Broadcast Core
+window and Control Room card were not visually inspected; mirror recording, pause/scrub Auto Clip
+and replay-controller profiles were not tested with live cameras or controller hardware. Stage 1
+still needs a full game recording with real cameras, timecode and a controller before Stage 2
+depends on it.
 
 ---
 

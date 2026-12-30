@@ -701,6 +701,20 @@ public sealed class ReplaySwitchWindow : Window
             case ReplayControllerAction.Clear:
                 ClearTargetFill();
                 return true;
+            case ReplayControllerAction.Loop:
+                ToggleTargetLoop();
+                return true;
+            case ReplayControllerAction.GoToTc:
+                return FocusGoToTcBox();
+            case ReplayControllerAction.Slower:
+                StepTargetSpeed(-0.25);
+                return true;
+            case ReplayControllerAction.Faster:
+                StepTargetSpeed(0.25);
+                return true;
+            case ReplayControllerAction.SpeedReset:
+                SetTargetSpeed(1.0);
+                return true;
             case ReplayControllerAction.Jog:
                 HandleControllerJog(value);
                 return true;

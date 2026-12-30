@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Scoreboard.Core;
 
 namespace Scoreboard.Desktop;
 
@@ -38,6 +39,9 @@ internal sealed class CameraSettingsWindow : Window
     readonly TextBox _buffer = new();
     readonly CheckBox _reconnect = new() { Content = "Reconnect automatically if the camera drops" };
     readonly TextBox _clockOffset = new();
+    readonly CheckBox _mirrorRecording = new() { Content = "Record a second copy to a backup folder (video only)" };
+    readonly TextBox _mirrorFolder = new();
+    readonly Button _mirrorBrowse = new() { Content = "Browse…", MinHeight = 26, Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(6, 0, 0, 0) };
     readonly TextBlock _error = new()
     {
         FontSize = 11,
@@ -134,6 +138,64 @@ internal sealed class CameraSettingsWindow : Window
         _clockOffset.ToolTip = "Capture clock offset in seconds, −3600 to 3600, added to every recorded clip";
         root.Children.Add(FormRow("Clock offset (s)", _clockOffset));
 
+        root.Children.Add(new TextBlock
+        {
+            Text = "REDUNDANT RECORDING",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Opacity = 0.7,
+            Margin = new Thickness(0, 8, 0, 4)
+        });
+        _mirrorRecording.Margin = new Thickness(0, 2, 0, 4);
+        _mirrorRecording.ToolTip = "Write a second, video-only copy of each clip to the backup folder";
+        root.Children.Add(_mirrorRecording);
+        var mirrorRow = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+        mirrorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
+        mirrorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mirrorRow.Children.Add(new TextBlock
+        {
+            Text = "Backup folder",
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0.8
+        });
+        var mirrorBoxes = new Grid();
+        mirrorBoxes.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mirrorBoxes.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _mirrorFolder.ToolTip = "Folder for the backup clips. Leave blank to use the default CameraClipsBackup folder.";
+        mirrorBoxes.Children.Add(_mirrorFolder);
+        Grid.SetColumn(_mirrorBrowse, 1);
+        mirrorBoxes.Children.Add(_mirrorBrowse);
+        Grid.SetColumn(mirrorBoxes, 1);
+        mirrorRow.Children.Add(mirrorBoxes);
+        root.Children.Add(mirrorRow);
+        _mirrorBrowse.Click += (_, _) =>
+        {
+            try
+            {
+                var dialog = new Microsoft.Win32.OpenFolderDialog
+                {
+                    Title = "Choose a backup recording folder",
+                    Multiselect = false
+                };
+                var current = _mirrorFolder.Text.Trim();
+                if (System.IO.Directory.Exists(current)) dialog.InitialDirectory = current;
+                if (dialog.ShowDialog() == true) _mirrorFolder.Text = dialog.FolderName;
+            }
+            catch (Exception ex)
+            {
+                Fail("Could not open the folder picker: " + ex.Message, _mirrorFolder);
+            }
+        };
+        root.Children.Add(new TextBlock
+        {
+            Text = "The backup copy is video only. A backup error never stops the main recording. Leave the folder blank for the default backup folder.",
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.7,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+
         _error.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         root.Children.Add(_error);
 
@@ -192,6 +254,8 @@ internal sealed class CameraSettingsWindow : Window
             _reconnect.IsChecked = settings.Reconnect;
             _clockOffset.Text = Math.Abs(settings.ClockOffsetSeconds) > 0.0001
                 ? settings.ClockOffsetSeconds.ToString("0.###", CultureInfo.CurrentCulture) : "";
+            _mirrorRecording.IsChecked = settings.MirrorRecording;
+            _mirrorFolder.Text = settings.MirrorFolder ?? "";
             var presetIndex = Array.FindIndex(Resolutions, choice => choice.Width == settings.Width && choice.Height == settings.Height);
             _resolution.SelectedIndex = presetIndex >= 0 ? presetIndex : Resolutions.Length - 1;
             if (presetIndex < 0 && settings.Width == 0 && settings.Height == 0) _resolution.SelectedIndex = 0;
@@ -273,6 +337,28 @@ internal sealed class CameraSettingsWindow : Window
             return;
         }
         if (!TryDouble(_clockOffset, -3600, 3600, "Clock offset", out var offset, out invalid)) { Fail(invalid, _clockOffset); return; }
+        var mirrorRecording = _mirrorRecording.IsChecked == true;
+        var mirrorFolder = _mirrorFolder.Text.Trim();
+        if (mirrorRecording)
+        {
+            try
+            {
+                var primary = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(AppPaths.Combine("CameraClips")));
+                var folder = mirrorFolder.Length == 0 ? AppPaths.Combine("CameraClipsBackup") : mirrorFolder;
+                var backup = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(folder));
+                if (string.Equals(primary, backup, StringComparison.OrdinalIgnoreCase))
+                {
+                    Fail("Choose a backup folder that is different from the camera clip folder.", _mirrorFolder);
+                    return;
+                }
+                mirrorFolder = folder;
+            }
+            catch (Exception ex)
+            {
+                Fail("Enter a valid backup folder path: " + ex.Message, _mirrorFolder);
+                return;
+            }
+        }
 
         var settings = new CameraCaptureSettings
         {
@@ -284,7 +370,9 @@ internal sealed class CameraSettingsWindow : Window
             AudioOnRecord = _audioOnRecord.IsChecked == true,
             BufferSeconds = buffer,
             Reconnect = _reconnect.IsChecked == true,
-            ClockOffsetSeconds = offset
+            ClockOffsetSeconds = offset,
+            MirrorRecording = mirrorRecording,
+            MirrorFolder = mirrorFolder
         }.Normalized();
         CameraFeed.Get(_cameraIndex).Configure(settings);
         DialogResult = true;

@@ -51,6 +51,9 @@ public sealed record CameraCaptureSettings
     public double BufferSeconds { get; init; }
     public bool Reconnect { get; init; } = true;
     public double ClockOffsetSeconds { get; init; }
+    /// <summary>Writes a second, video-only copy of every clip to <see cref="MirrorFolder"/>.</summary>
+    public bool MirrorRecording { get; init; }
+    public string MirrorFolder { get; init; } = "";
 
     public static CameraCaptureSettings Default { get; } = new();
 
@@ -64,10 +67,14 @@ public sealed record CameraCaptureSettings
         var exposure = double.IsFinite(Exposure) ? Math.Clamp(Exposure, -13, 13) : 0;
         var buffer = BufferSeconds <= 0 || !double.IsFinite(BufferSeconds) ? 0 : Math.Clamp(BufferSeconds, 5, 3600);
         var offset = double.IsFinite(ClockOffsetSeconds) ? Math.Clamp(ClockOffsetSeconds, -3600, 3600) : 0;
+        var mirrorFolder = (MirrorFolder ?? "").Trim();
+        if (MirrorRecording && mirrorFolder.Length == 0)
+            mirrorFolder = AppPaths.Combine("CameraClipsBackup");
         return this with
         {
             Width = width, Height = height, FrameRate = fps,
-            Exposure = exposure, BufferSeconds = buffer, ClockOffsetSeconds = offset
+            Exposure = exposure, BufferSeconds = buffer, ClockOffsetSeconds = offset,
+            MirrorFolder = mirrorFolder
         };
     }
 
@@ -203,6 +210,30 @@ public sealed record CameraHealth(
     public bool IsHealthy => State == CameraCaptureState.Live && !IsDegraded;
 }
 
+/// <summary>The primary clip folder and optional redundant backup folder for one camera.</summary>
+public sealed record CameraRedundantStatus(
+    int CameraIndex,
+    bool PrimaryRecording,
+    string PrimaryFolder,
+    bool MirrorEnabled,
+    bool MirrorRecording,
+    string MirrorFolder,
+    string? MirrorError)
+{
+    public bool MirrorHealthy => MirrorEnabled && MirrorRecording && string.IsNullOrWhiteSpace(MirrorError);
+
+    public string Summary
+    {
+        get
+        {
+            if (!MirrorEnabled) return PrimaryRecording ? $"primary recording to {PrimaryFolder}" : "backup recording off";
+            if (!string.IsNullOrWhiteSpace(MirrorError)) return $"backup error · {MirrorError}";
+            if (MirrorRecording) return $"primary + backup recording to {MirrorFolder}";
+            return PrimaryRecording ? $"primary recording · backup ready ({MirrorFolder})" : $"backup folder {MirrorFolder}";
+        }
+    }
+}
+
 /// <summary>
 /// A live camera feed, shared by every scorebug video element watching it. Frames are captured on
 /// a background thread and handed to the UI already frozen, so a 1080p preview never fights the
@@ -247,6 +278,10 @@ public sealed class CameraFeed : IDisposable, ILiveSource
     volatile bool _framePending;
     long _frameVersion;
     VideoWriter? _writer;
+    VideoWriter? _mirrorWriter;
+    string? _mirrorPath;
+    volatile bool _mirrorWriting;
+    volatile string? _mirrorError;
     string? _segmentPath;
     DateTimeOffset _segmentStarted;
     volatile bool _recordingFailed;
@@ -344,6 +379,70 @@ public sealed class CameraFeed : IDisposable, ILiveSource
 
     public string? RecordingStoppedReason => _recordingStoppedReason;
 
+    static string PrimaryClipFolder => AppPaths.Combine("CameraClips");
+
+    static string ResolveMirrorFolder(CameraCaptureSettings settings)
+    {
+        var folder = (settings.MirrorFolder ?? "").Trim();
+        return folder.Length > 0 ? folder : AppPaths.Combine("CameraClipsBackup");
+    }
+
+    /// <summary>Current primary and backup recording state for this camera.</summary>
+    public CameraRedundantStatus RedundantStatus
+    {
+        get
+        {
+            var settings = _settings;
+            lock (_gate)
+            {
+                var primary = _recording && !_recordingFailed && !_diskFull;
+                return new CameraRedundantStatus(_index, primary, PrimaryClipFolder,
+                    settings.MirrorRecording, _mirrorWriting, ResolveMirrorFolder(settings), _mirrorError);
+            }
+        }
+    }
+
+    /// <summary>Backup status for one camera even when its feed has not been opened yet.</summary>
+    public static CameraRedundantStatus RedundantStatusFor(int index)
+    {
+        var key = Math.Max(0, index);
+        lock (FeedsGate)
+            if (Feeds.TryGetValue(key, out var feed)) return feed.RedundantStatus;
+        var settings = CameraCaptureSettingsStore.For(key);
+        return new CameraRedundantStatus(key, false, PrimaryClipFolder,
+            settings.MirrorRecording, false, ResolveMirrorFolder(settings), null);
+    }
+
+    /// <summary>Capture time of the newest frame, or null when the camera is not live.</summary>
+    public static DateTimeOffset? CaptureTimeAt(int index)
+    {
+        var key = Math.Max(0, index);
+        CameraFeed? feed = null;
+        lock (FeedsGate) Feeds.TryGetValue(key, out feed);
+        if (feed is null || !feed._wanted) return null;
+        CameraCaptureState state;
+        lock (feed._healthGate) state = feed._captureState;
+        if (state is not (CameraCaptureState.Live or CameraCaptureState.Degraded)) return null;
+        var ticks = Interlocked.Read(ref feed._lastFrameTicks);
+        return ticks > 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+    }
+
+    /// <summary>Age in milliseconds of the newest captured frame, or null when the camera is not live.</summary>
+    public static double? CaptureAgeMs(int index)
+    {
+        var key = Math.Max(0, index);
+        CameraFeed? feed = null;
+        lock (FeedsGate) Feeds.TryGetValue(key, out feed);
+        if (feed is null || !feed._wanted) return null;
+        CameraCaptureState state;
+        lock (feed._healthGate) state = feed._captureState;
+        if (state is not (CameraCaptureState.Live or CameraCaptureState.Degraded)) return null;
+        var ticks = Interlocked.Read(ref feed._lastFrameTicks);
+        if (ticks <= 0) return null;
+        var age = (CaptureNow.UtcTicks - ticks) / (double)TimeSpan.TicksPerMillisecond;
+        return double.IsFinite(age) && age >= 0 ? age : 0;
+    }
+
     static double ResolveBufferSeconds(CameraCaptureSettings settings) =>
         settings.BufferSeconds > 0 ? settings.BufferSeconds : Math.Max(1, ReplayWindowSeconds);
 
@@ -361,10 +460,22 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         }
         else
         {
-            // Audio-on-record affects the next clip; close the current one so the setting applies
-            // without bouncing the camera or losing the frames already buffered.
-            if (_wanted && previous.AudioOnRecord != normalized.AudioOnRecord)
-                lock (_gate) CloseWriter();
+            // Audio-on-record and backup recording affect the next clip; close the current one so
+            // the setting applies without bouncing the camera or losing the frames already buffered.
+            var mirrorChanged = previous.MirrorRecording != normalized.MirrorRecording
+                || !string.Equals(ResolveMirrorFolder(previous), ResolveMirrorFolder(normalized), StringComparison.OrdinalIgnoreCase);
+            if (_wanted && (previous.AudioOnRecord != normalized.AudioOnRecord || mirrorChanged))
+            {
+                lock (_gate)
+                {
+                    CloseWriter();
+                    if (!normalized.MirrorRecording) _mirrorError = null;
+                }
+            }
+            else if (!normalized.MirrorRecording)
+            {
+                lock (_gate) _mirrorError = null;
+            }
             RefreshHealth();
         }
     }
@@ -396,6 +507,8 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         _diskFull = false;
         _recordingStoppedReason = null;
         _audioUnavailable = false;
+        _mirrorWriting = false;
+        _mirrorError = null;
         _reconnectCount = 0;
         Interlocked.Exchange(ref _droppedFrames, 0);
         Interlocked.Exchange(ref _staleFrames, 0);
@@ -413,6 +526,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         _thread = null;
         try { thread?.Join(1500); } catch { }
         lock (_gate) CloseWriter(keepSegment: true);
+        _mirrorError = null;
         SetCaptureHealth(CameraCaptureState.Stopped, $"Camera {_index + 1} stopped", null, false);
     }
 
@@ -442,12 +556,19 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         _audio = null;
         var writer = _writer;
         _writer = null;
+        var mirrorWriter = _mirrorWriter;
+        _mirrorWriter = null;
+        var mirrorPath = _mirrorPath;
+        _mirrorPath = null;
+        _mirrorWriting = false;
         _segmentPath = null;
         _recording = false;
         string? audioPath = null;
         try { audioPath = audio?.Stop(); } catch { }
         try { writer?.Release(); } catch { }
         try { writer?.Dispose(); } catch { }
+        try { mirrorWriter?.Release(); } catch { }
+        try { mirrorWriter?.Dispose(); } catch { }
         // A clip shorter than half a second is not a replay; a finished one joins the buffer.
         if (keepSegment && path is not null && seconds >= 0.5 && File.Exists(path))
         {
@@ -460,6 +581,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
         {
             try { File.Delete(path); } catch { }
             if (!string.IsNullOrWhiteSpace(audioPath)) try { File.Delete(audioPath); } catch { }
+            if (!string.IsNullOrWhiteSpace(mirrorPath)) try { File.Delete(mirrorPath); } catch { }
         }
         PruneSegments();
     }
@@ -1030,13 +1152,13 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                 {
                     try
                     {
-                        var folder = AppPaths.Combine("CameraClips");
+                        var folder = PrimaryClipFolder;
                         Directory.CreateDirectory(folder);
                         PruneFolder(folder, _index);
                         var path = Path.Combine(folder, $"camera-{_index + 1}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.avi");
-                        var writer = new VideoWriter(path, FourCC.MJPG,
-                            _recordFps > 1 ? _recordFps : FallbackFramesPerSecond,
-                            new Size(Math.Max(2, frame.Width), Math.Max(2, frame.Height)));
+                        var fps = _recordFps > 1 ? _recordFps : FallbackFramesPerSecond;
+                        var frameSize = new Size(Math.Max(2, frame.Width), Math.Max(2, frame.Height));
+                        var writer = new VideoWriter(path, FourCC.MJPG, fps, frameSize);
                         if (!writer.IsOpened())
                         {
                             writer.Dispose();
@@ -1046,11 +1168,51 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                         else
                         {
                             _writer = writer;
+                            _mirrorWriter = null;
+                            _mirrorPath = null;
+                            _mirrorWriting = false;
+                            _mirrorError = null;
                             _segmentPath = path;
                             _segmentStarted = CaptureNow;
                             _recording = true;
                             _diskCheckFrame = 0;
                             _diskCheckedAt = DateTime.UtcNow;
+                            if (_settings.MirrorRecording)
+                            {
+                                // The backup copy is best effort: never let its folder or writer stop
+                                // the primary recording that replay depends on.
+                                try
+                                {
+                                    var primaryFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+                                    var mirrorFolder = ResolveMirrorFolder(_settings);
+                                    var mirrorFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mirrorFolder));
+                                    if (string.Equals(primaryFull, mirrorFull, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("the backup folder must be different from the camera clip folder.");
+                                    Directory.CreateDirectory(mirrorFolder);
+                                    PruneFolder(mirrorFolder, _index);
+                                    var mirrorPath = Path.Combine(mirrorFolder, Path.GetFileName(path));
+                                    var mirror = new VideoWriter(mirrorPath, FourCC.MJPG, fps, frameSize);
+                                    if (!mirror.IsOpened())
+                                    {
+                                        mirror.Dispose();
+                                        _mirrorError = "the backup clip file could not be opened.";
+                                    }
+                                    else
+                                    {
+                                        _mirrorWriter = mirror;
+                                        _mirrorPath = mirrorPath;
+                                        _mirrorWriting = true;
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    try { _mirrorWriter?.Dispose(); } catch { }
+                                    _mirrorWriter = null;
+                                    _mirrorPath = null;
+                                    _mirrorWriting = false;
+                                    _mirrorError = "backup recording failed: " + ex.Message;
+                                }
+                            }
                             if (_settings.AudioOnRecord)
                             {
                                 var audioPath = Path.ChangeExtension(path, ".wav");
@@ -1072,6 +1234,23 @@ public sealed class CameraFeed : IDisposable, ILiveSource
                 try
                 {
                     _writer.Write(frame);
+                    if (_settings.MirrorRecording && _mirrorWriter is not null)
+                    {
+                        try { _mirrorWriter.Write(frame); }
+                        catch (Exception ex)
+                        {
+                            // A failed backup copy is reported and closed; the primary clip keeps writing.
+                            var failedWriter = _mirrorWriter;
+                            var failedPath = _mirrorPath;
+                            _mirrorWriter = null;
+                            _mirrorPath = null;
+                            _mirrorWriting = false;
+                            _mirrorError = "backup recording stopped: " + ex.Message;
+                            try { failedWriter?.Release(); } catch { }
+                            try { failedWriter?.Dispose(); } catch { }
+                            if (!string.IsNullOrWhiteSpace(failedPath)) try { File.Delete(failedPath); } catch { }
+                        }
+                    }
                     _diskCheckFrame++;
                     if ((_diskCheckFrame & 0x7F) == 0 && (DateTime.UtcNow - _diskCheckedAt).TotalSeconds >= 2)
                     {
