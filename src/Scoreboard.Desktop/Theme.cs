@@ -659,6 +659,14 @@ public static class ThemeManager
     public static void SetSkipTheme(DependencyObject element, bool value) => element.SetValue(SkipThemeProperty, value);
     public static bool GetSkipTheme(DependencyObject element) => (bool)element.GetValue(SkipThemeProperty);
 
+    // A value box that sits straight on a card keeps its transparent background, but still takes
+    // the theme's text color and border like every other field.
+    public static readonly DependencyProperty KeepBackgroundProperty =
+        DependencyProperty.RegisterAttached("KeepBackground", typeof(bool), typeof(ThemeManager), new PropertyMetadata(false));
+
+    public static void SetKeepBackground(DependencyObject element, bool value) => element.SetValue(KeepBackgroundProperty, value);
+    public static bool GetKeepBackground(DependencyObject element) => (bool)element.GetValue(KeepBackgroundProperty);
+
     public static Color PanelColor(string theme) => Resolve(theme) == "Light" ? Color.FromRgb(255, 255, 255) : Color.FromRgb(23, 28, 37);
 
     /// <summary>The same chrome colors Apply paints, for custom-drawn bars that resolve their own palette.</summary>
@@ -811,7 +819,10 @@ public static class ThemeManager
             control.Foreground = Brush(foreground);
             switch (control)
             {
-                case TextBox: control.Background = Brush(input); control.BorderBrush = Brush(border); break;
+                case TextBox:
+                    if (!GetKeepBackground(control)) control.Background = Brush(input);
+                    control.BorderBrush = Brush(border);
+                    break;
                 case Button: control.Background = Brush(surface); control.BorderBrush = Brush(border); break;
                 case ListBox: control.Background = Brush(input); control.BorderBrush = Brush(border); break;
                 case ComboBox:

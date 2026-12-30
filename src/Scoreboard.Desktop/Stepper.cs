@@ -100,9 +100,9 @@ public sealed class Stepper : Grid
         _value.BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
         _value.BorderThickness = new Thickness(1);
         // Sits on the card like the clock values, not in a darker box: the theme pass must not
-        // paint the input shade over this transparent background.
+        // paint the input shade over this transparent background, but still colors the text.
         _value.Background = Brushes.Transparent;
-        ThemeManager.SetSkipTheme(_value, true);
+        ThemeManager.SetKeepBackground(_value, true);
         _value.ToolTip = "Click and type a value to set it exactly, then press Enter";
         _value.GotKeyboardFocus += (_, _) => { _typing = true; _value.SelectAll(); };
         _value.LostKeyboardFocus += (_, _) => { CommitTyped(); _typing = false; ShowValue(); };
