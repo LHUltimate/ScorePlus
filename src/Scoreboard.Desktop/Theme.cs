@@ -209,6 +209,9 @@ public sealed class UserPreferences
     /// <summary>Size in pixels of the multiview tile name labels (8–72, default 22).</summary>
     public double MultiviewLabelSize { get; set; } = 22;
 
+    /// <summary>Where multiview tile names sit, inside or outside the tile (default BottomLeft).</summary>
+    public string MultiviewLabelPosition { get; set; } = MultiviewWindow.DefaultLabelPosition;
+
     /// <summary>
     /// How many multiview tiles share a row. Zero sizes the wall automatically; 2 gives each
     /// source a quarter of the screen and 4 gives it a quarter of a quarter, which is how a
@@ -400,6 +403,7 @@ public sealed class UserPreferences
         MultiviewShowLabels = MultiviewShowLabels,
         MultiviewLabelFont = MultiviewLabelFont,
         MultiviewLabelSize = MultiviewLabelSize,
+        MultiviewLabelPosition = MultiviewLabelPosition,
         MultiviewColumns = MultiviewColumns,
         MultiviewBorderThickness = MultiviewBorderThickness,
         MultiviewBorderColor = MultiviewBorderColor,
@@ -586,6 +590,7 @@ public static class PreferencesStore
         preferences.MultiviewColumns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
         preferences.MultiviewLabelFont ??= "";
         preferences.MultiviewLabelSize = MultiviewWindow.NormalizeLabelSize(preferences.MultiviewLabelSize);
+        preferences.MultiviewLabelPosition = MultiviewWindow.NormalizeLabelPosition(preferences.MultiviewLabelPosition);
         preferences.MultiviewBorderThickness = MultiviewWindow.NormalizeBorderThickness(preferences.MultiviewBorderThickness);
         preferences.MultiviewBorderColor = MultiviewWindow.NormalizeBorderColor(preferences.MultiviewBorderColor);
         preferences.MultiviewBorderImagePath = MultiviewWindow.NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);

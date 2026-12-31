@@ -481,6 +481,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 // the desktop: gap thickness, colour behind the tiles, and a local photo as a data URL.
                 node["multiviewLabelFont"] = MultiviewWindow.NormalizeFontName(FontCatalog.FamilyName(_preferences.MultiviewLabelFont));
                 node["multiviewLabelSize"] = MultiviewWindow.NormalizeLabelSize(_preferences.MultiviewLabelSize);
+                node["multiviewLabelPosition"] = MultiviewWindow.NormalizeLabelPosition(_preferences.MultiviewLabelPosition);
                 node["multiviewBorderThickness"] = MultiviewWindow.NormalizeBorderThickness(_preferences.MultiviewBorderThickness);
                 node["multiviewBorderColor"] = MultiviewWindow.NormalizeBorderColor(_preferences.MultiviewBorderColor);
                 node["multiviewBorderImage"] = MultiviewWindow.BorderPhotoDataUrl(_preferences.MultiviewBorderImagePath);

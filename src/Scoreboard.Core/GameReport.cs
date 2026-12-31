@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 
@@ -45,6 +46,8 @@ public static class GameReport
             td.num{text-align:right;font-variant-numeric:tabular-nums}
             .scroller{overflow-x:auto}
             .empty{color:var(--muted);font-style:italic}
+            .summary{font-weight:600;margin:8px 0}
+            h3{font-size:14px;margin:18px 0 4px}
             @media print{body{margin:0;max-width:none;padding:0}h2{margin-top:18px}tr{break-inside:avoid}}
             """);
         html.AppendLine("</style></head><body>");
@@ -97,6 +100,15 @@ public static class GameReport
         AppendSportDetail(html, state);
         html.AppendLine("</div>");
 
+        // ---------- calculated stats, drives, scoring and play-by-play ----------
+        state.Analytics ??= new GameAnalytics();
+        state.Analytics.Normalize();
+        AppendCalculatedTeamStats(html, state);
+        AppendDriveStats(html, state);
+        AppendScoringTimeline(html, state);
+        AppendPlayByPlay(html, state);
+        AppendPlayerPlaySummaries(html, state);
+
         // ---------- every sport control, whatever the sport ----------
         if (state.Controls.Count > 0)
         {
@@ -142,6 +154,7 @@ public static class GameReport
         {
             foreach (var roster in books) AppendRoster(html, roster, state);
         }
+        AppendCalculatedPlayerStats(html, books, state);
 
         // ---------- timeline ----------
         html.AppendLine("<h2>Event timeline</h2>");
@@ -298,6 +311,250 @@ public static class GameReport
                     $"Timeouts: {state.HomeTimeouts} — {state.AwayTimeouts}"));
                 break;
         }
+    }
+
+    // ---------- new game report sections ----------
+
+    static void AppendCalculatedTeamStats(StringBuilder html, GameState state)
+    {
+        html.AppendLine("<h2>Calculated team stats</h2>");
+        var rows = GameStatCalculator.Team(state);
+        if (rows is null || rows.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No calculated team stats yet.</p>");
+            return;
+        }
+        AppendTable(html, ["Stat", "Value", "Detail"],
+            rows.Select(row => new[] { row.Label ?? "", row.Value ?? "", row.Detail ?? "" }));
+    }
+
+    static void AppendDriveStats(StringBuilder html, GameState state)
+    {
+        html.AppendLine("<h2>Drive stats</h2>");
+        var analytics = state.Analytics ?? new GameAnalytics();
+        var drives = (analytics.Drives ?? []).Where(drive => drive is not null)
+            .OrderBy(drive => drive.Sequence).ThenBy(drive => drive.Id, StringComparer.Ordinal).ToList();
+        html.AppendLine($"<p class=\"summary\">Home drives: {analytics.HomeDrives} · Visitors drives: {analytics.AwayDrives} · "
+            + $"Current drive: {analytics.CurrentDrive} · Recorded drives: {drives.Count}</p>");
+        if (drives.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No drive stats recorded yet.</p>");
+            return;
+        }
+        AppendTable(html,
+            ["Team", "Drive", "Start", "End", "Possession", "Plays", "Yards", "Pass yds", "Rush yds", "Result", "Notes", "Source"],
+            drives.Select(drive => new[]
+            {
+                TeamName(state, drive.HomeHasBall),
+                drive.Sequence.ToString(CultureInfo.InvariantCulture),
+                $"{PeriodName(state, drive.StartPeriod)} {GameEngine.FormatClock(drive.StartClockSeconds)}",
+                $"{PeriodName(state, drive.EndPeriod)} {GameEngine.FormatClock(drive.EndClockSeconds)}",
+                GameStatCalculator.FormatPossession(drive.PossessionSeconds),
+                drive.Plays.ToString(CultureInfo.InvariantCulture),
+                drive.Yards.ToString(CultureInfo.InvariantCulture),
+                drive.PassingYards.ToString(CultureInfo.InvariantCulture),
+                drive.RushingYards.ToString(CultureInfo.InvariantCulture),
+                drive.Result ?? "",
+                drive.Notes ?? "",
+                drive.ManualEdited ? "Manual" : "Auto"
+            }));
+    }
+
+    static void AppendScoringTimeline(StringBuilder html, GameState state)
+    {
+        html.AppendLine("<h2>Scoring timeline</h2>");
+        var scores = (state.Analytics?.ScoreEvents ?? []).Where(score => score is not null)
+            .OrderBy(score => score.Sequence).ThenBy(score => score.RecordedAt).ToList();
+        if (scores.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No scoring events recorded yet.</p>");
+            return;
+        }
+        AppendTable(html,
+            ["Period", "Clock", "Team", "Points", "Score type", "Description", "Score after", "Recorded"],
+            scores.Select(score => new[]
+            {
+                PeriodName(state, score.Period),
+                GameEngine.FormatClock(score.ClockSeconds),
+                TeamName(state, score.HomeScoring),
+                score.Points.ToString(CultureInfo.InvariantCulture),
+                score.ScoreType ?? "",
+                score.Description ?? "",
+                $"{score.HomeScoreAfter} — {score.AwayScoreAfter}",
+                score.RecordedAt == default ? "" : score.RecordedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            }));
+    }
+
+    static void AppendPlayByPlay(StringBuilder html, GameState state)
+    {
+        html.AppendLine("<h2>Play by play</h2>");
+        var plays = (state.Analytics?.Plays ?? []).Where(play => play is not null)
+            .OrderBy(play => play.Sequence).ThenBy(play => play.RecordedAt).ThenBy(play => play.Id, StringComparer.Ordinal).ToList();
+        if (plays.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No plays recorded yet.</p>");
+            return;
+        }
+        var number = 0;
+        AppendTable(html,
+            ["#", "Period", "Clock", "Team", "Drive", "Down & distance", "Play type", "Yards", "Scoring", "Passer", "Receiver", "Rusher", "Description"],
+            plays.Select(play =>
+            {
+                number++;
+                var down = play.Down > 0
+                    ? (play.Distance > 0 ? $"{play.Down}{Ordinal(play.Down)} & {play.Distance}" : $"{play.Down}{Ordinal(play.Down)}")
+                    : "—";
+                var yards = (play.YardsAtLeast ? ">= " : "") + play.YardsGained.ToString(CultureInfo.InvariantCulture);
+                var scoring = play.IsScoring || play.Points > 0
+                    ? $"{(play.ScoringHome ? HomeLabel(state) : AwayLabel(state))} {play.Points} pt{(play.Points == 1 ? "" : "s")} {play.ScoreType}".Trim()
+                    : "—";
+                return new[]
+                {
+                    (play.Sequence > 0 ? play.Sequence : number).ToString(CultureInfo.InvariantCulture),
+                    PeriodName(state, play.Period),
+                    GameEngine.FormatClock(play.ClockSeconds),
+                    TeamName(state, play.HomeHasBall),
+                    play.Drive > 0 ? play.Drive.ToString(CultureInfo.InvariantCulture) : "—",
+                    down,
+                    string.IsNullOrWhiteSpace(play.PlayType) ? "—" : play.PlayType,
+                    yards,
+                    scoring,
+                    string.IsNullOrWhiteSpace(play.PasserName) ? "—" : play.PasserName,
+                    string.IsNullOrWhiteSpace(play.ReceiverName) ? "—" : play.ReceiverName,
+                    string.IsNullOrWhiteSpace(play.RusherName) ? "—" : play.RusherName,
+                    string.IsNullOrWhiteSpace(play.Description) ? "—" : play.Description
+                };
+            }));
+    }
+
+    static void AppendPlayerPlaySummaries(StringBuilder html, GameState state)
+    {
+        html.AppendLine("<h2>Player play summaries</h2>");
+        var rows = GameStatCalculator.PlayerPlaySummaries(state);
+        if (rows is null || rows.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No player play summaries recorded yet.</p>");
+            return;
+        }
+        AppendTable(html,
+            ["Player", "Team", "Pass att", "Completions", "Completion %", "Passing yds", "Yds/attempt", "Carries", "Rushing yds", "Yds/carry", "Receptions", "Receiving yds", "Yds/catch", "Yards after catch", "Avg YAC", "Touchdowns"],
+            rows.Select(row => new[]
+            {
+                string.IsNullOrWhiteSpace(row.PlayerName) ? (string.IsNullOrWhiteSpace(row.PlayerId) ? "—" : row.PlayerId) : row.PlayerName,
+                TeamName(state, row.Home),
+                row.PassAttempts.ToString(CultureInfo.InvariantCulture),
+                row.Completions.ToString(CultureInfo.InvariantCulture),
+                row.PassAttempts > 0 ? row.CompletionPercent.ToString("0.0", CultureInfo.InvariantCulture) + "%" : "—",
+                row.PassingYards.ToString(CultureInfo.InvariantCulture),
+                row.PassAttempts > 0 ? row.YardsPerAttempt.ToString("0.0", CultureInfo.InvariantCulture) : "—",
+                row.Carries.ToString(CultureInfo.InvariantCulture),
+                row.RushingYards.ToString(CultureInfo.InvariantCulture),
+                row.Carries > 0 ? row.YardsPerCarry.ToString("0.0", CultureInfo.InvariantCulture) : "—",
+                row.Receptions.ToString(CultureInfo.InvariantCulture),
+                row.ReceivingYards.ToString(CultureInfo.InvariantCulture),
+                row.Receptions > 0 ? row.YardsPerCatch.ToString("0.0", CultureInfo.InvariantCulture) : "—",
+                row.YardsAfterCatch.ToString(CultureInfo.InvariantCulture),
+                row.Receptions > 0 ? row.AverageYardsAfterCatch.ToString("0.0", CultureInfo.InvariantCulture) : "—",
+                row.Touchdowns.ToString(CultureInfo.InvariantCulture)
+            }));
+    }
+
+    static void AppendCalculatedPlayerStats(StringBuilder html, IEnumerable<Roster> rosters, GameState state)
+    {
+        html.AppendLine("<h2>Calculated player stats</h2>");
+        var books = rosters.ToList();
+        if (books.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">No rosters were supplied with this report.</p>");
+            return;
+        }
+        var wroteAny = false;
+        foreach (var roster in books)
+        {
+            var players = (roster.Players ?? new List<RosterPlayer>()).Where(player => player is not null).ToList();
+            var rowsByPlayer = players.Select(player =>
+            {
+                var derived = PlayerStatCalculator.Derived(player, state.SportId);
+                return (Player: player, Rows: derived ?? new List<CalculatedStat>());
+            }).ToList();
+            var labels = rowsByPlayer.SelectMany(item => item.Rows).Select(row => row.Label)
+                .Where(label => !string.IsNullOrWhiteSpace(label))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (labels.Count == 0 || rowsByPlayer.Count == 0) continue;
+            wroteAny = true;
+            html.AppendLine($"<h3>{E(roster.Name)}</h3>");
+            var headers = new List<string> { "#", "Player" };
+            headers.AddRange(labels);
+            AppendTable(html, headers.ToArray(), rowsByPlayer.Select(item =>
+            {
+                var cells = new List<string>
+                {
+                    item.Player.Number.ToString(CultureInfo.InvariantCulture),
+                    string.IsNullOrWhiteSpace(item.Player.Name) ? "—" : item.Player.Name
+                };
+                foreach (var label in labels)
+                {
+                    var stat = item.Rows.FirstOrDefault(row => string.Equals(row.Label, label, StringComparison.OrdinalIgnoreCase));
+                    cells.Add(stat?.Value ?? "—");
+                }
+                return cells.ToArray();
+            }));
+        }
+        if (!wroteAny) html.AppendLine("<p class=\"empty\">No calculated player stats yet.</p>");
+    }
+
+    static void AppendTable(StringBuilder html, string[] headers, IEnumerable<string[]> rows)
+    {
+        var materialized = rows.ToList();
+        if (materialized.Count == 0)
+        {
+            html.AppendLine("<p class=\"empty\">Nothing recorded yet.</p>");
+            return;
+        }
+        html.AppendLine("<div class=\"scroller\"><table><thead><tr>"
+            + string.Concat(headers.Select(header => $"<th>{E(header)}</th>")) + "</tr></thead><tbody>");
+        foreach (var row in materialized)
+        {
+            html.AppendLine("<tr>" + string.Concat(row.Select(value => $"<td>{E(value)}</td>")) + "</tr>");
+        }
+        html.AppendLine("</tbody></table></div>");
+    }
+
+    static string PeriodName(GameState state, int period)
+    {
+        if (period <= 0) return "—";
+        var label = string.IsNullOrWhiteSpace(state.PeriodLabel) ? "Period" : state.PeriodLabel.Trim();
+        if (state.TotalPeriods > 0 && period > state.TotalPeriods)
+        {
+            var overtime = period - state.TotalPeriods;
+            return overtime == 1 ? "OT" : $"{overtime}OT";
+        }
+        if (label.Equals("Quarter", StringComparison.OrdinalIgnoreCase)) return $"Q{period}";
+        return $"{label} {period}";
+    }
+
+    static string TeamName(GameState state, bool home)
+    {
+        var team = (home ? state.HomeTeam : state.AwayTeam) ?? "";
+        if (!string.IsNullOrWhiteSpace(team)) return team.Trim();
+        var abbreviation = (home ? HomeLabel(state) : AwayLabel(state)) ?? "";
+        return abbreviation.Trim();
+    }
+
+    static string HomeLabel(GameState state)
+    {
+        var abbreviation = (state.HomeAbbreviation ?? "").Trim();
+        if (abbreviation.Length > 0) return abbreviation;
+        var team = (state.HomeTeam ?? "").Trim();
+        return team.Length > 0 ? team : "Home";
+    }
+
+    static string AwayLabel(GameState state)
+    {
+        var abbreviation = (state.AwayAbbreviation ?? "").Trim();
+        if (abbreviation.Length > 0) return abbreviation;
+        var team = (state.AwayTeam ?? "").Trim();
+        return team.Length > 0 ? team : "Visitors";
     }
 
     /// <summary>One roster, with a column for every stat anyone on it carries — zeros included.</summary>

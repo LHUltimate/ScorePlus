@@ -69,6 +69,9 @@ public sealed class MultiviewLayoutDocument
     public string? LabelFont { get; set; }
     /// <summary>Name-label size in pixels (8–72); null keeps the current wall's choice.</summary>
     public double? LabelSize { get; set; }
+    /// <summary>Name-label position (TopLeft, BottomCenter, OutsideTopRight and so on); null keeps
+    /// the current wall's choice, as old files without the field do.</summary>
+    public string? LabelPosition { get; set; }
     public List<MultiviewLayoutTile> Tiles { get; set; } = [];
 }
 
@@ -112,6 +115,8 @@ public static class MultiviewLayoutFiles
             }
             if (document.LabelSize is double labelSize)
                 document.LabelSize = double.IsFinite(labelSize) && labelSize > 0 ? Math.Clamp(labelSize, 8, 72) : 22;
+            document.LabelPosition = string.IsNullOrWhiteSpace(document.LabelPosition)
+                ? null : document.LabelPosition.Trim();
             return document;
         }
         catch { return null; }

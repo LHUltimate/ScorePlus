@@ -251,12 +251,12 @@ public sealed class TalkbackWindow : Window
         var volume = new Slider { Minimum = 0, Maximum = 1, Value = 1, Width = 170, VerticalAlignment = VerticalAlignment.Center };
         var lockButton = new Button
         {
-            Content = "LOCK · OFF",
+            Content = "Lock",
             MinHeight = 34,
             FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 8, 0),
-            ToolTip = "Lock this line on so the microphone stays open without holding, or lock it off to close. Click again to change."
+            ToolTip = "Click to lock this line on so the microphone stays open without holding. Click again to close it."
         };
         lockButton.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
         lockButton.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
@@ -522,10 +522,10 @@ public sealed class TalkbackWindow : Window
         var lineNumber = line.Number + 1;
         var talking = _activeLine == line.Number;
         line.Talk.Content = talking
-            ? (line.Locked ? $"LOCKED ON · LINE {lineNumber} · TURN LOCK OFF TO END" : $"TALKING · LINE {lineNumber} · RELEASE TO RETURN")
+            ? (line.Locked ? $"LOCKED ON · LINE {lineNumber} · CLICK LOCK TO END" : $"TALKING · LINE {lineNumber} · RELEASE TO RETURN")
             : $"HOLD TO TALK · LINE {lineNumber}";
         line.Talk.SetResourceReference(Control.BackgroundProperty, talking ? "Accent" : "OperatorSurfaceBrush");
-        line.Lock.Content = line.Locked ? "LOCK · ON" : "LOCK · OFF";
+        line.Lock.Content = line.Locked ? "LOCK · ON" : "Lock";
         line.Lock.SetResourceReference(Control.BackgroundProperty, line.Locked ? "Accent" : "OperatorSurfaceBrush");
         line.Bypass.Content = line.Settings.BypassProgramMix ? "BYPASS MIX · ON" : "BYPASS MIX · OFF";
         line.Bypass.SetResourceReference(Control.BackgroundProperty, line.Settings.BypassProgramMix ? "Accent" : "OperatorSurfaceBrush");

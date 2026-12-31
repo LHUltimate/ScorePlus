@@ -1270,6 +1270,7 @@ public sealed class CutupsWindow : Window
 
         var actions = new WrapPanel();
         AddButton(actions, "Analyst report (current filter)", (_, _) => BuildAnalystReport());
+        AddButton(actions, "Game report", (_, _) => BuildGameReport());
         actions.Children.Add(Label("OPPONENT"));
         actions.Children.Add(_reportOpponent);
         AddButton(actions, "Pre-game sheet", (_, _) => BuildPreGameSheet());
@@ -1288,7 +1289,7 @@ public sealed class CutupsWindow : Window
         _reportPlaceholder.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var placeholderText = new TextBlock
         {
-            Text = "Build an analyst report (current filter) or a pre-game sheet to preview it here.",
+            Text = "Build a game report, an analyst report (current filter) or a pre-game sheet to preview it here.",
             TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(20)
@@ -1317,6 +1318,21 @@ public sealed class CutupsWindow : Window
         ShowReportPreview();
         _reportStatus.Text = $"Analyst report built · filter: {_filter.Describe()}";
         SetStatus("REPORT BUILT · Analyst report");
+    }
+
+    /// <summary>Builds the full game report for the live game, including calculated stats,
+    /// drives, scoring, play-by-play and roster calculations.</summary>
+    void BuildGameReport()
+    {
+        var state = _hub.Engine.State;
+        IReadOnlyList<Roster> rosters;
+        try { rosters = RosterStore.Book.Rosters; }
+        catch { rosters = []; }
+        _reportHtml = GameReport.Build(state, rosters);
+        _reportTitle = "Game report";
+        ShowReportPreview();
+        _reportStatus.Text = $"Game report built · {state.HomeTeam} {state.HomeScore} — {state.AwayScore} {state.AwayTeam}";
+        SetStatus("REPORT BUILT · Game report");
     }
 
     void BuildPreGameSheet()

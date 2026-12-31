@@ -31,6 +31,8 @@ public sealed class MultiviewWallMessage
     public string LabelFont { get; set; } = "";
     /// <summary>Size in pixels of the tile name labels (8–72). Zero or less means the default.</summary>
     public double LabelSize { get; set; } = MultiviewWindow.DefaultLabelSize;
+    /// <summary>Where every tile's name sits, inside or outside the tile (TopLeft..OutsideBottomRight).</summary>
+    public string LabelPosition { get; set; } = MultiviewWindow.DefaultLabelPosition;
     public List<MultiviewTileBinding> Tiles { get; set; } = [];
 }
 
@@ -420,8 +422,43 @@ public sealed class MultiviewWindow : Window
     public const double DefaultLabelSize = 22;
     public const double MinLabelSize = 8;
     public const double MaxLabelSize = 72;
+    public const string DefaultLabelPosition = "BottomLeft";
     string _labelFont = "";
     double _labelSize = DefaultLabelSize;
+    string _labelPosition = DefaultLabelPosition;
+
+    sealed record LabelPositionChoice(string Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    static readonly LabelPositionChoice[] LabelPositionChoices =
+    [
+        new("TopLeft", "Top left · inside"),
+        new("TopCenter", "Top center · inside"),
+        new("TopRight", "Top right · inside"),
+        new("BottomLeft", "Bottom left · inside"),
+        new("BottomCenter", "Bottom center · inside"),
+        new("BottomRight", "Bottom right · inside"),
+        new("OutsideTopLeft", "Top left · outside"),
+        new("OutsideTopCenter", "Top center · outside"),
+        new("OutsideTopRight", "Top right · outside"),
+        new("OutsideBottomLeft", "Bottom left · outside"),
+        new("OutsideBottomCenter", "Bottom center · outside"),
+        new("OutsideBottomRight", "Bottom right · outside")
+    ];
+    readonly ComboBox _labelPositionBox = new()
+    {
+        FontSize = 11,
+        MinHeight = 28,
+        Width = 180,
+        Margin = new Thickness(0, 0, 0, 0),
+        VerticalContentAlignment = VerticalAlignment.Center,
+        ItemsSource = LabelPositionChoices,
+        DisplayMemberPath = nameof(LabelPositionChoice.Label),
+        ToolTip = "Where each tile's name sits. Outside placements keep the name off the picture."
+    };
+    bool _labelPositionBoxLoading;
     readonly ComboBox _labelFontBox = new()
     {
         IsEditable = true,
@@ -498,6 +535,7 @@ public sealed class MultiviewWindow : Window
         _columns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
         _labelFont = NormalizeFontName(preferences.MultiviewLabelFont);
         _labelSize = NormalizeLabelSize(preferences.MultiviewLabelSize);
+        _labelPosition = NormalizeLabelPosition(preferences.MultiviewLabelPosition);
         _borderThickness = NormalizeBorderThickness(preferences.MultiviewBorderThickness);
         _borderColor = NormalizeBorderColor(preferences.MultiviewBorderColor);
         _borderImagePath = NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);
@@ -770,6 +808,17 @@ public sealed class MultiviewWindow : Window
         _labelFontBox.SelectionChanged += (_, _) => ApplyLabelFont();
         _labelFontBox.LostFocus += (_, _) => ApplyLabelFont();
         _labelFontBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplyLabelFont(); e.Handled = true; } };
+        _labelPositionBox.SelectionChanged += (_, _) =>
+        {
+            if (_rendering || _labelPositionBoxLoading) return;
+            if (_labelPositionBox.SelectedItem is not LabelPositionChoice choice) return;
+            var next = NormalizeLabelPosition(choice.Value);
+            if (string.Equals(next, _labelPosition, StringComparison.Ordinal)) return;
+            _labelPosition = next;
+            SaveTiles();
+            // Let the drop-down close before the wall is rebuilt underneath it.
+            Dispatcher.BeginInvoke(new Action(RenderTiles));
+        };
         _labelSizeBox.LostKeyboardFocus += (_, _) => ApplyLabelSize();
         _labelSizeBox.GotKeyboardFocus += (_, _) => _labelSizeBox.SelectAll();
         _labelSizeBox.KeyDown += (_, e) =>
@@ -810,6 +859,12 @@ public sealed class MultiviewWindow : Window
         {
             Text = "px", FontSize = 10, Foreground = _mutedBrush, VerticalAlignment = VerticalAlignment.Center
         });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "POSITION", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0)
+        });
+        panel.Children.Add(_labelPositionBox);
         return panel;
     }
 
@@ -819,6 +874,13 @@ public sealed class MultiviewWindow : Window
             _labelFontBox.Text = _labelFont.Length > 0 ? FontCatalog.ChoiceFor(_labelFont).Label : "";
         if (!_labelSizeBox.IsKeyboardFocusWithin)
             _labelSizeBox.Text = _labelSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        _labelPositionBoxLoading = true;
+        try
+        {
+            _labelPositionBox.SelectedItem = LabelPositionChoices.FirstOrDefault(choice =>
+                string.Equals(choice.Value, _labelPosition, StringComparison.Ordinal));
+        }
+        finally { _labelPositionBoxLoading = false; }
     }
 
     void ApplyLabelFont()
@@ -852,6 +914,28 @@ public sealed class MultiviewWindow : Window
 
     public static double NormalizeLabelSize(double value) =>
         double.IsFinite(value) && value > 0 ? Math.Clamp(value, MinLabelSize, MaxLabelSize) : DefaultLabelSize;
+
+    /// <summary>Canonical wall label position: inside or outside at top/bottom left/center/right.</summary>
+    public static string NormalizeLabelPosition(string? value)
+    {
+        var compact = (value ?? "").Trim().Replace(" ", "").Replace("-", "").Replace("_", "").ToLowerInvariant();
+        return compact switch
+        {
+            "topleft" => "TopLeft",
+            "topcenter" or "topmiddle" => "TopCenter",
+            "topright" => "TopRight",
+            "bottomleft" => "BottomLeft",
+            "bottomcenter" or "bottommiddle" => "BottomCenter",
+            "bottomright" => "BottomRight",
+            "outsidetopleft" => "OutsideTopLeft",
+            "outsidetopcenter" or "outsidetopmiddle" => "OutsideTopCenter",
+            "outsidetopright" => "OutsideTopRight",
+            "outsidebottomleft" => "OutsideBottomLeft",
+            "outsidebottomcenter" or "outsidebottommiddle" => "OutsideBottomCenter",
+            "outsidebottomright" => "OutsideBottomRight",
+            _ => DefaultLabelPosition
+        };
+    }
 
     static string NormalizeTileName(string? name)
     {
@@ -1158,7 +1242,12 @@ public sealed class MultiviewWindow : Window
         _borderPhotoClear.IsEnabled = _borderImagePath.Length > 0;
     }
 
-    static ImageBrush? LoadWallImageBrush(string? path)
+    static ImageBrush? LoadWallImageBrush(string? path) => LoadImageBrush(path, Stretch.UniformToFill);
+
+    /// <summary>A spacer/fill image fits whole inside the tile instead of zooming to cover it.</summary>
+    static ImageBrush? LoadFillImageBrush(string? path) => LoadImageBrush(path, Stretch.Uniform);
+
+    static ImageBrush? LoadImageBrush(string? path, Stretch stretch)
     {
         try
         {
@@ -1172,7 +1261,7 @@ public sealed class MultiviewWindow : Window
             bitmap.Freeze();
             var brush = new ImageBrush(bitmap)
             {
-                Stretch = Stretch.UniformToFill,
+                Stretch = stretch,
                 AlignmentX = AlignmentX.Center,
                 AlignmentY = AlignmentY.Center
             };
@@ -1345,7 +1434,7 @@ public sealed class MultiviewWindow : Window
                 sentAt = DateTimeOffset.UtcNow, from = "work-together", wall = json,
                 columns = message.Columns, borderThickness = message.BorderThickness,
                 borderColor = message.BorderColor, borderImagePath = message.BorderImagePath,
-                tiles = message.Tiles
+                labelPosition = message.LabelPosition, tiles = message.Tiles
             }));
             File.Move(temp, path, true);
             return true;
@@ -1554,6 +1643,7 @@ public sealed class MultiviewWindow : Window
                 BorderImagePath = _borderImagePath,
                 LabelFont = _labelFont,
                 LabelSize = _labelSize,
+                LabelPosition = _labelPosition,
                 Tiles = _tiles.Select(tile =>
                 {
                     var display = tile.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
@@ -1681,6 +1771,7 @@ public sealed class MultiviewWindow : Window
         if (document.BorderImagePath is not null) _borderImagePath = NormalizeBorderImagePath(document.BorderImagePath);
         if (document.LabelFont is not null) _labelFont = NormalizeFontName(document.LabelFont);
         if (document.LabelSize is double labelSize) _labelSize = NormalizeLabelSize(labelSize);
+        if (document.LabelPosition is not null) _labelPosition = NormalizeLabelPosition(document.LabelPosition);
         _tiles.Clear();
         _tiles.AddRange(imported);
         SaveTiles();
@@ -1822,6 +1913,7 @@ public sealed class MultiviewWindow : Window
         _preferences.MultiviewBorderImagePath = _borderImagePath;
         _preferences.MultiviewLabelFont = _labelFont;
         _preferences.MultiviewLabelSize = _labelSize;
+        _preferences.MultiviewLabelPosition = _labelPosition;
         PreferencesStore.Save(_preferences);
         // Keep the latest wall in the shared inbox too, so a Work Together capture while no wall
         // window is open still carries the wall the operator last built.
@@ -1865,6 +1957,7 @@ public sealed class MultiviewWindow : Window
         BorderImagePath = _borderImagePath,
         LabelFont = _labelFont,
         LabelSize = _labelSize,
+        LabelPosition = _labelPosition,
         Tiles = Bindings()
     });
 
@@ -1894,6 +1987,7 @@ public sealed class MultiviewWindow : Window
         _borderImagePath = NormalizeBorderImagePath(message.BorderImagePath);
         _labelFont = NormalizeFontName(message.LabelFont);
         _labelSize = NormalizeLabelSize(message.LabelSize);
+        _labelPosition = NormalizeLabelPosition(message.LabelPosition);
         SetTilesFrom(message.Tiles);
         // Keep the wall on this machine's next open, without saving through SaveTiles (which would
         // broadcast it back to peers). The wall is window state, not a personal preference. Only
@@ -1907,6 +2001,7 @@ public sealed class MultiviewWindow : Window
             _preferences.MultiviewBorderImagePath = _borderImagePath;
             _preferences.MultiviewLabelFont = _labelFont;
             _preferences.MultiviewLabelSize = _labelSize;
+            _preferences.MultiviewLabelPosition = _labelPosition;
             try { PreferencesStore.Save(_preferences); } catch { }
         }
         _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
@@ -2214,23 +2309,50 @@ public sealed class MultiviewWindow : Window
         // The name belongs to the picture, not the editor chrome: a director can hide it while
         // editing and still see which camera or layout is under the cursor. While editing, the
         // plate is always built (hidden when empty) so typing a custom name updates it in place.
+        // Inside placements overlay the picture; outside placements get their own row above or
+        // below the picture, so the name never covers the picture and is not clipped by it.
         Border? labelPlate = null;
         TextBlock? labelText = null;
+        var labelPosition = NormalizeLabelPosition(_labelPosition);
+        var labelOutside = labelPosition.StartsWith("Outside", StringComparison.Ordinal);
+        var labelTop = labelPosition.Contains("Top", StringComparison.Ordinal);
         if (_showLabels && (editing || !string.IsNullOrWhiteSpace(TileLabel(tile))))
         {
-            labelPlate = LabelPlate(TileLabel(tile), out labelText);
+            labelPlate = LabelPlate(TileLabel(tile), labelPosition, out labelText);
             labelPlate.Visibility = string.IsNullOrWhiteSpace(TileLabel(tile)) ? Visibility.Collapsed : Visibility.Visible;
-            bodyContent.Children.Add(labelPlate);
+            if (!labelOutside) bodyContent.Children.Add(labelPlate);
         }
         var bodyBorder = new Border
         {
-            Height = editing ? 230 : double.NaN,
+            Height = editing && !labelOutside ? 230 : double.NaN,
             Background = Solid("#000000"),
             BorderBrush = _borderBrush,
             BorderThickness = editing ? new Thickness(0, 1, 0, 0) : new Thickness(0),
             Child = bodyContent,
             ClipToBounds = true
         };
+        UIElement visualRoot = bodyBorder;
+        if (labelPlate is not null && labelOutside)
+        {
+            var outsideGrid = new Grid { Height = editing ? 230 : double.NaN };
+            if (labelTop)
+            {
+                outsideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                outsideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                Grid.SetRow(labelPlate, 0);
+                Grid.SetRow(bodyBorder, 1);
+            }
+            else
+            {
+                outsideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                outsideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(bodyBorder, 0);
+                Grid.SetRow(labelPlate, 1);
+            }
+            outsideGrid.Children.Add(labelPlate);
+            outsideGrid.Children.Add(bodyBorder);
+            visualRoot = outsideGrid;
+        }
         var stack = new DockPanel();
         if (editing)
         {
@@ -2296,7 +2418,7 @@ public sealed class MultiviewWindow : Window
                 stack.Children.Add(replayTimecodeRow);
             }
         }
-        stack.Children.Add(bodyBorder);
+        stack.Children.Add(visualRoot);
         var gap = _maximized ? 0 : _borderThickness;
         var border = new Border
         {
@@ -3414,8 +3536,12 @@ public sealed class MultiviewWindow : Window
         return strip;
     }
 
-    Border LabelPlate(string text, out TextBlock labelText)
+    Border LabelPlate(string text, string position, out TextBlock labelText)
     {
+        var outside = position.StartsWith("Outside", StringComparison.Ordinal);
+        var top = position.Contains("Top", StringComparison.Ordinal);
+        var center = position.Contains("Center", StringComparison.Ordinal);
+        var right = position.EndsWith("Right", StringComparison.Ordinal);
         labelText = new TextBlock
         {
             Text = text,
@@ -3429,13 +3555,15 @@ public sealed class MultiviewWindow : Window
         ThemeManager.SetSkipTheme(labelText, true);
         var plate = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = right ? HorizontalAlignment.Right
+                : center ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+            VerticalAlignment = outside ? VerticalAlignment.Center
+                : top ? VerticalAlignment.Top : VerticalAlignment.Bottom,
             Background = new SolidColorBrush(Color.FromArgb(0xD8, 0, 0, 0)),
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(Math.Round(_labelSize * 0.45), Math.Round(_labelSize * 0.2),
                 Math.Round(_labelSize * 0.45), Math.Round(_labelSize * 0.2)),
-            Margin = new Thickness(8),
+            Margin = outside ? (top ? new Thickness(6, 2, 6, 4) : new Thickness(6, 4, 6, 2)) : new Thickness(8),
             Child = labelText
         };
         // The name sits on the black picture, not on the operator theme, so keep it white in both
@@ -3761,20 +3889,26 @@ public sealed class MultiviewWindow : Window
         }
     }
 
-    /// <summary>The background of a spacer or an empty fill tile: its chosen image over its chosen
-    /// colour, or solid black when neither is set.</summary>
-    static Brush FillBackdrop(TileConfig tile)
+    /// <summary>The colour behind a spacer or an empty fill tile; solid black when none is set.</summary>
+    static Brush FillColorBackdrop(TileConfig tile)
     {
-        if (LoadWallImageBrush(tile.FillImage) is { } image) return image;
         var custom = NormalizeFillColor(tile.FillColor);
         return custom.Length > 0 ? Solid(custom) : Solid("#000000");
     }
 
-    /// <summary>A spacer tile: no content, only its background colour and/or image.</summary>
+    /// <summary>Adds the chosen fill image as a fitted, centred layer over the tile colour.</summary>
+    static void AddFillImage(Grid host, TileConfig tile)
+    {
+        if (LoadFillImageBrush(tile.FillImage) is not { } image) return;
+        host.Children.Add(new Grid { Background = image, IsHitTestVisible = false });
+    }
+
+    /// <summary>A spacer tile: no content, only its background colour and/or fitted image.</summary>
     UIElement FillTile(TileConfig tile)
     {
-        var body = new Grid { Background = FillBackdrop(tile), ClipToBounds = true };
+        var body = new Grid { Background = FillColorBackdrop(tile), ClipToBounds = true };
         ThemeManager.SetSkipTheme(body, true);
+        AddFillImage(body, tile);
         return body;
     }
 
@@ -3800,8 +3934,9 @@ public sealed class MultiviewWindow : Window
     {
         var image = new Image { Stretch = Stretch.Uniform };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        var host = new Grid { Background = FillBackdrop(tile), ClipToBounds = true };
+        var host = new Grid { Background = FillColorBackdrop(tile), ClipToBounds = true };
         ThemeManager.SetSkipTheme(host, true);
+        AddFillImage(host, tile);
         host.Children.Add(image);
         void Update()
         {
