@@ -5,6 +5,13 @@ working tree for the version below.
 
 ## b1.3
 
+### Multiview label style and per-tile names; main-window readout font
+
+- **Bigger Multiview name labels in a chosen font.** The tile name plate now defaults to 22 px (range 8–72) and uses a font picked in the Multiview edit menu (**LABELS** font picker and size box). The choice saves in `preferences.json` (`MultiviewLabelFont`, `MultiviewLabelSize`), wall JSON, `.spml` and the browser `/multiview` wall.
+- **Custom tile names.** Each tile's editor has a **NAME** box that replaces the source label on its name plate (desktop and browser). Empty keeps the source label. Saved in preferences, wall JSON, `.spml` and Work Together's shared wall, and carried to the browser wall as `name`.
+- **Main-window clock font matches the other values.** The game clock, play clock, shot clock, stoppage and quarter value no longer use Consolas; they use the same Segoe UI family as the score, down & distance and custom values.
+- **Verification note.** See the build and test results reported for this change. The Multiview labels, editor rows and browser wall were not visually inspected.
+
 ### Live layout object switching and canvas-only resize
 
 - **Live layout objects can switch their layout from macros, conditionals and Live Switch.** A layout object (a Layout element placed on another layout, for example Projection Layout A) can show a different layout: `ScorebugCatalog.SetLayoutObjectSource(layoutId, elementId, sourceLayoutId)` sets the source and rejects missing targets or loops. Display Studio's macro editor has a **Layout object** step (host layout, layout object, new layout to show) that runs at once, with the optional on-air layout guard; layout conditionals have a **Layout Object** action that swaps the shown layout while the rule matches and restores the designed layout when it clears; Live Switch's SOURCES card has a **LIVE LAYOUTS** row with one layout picker per layout object, staged in the preview monitor and put on air with TAKE through the normal part motion. The staged choices sync in the Work Together preview section (`LiveObjectLayoutId`/`LiveObjects`).

@@ -27,6 +27,10 @@ public sealed class MultiviewWallMessage
     public string BorderColor { get; set; } = "";
     /// <summary>Optional photo behind the tiles that shows through the gaps; empty is a flat colour.</summary>
     public string BorderImagePath { get; set; } = "";
+    /// <summary>Font family source for the tile name labels; empty uses Segoe UI.</summary>
+    public string LabelFont { get; set; } = "";
+    /// <summary>Size in pixels of the tile name labels (8–72). Zero or less means the default.</summary>
+    public double LabelSize { get; set; } = MultiviewWindow.DefaultLabelSize;
     public List<MultiviewTileBinding> Tiles { get; set; } = [];
 }
 
@@ -35,12 +39,14 @@ public sealed record MultiviewBrowserTile(
     string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false,
     string TextBackground = "", string TextFont = "", bool TextBottom = false,
     bool TextTimecode = false, string TextTimecodeFormat = "", bool ShowTimecode = false,
-    int TextReplayFill = -1);
+    int TextReplayFill = -1, string Name = "");
 
 /// <summary>One saved multiview tile. The source name is a string so old preference files stay readable.</summary>
 public sealed class MultiviewTileBinding
 {
     public string Source { get; set; } = "preview";
+    /// <summary>Custom name shown on this tile's name plate; empty uses the source's own label.</summary>
+    public string Name { get; set; } = "";
     public string DisplayId { get; set; } = "";
     public int CameraIndex { get; set; } = -1;
     /// <summary>A specific layout to show, even when it is not the one staged or on air. Empty follows the desk.</summary>
@@ -104,6 +110,8 @@ public sealed class MultiviewWindow : Window
     sealed class TileConfig
     {
         public MultiviewSourceKind Kind { get; set; }
+        /// <summary>Custom name shown on this tile's name plate; empty uses the source's own label.</summary>
+        public string Name { get; set; } = "";
         /// <summary>Zero-based fill for a Live Clips, Replay Switch or Camera Switch fill source (A=0..L=11).</summary>
         public int FillIndex { get; set; } = -1;
         public string DisplayId { get; set; } = "";
@@ -378,6 +386,34 @@ public sealed class MultiviewWindow : Window
     string _borderColor = "";
     string _borderImagePath = "";
     // Guards the size picker while its selection is set from code (import, shared wall, inbox).
+    // Name-plate look for the whole wall: chosen font family and size. The defaults are larger
+    // than the old 11 px plate so source names read from across a control room.
+    public const double DefaultLabelSize = 22;
+    public const double MinLabelSize = 8;
+    public const double MaxLabelSize = 72;
+    string _labelFont = "";
+    double _labelSize = DefaultLabelSize;
+    readonly ComboBox _labelFontBox = new()
+    {
+        IsEditable = true,
+        FontSize = 11,
+        MinHeight = 28,
+        Width = 190,
+        Margin = new Thickness(0, 0, 6, 0),
+        VerticalContentAlignment = VerticalAlignment.Center,
+        ItemsSource = FontCatalog.All,
+        ToolTip = "Font family for the tile name labels. Empty uses Segoe UI."
+    };
+    readonly TextBox _labelSizeBox = new()
+    {
+        Width = 44,
+        MinHeight = 28,
+        FontSize = 11,
+        TextAlignment = TextAlignment.Center,
+        VerticalContentAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 4, 0),
+        ToolTip = $"Name-label size in pixels ({MinLabelSize:0}–{MaxLabelSize:0})"
+    };
     bool _sizeBoxLoading;
     bool _maximized;
     /// <summary>Off after Escape, so the wall is a clean picture with no green outline on it.</summary>
@@ -431,6 +467,8 @@ public sealed class MultiviewWindow : Window
         _automation = automation;
         _playback = playback;
         _columns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
+        _labelFont = NormalizeFontName(preferences.MultiviewLabelFont);
+        _labelSize = NormalizeLabelSize(preferences.MultiviewLabelSize);
         _borderThickness = NormalizeBorderThickness(preferences.MultiviewBorderThickness);
         _borderColor = NormalizeBorderColor(preferences.MultiviewBorderColor);
         _borderImagePath = NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);
@@ -607,10 +645,12 @@ public sealed class MultiviewWindow : Window
         layoutActions.Children.Add(_sizeBox);
 
         var borderActions = BuildBorderControls();
+        var labelActions = BuildLabelControls();
         var top = new StackPanel();
         top.Children.Add(header);
         top.Children.Add(layoutActions);
         top.Children.Add(borderActions);
+        top.Children.Add(labelActions);
         DockPanel.SetDock(top, Dock.Top);
         _editorChrome.Children.Add(top);
 
@@ -692,6 +732,104 @@ public sealed class MultiviewWindow : Window
         panel.Children.Add(_borderPhotoText);
         RefreshBorderChrome();
         return panel;
+    }
+
+    /// <summary>The name-label controls: chosen font family and size for every tile's name plate.
+    /// Sits under the border controls in the edit menu; changes save at once and repaint the wall.</summary>
+    UIElement BuildLabelControls()
+    {
+        _labelFontBox.SelectionChanged += (_, _) => ApplyLabelFont();
+        _labelFontBox.LostFocus += (_, _) => ApplyLabelFont();
+        _labelFontBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplyLabelFont(); e.Handled = true; } };
+        _labelSizeBox.LostKeyboardFocus += (_, _) => ApplyLabelSize();
+        _labelSizeBox.GotKeyboardFocus += (_, _) => _labelSizeBox.SelectAll();
+        _labelSizeBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                ApplyLabelSize();
+                e.Handled = true;
+                Keyboard.ClearFocus();
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _labelSizeBox.Text = _labelSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+                e.Handled = true;
+                Keyboard.ClearFocus();
+            }
+        };
+        RefreshLabelControls();
+        var panel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(14, 0, 14, 8),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "LABELS", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        panel.Children.Add(_labelFontBox);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "SIZE", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0)
+        });
+        panel.Children.Add(_labelSizeBox);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "px", FontSize = 10, Foreground = _mutedBrush, VerticalAlignment = VerticalAlignment.Center
+        });
+        return panel;
+    }
+
+    void RefreshLabelControls()
+    {
+        if (!_labelFontBox.IsKeyboardFocusWithin)
+            _labelFontBox.Text = _labelFont.Length > 0 ? FontCatalog.ChoiceFor(_labelFont).Label : "";
+        if (!_labelSizeBox.IsKeyboardFocusWithin)
+            _labelSizeBox.Text = _labelSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    void ApplyLabelFont()
+    {
+        if (_rendering) return;
+        var typedText = _labelFontBox.Text ?? "";
+        var value = _labelFontBox.SelectedItem is FontChoice selected
+            && (typedText.Trim().Length == 0 || string.Equals(typedText.Trim(), selected.ToString(), StringComparison.OrdinalIgnoreCase))
+            ? selected.Source
+            : ResolveTypedFont(typedText);
+        value = NormalizeFontName(value);
+        if (string.Equals(value, _labelFont, StringComparison.Ordinal)) return;
+        _labelFont = value;
+        SaveTiles();
+        // Let the font drop-down close before the wall is rebuilt underneath it.
+        Dispatcher.BeginInvoke(new Action(RenderTiles));
+    }
+
+    void ApplyLabelSize()
+    {
+        if (_rendering) return;
+        var parsed = double.TryParse(_labelSizeBox.Text.Trim(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : _labelSize;
+        var next = NormalizeLabelSize(parsed);
+        _labelSizeBox.Text = next.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        if (Math.Abs(next - _labelSize) < 0.001) return;
+        _labelSize = next;
+        SaveTiles();
+        RenderTiles();
+    }
+
+    public static double NormalizeLabelSize(double value) =>
+        double.IsFinite(value) && value > 0 ? Math.Clamp(value, MinLabelSize, MaxLabelSize) : DefaultLabelSize;
+
+    static string NormalizeTileName(string? name)
+    {
+        var clean = (name ?? "").Trim();
+        if (clean.Length == 0) return "";
+        clean = new string(clean.Where(ch => !char.IsControl(ch)).ToArray()).Trim();
+        return clean.Length > 80 ? clean[..80] : clean;
     }
 
     void ToggleEditing()
@@ -1198,6 +1336,7 @@ public sealed class MultiviewWindow : Window
             _tiles.Add(new TileConfig
             {
                 Kind = kind,
+                Name = NormalizeTileName(binding.Name),
                 FillIndex = IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1,
                 DisplayId = kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
                     ? display?.Id ?? ""
@@ -1331,7 +1470,8 @@ public sealed class MultiviewWindow : Window
                 kind == MultiviewSourceKind.Text || IsReplayFillKind(kind)
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(binding.TextTimecodeFormat) : "",
                 IsReplayFillKind(kind) && binding.ShowTimecode,
-                kind == MultiviewSourceKind.Text ? NormalizeTextReplayFill(binding.TextReplayFill) : -1));
+                kind == MultiviewSourceKind.Text ? NormalizeTextReplayFill(binding.TextReplayFill) : -1,
+                NormalizeTileName(binding.Name)));
         }
         if (tiles.Count == 0)
         {
@@ -1370,6 +1510,8 @@ public sealed class MultiviewWindow : Window
                 BorderThickness = _borderThickness,
                 BorderColor = _borderColor,
                 BorderImagePath = _borderImagePath,
+                LabelFont = _labelFont,
+                LabelSize = _labelSize,
                 Tiles = _tiles.Select(tile =>
                 {
                     var display = tile.Kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
@@ -1384,6 +1526,7 @@ public sealed class MultiviewWindow : Window
                     return new MultiviewLayoutTile
                     {
                         Source = SourceName(tile.Kind, tile.FillIndex),
+                        Name = tile.Name,
                         DisplayId = display?.Id ?? "",
                         DisplayName = display?.Name ?? "",
                         LayoutId = layout?.Id ?? "",
@@ -1450,6 +1593,7 @@ public sealed class MultiviewWindow : Window
             imported.Add(new TileConfig
             {
                 Kind = kind,
+                Name = NormalizeTileName(source.Name),
                 FillIndex = IsFillKind(kind) ? EffectiveFill(kind, fillIndex) : -1,
                 DisplayId = kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput
                     ? display?.Id ?? ""
@@ -1486,11 +1630,14 @@ public sealed class MultiviewWindow : Window
         if (document.BorderThickness is int thickness) _borderThickness = NormalizeBorderThickness(thickness);
         if (document.BorderColor is not null) _borderColor = NormalizeBorderColor(document.BorderColor);
         if (document.BorderImagePath is not null) _borderImagePath = NormalizeBorderImagePath(document.BorderImagePath);
+        if (document.LabelFont is not null) _labelFont = NormalizeFontName(document.LabelFont);
+        if (document.LabelSize is double labelSize) _labelSize = NormalizeLabelSize(labelSize);
         _tiles.Clear();
         _tiles.AddRange(imported);
         SaveTiles();
         ApplyWallAppearance();
         RefreshBorderChrome();
+        RefreshLabelControls();
         UpdateWallColumns();
         RenderTiles();
         _status.Text = $"LAYOUT IMPORTED · {Path.GetFileName(dialog.FileName)} · {_tiles.Count} tiles";
@@ -1624,6 +1771,8 @@ public sealed class MultiviewWindow : Window
         _preferences.MultiviewBorderThickness = _borderThickness;
         _preferences.MultiviewBorderColor = _borderColor;
         _preferences.MultiviewBorderImagePath = _borderImagePath;
+        _preferences.MultiviewLabelFont = _labelFont;
+        _preferences.MultiviewLabelSize = _labelSize;
         PreferencesStore.Save(_preferences);
         // Keep the latest wall in the shared inbox too, so a Work Together capture while no wall
         // window is open still carries the wall the operator last built.
@@ -1634,6 +1783,7 @@ public sealed class MultiviewWindow : Window
     List<MultiviewTileBinding> Bindings() => _tiles.Select(tile => new MultiviewTileBinding
     {
         Source = SourceName(tile.Kind, tile.FillIndex),
+        Name = tile.Name,
         DisplayId = tile.DisplayId,
         CameraIndex = tile.CameraIndex,
         LayoutId = tile.LayoutId,
@@ -1660,6 +1810,8 @@ public sealed class MultiviewWindow : Window
         BorderThickness = _borderThickness,
         BorderColor = _borderColor,
         BorderImagePath = _borderImagePath,
+        LabelFont = _labelFont,
+        LabelSize = _labelSize,
         Tiles = Bindings()
     });
 
@@ -1687,6 +1839,8 @@ public sealed class MultiviewWindow : Window
         _borderThickness = NormalizeBorderThickness(message.BorderThickness);
         _borderColor = NormalizeBorderColor(message.BorderColor);
         _borderImagePath = NormalizeBorderImagePath(message.BorderImagePath);
+        _labelFont = NormalizeFontName(message.LabelFont);
+        _labelSize = NormalizeLabelSize(message.LabelSize);
         SetTilesFrom(message.Tiles);
         // Keep the wall on this machine's next open, without saving through SaveTiles (which would
         // broadcast it back to peers). The wall is window state, not a personal preference. Only
@@ -1698,12 +1852,15 @@ public sealed class MultiviewWindow : Window
             _preferences.MultiviewBorderThickness = _borderThickness;
             _preferences.MultiviewBorderColor = _borderColor;
             _preferences.MultiviewBorderImagePath = _borderImagePath;
+            _preferences.MultiviewLabelFont = _labelFont;
+            _preferences.MultiviewLabelSize = _labelSize;
             try { PreferencesStore.Save(_preferences); } catch { }
         }
         _focusedIndex = Math.Clamp(_focusedIndex, 0, Math.Max(0, _tiles.Count - 1));
         UpdateWallColumns();
         ApplyWallAppearance();
         RefreshBorderChrome();
+        RefreshLabelControls();
         RenderTiles();
         return true;
     }
@@ -2002,9 +2159,16 @@ public sealed class MultiviewWindow : Window
             bodyContent.Children.Add(body);
         }
         // The name belongs to the picture, not the editor chrome: a director can hide it while
-        // editing and still see which camera or layout is under the cursor.
-        if (_showLabels && !string.IsNullOrWhiteSpace(TileLabel(tile)))
-            bodyContent.Children.Add(LabelPlate(TileLabel(tile)));
+        // editing and still see which camera or layout is under the cursor. While editing, the
+        // plate is always built (hidden when empty) so typing a custom name updates it in place.
+        Border? labelPlate = null;
+        TextBlock? labelText = null;
+        if (_showLabels && (editing || !string.IsNullOrWhiteSpace(TileLabel(tile))))
+        {
+            labelPlate = LabelPlate(TileLabel(tile), out labelText);
+            labelPlate.Visibility = string.IsNullOrWhiteSpace(TileLabel(tile)) ? Visibility.Collapsed : Visibility.Visible;
+            bodyContent.Children.Add(labelPlate);
+        }
         var bodyBorder = new Border
         {
             Height = editing ? 230 : double.NaN,
@@ -2051,6 +2215,11 @@ public sealed class MultiviewWindow : Window
             sizeRow.Children.Add(sizePicker);
             DockPanel.SetDock(sizeRow, Dock.Top);
             stack.Children.Add(sizeRow);
+            if (NameRow(tile, labelPlate, labelText) is { } nameRow)
+            {
+                DockPanel.SetDock(nameRow, Dock.Top);
+                stack.Children.Add(nameRow);
+            }
             // A camera carries no sound of its own, so its tile is where the director says which
             // microphone that picture listens to — the same link the wall's sound bar reads.
             if (MicrophoneRow(tile) is { } microphoneRow)
@@ -2143,6 +2312,46 @@ public sealed class MultiviewWindow : Window
         return border;
     }
 
+    /// <summary>Editor row for a tile's custom name plate. Empty keeps the source's own label;
+    /// typing updates the card preview in place instead of rebuilding the wall under the field.</summary>
+    FrameworkElement? NameRow(TileConfig tile, Border? labelPlate, TextBlock? labelText)
+    {
+        var box = new TextBox
+        {
+            Text = tile.Name ?? "",
+            FontSize = 11,
+            MinHeight = 26,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Custom name shown on this tile's name plate. Empty shows the source's own label."
+        };
+        box.TextChanged += (_, _) =>
+        {
+            if (_rendering) return;
+            tile.Name = NormalizeTileName(box.Text);
+            if (labelPlate is not null && labelText is not null)
+            {
+                var label = TileLabel(tile);
+                labelText.Text = label;
+                labelPlate.Visibility = string.IsNullOrWhiteSpace(label) ? Visibility.Collapsed : Visibility.Visible;
+            }
+            SaveTiles();
+        };
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            Keyboard.ClearFocus();
+        };
+        var row = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        row.Children.Add(new TextBlock
+        {
+            Text = "NAME", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        row.Children.Add(box);
+        return row;
+    }
+
     /// <summary>
     /// The microphone picker for one camera tile: every microphone in the library, plus the choice
     /// to leave the camera silent. It writes the camera's microphone link, so the tile's bar and the
@@ -2226,12 +2435,28 @@ public sealed class MultiviewWindow : Window
     /// <summary>A saved font source, trimmed: a family name or a file-backed font URI (longer than a
     /// plain name). Quotes and control characters are refused so a value can travel safely into the
     /// browser wall's stylesheet.</summary>
-    static string NormalizeFontName(string? text)
+    public static string NormalizeFontName(string? text)
     {
         var clean = (text ?? "").Trim();
         if (clean.Length == 0 || clean.Length > 512) return "";
         if (clean.Any(c => char.IsControl(c) || c is ';' or '"' or '\\' or '<' or '>')) return "";
         return clean;
+    }
+
+    /// <summary>Resolves a typed font name or picker label to a stored font source.</summary>
+    static string ResolveTypedFont(string? typed)
+    {
+        var clean = (typed ?? "").Trim();
+        if (clean.Length == 0) return "";
+        var byDisplay = FontCatalog.All.FirstOrDefault(choice =>
+            string.Equals(choice.ToString(), clean, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(choice.Label, clean, StringComparison.OrdinalIgnoreCase));
+        if (byDisplay is not null) return byDisplay.Source;
+        var family = FontCatalog.FamilyName(clean);
+        var imported = FontCatalog.All.FirstOrDefault(choice => choice.Imported
+            && string.Equals(choice.Label, family, StringComparison.OrdinalIgnoreCase));
+        if (imported is not null) return imported.Source;
+        return NormalizeFontName(clean);
     }
 
     /// <summary>A text tile sits on its chosen background, or solid black when none is set, so it
@@ -2826,20 +3051,6 @@ public sealed class MultiviewWindow : Window
             Text = savedFont.Length > 0 ? FontCatalog.ChoiceFor(savedFont).Label : "",
             ToolTip = "Font family for this text. Empty uses Segoe UI."
         };
-        string ResolveTypedFont(string? typed)
-        {
-            var clean = (typed ?? "").Trim();
-            if (clean.Length == 0) return "";
-            var byDisplay = FontCatalog.All.FirstOrDefault(choice =>
-                string.Equals(choice.ToString(), clean, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(choice.Label, clean, StringComparison.OrdinalIgnoreCase));
-            if (byDisplay is not null) return byDisplay.Source;
-            var family = FontCatalog.FamilyName(clean);
-            var imported = FontCatalog.All.FirstOrDefault(choice => choice.Imported
-                && string.Equals(choice.Label, family, StringComparison.OrdinalIgnoreCase));
-            if (imported is not null) return imported.Source;
-            return NormalizeFontName(clean);
-        }
         void ApplyFont()
         {
             if (_rendering) return;
@@ -2977,25 +3188,29 @@ public sealed class MultiviewWindow : Window
         return strip;
     }
 
-    static Border LabelPlate(string text)
+    Border LabelPlate(string text, out TextBlock labelText)
     {
+        labelText = new TextBlock
+        {
+            Text = text,
+            FontFamily = FontCatalog.Resolve(_labelFont),
+            FontSize = _labelSize,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.White,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 520
+        };
+        ThemeManager.SetSkipTheme(labelText, true);
         var plate = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Bottom,
             Background = new SolidColorBrush(Color.FromArgb(0xD8, 0, 0, 0)),
             CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(8, 3, 8, 3),
+            Padding = new Thickness(Math.Round(_labelSize * 0.45), Math.Round(_labelSize * 0.2),
+                Math.Round(_labelSize * 0.45), Math.Round(_labelSize * 0.2)),
             Margin = new Thickness(8),
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = 11,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 320
-            }
+            Child = labelText
         };
         // The name sits on the black picture, not on the operator theme, so keep it white in both
         // themes instead of letting the window-wide theme pass repaint it dark.
@@ -3005,6 +3220,7 @@ public sealed class MultiviewWindow : Window
 
     string TileLabel(TileConfig tile)
     {
+        if (!string.IsNullOrWhiteSpace(tile.Name)) return tile.Name.Trim();
         switch (tile.Kind)
         {
             case MultiviewSourceKind.ProgramPreview:

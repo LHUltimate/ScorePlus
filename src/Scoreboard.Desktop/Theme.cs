@@ -203,6 +203,12 @@ public sealed class UserPreferences
     /// <summary>Show the source name in each multiview tile's bottom corner.</summary>
     public bool MultiviewShowLabels { get; set; } = true;
 
+    /// <summary>Font family source for the multiview tile name labels; empty uses Segoe UI.</summary>
+    public string MultiviewLabelFont { get; set; } = "";
+
+    /// <summary>Size in pixels of the multiview tile name labels (8–72, default 22).</summary>
+    public double MultiviewLabelSize { get; set; } = 22;
+
     /// <summary>
     /// How many multiview tiles share a row. Zero sizes the wall automatically; 2 gives each
     /// source a quarter of the screen and 4 gives it a quarter of a quarter, which is how a
@@ -392,6 +398,8 @@ public sealed class UserPreferences
         QuickMediaPublish = QuickMediaPublish,
         LayoutResizeItems = LayoutResizeItems,
         MultiviewShowLabels = MultiviewShowLabels,
+        MultiviewLabelFont = MultiviewLabelFont,
+        MultiviewLabelSize = MultiviewLabelSize,
         MultiviewColumns = MultiviewColumns,
         MultiviewBorderThickness = MultiviewBorderThickness,
         MultiviewBorderColor = MultiviewBorderColor,
@@ -575,6 +583,8 @@ public static class PreferencesStore
         // Only the wall sizes the UI offers are legal: automatic, quarter screen, or a quarter of
         // a quarter. A hand-edited file cannot ask for a grid the window cannot draw.
         preferences.MultiviewColumns = preferences.MultiviewColumns is 2 or 4 ? preferences.MultiviewColumns : 0;
+        preferences.MultiviewLabelFont ??= "";
+        preferences.MultiviewLabelSize = MultiviewWindow.NormalizeLabelSize(preferences.MultiviewLabelSize);
         preferences.MultiviewBorderThickness = MultiviewWindow.NormalizeBorderThickness(preferences.MultiviewBorderThickness);
         preferences.MultiviewBorderColor = MultiviewWindow.NormalizeBorderColor(preferences.MultiviewBorderColor);
         preferences.MultiviewBorderImagePath = MultiviewWindow.NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);

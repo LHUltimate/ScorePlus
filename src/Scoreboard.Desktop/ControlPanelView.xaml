@@ -61,7 +61,7 @@
       <Setter Property="ToolTip" Value="Team name — press Enter or click away to save"/>
     </Style>
     <Style x:Key="ClockBox" TargetType="TextBox">
-      <Setter Property="FontFamily" Value="Consolas"/>
+      <!-- Same family as the score, down & distance and custom value readouts. -->
       <Setter Property="FontSize" Value="23"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Padding" Value="2"/>

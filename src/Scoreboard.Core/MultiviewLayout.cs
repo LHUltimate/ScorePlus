@@ -8,6 +8,8 @@ namespace Scoreboard.Core;
 public sealed class MultiviewLayoutTile
 {
     public string Source { get; set; } = "blank";
+    /// <summary>Custom name shown on this tile's name plate. Empty uses the source's own label.</summary>
+    public string Name { get; set; } = "";
     public string DisplayId { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public string LayoutId { get; set; } = "";
@@ -59,6 +61,10 @@ public sealed class MultiviewLayoutDocument
     public string? BorderColor { get; set; }
     /// <summary>Optional photo behind the tiles that shows through the gaps; null keeps the current wall's choice.</summary>
     public string? BorderImagePath { get; set; }
+    /// <summary>Font family source for the tile name labels; null keeps the current wall's choice.</summary>
+    public string? LabelFont { get; set; }
+    /// <summary>Name-label size in pixels (8–72); null keeps the current wall's choice.</summary>
+    public double? LabelSize { get; set; }
     public List<MultiviewLayoutTile> Tiles { get; set; } = [];
 }
 
@@ -93,10 +99,13 @@ public static class MultiviewLayoutFiles
             foreach (var tile in document.Tiles)
             {
                 if (tile is null) continue;
+                tile.Name ??= "";
                 tile.Text ??= "";
                 tile.TextTimecodeFormat = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
                 if (tile.TextReplayFill is < 0 or > 11) tile.TextReplayFill = -1;
             }
+            if (document.LabelSize is double labelSize)
+                document.LabelSize = double.IsFinite(labelSize) && labelSize > 0 ? Math.Clamp(labelSize, 8, 72) : 22;
             return document;
         }
         catch { return null; }

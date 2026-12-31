@@ -44,7 +44,7 @@ public static class CameraWallPage
         .tile.text{display:flex;align-items:center;justify-content:center;padding:10px;text-align:center;white-space:pre-wrap;line-height:1.1;overflow:hidden;background:#000000}
         .tile.text .texttile{white-space:pre-wrap;line-height:1.1;max-width:100%;max-height:100%;overflow:hidden}
         .tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
-        .name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 8px;border-radius:5px;background:rgba(0,0,0,.8);font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 8px;border-radius:5px;background:rgba(0,0,0,.8);font-size:22px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);text-align:center;padding:30px}
         #bigview{display:none;height:100%;grid-template-rows:minmax(0,1fr) auto}
         #bigview.open{display:grid}
@@ -102,6 +102,7 @@ public static class CameraWallPage
           function cssColor(value,fallback){var h=String(value||'').trim();if(!/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(h))return fallback;if(h.length===9){var a=parseInt(h.substring(1,3),16)/255,r=parseInt(h.substring(3,5),16),g=parseInt(h.substring(5,7),16),b=parseInt(h.substring(7,9),16);return 'rgba('+r+','+g+','+b+','+a.toFixed(3)+')';}return h;}
           // Only a family name reaches CSS: a stored file-backed font source is reduced to its family.
           function fontCss(name){var raw=String(name||'');var hash=raw.lastIndexOf('#');if(hash>=0&&hash<raw.length-1)raw=raw.substring(hash+1);else if(/^file:/i.test(raw.trim()))raw='';var clean=raw.replace(/[\r\n;"\\<>]/g,'').trim();return clean?('"'+clean+'",Segoe UI,Arial,sans-serif'):'';}
+          function tileName(item){var custom=String((item&&item.name)||'').trim();if(custom)return custom;return item&&item.kind!=='text'?(item.label||''):'';}
           function isBottomText(item){return !!item&&item.kind==='text'&&item.textBottom===true;}
           // How many columns the wall grid really has at this width, so the bottom banner wraps
           // exactly like the desktop wall (same count as the grid tracks).
@@ -231,7 +232,9 @@ public static class CameraWallPage
             var items=useTiles()?state.tiles:state.cameras.map(function(c){return {kind:'camera',label:c.label,camera:c.index};});
             var gridItems=items.filter(function(item){return !isBottomText(item);});
             var bannerItems=items.filter(isBottomText);
-            var sig=items.map(function(item){return item.kind+'|'+item.label+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0')+'|'+(item.textTimecode?'1':'0')+'|'+(item.textTimecodeFormat||'')+'|'+(item.showTimecode?'1':'0')+'|'+(item.textReplayFill==null?'':item.textReplayFill);}).join('~');
+            var labelFont=fontCss(state.multiviewLabelFont), labelSize=Number(state.multiviewLabelSize);
+            if(!isFinite(labelSize)||labelSize<=0)labelSize=22;
+            var sig=String(labelFont)+'|'+labelSize+'|'+items.map(function(item){return item.kind+'|'+item.label+'|'+(item.name||'')+'|'+(item.camera==null?'':item.camera)+'|'+(item.display||'')+'|'+(item.layout||'')+'|'+(item.text||'')+'|'+(item.textColor||'')+'|'+(item.textSize||0)+'|'+(item.textBold?'1':'0')+'|'+(item.textBackground||'')+'|'+(item.textFont||'')+'|'+(item.textBottom?'1':'0')+'|'+(item.textTimecode?'1':'0')+'|'+(item.textTimecodeFormat||'')+'|'+(item.showTimecode?'1':'0')+'|'+(item.textReplayFill==null?'':item.textReplayFill);}).join('~');
             if(sig!==signature||wall.children.length!==gridItems.length||banner.children.length!==bannerItems.length){signature=sig;wall.innerHTML='';banner.innerHTML='';imageNodes={};
               if(!gridItems.length&&!bannerItems.length){wall.innerHTML='<div class="empty">No cameras or layout tiles.<br>Add them in the ScorePlus Media tab or Multiview editor.</div>';}
               gridItems.forEach(function(item){
@@ -247,7 +250,7 @@ public static class CameraWallPage
                 }
                 if(!isText&&item.kind!=='blank'&&!isFillSource(item.kind)){img=document.createElement('img');img.alt=item.label||'';incoming=document.createElement('img');incoming.alt='';incoming.style.display='none';tile.appendChild(img);tile.appendChild(incoming);}
                 if(!isText&&isFillSource(item.kind)){tile.classList.add('blank');var fillHint=document.createElement('div');fillHint.className='empty';fillHint.textContent=item.label||'Fill preview';tile.appendChild(fillHint);}
-                var name=document.createElement('div');name.className='name';name.textContent=item.kind==='text'?'':(item.label||'');tile.appendChild(name);
+                var name=document.createElement('div');name.className='name';name.textContent=tileName(item);name.style.fontSize=labelSize+'px';if(labelFont)name.style.fontFamily=labelFont;tile.appendChild(name);
                 tile.addEventListener('click',function(){
                   if(useTiles()){tileIndex=index;renderWall();}
                   else act({a:'select',index:item.camera});
@@ -271,7 +274,7 @@ public static class CameraWallPage
             items.forEach(function(item,index){
               var node=imageNodes[index];if(!node)return;
               node.tile.classList.toggle('selected',useTiles()?index===tileIndex:item.camera===state.selected);
-              node.name.style.display=labelVisible()&&item.label&&item.kind!=='text'?'block':'none';
+              node.name.style.display=labelVisible()&&tileName(item)?'block':'none';
               if(node.imgs&&node.imgs.length&&item.kind!=='blank'){
                 var next=imageFor(item);
                 if(node.src!==next){
@@ -294,7 +297,10 @@ public static class CameraWallPage
             if(!expanded)return;
             var item=useTiles()?(state.tiles[tileIndex]||null):null;
             var camera=state.cameras.find(function(x){return x.index===state.selected;})||null;
-            bigname.textContent=item?item.label:(camera?camera.label:'No camera');bigname.style.display=labelVisible()?'block':'none';
+            var bigLabel=item?tileName(item):(camera?camera.label:'No camera');
+            bigname.textContent=bigLabel;bigname.style.display=labelVisible()&&bigLabel?'block':'none';
+            var bigLabelSize=Number(state.multiviewLabelSize);if(!isFinite(bigLabelSize)||bigLabelSize<=0)bigLabelSize=22;
+            bigname.style.fontSize=bigLabelSize+'px';var bigLabelFont=fontCss(state.multiviewLabelFont);if(bigLabelFont)bigname.style.fontFamily=bigLabelFont;
             var src=item?imageFor(item,true):(camera?frame(camera.index,supportsReplay,cameraVersion(camera.index)):'');
             if(item&&item.kind==='text'){
               bigimg.style.display='none';

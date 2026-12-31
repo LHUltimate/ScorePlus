@@ -199,7 +199,7 @@ public partial class ControlPanelView : UserControl
         var caption = new TextBlock { Text = "QUARTER", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         caption.Style = (Style)FindResource("Caption");
         grid.Children.Add(caption);
-        _quarterValue.FontFamily = new FontFamily("Consolas");
+        // Keep the default panel font (Segoe UI), the same as the score and value readouts.
         _quarterValue.FontSize = 22;
         _quarterValue.FontWeight = FontWeights.Bold;
         _quarterValue.TextAlignment = TextAlignment.Center;

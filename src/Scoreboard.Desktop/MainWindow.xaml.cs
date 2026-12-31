@@ -453,6 +453,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                         {
                             kind = tile.Kind,
                             label = tile.Label,
+                            name = tile.Name,
                             display = tile.DisplayId,
                             layout = tile.LayoutId,
                             camera = tile.CameraIndex,
@@ -471,6 +472,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 // The multiview border look travels with the wall state so the browser wall matches
                 // the desktop: gap thickness, colour behind the tiles, and a local photo as a data URL.
+                node["multiviewLabelFont"] = MultiviewWindow.NormalizeFontName(FontCatalog.FamilyName(_preferences.MultiviewLabelFont));
+                node["multiviewLabelSize"] = MultiviewWindow.NormalizeLabelSize(_preferences.MultiviewLabelSize);
                 node["multiviewBorderThickness"] = MultiviewWindow.NormalizeBorderThickness(_preferences.MultiviewBorderThickness);
                 node["multiviewBorderColor"] = MultiviewWindow.NormalizeBorderColor(_preferences.MultiviewBorderColor);
                 node["multiviewBorderImage"] = MultiviewWindow.BorderPhotoDataUrl(_preferences.MultiviewBorderImagePath);
