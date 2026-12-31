@@ -2257,7 +2257,7 @@ public partial class ScorebugEditorWindow : Window
             +$"{item.IconFillColor}:{item.IconFillSource}:{item.IconBorderThickness}:{item.IconBorderColor}:{item.IconBackground}:{item.IconOpacity}:{item.IconUsedColor}:{item.GameClockLeadingZero}:{item.ClockDecimals}:"
             +$"{item.Animation}:{item.MotionAnimation?.Id}:{item.MotionTransition?.Id}:{item.TransitionShrink}:{item.TransitionJumpHeight}:{item.TransitionJumpDirection}:"
             +$"{item.Shape}:{item.CornerRadius}:{item.Visible}:{item.LogoSide}:{item.ImagePath}:"
-            +$"{item.NestedLayoutId}:{item.NestedPreserveAspect}"));
+            +$"{item.NestedLayoutId}:{item.NestedPreserveAspect}:{item.NestedCropLeft:0.####}:{item.NestedCropTop:0.####}:{item.NestedCropRight:0.####}:{item.NestedCropBottom:0.####}"));
 
     /// <summary>Fills the display picker from the catalog without treating the sync as a choice.</summary>
     void SyncDisplayPicker()
@@ -2922,7 +2922,7 @@ public partial class ScorebugEditorWindow : Window
     {
         _loading=true;
         var e=Selected; var has=e is not null;
-        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,TextScaleXInput,TextScaleYInput,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,GameClockFinalInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconGapInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,TickerInput,TickerSpeedInput,TickerReverseInput})
+        foreach(var control in new Control[]{NameInput,ContentInput,XInput,YInput,WidthInput,HeightInput,FontInput,FontInputSize,TextScaleXInput,TextScaleYInput,RotationInput,ColorInput,BackgroundInput,BorderWidthInput,BorderColorInput,BorderSourceInput,AnimationInput,TransitionInput,TransitionSpeedInput,ShapeInput,RoundedCornersInput,RoundTopLeftInput,RoundTopRightInput,RoundBottomRightInput,RoundBottomLeftInput,CornerRadiusInput,VisibleInput,TransparentBackgroundInput,MediaTagInput,PeriodFormatInput,PeriodLowercaseInput,TimecodeFormatInput,GameClockFinalInput,RecordDivisionInput,        DownCapsInput,PlayClockColonInput,PlayClockLeadingZeroInput,GameClockLeadingZeroInput,ClockDecimalsInput,IconInput,IconCustomInput,IconTokenInput,IconOffsetXInput,IconOffsetYInput,IconColorInput,IconVisitorsInput,IconFlipInput,IconRotationInput,IconScaleInput,IconGapInput,IconVerticalInput,IconRoundedInput,IconTimeoutFromRightInput,IconFillInput,IconFillSourceInput,IconBorderWidthInput,IconBorderColorInput,IconBackgroundInput,IconUsedColorInput,IconOpacitySlider,TransitionShrinkInput,TransitionHoldInput,TransitionJumpHeightInput,TransitionJumpDirectionInput,ForegroundSourceInput,BackgroundSourceInput,LogoInput,PlayerPhotoSideInput,BoldInput,ItalicInput,UnderlineInput,StrikeInput,PreserveAspectInput,AspectInput,VideoCropLeftInput,VideoCropTopInput,VideoCropRightInput,VideoCropBottomInput,ChromaKeyInput,ChromaKeyToleranceInput,AudioDeviceInput,GradientInput,GradientSourceInput,GradientColorInput,GradientAngleInput,OpacitySlider,TextOpacitySlider,BackgroundOpacitySlider,BorderOpacitySlider,TextShadowInput,TextShadowColorInput,TextShadowOffsetInput,TextShadowSoftnessInput,TextShadowAngleInput,TextAlignInput,NestedLayoutInput,NestedAspectInput,NestedTransparentInput,NestedCropLeftInput,NestedCropTopInput,NestedCropRightInput,NestedCropBottomInput,TickerInput,TickerSpeedInput,TickerReverseInput})
             control.IsEnabled=has;
         if(has)
         {
@@ -2988,6 +2988,7 @@ public partial class ScorebugEditorWindow : Window
             RoundBottomLeftInput.IsChecked=radiusActive&&e.RoundBottomLeft;
             CornerRadiusInput.Text=Math.Clamp(e.CornerRadius,0,200).ToString("0.#");
             VisibleInput.IsChecked=e.Visible; TransparentBackgroundInput.IsChecked=e.TransparentBackground;
+            NestedTransparentInput.IsChecked=e.TransparentBackground;
             MediaTagInput.Text=e.MediaTag;
             VideoTagHintText.Text=VideoTagHint();
             PreserveAspectInput.IsChecked=e.PreserveVideoAspect;
@@ -3041,6 +3042,10 @@ public partial class ScorebugEditorWindow : Window
             TickerSpeedInput.Text=e.TickerSpeed.ToString("0.#");
             TickerReverseInput.IsChecked=e.TickerReverse;
             NestedAspectInput.IsChecked=e.NestedPreserveAspect;
+            NestedCropLeftInput.Text=(Math.Clamp(e.NestedCropLeft,0,0.49)*100).ToString("0.#");
+            NestedCropTopInput.Text=(Math.Clamp(e.NestedCropTop,0,0.49)*100).ToString("0.#");
+            NestedCropRightInput.Text=(Math.Clamp(e.NestedCropRight,0,0.49)*100).ToString("0.#");
+            NestedCropBottomInput.Text=(Math.Clamp(e.NestedCropBottom,0,0.49)*100).ToString("0.#");
             RefreshNestedLayoutChoices();
             var source=_catalog.FindLayout(e.NestedLayoutId);
             NestedLayoutHint.Text=source is null
@@ -3363,6 +3368,25 @@ public partial class ScorebugEditorWindow : Window
             &&(sender==BackgroundInput||sender==GradientColorInput||sender==BackgroundSourceInput||sender==GradientSourceInput
                ||(sender==GradientInput&&GradientInput.IsChecked==true)))
             TransparentBackgroundInput.IsChecked=false;
+        // The LIVE LAYOUT section carries the same transparent switch for a layout object: keep
+        // both checkboxes on one model flag so either one edits TransparentBackground.
+        if(NestedTransparentInput is not null&&TransparentBackgroundInput is not null)
+        {
+            var transparentOn=sender==NestedTransparentInput
+                ? NestedTransparentInput.IsChecked==true
+                : TransparentBackgroundInput.IsChecked==true;
+            if(TransparentBackgroundInput.IsChecked!=transparentOn||NestedTransparentInput.IsChecked!=transparentOn)
+            {
+                var wasLoading=_loading;
+                _loading=true;
+                try
+                {
+                    TransparentBackgroundInput.IsChecked=transparentOn;
+                    NestedTransparentInput.IsChecked=transparentOn;
+                }
+                finally { _loading=wasLoading; }
+            }
+        }
         // Typing a fixed color has to take the element off its palette slot, or the slot keeps
         // overriding the typed value and the change looks like it did nothing.
         if(sender==ColorInput&&(ForegroundSourceInput.SelectedItem as ColorSourceOption)?.Source!=ScorebugColorSource.Custom)ForegroundSourceInput.SelectedItem=ColorSources[0];
@@ -3595,6 +3619,16 @@ public partial class ScorebugEditorWindow : Window
         var cropBottom=Math.Clamp(cropBottomOk?cropBottomRaw/100:0,0,0.49);
         if(cropLeft+cropRight>0.9)cropRight=Math.Max(0,0.9-cropLeft);
         if(cropTop+cropBottom>0.9)cropBottom=Math.Max(0,0.9-cropTop);
+        var nestedCropLeftOk=double.TryParse(NestedCropLeftInput.Text,out var nestedCropLeftRaw);
+        var nestedCropTopOk=double.TryParse(NestedCropTopInput.Text,out var nestedCropTopRaw);
+        var nestedCropRightOk=double.TryParse(NestedCropRightInput.Text,out var nestedCropRightRaw);
+        var nestedCropBottomOk=double.TryParse(NestedCropBottomInput.Text,out var nestedCropBottomRaw);
+        var nestedCropLeft=Math.Clamp(nestedCropLeftOk?nestedCropLeftRaw/100:0,0,0.49);
+        var nestedCropTop=Math.Clamp(nestedCropTopOk?nestedCropTopRaw/100:0,0,0.49);
+        var nestedCropRight=Math.Clamp(nestedCropRightOk?nestedCropRightRaw/100:0,0,0.49);
+        var nestedCropBottom=Math.Clamp(nestedCropBottomOk?nestedCropBottomRaw/100:0,0,0.49);
+        if(nestedCropLeft+nestedCropRight>0.9)nestedCropRight=Math.Max(0,0.9-nestedCropLeft);
+        if(nestedCropTop+nestedCropBottom>0.9)nestedCropBottom=Math.Max(0,0.9-nestedCropTop);
         var chromaKey=ChromaKeyInput.Text.Trim();
         // Accept a bare hex string, the way an operator usually types one. The model always stores
         // a color the video surface can parse, and the save is immediate for this field.
@@ -3734,7 +3768,9 @@ public partial class ScorebugEditorWindow : Window
             &&(!shadowSoftnessOk||Math.Abs(item.TextShadowSoftness-shadowSoftness)<0.001)
             &&(!shadowAngleOk||Math.Abs(item.TextShadowAngle-shadowAngle)<0.001)
             &&(align is null||item.TextAlign==align)
-            &&item.NestedPreserveAspect==nestedAspect)return;
+            &&item.NestedPreserveAspect==nestedAspect
+            &&Math.Abs(item.NestedCropLeft-nestedCropLeft)<0.0001&&Math.Abs(item.NestedCropTop-nestedCropTop)<0.0001
+            &&Math.Abs(item.NestedCropRight-nestedCropRight)<0.0001&&Math.Abs(item.NestedCropBottom-nestedCropBottom)<0.0001)return;
         // Everything below follows the same rule: a group edit carries only what this panel edit
         // actually changed, measured against the element being edited.
         var groupEdits=new List<Action<ScorebugElement>>();
@@ -3783,6 +3819,9 @@ public partial class ScorebugEditorWindow : Window
         if(item.TickerReverse!=tickerReverse)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.TickerReverse=tickerReverse;});
         if(tickerSpeedOk&&Math.Abs(item.TickerSpeed-tickerSpeed)>0.001)Group(t=>{if(t.Kind==ScorebugElementKind.Text)t.TickerSpeed=tickerSpeed;});
         if(item.NestedPreserveAspect!=nestedAspect)Group(t=>{if(t.Kind==ScorebugElementKind.Layout)t.NestedPreserveAspect=nestedAspect;});
+        if(item.Kind==ScorebugElementKind.Layout&&(Math.Abs(item.NestedCropLeft-nestedCropLeft)>0.0001||Math.Abs(item.NestedCropTop-nestedCropTop)>0.0001
+            ||Math.Abs(item.NestedCropRight-nestedCropRight)>0.0001||Math.Abs(item.NestedCropBottom-nestedCropBottom)>0.0001))
+            Group(t=>{t.NestedCropLeft=nestedCropLeft;t.NestedCropTop=nestedCropTop;t.NestedCropRight=nestedCropRight;t.NestedCropBottom=nestedCropBottom;});
         if(item.TransparentBackground!=transparent)Group(t=>t.TransparentBackground=transparent);
         if(item.MediaTag!=mediaTag)Group(t=>{if(t.Kind==ScorebugElementKind.Video)t.MediaTag=mediaTag;});
         if(periodFormat is not null&&item.PeriodFormat!=periodFormat)Group(t=>t.PeriodFormat=periodFormat);
@@ -3937,7 +3976,12 @@ public partial class ScorebugEditorWindow : Window
                     target.RoundBottomLeft=roundBottomLeft;
                 }
                 target.Visible=visible; target.TransparentBackground=transparent;
-                if(target.Kind==ScorebugElementKind.Layout)target.NestedPreserveAspect=nestedAspect;
+                if(target.Kind==ScorebugElementKind.Layout)
+                {
+                    target.NestedPreserveAspect=nestedAspect;
+                    target.NestedCropLeft=nestedCropLeft;target.NestedCropTop=nestedCropTop;
+                    target.NestedCropRight=nestedCropRight;target.NestedCropBottom=nestedCropBottom;
+                }
                 if(target.Kind==ScorebugElementKind.Video)target.MediaTag=mediaTag;
                 if(periodFormat is not null||target.PeriodFormat is not null)target.PeriodFormat=periodFormat;
                 target.GameClockFinalStyle=gameClockFinal;

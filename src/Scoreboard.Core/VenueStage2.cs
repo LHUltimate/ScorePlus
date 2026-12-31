@@ -170,6 +170,165 @@ public static class VenueCanvasRules
         }
         return clean;
     }
+
+    /// <summary>
+    /// First enabled canvas bound to a venue channel, used by the channel output. A canvas on
+    /// the channel wins; otherwise a canvas with no channel but the channel's display is used.
+    /// </summary>
+    public static VenueCanvas? CanvasForChannel(VenueState? state, string? channelId)
+    {
+        var id = (channelId ?? "").Trim();
+        if (state?.Canvases is null || id.Length == 0) return null;
+        var direct = state.Canvases.FirstOrDefault(canvas => canvas is not null && canvas.Enabled
+            && string.Equals((canvas.ChannelId ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase));
+        if (direct is not null) return direct;
+        var channel = state.Channels?.FirstOrDefault(item => item is not null
+            && string.Equals((item.Id ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase));
+        var displayId = (channel?.DisplayId ?? "").Trim();
+        if (displayId.Length == 0) return null;
+        return state.Canvases.FirstOrDefault(canvas => canvas is not null && canvas.Enabled
+            && string.IsNullOrWhiteSpace(canvas.ChannelId)
+            && string.Equals((canvas.DisplayId ?? "").Trim(), displayId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>First enabled canvas that drives a display, either through its channel or directly.</summary>
+    public static VenueCanvas? CanvasForDisplay(VenueState? state, string? displayId)
+    {
+        var id = (displayId ?? "").Trim();
+        if (state?.Canvases is null || id.Length == 0) return null;
+        var channels = state.Channels ?? [];
+        foreach (var canvas in state.Canvases)
+        {
+            if (canvas is null || !canvas.Enabled) continue;
+            var channelId = (canvas.ChannelId ?? "").Trim();
+            if (channelId.Length == 0) continue;
+            var channel = channels.FirstOrDefault(item => item is not null
+                && string.Equals((item.Id ?? "").Trim(), channelId, StringComparison.OrdinalIgnoreCase));
+            if (channel is not null
+                && string.Equals((channel.DisplayId ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase))
+                return canvas;
+        }
+        return state.Canvases.FirstOrDefault(canvas => canvas is not null && canvas.Enabled
+            && string.Equals((canvas.DisplayId ?? "").Trim(), id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Compact change signature for a canvas, used by output windows to detect edits.</summary>
+    public static string Signature(VenueCanvas? canvas)
+    {
+        if (canvas is null) return "";
+        return string.Join("|",
+            canvas.Id ?? "", canvas.Name ?? "", canvas.ChannelId ?? "", canvas.DisplayId ?? "",
+            canvas.LayoutId ?? "",
+            canvas.WidthPx.ToString(CultureInfo.InvariantCulture),
+            canvas.HeightPx.ToString(CultureInfo.InvariantCulture),
+            canvas.Rotation.ToString(CultureInfo.InvariantCulture),
+            canvas.PixelAspect.ToString("0.###", CultureInfo.InvariantCulture),
+            canvas.TilesX.ToString(CultureInfo.InvariantCulture),
+            canvas.TilesY.ToString(CultureInfo.InvariantCulture),
+            canvas.Mapping.ToString(), canvas.Enabled ? "1" : "0");
+    }
+
+    /// <summary>
+    /// Maps a layout picture onto the canvas output. Placements live on the corrected unrotated
+    /// board (WidthPx*PixelAspect by HeightPx); the output scale then squeezes that board into the
+    /// final raster, and the rotation turns the board by 0, 90, 180 or 270 degrees.
+    /// </summary>
+    public static VenueCanvasMap Map(VenueCanvasGeometry? geometry, double layoutWidth, double layoutHeight)
+    {
+        var g = geometry ?? Geometry(null);
+        var rotated = g.Rotation is 90 or 270;
+        var correctedWidth = Math.Max(1, rotated ? g.SourceHeight : g.SourceWidth);
+        var correctedHeight = Math.Max(1, rotated ? g.SourceWidth : g.SourceHeight);
+        var outWidth = Math.Max(1, g.Width);
+        var outHeight = Math.Max(1, g.Height);
+        var frameWidth = rotated ? correctedHeight : correctedWidth;
+        var frameHeight = rotated ? correctedWidth : correctedHeight;
+        var lw = double.IsFinite(layoutWidth) && layoutWidth > 0.001 ? layoutWidth : 1920;
+        var lh = double.IsFinite(layoutHeight) && layoutHeight > 0.001 ? layoutHeight : 1080;
+        var placements = new List<VenueCanvasPlacement>();
+        var mapping = (g.Mapping ?? "Fill").Trim();
+        if (string.Equals(mapping, "Fit", StringComparison.OrdinalIgnoreCase))
+        {
+            var scale = Math.Min(correctedWidth / lw, correctedHeight / lh);
+            var width = lw * scale;
+            var height = lh * scale;
+            placements.Add(new VenueCanvasPlacement(
+                (correctedWidth - width) / 2, (correctedHeight - height) / 2, width, height,
+                0, 0, 1, 1));
+        }
+        else if (string.Equals(mapping, "Crop", StringComparison.OrdinalIgnoreCase))
+        {
+            // Cover the board with the layout, then cut the overflowing edges evenly.
+            var scale = Math.Max(correctedWidth / lw, correctedHeight / lh);
+            var fullWidth = lw * scale;
+            var fullHeight = lh * scale;
+            var visibleWidth = Math.Clamp(correctedWidth / fullWidth, 0.02, 1);
+            var visibleHeight = Math.Clamp(correctedHeight / fullHeight, 0.02, 1);
+            placements.Add(new VenueCanvasPlacement(0, 0, correctedWidth, correctedHeight,
+                (1 - visibleWidth) / 2, (1 - visibleHeight) / 2, visibleWidth, visibleHeight));
+        }
+        else if (string.Equals(mapping, "Tile", StringComparison.OrdinalIgnoreCase))
+        {
+            // Repeat along the long axis of the board, keeping the whole layout visible.
+            if (correctedWidth >= correctedHeight)
+            {
+                var scale = correctedHeight / lh;
+                var tileWidth = Math.Max(1, lw * scale);
+                var count = Math.Clamp((int)Math.Ceiling(correctedWidth / tileWidth - 0.0001), 1, 256);
+                for (var index = 0; index < count; index++)
+                    placements.Add(new VenueCanvasPlacement(index * tileWidth, 0, tileWidth, correctedHeight,
+                        0, 0, 1, 1));
+            }
+            else
+            {
+                var scale = correctedWidth / lw;
+                var tileHeight = Math.Max(1, lh * scale);
+                var count = Math.Clamp((int)Math.Ceiling(correctedHeight / tileHeight - 0.0001), 1, 256);
+                for (var index = 0; index < count; index++)
+                    placements.Add(new VenueCanvasPlacement(0, index * tileHeight, correctedWidth, tileHeight,
+                        0, 0, 1, 1));
+            }
+        }
+        else
+        {
+            // Fill (the default): stretch the layout across the whole corrected board.
+            placements.Add(new VenueCanvasPlacement(0, 0, correctedWidth, correctedHeight, 0, 0, 1, 1));
+        }
+        return new VenueCanvasMap
+        {
+            CorrectedWidth = correctedWidth,
+            CorrectedHeight = correctedHeight,
+            OutputWidth = outWidth,
+            OutputHeight = outHeight,
+            Rotation = g.Rotation,
+            OutputScaleX = (double)outWidth / frameWidth,
+            OutputScaleY = (double)outHeight / frameHeight,
+            Placements = placements
+        };
+    }
+}
+
+/// <summary>One copy of the layout picture placed on the corrected canvas board.</summary>
+public sealed record VenueCanvasPlacement(double X, double Y, double Width, double Height,
+    double SourceX, double SourceY, double SourceWidth, double SourceHeight);
+
+/// <summary>How a layout picture maps onto a canvas output: board size, rotation and copies.</summary>
+public sealed class VenueCanvasMap
+{
+    /// <summary>Unrotated corrected board size in square-pixel units (WidthPx*PixelAspect by HeightPx).</summary>
+    public double CorrectedWidth { get; set; } = 1;
+    public double CorrectedHeight { get; set; } = 1;
+    /// <summary>Final raster size in physical pixels, already swapped for 90/270 degree rotation.</summary>
+    public int OutputWidth { get; set; } = 1;
+    public int OutputHeight { get; set; } = 1;
+    public int Rotation { get; set; }
+    /// <summary>Scale from the rotated corrected frame into the output raster.</summary>
+    public double OutputScaleX { get; set; } = 1;
+    public double OutputScaleY { get; set; } = 1;
+    public List<VenueCanvasPlacement> Placements { get; set; } = [];
+
+    [JsonIgnore]
+    public string Summary => $"{OutputWidth}×{OutputHeight} · rot {Rotation}° · {Placements.Count} placement{(Placements.Count == 1 ? "" : "s")} · scale {OutputScaleX:0.##}/{OutputScaleY:0.##}";
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════

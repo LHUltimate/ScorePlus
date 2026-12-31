@@ -98,7 +98,8 @@ public sealed class ScorebugCanvasView : Grid
     // A silent monitor of the audience picture (not a preview), so it follows the on-air cue.
     readonly bool _onAirVideo;
     // A channel stream puts a camera behind the artwork; the layout's own backdrop would hide it.
-    readonly bool _transparentBackdrop;
+    // A transparent live-layout element also clears its nested layout's backdrop without a rebuild.
+    bool _transparentBackdrop;
     // A nested feed must follow every game value, not just the clocks a preview copies.
     readonly bool _liveValues;
     readonly bool _fillBox;
@@ -2194,6 +2195,20 @@ public sealed class ScorebugCanvasView : Grid
 
     /// <summary>Switches a nested feed between filling its box and keeping the source's shape.</summary>
     public void SetFill(bool fill)=>_viewbox.Stretch=fill?Stretch.Fill:Stretch.Uniform;
+
+    /// <summary>
+    /// Shows or hides this layout's own backdrop without rebuilding the artwork. A live-layout
+    /// element with a transparent background calls this so its source artwork sits directly on the
+    /// host layout instead of painting the source layout's background.
+    /// </summary>
+    public void SetTransparentBackdrop(bool transparent)
+    {
+        if(_disposed)return;
+        if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(()=>SetTransparentBackdrop(transparent)));return;}
+        if(_transparentBackdrop==transparent)return;
+        _transparentBackdrop=transparent;
+        _backdrop.Background=_transparentBackdrop?Brushes.Transparent:ScorebugRender.ParseBrush(Layout.Background);
+    }
 
     /// <summary>
     /// Prints the newest values at once, skipping the switch delay. Used when the delay itself is

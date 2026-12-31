@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -30,6 +31,7 @@ public sealed class NodeWindow : Window
     readonly Stopwatch _frameClock = Stopwatch.StartNew();
     readonly Stopwatch _projectionClock = Stopwatch.StartNew();
     ScorebugCanvasView? _view;
+    VenueCanvasPresenter? _presenter;
     ScorebugCatalog? _viewCatalog;
     long _frameCount;
 
@@ -94,6 +96,8 @@ public sealed class NodeWindow : Window
         {
             CompositionTarget.Rendering -= Rendering;
             _agent.OutputChanged -= AgentOutputChanged;
+            _presenter?.Dispose();
+            _presenter = null;
             _view?.Dispose();
             _view = null;
         };
@@ -107,8 +111,28 @@ public sealed class NodeWindow : Window
         ApplyOutput();
     }
 
+    /// <summary>
+    /// The venue canvas for this node's display, from the venue.json carried in the last content
+    /// package. A missing file or canvas keeps the plain display output.
+    /// </summary>
+    VenueCanvasGeometry? NodeCanvasGeometry(string displayId)
+    {
+        try
+        {
+            var folder = _agent.Options.DataDirectory ?? AppPaths.Combine("node");
+            var path = Path.Combine(folder, "venue.json");
+            if (!File.Exists(path)) return null;
+            var store = VenueStore.Load(path);
+            var canvas = VenueCanvasRules.CanvasForDisplay(store.State, displayId);
+            return canvas is null ? null : VenueCanvasRules.Geometry(canvas);
+        }
+        catch { return null; }
+    }
+
     void BuildView()
     {
+        _presenter?.Dispose();
+        _presenter = null;
         _view?.Dispose();
         _viewCatalog = _agent.Catalog;
         _view = new ScorebugCanvasView(_agent.Catalog, _agent.Engine,
@@ -120,7 +144,11 @@ public sealed class NodeWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
-        _host.Content = _view;
+        var view = _view;
+        _presenter = new VenueCanvasPresenter(view,
+            () => { var l = view.Layout; return new Size(l.Width, l.Height); },
+            NodeCanvasGeometry(_agent.NodeDisplayId));
+        _host.Content = _presenter;
         ApplyOutput();
     }
 
@@ -154,6 +182,8 @@ public sealed class NodeWindow : Window
         // UI thread's critical path. The test pattern is captured by the same refresh.
         if (_projectionClock.Elapsed.TotalMilliseconds >= 33)
         {
+            // Keep the canvas frame current before the projection captures the stage.
+            _presenter?.Refresh();
             _projection.Refresh();
             _projectionClock.Restart();
         }

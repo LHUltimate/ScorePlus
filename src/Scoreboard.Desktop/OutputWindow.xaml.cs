@@ -24,6 +24,9 @@ public partial class OutputWindow : Window
     readonly string _displayId;
     readonly AnnotationBoard _annotationBoard;
     readonly MediaPlayback? _playback;
+    readonly VenueStore? _venue;
+    readonly string? _channelId;
+    readonly VenueCanvasPresenter _canvasPresenter;
     string _broadcastTheme;
     // Annotation tools live above the graphic, so a pen stroke never edits or moves the layout.
     // Camera Switch can send one camera straight to this display. The picture sits above the
@@ -91,10 +94,12 @@ public partial class OutputWindow : Window
 
     /// <summary>True while the picked tool fills an area instead of drawing a line.</summary>
     bool IsAreaTool => _annotationMode is AnnotationToolMode.Wedge or AnnotationToolMode.Spot;
-    public OutputWindow(GameEngine engine, ScorebugCatalog catalog,string broadcastTheme="Dark",MediaPlayback? playback=null,string? displayId=null, AutomationRuntime? automation=null, bool annotations=false, AnnotationBoard? annotationBoard=null)
+    public OutputWindow(GameEngine engine, ScorebugCatalog catalog,string broadcastTheme="Dark",MediaPlayback? playback=null,string? displayId=null, AutomationRuntime? automation=null, bool annotations=false, AnnotationBoard? annotationBoard=null, VenueStore? venue=null, string? channelId=null)
     {
         InitializeComponent(); _broadcastTheme=broadcastTheme; _engine = engine; _catalog=catalog; _playback = playback; _displayState=engine.CloneState();
         _displayId=(catalog.FindDisplay(displayId)??catalog.Displays[0]).Id;
+        _venue = venue;
+        _channelId = string.IsNullOrWhiteSpace(channelId) ? null : channelId.Trim();
         var saved = PreferencesStore.Load();
         PenShadowSettings.Apply(saved);
         _annotationWidth = Math.Clamp(double.IsFinite(saved.AnnotationWidth) ? saved.AnnotationWidth : 3, 1, 24);
@@ -102,7 +107,17 @@ public partial class OutputWindow : Window
         Title = $"ScorePlus — {DisplayName} Audience Output";
         // The audience only ever sees the layout that was published, never the one being designed.
         _scorebugView=new ScorebugCanvasView(catalog,engine,()=>_displayState,playback,muteVideo:false,layoutProvider:()=>_catalog.PublishedCompositeOf(_displayId),displayId:_displayId,automation:automation);
-        ScorebugHost.Children.Add(_scorebugView); _engine.Changed+=Update; _catalog.Changed+=CatalogChanged; Update();
+        // The venue canvas wraps the live view so rotation, pixel aspect, size, tiles and mapping
+        // reach the real output picture; with no canvas it is plain pass-through.
+        var canvas = ResolveVenueCanvas();
+        _canvasPresenter = new VenueCanvasPresenter(_scorebugView, () =>
+        {
+            var layout = _scorebugView.Layout;
+            return new Size(Math.Max(1, layout.Width), Math.Max(1, layout.Height));
+        }, canvas is null ? null : VenueCanvasRules.Geometry(canvas));
+        ScorebugHost.Children.Add(_canvasPresenter);
+        if (_venue is not null) _venue.Saved += VenueCanvasChanged;
+        _engine.Changed+=Update; _catalog.Changed+=CatalogChanged; Update();
         BuildRoutedCameraLayer();
         BuildClipAnnotationLayer();
         ApplyRoutedCamera();
@@ -115,6 +130,8 @@ public partial class OutputWindow : Window
             CameraRouting.Changed -= ApplyRoutedCamera;
             if (_playback is not null) _playback.Changed -= PlaybackChanged;
             PreviewSync.Changed -= SharedPreviewChanged;
+            if (_venue is not null) _venue.Saved -= VenueCanvasChanged;
+            _canvasPresenter.Dispose();
             _clipAnnotationTimer?.Stop();
             _catalog.Changed -= CatalogChanged;
             _engine.Changed -= Update;
@@ -122,6 +139,36 @@ public partial class OutputWindow : Window
         };
         BuildAnnotationLayer();
         if(annotations)OpenAnnotationTools();
+    }
+
+    /// <summary>The enabled venue canvas that shapes this output, if any.</summary>
+    VenueCanvas? ResolveVenueCanvas()
+    {
+        if (_venue is null) return null;
+        return !string.IsNullOrWhiteSpace(_channelId)
+            ? VenueCanvasRules.CanvasForChannel(_venue.State, _channelId)
+            : VenueCanvasRules.CanvasForDisplay(_venue.State, _displayId);
+    }
+
+    /// <summary>Re-reads the venue canvas and applies its geometry to the output picture.</summary>
+    public void ApplyVenueCanvas()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(ApplyVenueCanvas)); return; }
+        var canvas = ResolveVenueCanvas();
+        _canvasPresenter.SetGeometry(canvas is null ? null : VenueCanvasRules.Geometry(canvas));
+        if (IsLoaded && RasterSizeChanged()) FitToDisplayRaster(force: true);
+    }
+
+    void VenueCanvasChanged() => ApplyVenueCanvas();
+
+    /// <summary>The real pixel raster this window fits: the canvas output when a canvas is bound.</summary>
+    (int Width, int Height) OutputRasterSize()
+    {
+        if (_canvasPresenter.HasCanvas)
+            return (_canvasPresenter.OutputPixelWidth, _canvasPresenter.OutputPixelHeight);
+        var display=_catalog.FindDisplay(_displayId);
+        var layout=_catalog.PublishedCompositeOf(_displayId);
+        return BroadcastStandards.FrameSize(display?.Broadcast,layout);
     }
 
     /// <summary>The display this window shows.</summary>
@@ -143,6 +190,7 @@ public partial class OutputWindow : Window
         _annotationBoard.Open();
         _annotationLayer.Visibility = Visibility.Visible;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Visible;
+        SetPictureInset(true);
         SetAnnotationTool(highlighter: false);
         SyncAnnotationWidthBox();
         SyncAnnotationFadePicker();
@@ -161,9 +209,14 @@ public partial class OutputWindow : Window
         if (_annotationLayer is null) return;
         _annotationLayer.Visibility = Visibility.Visible;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Collapsed;
+        SetPictureInset(false);
         SyncAnnotationEffects();
         UpdateAnnotationTitle();
     }
+
+    /// <summary>Insets the display box while the drawing tools are open so the picture sits smaller above the bigger bar.</summary>
+    void SetPictureInset(bool toolsOpen) =>
+        PictureHost.Margin = toolsOpen ? new Thickness(18, 14, 18, 10) : new Thickness(0);
 
     public void CloseAnnotationTools()
     {
@@ -177,6 +230,7 @@ public partial class OutputWindow : Window
     {
         if (_annotationLayer is not null) _annotationLayer.Visibility = Visibility.Collapsed;
         if (_annotationToolbar is not null) _annotationToolbar.Visibility = Visibility.Collapsed;
+        SetPictureInset(false);
         ClearAnnotationsImmediately();
         SyncAnnotationEffects();
         UpdateAnnotationTitle();
@@ -441,13 +495,14 @@ public partial class OutputWindow : Window
             Visibility = Visibility.Collapsed,
             Background = new SolidColorBrush(Color.FromArgb(232, 15, 24, 34)),
             BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
-            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderThickness = new Thickness(0, 2, 0, 0),
             CornerRadius = new CornerRadius(0),
-            Padding = new Thickness(7, 5, 8, 5),
+            // A taller, roomier bar under the display so every tool is easy to see and press.
+            Padding = new Thickness(12, 10, 12, 10),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             // The drawing tools live in their own row below the picture, so opening the pen never
             // covers any part of the audience display.
-            VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0)
         };
         _annotationToolbar = bar;
@@ -459,7 +514,7 @@ public partial class OutputWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center
         };
         bar.Child = panel;
-        bar.SizeChanged += (_, _) => panel.MaxWidth = Math.Max(320, bar.ActualWidth - 32);
+        bar.SizeChanged += (_, _) => panel.MaxWidth = Math.Max(320, bar.ActualWidth - 40);
         _penToolButton = ToolbarButton("Pen", (_, _) => SetAnnotationTool(highlighter: false), "Freehand pen");
         _highlighterToolButton = ToolbarButton("Highlighter", (_, _) => SetAnnotationTool(highlighter: true), "Wide see-through highlighter");
         _lineToolButton = ToolbarButton("Line", (_, _) => SetAnnotationShape(AnnotationToolMode.Line), "Straight line");
@@ -484,7 +539,7 @@ public partial class OutputWindow : Window
         var color = ToolbarButton("Color", (_, _) => ChooseAnnotationColor());
         _annotationColorSwatch = new Border
         {
-            Width = 16, Height = 16, CornerRadius = new CornerRadius(8),
+            Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(_annotationColor),
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 3, 0)
         };
@@ -500,9 +555,9 @@ public partial class OutputWindow : Window
         _annotationWidthBox = new TextBox
         {
             Text = _annotationWidth.ToString("0.#", CultureInfo.InvariantCulture),
-            Width = 50, MinWidth = 50, MaxWidth = 50, Height = 32,
-            FontSize = 13, Padding = new Thickness(2, 0, 2, 0),
-            Margin = new Thickness(2, 0, 2, 0), TextAlignment = TextAlignment.Center,
+            Width = 60, MinWidth = 60, MaxWidth = 60, Height = 40,
+            FontSize = 15, Padding = new Thickness(2, 0, 2, 0),
+            Margin = new Thickness(3, 3, 3, 3), TextAlignment = TextAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Background = new SolidColorBrush(Color.FromRgb(11, 17, 24)),
             Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
@@ -535,7 +590,7 @@ public partial class OutputWindow : Window
         panel.Children.Add(_annotationShadowButton);
         _annotationShadowSwatch = new Border
         {
-            Width = 16, Height = 16, CornerRadius = new CornerRadius(8),
+            Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(PenShadowSettings.Color),
             BorderBrush = new SolidColorBrush(Color.FromRgb(147, 160, 178)), BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 3, 0)
@@ -551,14 +606,14 @@ public partial class OutputWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = "Shadow size", Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
-            FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 4, 0)
+            FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 4, 0)
         });
         _annotationShadowSizeBox = new TextBox
         {
             Text = PenShadowSettings.Size.ToString("0.#", CultureInfo.InvariantCulture),
-            Width = 42, MinWidth = 42, MaxWidth = 42, Height = 32,
-            FontSize = 13, Padding = new Thickness(2, 0, 2, 0),
-            Margin = new Thickness(2, 0, 2, 0), TextAlignment = TextAlignment.Center,
+            Width = 50, MinWidth = 50, MaxWidth = 50, Height = 40,
+            FontSize = 15, Padding = new Thickness(2, 0, 2, 0),
+            Margin = new Thickness(3, 3, 3, 3), TextAlignment = TextAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Background = new SolidColorBrush(Color.FromRgb(11, 17, 24)),
             Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
@@ -585,12 +640,12 @@ public partial class OutputWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = "Fade", Foreground = new SolidColorBrush(Color.FromRgb(147, 160, 178)),
-            FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 4, 0)
+            FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 4, 0)
         });
         _annotationFadePicker = new ComboBox
         {
-            Width = 92, Height = 32, MinHeight = 32, FontSize = 11,
-            Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(2, 0, 2, 0),
+            Width = 106, Height = 40, MinHeight = 40, FontSize = 13,
+            Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(3, 3, 3, 3),
             VerticalContentAlignment = VerticalAlignment.Center,
             ItemsSource = new[] { "0.5 s", "1 s", "1.5 s", "2 s", "3 s", "5 s", "10 s", "Permanent" },
             SelectedItem = FadeLabel(_annotationBoard.Hold),
@@ -609,7 +664,19 @@ public partial class OutputWindow : Window
         panel.Children.Add(_annotationFadePicker);
         panel.Children.Add(ToolbarSeparator());
         panel.Children.Add(ToolbarButton("Undo", (_, _) => UndoAnnotation()));
-        panel.Children.Add(ToolbarButton("Clear", (_, _) => ClearAnnotations()));
+        // Clear is the button an operator reaches for in a hurry: red, bold and larger than the tools.
+        var clearButton = ToolbarButton("Clear", (_, _) => ClearAnnotations(), "Clear all marks on every output");
+        clearButton.MinWidth = 120;
+        clearButton.MinHeight = 46;
+        clearButton.FontSize = 16;
+        clearButton.FontWeight = FontWeights.Bold;
+        clearButton.Padding = new Thickness(20, 6, 20, 6);
+        clearButton.Margin = new Thickness(8, 3, 3, 3);
+        clearButton.Background = new SolidColorBrush(Color.FromRgb(0xB5, 0x2B, 0x32));
+        clearButton.BorderBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x7A, 0x7A));
+        clearButton.BorderThickness = new Thickness(2);
+        clearButton.Foreground = Brushes.White;
+        panel.Children.Add(clearButton);
         // No Done button: the draw tools close with Escape or the window's close box, which is the
         // usual way out of a full-screen overlay and keeps the bar clear of a stray click.
 
@@ -637,9 +704,9 @@ public partial class OutputWindow : Window
         var button = new Button
         {
             ToolTip = tip,
-            Content = text, FontSize = 13, FontWeight = FontWeights.SemiBold,
-            MinWidth = 38, MinHeight = 34, Padding = new Thickness(11, 5, 11, 5),
-            Margin = new Thickness(3, 0, 3, 0),
+            Content = text, FontSize = 15, FontWeight = FontWeights.SemiBold,
+            MinWidth = 44, MinHeight = 44, Padding = new Thickness(14, 6, 14, 6),
+            Margin = new Thickness(4, 3, 4, 3),
             Background = new SolidColorBrush(Color.FromRgb(25, 34, 46)),
             BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
             BorderThickness = new Thickness(1), Foreground = new SolidColorBrush(Color.FromRgb(226, 233, 242))
@@ -1424,9 +1491,7 @@ public partial class OutputWindow : Window
     }
     bool RasterSizeChanged()
     {
-        var display=_catalog.FindDisplay(_displayId);
-        var layout=_catalog.PublishedCompositeOf(_displayId);
-        var (pixelWidth,pixelHeight)=BroadcastStandards.FrameSize(display?.Broadcast,layout);
+        var (pixelWidth,pixelHeight)=OutputRasterSize();
         return pixelWidth!=_rasterWidth||pixelHeight!=_rasterHeight;
     }
     /// <summary>Opens a staged layout's hand-over video before the layout is sent to air.</summary>
@@ -1539,9 +1604,7 @@ public partial class OutputWindow : Window
     /// </summary>
     void FitToDisplayRaster(bool force=false)
     {
-        var display = _catalog.FindDisplay(_displayId);
-        var layout = _catalog.PublishedCompositeOf(_displayId);
-        var (pixelWidth, pixelHeight) = BroadcastStandards.FrameSize(display?.Broadcast, layout);
+        var (pixelWidth, pixelHeight) = OutputRasterSize();
         var changed = pixelWidth != _rasterWidth || pixelHeight != _rasterHeight;
         _rasterWidth = pixelWidth;
         _rasterHeight = pixelHeight;

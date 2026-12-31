@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using Scoreboard.Core;
 
@@ -32,6 +33,7 @@ public partial class LiveChannelWindow : Window
     string? _viewLayoutId;
     string _venueSignature = "";
     ScorebugCanvasView? _channelView;
+    VenueCanvasPresenter? _channelPresenter;
     readonly List<OutputWindow> _outputs = [];
     bool _refreshing;
     // One render surface per stream, rebuilt only when its layout or raster changes. A picture used
@@ -50,6 +52,7 @@ public partial class LiveChannelWindow : Window
         public string Key = "";
         public Grid Stage = null!;
         public ScorebugCanvasView View = null!;
+        public VenueCanvasPresenter? Presenter;
         public Image? Camera;
         public RenderTargetBitmap Bitmap = null!;
     }
@@ -116,7 +119,7 @@ public partial class LiveChannelWindow : Window
             _streamTimer.Stop();
             _venueWatch.Stop();
             StopCameras();
-            foreach (var surface in _surfaces.Values) surface.View.Dispose();
+            foreach (var surface in _surfaces.Values) DisposeSurface(surface);
             _surfaces.Clear();
             _stream.Dispose();
             DisposeView();
@@ -195,7 +198,16 @@ public partial class LiveChannelWindow : Window
                     VerticalAlignment = VerticalAlignment.Stretch,
                     IsHitTestVisible = false
                 };
-                ChannelHost.Content = _channelView;
+                // A channel or display canvas gives the monitored picture its real board shape:
+                // rotation, pixel aspect, size and mapping are applied by the shared presenter.
+                var canvas = channel is not null
+                    ? VenueCanvasRules.CanvasForChannel(_venue.State, channel.Id)
+                    : VenueCanvasRules.CanvasForDisplay(_venue.State, display.Id);
+                var geometry = canvas is null ? null : VenueCanvasRules.Geometry(canvas);
+                var monitoredView = _channelView;
+                _channelPresenter = new VenueCanvasPresenter(monitoredView,
+                    () => { var l = monitoredView.Layout; return new Size(l.Width, l.Height); }, geometry);
+                ChannelHost.Content = _channelPresenter;
             }
             BuildOutputStrip();
             SyncNetworkFields();
@@ -218,7 +230,8 @@ public partial class LiveChannelWindow : Window
     string VenueSignature() => string.Join("|", _venue.State.Channels.Select(channel =>
         $"{channel.Id}:{channel.Name}:{channel.DisplayId}:{channel.LayoutId}:{channel.CameraIndex}:{channel.Enabled}"))
         + "|" + string.Join("|", _venue.State.LayoutColors.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(pair => $"{pair.Key}={pair.Value}"));
+            .Select(pair => $"{pair.Key}={pair.Value}"))
+        + "|" + string.Join("|", _venue.State.Canvases.Select(canvas => VenueCanvasRules.Signature(canvas)));
 
     void RefreshVenueIfChanged()
     {
@@ -232,6 +245,8 @@ public partial class LiveChannelWindow : Window
     void DisposeView()
     {
         ChannelHost.Content = null;
+        _channelPresenter?.Dispose();
+        _channelPresenter = null;
         _channelView?.Dispose();
         _channelView = null;
     }
@@ -535,12 +550,13 @@ public partial class LiveChannelWindow : Window
         string? bestId = null;
         ScorebugLayout? bestLayout = null;
         BitmapSource? bestCamera = null;
+        VenueCanvasGeometry? bestGeometry = null;
         var bestWidth = 0;
         var bestHeight = 0;
         var bestAge = 0.0;
         var now = DateTime.UtcNow;
         var requested = string.IsNullOrWhiteSpace(requestedId) ? null : requestedId;
-        void Consider(string id, ScorebugLayout layout, BitmapSource? camera)
+        void Consider(string id, ScorebugLayout layout, BitmapSource? camera, VenueCanvasGeometry? geometry)
         {
             if (requested is not null)
             {
@@ -558,18 +574,22 @@ public partial class LiveChannelWindow : Window
                 if (waited < FrameIntervalSeconds || waited <= bestAge) return;
             }
             var age = (now - _lastFrameAt.GetValueOrDefault(id, DateTime.MinValue)).TotalSeconds;
-            var (width, height) = StreamSize(layout, _catalog.FindDisplay(id)?.Broadcast);
+            // A canvas bound to this channel or display sets the delivered raster and mapping.
+            var (width, height) = geometry is not null
+                ? CanvasStreamSize(geometry)
+                : StreamSize(layout, _catalog.FindDisplay(id)?.Broadcast);
             bestAge = age;
             bestId = id;
             bestLayout = layout;
             bestCamera = camera;
+            bestGeometry = geometry;
             bestWidth = width;
             bestHeight = height;
         }
         foreach (var display in _catalog.Displays)
         {
             var layout = display.Layouts.ElementAtOrDefault(Math.Clamp(display.PublishedIndex, 0, Math.Max(0, display.Layouts.Count - 1)));
-            if (layout is not null) Consider(display.Id, layout, null);
+            if (layout is not null) Consider(display.Id, layout, null, DisplayCanvasGeometry(display.Id));
         }
         // A channel is a camera with the scorebug composited over it. Its URL is separate from the
         // clean display feed, so an operator can send either the graphic alone or the full channel.
@@ -578,11 +598,11 @@ public partial class LiveChannelWindow : Window
             var layout = ChannelLayout(channel);
             if (layout is null) continue;
             _cameraFrames.TryGetValue(Math.Clamp(channel.CameraIndex, 1, 64), out var camera);
-            Consider(channel.Id, layout, camera);
+            Consider(channel.Id, layout, camera, ChannelCanvasGeometry(channel.Id));
         }
         if (bestId is null || bestLayout is null) return;
         _lastFrameAt[bestId] = now;
-        var frame = StreamJpegFrame(bestId, bestLayout, bestWidth, bestHeight, bestCamera, StreamQuality);
+        var frame = StreamJpegFrame(bestId, bestLayout, bestWidth, bestHeight, bestCamera, StreamQuality, bestGeometry);
         if (frame.Length > 0) _stream.UpdateFrame(bestId, frame);
     }
 
@@ -705,6 +725,37 @@ public partial class LiveChannelWindow : Window
     /// </summary>
     static (int Width, int Height) StreamSize(ScorebugLayout layout, BroadcastProfile? profile = null) =>
         BroadcastStandards.FrameSize(profile, layout);
+
+    VenueCanvasGeometry? ChannelCanvasGeometry(string? channelId)
+    {
+        var canvas = VenueCanvasRules.CanvasForChannel(_venue.State, channelId);
+        return canvas is null ? null : VenueCanvasRules.Geometry(canvas);
+    }
+
+    VenueCanvasGeometry? DisplayCanvasGeometry(string? displayId)
+    {
+        var canvas = VenueCanvasRules.CanvasForDisplay(_venue.State, displayId);
+        return canvas is null ? null : VenueCanvasRules.Geometry(canvas);
+    }
+
+    /// <summary>The stream frame is the canvas output raster, kept even for the JPEG/MJPEG path.</summary>
+    static (int Width, int Height) CanvasStreamSize(VenueCanvasGeometry geometry)
+    {
+        static int Even(int value) => Math.Max(2, value + (value & 1));
+        return (Even(geometry.Width), Even(geometry.Height));
+    }
+
+    static string CanvasKey(VenueCanvasGeometry? geometry) => geometry is null ? "none"
+        : $"{geometry.CanvasId}:{geometry.Width}x{geometry.Height}:{geometry.Rotation}:"
+            + $"{geometry.PixelAspect.ToString("0.###", CultureInfo.InvariantCulture)}:"
+            + $"{geometry.TilesX}x{geometry.TilesY}:{geometry.Mapping}";
+
+    void DisposeSurface(StreamSurface surface)
+    {
+        surface.Presenter?.Dispose();
+        surface.Presenter = null;
+        surface.View.Dispose();
+    }
     const int StreamQuality = 92;
 
     /// <summary>
@@ -715,15 +766,16 @@ public partial class LiveChannelWindow : Window
         StreamJpegFrame($"frame|{layout.Id}", layout, width, height, camera, quality);
 
     /// <summary>One stream's frame, drawn into that stream's own cached surface.</summary>
-    byte[] StreamJpegFrame(string id, ScorebugLayout layout, int width, int height, BitmapSource? camera = null, int quality = 82)
+    byte[] StreamJpegFrame(string id, ScorebugLayout layout, int width, int height, BitmapSource? camera = null,
+        int quality = 82, VenueCanvasGeometry? canvasGeometry = null)
     {
         try
         {
-            var key = $"{layout.Id}|{width}x{height}|{(camera is not null ? "camera" : "clean")}";
+            var key = $"{layout.Id}|{width}x{height}|{(camera is not null ? "camera" : "clean")}|{CanvasKey(canvasGeometry)}";
             if (!_surfaces.TryGetValue(id, out var surface) || surface.Key != key)
             {
-                surface?.View.Dispose();
-                surface = BuildSurface(layout, width, height, camera is not null, key);
+                if (surface is not null) DisposeSurface(surface);
+                surface = BuildSurface(layout, width, height, camera is not null, key, canvasGeometry);
                 _surfaces[id] = surface;
             }
             if (surface.Camera is { } picture && camera is not null && !ReferenceEquals(picture.Source, camera))
@@ -731,6 +783,9 @@ public partial class LiveChannelWindow : Window
             surface.Stage.Measure(new Size(width, height));
             surface.Stage.Arrange(new Rect(0, 0, width, height));
             surface.Stage.UpdateLayout();
+            // The canvas presenter captures the live picture on demand, so refresh it after layout
+            // and before the frame is rasterised; its own timer is not running in an offscreen stage.
+            surface.Presenter?.Refresh();
             surface.Bitmap.Clear();
             surface.Bitmap.Render(surface.Stage);
             var encoder = new JpegBitmapEncoder { QualityLevel = quality };
@@ -743,7 +798,8 @@ public partial class LiveChannelWindow : Window
     }
 
     /// <summary>Builds one stream's visual tree once: the same layout and size repaint into it.</summary>
-    StreamSurface BuildSurface(ScorebugLayout layout, int width, int height, bool fill, string key)
+    StreamSurface BuildSurface(ScorebugLayout layout, int width, int height, bool fill, string key,
+        VenueCanvasGeometry? geometry = null)
     {
         var stage = new Grid { Width = width, Height = height, Background = Brushes.Black, ClipToBounds = true };
         Image? picture = null;
@@ -751,7 +807,6 @@ public partial class LiveChannelWindow : Window
         {
             picture = new Image { Stretch = Stretch.UniformToFill };
             RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
-            stage.Children.Add(picture);
         }
         // liveValues: the surface must follow every game value, not only the clocks. Without it a
         // score or a state change never repainted the surface, so the delivered stream kept showing
@@ -760,12 +815,48 @@ public partial class LiveChannelWindow : Window
             playback: null, layoutProvider: () => layout, fillBox: fill, transparentBackdrop: fill,
             liveValues: true)
         {
-            Width = width, Height = height
+            Width = geometry is null ? width : double.NaN,
+            Height = geometry is null ? height : double.NaN,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
         };
-        stage.Children.Add(view);
+        VenueCanvasPresenter? presenter = null;
+        if (geometry is not null)
+        {
+            // The canvas maps the composed picture. For a channel the camera sits under the
+            // transparent graphic, so both are captured together as one source.
+            FrameworkElement source;
+            if (fill)
+            {
+                var sourceGrid = new Grid
+                {
+                    Width = layout.Width, Height = layout.Height,
+                    Background = Brushes.Transparent, ClipToBounds = true
+                };
+                sourceGrid.Children.Add(picture!);
+                sourceGrid.Children.Add(view);
+                source = sourceGrid;
+            }
+            else
+            {
+                source = view;
+            }
+            presenter = new VenueCanvasPresenter(source,
+                () => new Size(Math.Max(1, layout.Width), Math.Max(1, layout.Height)), geometry)
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+            stage.Children.Add(presenter);
+        }
+        else
+        {
+            if (picture is not null) stage.Children.Add(picture);
+            stage.Children.Add(view);
+        }
         return new StreamSurface
         {
-            Key = key, Stage = stage, View = view, Camera = picture,
+            Key = key, Stage = stage, View = view, Presenter = presenter, Camera = picture,
             Bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32)
         };
     }
@@ -1004,7 +1095,8 @@ public partial class LiveChannelWindow : Window
             ?? _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
         if (display is null) return;
         _outputs.RemoveAll(output => !output.IsLoaded && !output.IsVisible);
-        var window = new OutputWindow(_engine, _catalog, _theme, _playback, display.Id, _automation);
+        var window = new OutputWindow(_engine, _catalog, _theme, _playback, display.Id, _automation,
+            venue: _venue, channelId: channel?.Id);
         _outputs.Add(window);
         window.Closed += (_, _) => _outputs.Remove(window);
         App.ShowQuiet(window);

@@ -398,6 +398,14 @@ public sealed class ScorebugElement
     /// <summary>For a live-layout element: keep the source layout's shape instead of stretching it.</summary>
     public bool NestedPreserveAspect { get; set; } = true;
 
+    // Fractions trimmed from each edge of the source layout before it is drawn in this live-layout
+    // box. Zero shows the whole nested layout; 0.1 removes ten percent. Kept as fractions like the
+    // video crop so .spl, .spd, .spg and scorebug.json carry the crop with the element.
+    public double NestedCropLeft { get; set; }
+    public double NestedCropTop { get; set; }
+    public double NestedCropRight { get; set; }
+    public double NestedCropBottom { get; set; }
+
     /// <summary>
     /// Which part of the show brand this element follows. Brand roles are how one kit repaints a
     /// template without touching hand-made artwork: only marked elements change.
@@ -2553,6 +2561,10 @@ public sealed class ScorebugCatalog
                     item.VideoCropTop = Math.Clamp(double.IsFinite(item.VideoCropTop) ? item.VideoCropTop : 0, 0, 0.49);
                     item.VideoCropRight = Math.Clamp(double.IsFinite(item.VideoCropRight) ? item.VideoCropRight : 0, 0, 0.49);
                     item.VideoCropBottom = Math.Clamp(double.IsFinite(item.VideoCropBottom) ? item.VideoCropBottom : 0, 0, 0.49);
+                    item.NestedCropLeft = Math.Clamp(double.IsFinite(item.NestedCropLeft) ? item.NestedCropLeft : 0, 0, 0.49);
+                    item.NestedCropTop = Math.Clamp(double.IsFinite(item.NestedCropTop) ? item.NestedCropTop : 0, 0, 0.49);
+                    item.NestedCropRight = Math.Clamp(double.IsFinite(item.NestedCropRight) ? item.NestedCropRight : 0, 0, 0.49);
+                    item.NestedCropBottom = Math.Clamp(double.IsFinite(item.NestedCropBottom) ? item.NestedCropBottom : 0, 0, 0.49);
                     item.TickerSpeed = Math.Clamp(double.IsFinite(item.TickerSpeed) ? item.TickerSpeed : 80, 10, 600);
                     if (item.Ticker && item.Kind != ScorebugElementKind.Text) item.Ticker = false;
                     // A kind this build does not know, such as one written by a later build, becomes
@@ -2562,6 +2574,10 @@ public sealed class ScorebugCatalog
                         item.VideoCropRight = Math.Max(0, 0.9 - item.VideoCropLeft);
                     if (item.VideoCropTop + item.VideoCropBottom > 0.9)
                         item.VideoCropBottom = Math.Max(0, 0.9 - item.VideoCropTop);
+                    if (item.NestedCropLeft + item.NestedCropRight > 0.9)
+                        item.NestedCropRight = Math.Max(0, 0.9 - item.NestedCropLeft);
+                    if (item.NestedCropTop + item.NestedCropBottom > 0.9)
+                        item.NestedCropBottom = Math.Max(0, 0.9 - item.NestedCropTop);
                     item.ChromaKeys = ChromaKeySpec.NormalizeAll(item.ChromaKeys, item.ChromaKeyColor, item.ChromaKeyTolerance);
                     item.ChromaKeyColor = item.ChromaKeys.Count > 0 ? item.ChromaKeys[0].Color : "";
                     item.ChromaKeyTolerance = item.ChromaKeys.Count > 0 ? item.ChromaKeys[0].Tolerance : 0.16;

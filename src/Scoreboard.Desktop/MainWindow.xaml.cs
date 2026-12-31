@@ -3440,7 +3440,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 return existing;
             }
         }
-        var output = new OutputWindow(_publishedEngine, _scorebug, _preferences.Theme, _playback, displayId, _automation, annotations, board);
+        var output = new OutputWindow(_publishedEngine, _scorebug, _preferences.Theme, _playback, displayId, _automation, annotations, board, _venue.Store);
         _outputs.Add(output);
         output.Closed += (_, _) => _outputs.Remove(output);
         App.ShowQuiet(output);

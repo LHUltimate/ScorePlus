@@ -1064,6 +1064,8 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
     ScorebugElement _item;
     ScorebugCanvasView? _view;
     string? _viewLayoutId;
+    double _sourceWidth, _sourceHeight;
+    string _layoutSignature = "";
     bool _disposed;
 
     public ScorebugLayoutFeed(ScorebugCatalog catalog, GameEngine engine, Func<GameState>? state,
@@ -1082,6 +1084,8 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
         _onAirVideo = onAirVideo;
         _item = item;
         IsHitTestVisible = false;
+        // A cropped nested layout is arranged larger than the box and clipped to it.
+        ClipToBounds = true;
         Update(item);
     }
 
@@ -1107,7 +1111,18 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
         {
             ShowView(target);
         }
-        _view!.SetFill(!item.NestedPreserveAspect);
+        var view = _view!;
+        view.SetFill(NestedViewFills(item));
+        // A transparent background on the layout object also clears the nested layout's own
+        // backdrop, so only its artwork composites over the host layout.
+        view.SetTransparentBackdrop(item.TransparentBackground);
+        var signature = NestedSignature(item);
+        if (!string.Equals(signature, _layoutSignature, StringComparison.Ordinal))
+        {
+            _layoutSignature = signature;
+            InvalidateMeasure();
+            InvalidateArrange();
+        }
         ToolTip = $"Live layout: {target.Name} · {target.Width} × {target.Height}";
     }
 
@@ -1117,15 +1132,96 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
         Children.Clear();
         var chain = new HashSet<string>(_chain, StringComparer.OrdinalIgnoreCase) { source.Id };
         var display = _catalog.FindDisplayOfLayout(source.Id);
+        _sourceWidth = Math.Max(1, source.Width);
+        _sourceHeight = Math.Max(1, source.Height);
         _view = new ScorebugCanvasView(_catalog, _engine, _state, _playback, _muteVideo,
             layoutProvider: () => _catalog.FindLayout(source.Id) ?? source,
             onAirVideo: _onAirVideo,
             displayId: display?.Id ?? _baseDisplayId,
             layoutChain: chain,
             liveValues: true,
-            fillBox: !_item.NestedPreserveAspect);
+            fillBox: NestedViewFills(_item),
+            transparentBackdrop: _item.TransparentBackground);
         _viewLayoutId = source.Id;
         Children.Add(_view);
+    }
+
+    static bool HasNestedCrop(ScorebugElement item) =>
+        Math.Abs(item.NestedCropLeft) > 0.0001 || Math.Abs(item.NestedCropTop) > 0.0001
+        || Math.Abs(item.NestedCropRight) > 0.0001 || Math.Abs(item.NestedCropBottom) > 0.0001;
+
+    // A cropped feed stretches the source into its arranged child rect; no crop keeps the old
+    // shape option (Uniform letterbox when the source shape is kept, Fill when it is off).
+    static bool NestedViewFills(ScorebugElement item) => HasNestedCrop(item) || !item.NestedPreserveAspect;
+
+    static (double Left, double Top, double Right, double Bottom) CropOf(ScorebugElement item)
+    {
+        var left = Math.Clamp(double.IsFinite(item.NestedCropLeft) ? item.NestedCropLeft : 0, 0, 0.49);
+        var top = Math.Clamp(double.IsFinite(item.NestedCropTop) ? item.NestedCropTop : 0, 0, 0.49);
+        var right = Math.Clamp(double.IsFinite(item.NestedCropRight) ? item.NestedCropRight : 0, 0, 0.49);
+        var bottom = Math.Clamp(double.IsFinite(item.NestedCropBottom) ? item.NestedCropBottom : 0, 0, 0.49);
+        if (left + right > 0.9) right = Math.Max(0, 0.9 - left);
+        if (top + bottom > 0.9) bottom = Math.Max(0, 0.9 - top);
+        return (left, top, right, bottom);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        if (_view is null) return base.MeasureOverride(availableSize);
+        _view.Measure(availableSize);
+        var width = double.IsInfinity(availableSize.Width) ? _view.DesiredSize.Width : availableSize.Width;
+        var height = double.IsInfinity(availableSize.Height) ? _view.DesiredSize.Height : availableSize.Height;
+        return new Size(width, height);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        if (_view is null) return base.ArrangeOverride(finalSize);
+        // With no crop this is the whole box, exactly what the Stretch alignment gave before.
+        _view.Arrange(ViewRect(finalSize));
+        return finalSize;
+    }
+
+    /// <summary>Where the nested view sits inside this box. Zero crop fills the box; a crop shows
+    /// only that region of the source, scaled to cover the box (kept shape) or stretched to it.
+    /// The feed's ClipToBounds hides the overflow.</summary>
+    Rect ViewRect(Size finalSize)
+    {
+        var width = Math.Max(1, finalSize.Width);
+        var height = Math.Max(1, finalSize.Height);
+        if (_view is null || !HasNestedCrop(_item)) return new Rect(0, 0, width, height);
+        var crop = CropOf(_item);
+        var sourceWidth = _sourceWidth > 0.5 ? _sourceWidth : width;
+        var sourceHeight = _sourceHeight > 0.5 ? _sourceHeight : height;
+        var keepWidth = Math.Max(0.02, 1 - crop.Left - crop.Right);
+        var keepHeight = Math.Max(0.02, 1 - crop.Top - crop.Bottom);
+        if (_item.NestedPreserveAspect)
+        {
+            // The cropped region keeps its proportions and covers the box, like a cropped video.
+            var scale = Math.Max(width / (sourceWidth * keepWidth), height / (sourceHeight * keepHeight));
+            var childWidth = sourceWidth * scale;
+            var childHeight = sourceHeight * scale;
+            return new Rect(-crop.Left * childWidth, -crop.Top * childHeight, childWidth, childHeight);
+        }
+        // Stretch: the cropped region fills the box edge to edge.
+        var scaleX = width / (sourceWidth * keepWidth);
+        var scaleY = height / (sourceHeight * keepHeight);
+        var stretchedWidth = sourceWidth * scaleX;
+        var stretchedHeight = sourceHeight * scaleY;
+        return new Rect(-crop.Left * stretchedWidth, -crop.Top * stretchedHeight, stretchedWidth, stretchedHeight);
+    }
+
+    string NestedSignature(ScorebugElement item)
+    {
+        var crop = CropOf(item);
+        return string.Join("|",
+            item.NestedLayoutId ?? "", item.NestedPreserveAspect, item.TransparentBackground,
+            _viewLayoutId ?? "", _sourceWidth.ToString("0.###", CultureInfo.InvariantCulture),
+            _sourceHeight.ToString("0.###", CultureInfo.InvariantCulture),
+            crop.Left.ToString("0.####", CultureInfo.InvariantCulture),
+            crop.Top.ToString("0.####", CultureInfo.InvariantCulture),
+            crop.Right.ToString("0.####", CultureInfo.InvariantCulture),
+            crop.Bottom.ToString("0.####", CultureInfo.InvariantCulture));
     }
 
     void ShowPlaceholder(string text)
@@ -1146,6 +1242,8 @@ public sealed class ScorebugLayoutFeed : Grid, IDisposable
         _view.Dispose();
         _view = null;
         _viewLayoutId = null;
+        _sourceWidth = _sourceHeight = 0;
+        _layoutSignature = "";
     }
 
     public void Dispose()

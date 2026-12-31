@@ -4366,6 +4366,12 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
 {
     var stage2StorePath = Path.Combine(Path.GetTempPath(), $"venue-stage2-{Guid.NewGuid():N}.json");
     var stage2CatalogPath = Path.Combine(Path.GetTempPath(), $"stage2-catalog-{Guid.NewGuid():N}.json");
+    var canvasSplPath = Path.Combine(Path.GetTempPath(), $"nested-{Guid.NewGuid():N}.spl");
+    var canvasSpdPath = Path.Combine(Path.GetTempPath(), $"nested-display-{Guid.NewGuid():N}.spd");
+    var canvasSpgPath = Path.Combine(Path.GetTempPath(), $"nested-game-{Guid.NewGuid():N}.spg");
+    var wtCatalogPath = Path.Combine(Path.GetTempPath(), $"wt-catalog-{Guid.NewGuid():N}.json");
+    var wtVenuePath = Path.Combine(Path.GetTempPath(), $"wt-venue-{Guid.NewGuid():N}.json");
+    var wtRoundTripCatalogPath = Path.Combine(Path.GetTempPath(), $"wt-roundtrip-{Guid.NewGuid():N}.json");
     var stage2Store = new VenueStore(stage2StorePath);
     var stage2Catalog = new ScorebugCatalog(stage2CatalogPath);
     try
@@ -4397,6 +4403,102 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
         var reloadedCanvas = ribbonReloaded.State.Canvases.Single();
         Check(reloadedCanvas.Rotation == 90 && Math.Abs(reloadedCanvas.PixelAspect - 2) < 0.001 && reloadedCanvas.TilesX == 4 && reloadedCanvas.TilesY == 2,
             "venue canvases persist in venue.json");
+
+        // Stage 2 follow-up: canvas mapping reaches the real output picture.
+        var fillMap = VenueCanvasRules.Map(VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 1920, HeightPx = 1080, Mapping = VenueCanvasMapping.Fill }), 1000, 1000);
+        Check(fillMap.CorrectedWidth == 1920 && fillMap.CorrectedHeight == 1080 && fillMap.Placements.Count == 1
+            && Math.Abs(fillMap.Placements[0].X) < 0.01 && Math.Abs(fillMap.Placements[0].Width - 1920) < 0.01
+            && Math.Abs(fillMap.Placements[0].Height - 1080) < 0.01,
+            "venue canvas Fill stretches the layout across the whole corrected board");
+        var fitMap = VenueCanvasRules.Map(VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 1920, HeightPx = 1080, Mapping = VenueCanvasMapping.Fit }), 1000, 1000);
+        Check(Math.Abs(fitMap.Placements[0].Width - 1080) < 0.01 && Math.Abs(fitMap.Placements[0].Height - 1080) < 0.01
+            && Math.Abs(fitMap.Placements[0].X - 420) < 0.01 && Math.Abs(fitMap.Placements[0].Y) < 0.01,
+            "venue canvas Fit keeps the layout shape and centres it on the board");
+        var cropMap = VenueCanvasRules.Map(VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 1920, HeightPx = 1080, Mapping = VenueCanvasMapping.Crop }), 1000, 1000);
+        Check(Math.Abs(cropMap.Placements[0].Width - 1920) < 0.01 && Math.Abs(cropMap.Placements[0].Height - 1080) < 0.01
+            && Math.Abs(cropMap.Placements[0].SourceHeight - 0.5625) < 0.001 && Math.Abs(cropMap.Placements[0].SourceY - 0.21875) < 0.001,
+            "venue canvas Crop covers the board and trims the overflow evenly");
+        var tileMap = VenueCanvasRules.Map(VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 1920, HeightPx = 1080, Mapping = VenueCanvasMapping.Tile }), 1000, 1000);
+        Check(tileMap.Placements.Count == 2 && Math.Abs(tileMap.Placements[0].Width - 1080) < 0.01
+            && Math.Abs(tileMap.Placements[1].X - 1080) < 0.01 && Math.Abs(tileMap.Placements[1].Height - 1080) < 0.01,
+            "venue canvas Tile repeats the layout along the long axis of the board");
+        var ribbonMap = VenueCanvasRules.Map(VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 2048, HeightPx = 256, Rotation = 90, PixelAspect = 2 }), 1920, 1080);
+        Check(ribbonMap.CorrectedWidth == 4096 && ribbonMap.CorrectedHeight == 256 && ribbonMap.OutputWidth == 256 && ribbonMap.OutputHeight == 2048
+            && Math.Abs(ribbonMap.OutputScaleX - 1) < 0.001 && Math.Abs(ribbonMap.OutputScaleY - 0.5) < 0.001,
+            "venue canvas Map rotates the corrected board into the output raster");
+        Check(VenueCanvasRules.CanvasForChannel(stage2Store.State, channel.Id)?.Id == ribbon.Id
+            && VenueCanvasRules.CanvasForChannel(stage2Store.State, "no-such-channel") is null
+            && VenueCanvasRules.CanvasForDisplay(stage2Store.State, stage2Catalog.ActiveDisplay.Id)?.Id == ribbon.Id
+            && VenueCanvasRules.Signature(ribbon).Contains("Tile") && VenueCanvasRules.Signature(null) == "",
+            "venue canvas lookup binds a channel and its display and reports a change signature");
+        var lobbyChannel = new VenueChannel { Name = "Lobby", DisplayId = "" };
+        stage2Store.State.Channels.Add(lobbyChannel);
+        Check(VenueCanvasRules.CanvasForChannel(stage2Store.State, lobbyChannel.Id) is null,
+            "a venue channel with no canvas keeps plain output");
+        stage2Store.State.Channels.Remove(lobbyChannel);
+
+        // Nested layout crop and transparent background save in every file type and sync.
+        var nestedSource = new ScorebugLayout { Name = "Live wrapper" };
+        nestedSource.Elements.Add(new ScorebugElement
+        {
+            Name = "Live box", Kind = ScorebugElementKind.Layout, NestedLayoutId = "source-layout",
+            NestedPreserveAspect = true, TransparentBackground = true,
+            NestedCropLeft = 0.1, NestedCropTop = 0.2, NestedCropRight = 0.15, NestedCropBottom = 0.05
+        });
+        ScorebugFiles.SaveLayout(canvasSplPath, nestedSource);
+        var splItem = ScorebugFiles.LoadLayout(canvasSplPath)!.Elements.Single();
+        Check(splItem.Kind == ScorebugElementKind.Layout && splItem.TransparentBackground && splItem.NestedPreserveAspect
+            && splItem.NestedLayoutId == "source-layout" && Math.Abs(splItem.NestedCropLeft - 0.1) < 0.0001
+            && Math.Abs(splItem.NestedCropTop - 0.2) < 0.0001 && Math.Abs(splItem.NestedCropRight - 0.15) < 0.0001
+            && Math.Abs(splItem.NestedCropBottom - 0.05) < 0.0001,
+            "a .spl file keeps a nested layout's crop and transparent background");
+        var nestedDisplaySource = new ScorebugDisplay { Name = "Nested display" };
+        nestedDisplaySource.Layouts.Add(nestedSource);
+        ScorebugFiles.SaveDisplay(canvasSpdPath, nestedDisplaySource);
+        var spdItem = ScorebugFiles.LoadDisplay(canvasSpdPath)!.Layouts.Single().Elements.Single();
+        Check(spdItem.TransparentBackground && Math.Abs(spdItem.NestedCropLeft - 0.1) < 0.0001
+            && Math.Abs(spdItem.NestedCropRight - 0.15) < 0.0001 && Math.Abs(spdItem.NestedCropBottom - 0.05) < 0.0001,
+            "a .spd file keeps a nested layout's crop and transparent background");
+        var nestedDesign = new ScorebugDocument { Displays = [nestedDisplaySource], ActiveDisplayIndex = 0 };
+        var gameForFile = new GameEngine(); gameForFile.NewGame("football");
+        File.WriteAllText(canvasSpgPath, GameFiles.Serialize(gameForFile.State, nestedDesign, stage2Store.State));
+        var spgDocument = GameFiles.ReadDocument(canvasSpgPath);
+        var spgItem = spgDocument.Design?.Displays[0].Layouts[0].Elements.Single();
+        var spgCanvas = spgDocument.Venue?.Canvases.SingleOrDefault(item => item.Id == ribbon.Id);
+        Check(spgItem is not null && spgItem.TransparentBackground && Math.Abs(spgItem.NestedCropLeft - 0.1) < 0.0001
+            && Math.Abs(spgItem.NestedCropTop - 0.2) < 0.0001 && Math.Abs(spgItem.NestedCropRight - 0.15) < 0.0001
+            && spgCanvas is { Rotation: 90, TilesX: 4, TilesY: 2, Mapping: VenueCanvasMapping.Tile }
+            && Math.Abs(spgCanvas.PixelAspect - 2) < 0.001,
+            "a .spg file carries the nested layout crop and transparent background with the venue canvas");
+        var clampCatalog = new ScorebugCatalog(wtCatalogPath);
+        clampCatalog.Update(layout =>
+        {
+            layout.Elements.Clear();
+            layout.Elements.Add(new ScorebugElement
+            {
+                Kind = ScorebugElementKind.Layout, NestedLayoutId = "src", TransparentBackground = true,
+                NestedPreserveAspect = true, NestedCropLeft = 0.49, NestedCropTop = 0.49, NestedCropRight = 0.49, NestedCropBottom = 0.49
+            });
+        });
+        var clampItem = clampCatalog.ActiveDisplay.Layouts[clampCatalog.ActiveDisplay.ActiveIndex].Elements.Single();
+        Check(Math.Abs(clampItem.NestedCropLeft - 0.49) < 0.0001 && Math.Abs(clampItem.NestedCropTop - 0.49) < 0.0001
+            && Math.Abs(clampItem.NestedCropRight - 0.41) < 0.001 && Math.Abs(clampItem.NestedCropBottom - 0.41) < 0.001,
+            "nested layout crop clamps each edge and keeps at least ten percent of the source");
+        var wtOptions = new JsonSerializerOptions();
+        wtOptions.Converters.Add(new JsonStringEnumConverter());
+        var designJson = JsonSerializer.Serialize(clampCatalog.ExportDocument(), wtOptions);
+        var wtCatalog = new ScorebugCatalog(wtRoundTripCatalogPath);
+        wtCatalog.ApplyDocument(JsonSerializer.Deserialize<ScorebugDocument>(designJson, wtOptions));
+        var wtItem = wtCatalog.ActiveDisplay.Layouts[wtCatalog.ActiveDisplay.ActiveIndex].Elements.Single();
+        var venueJson = JsonSerializer.Serialize(stage2Store.State, wtOptions);
+        var wtVenueStore = new VenueStore(wtVenuePath);
+        wtVenueStore.Replace(JsonSerializer.Deserialize<VenueState>(venueJson, wtOptions));
+        var wtCanvas = VenueCanvasRules.CanvasForChannel(wtVenueStore.State, channel.Id);
+        Check(wtItem.Kind == ScorebugElementKind.Layout && wtItem.TransparentBackground && wtItem.NestedPreserveAspect
+            && Math.Abs(wtItem.NestedCropLeft - 0.49) < 0.0001 && Math.Abs(wtItem.NestedCropRight - 0.41) < 0.001
+            && wtCanvas is { Rotation: 90, TilesX: 4, TilesY: 2, Mapping: VenueCanvasMapping.Tile }
+            && Math.Abs(wtCanvas.PixelAspect - 2) < 0.001,
+            "Work Together design and venue sections carry nested layout crop and venue canvas geometry");
 
         var runner = new ShowControlRunner();
         var performed = new List<string>();
@@ -4563,7 +4665,8 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
     }
     finally
     {
-        foreach (var path in new[] { stage2StorePath, stage2StorePath + ".bak", stage2CatalogPath })
+        foreach (var path in new[] { stage2StorePath, stage2StorePath + ".bak", stage2CatalogPath,
+            canvasSplPath, canvasSpdPath, canvasSpgPath, wtCatalogPath, wtVenuePath, wtVenuePath + ".bak", wtRoundTripCatalogPath })
             try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 }
