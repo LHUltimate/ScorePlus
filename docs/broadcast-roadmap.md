@@ -163,7 +163,8 @@ ribbons, courtside rings, scoreboards, entrance tunnels and concourse displays.
 - **Venue Canvas:** arbitrary LED and ribbon outputs with mapping, rotation, pixel aspect correction
   and 4K/8K-style tiled surfaces, built on the existing venue channel and display model.
   *(Delivered in b1.3: `VenueCanvas`/`VenueCanvasRules` in `VenueStage2.cs` and the Control Room
-  **VENUE CANVAS** window. Canvases save in `venue.json` and bind to venue channels.)*
+  **VENUE CANVAS** window. Canvases save in `venue.json` and bind to venue channels. Geometry is
+  preview-only for now; see the Stage 2 follow-up below.)*
 - **Show Control:** cue lists tying layouts, media clips, live video, lighting/venue devices and
   audio into one rundown; operator preview and one-button GO.
   *(Delivered in b1.3: `ShowRundown`/`ShowControlRunner` and the **SHOW CONTROL** window;
@@ -187,6 +188,15 @@ tests. The five Stage 2 windows and layouts were not visually inspected. Serial/
 listeners, GPIO contacts, LED processors, playback machines and live output failover were not
 tested with real hardware. Stage 2 still needs a venue output test with real LED processors and
 boards before Stage 3 depends on it.
+
+**Stage 2 follow-up (open):** the venue canvas geometry (size, rotation, pixel aspect, tiles and
+mapping) is not yet applied to the real output picture. Today a canvas only shows its geometry in
+the canvas preview and binds its display/layout to a venue channel; the channel output still
+renders the layout normally. Apply the canvas geometry to the real channel/output picture (the
+fullscreen audience output used to feed an LED processor) before a canvas drives a real jumbotron
+or ribbon. The output path is the PC video output (HDMI/DisplayPort or an SDI converter) wired to
+the LED processor's video input; direct processor network protocols (for example NovaStar or
+Brompton) are not required for a board or channel to reach the LEDs and are not planned.
 
 ---
 

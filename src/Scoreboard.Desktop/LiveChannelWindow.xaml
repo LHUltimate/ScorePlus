@@ -36,6 +36,8 @@
                 ToolTip="Open the local IPTV/MJPEG headend for every display"/>
         <Button Content="Stop stream" Style="{StaticResource ToolButton}" Click="StopStream_Click"/>
         <Button Content="Update Output" Style="{StaticResource ToolButton}" Click="UpdateOutput_Click"/>
+        <Button x:Name="OpenOutputButton" Content="Open Output" Style="{StaticResource ToolButton}" Click="OpenOutput_Click"
+                ToolTip="Open a separate audience output window for the display being monitored"/>
         <Button Content="Open Display Studio…" Style="{StaticResource ToolButton}" Click="OpenStudio_Click"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal">

@@ -233,7 +233,6 @@ public sealed class ScorebugCanvasView : Grid
         SyncWallClockRate();
         _wallClock.Start();
         _timelineClock.Tick+=(_,_)=>ApplyTimelineToVisuals();
-        _layoutChain.Add(Layout.Id);
         _lastScoreSequence=_stateProvider().LastScoreSequence;
         _seenAnimationPulse=_stateProvider().AnimationPulse;
         Rebuild();
@@ -243,6 +242,19 @@ public sealed class ScorebugCanvasView : Grid
 
     /// <summary>The artwork this view is drawing: the design being previewed, or the published one.</summary>
     public ScorebugLayout Layout => _automation?.Effective(_displayId,_layoutProvider()) ?? _layoutProvider();
+
+    /// <summary>
+    /// The live-layout loop guard for children of <paramref name="layout"/>: every ancestor layout
+    /// plus this layout. Built fresh on each rebuild because the layout a view draws can change
+    /// (a published take or the composite of pinned layers), and a stale chain used to make a
+    /// layout that embeds the old on-air layout show a false "LAYOUT LOOP" on the audience output.
+    /// </summary>
+    IReadOnlySet<string> LayoutChainFor(ScorebugLayout layout)
+    {
+        var chain=new HashSet<string>(_layoutChain,StringComparer.OrdinalIgnoreCase);
+        if(!string.IsNullOrWhiteSpace(layout.Id))chain.Add(layout.Id);
+        return chain;
+    }
 
     /// <summary>The display this feed belongs to, or null for the display being edited.</summary>
     public string? DisplayId => _displayId;
@@ -581,7 +593,7 @@ public sealed class ScorebugCanvasView : Grid
                 muteVideo: _muteVideo, publishedLayout: false,
                 layoutProvider: () => _catalog.FindLayout(mixedId) ?? mixLayout,
                 onAirVideo: _onAirVideo, displayId: _displayId, automation: _automation,
-                layoutChain: _layoutChain, liveValues: _liveValues, fillBox: _fillBox,
+                layoutChain: LayoutChainFor(Layout), liveValues: _liveValues, fillBox: _fillBox,
                 timelineProvider: _timelineProvider, transparentBackdrop: _transparentBackdrop)
             {
                 SuppressLiveMix = true,
@@ -687,7 +699,7 @@ public sealed class ScorebugCanvasView : Grid
             FrameworkElement content;
             if(previousVideos.TryGetValue(item.Id,out var surface)){surface.SetElement(item);content=surface;}
             else if(previousHtml.TryGetValue(item.Id,out var page)){page.Update(item);content=page;}
-            else content=ScorebugRender.CreateContent(item,_stateProvider,_playback,_muteVideo,showVideoPlaceholder:false,onAirVideo:_onAirVideo,catalog:_catalog,engine:_engine,displayId:_displayId,layoutChain:_layoutChain);
+            else content=ScorebugRender.CreateContent(item,_stateProvider,_playback,_muteVideo,showVideoPlaceholder:false,onAirVideo:_onAirVideo,catalog:_catalog,engine:_engine,displayId:_displayId,layoutChain:LayoutChainFor(layout));
             if(content is VideoSurface video) _videoSurfaces[item.Id]=video;
             // An HTML element keeps its browser and its last frame across a rebuild, so editing the
             // graphic never blanks or restarts it.

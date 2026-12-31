@@ -32,6 +32,7 @@ public partial class LiveChannelWindow : Window
     string? _viewLayoutId;
     string _venueSignature = "";
     ScorebugCanvasView? _channelView;
+    readonly List<OutputWindow> _outputs = [];
     bool _refreshing;
     // One render surface per stream, rebuilt only when its layout or raster changes. A picture used
     // to build a whole ScorebugCanvasView for every frame, thirty times a second per stream, which
@@ -202,6 +203,7 @@ public partial class LiveChannelWindow : Window
                 ? "LAYOUT MONITORS · CLICK TO VIEW · RIGHT-CLICK FOR COLOR"
                 : "DISPLAY LAYOUTS · CLICK TO VIEW · RIGHT-CLICK FOR COLOR";
             BuildActions(display, channel);
+            OpenOutputButton.ToolTip = $"Open a separate audience output window for {display.Name}";
             BuildHealth();
             UpdateEvents();
             UpdateClock();
@@ -988,6 +990,34 @@ public partial class LiveChannelWindow : Window
         var studio = new ScorebugEditorWindow(_catalog, _engine, _playback, _theme, _automation) { Owner = this };
         studio.ShowDialog();
         Refresh();
+    }
+
+    /// <summary>
+    /// Opens a normal audience output window for the display Live Channel is monitoring. The
+    /// window is not owned by Live Channel, so closing Live Channel leaves the output on screen.
+    /// </summary>
+    void OpenOutput_Click(object sender, RoutedEventArgs e)
+    {
+        var channel = _viewChannelId is null ? null : _venue.State.Channels.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, _viewChannelId, StringComparison.OrdinalIgnoreCase));
+        var display = (channel is null ? null : _catalog.FindDisplay(channel.DisplayId))
+            ?? _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
+        if (display is null) return;
+        _outputs.RemoveAll(output => !output.IsLoaded && !output.IsVisible);
+        var window = new OutputWindow(_engine, _catalog, _theme, _playback, display.Id, _automation);
+        _outputs.Add(window);
+        window.Closed += (_, _) => _outputs.Remove(window);
+        App.ShowQuiet(window);
+        var step = 32 * (_outputs.Count - 1);
+        if (step > 0)
+        {
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left += step;
+            window.Top += step;
+        }
+        window.RefreshDisplay();
+        App.ActivateQuiet(window);
+        StatusText.Text = $"OUTPUT · {display.Name} · audience output window opened";
     }
 
     ImageSource Thumbnail(ScorebugLayout layout, int width, int height)

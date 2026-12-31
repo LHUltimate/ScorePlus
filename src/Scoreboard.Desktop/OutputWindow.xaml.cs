@@ -201,15 +201,15 @@ public partial class OutputWindow : Window
     /// <summary>Adds the routed-camera picture above the graphic; ink is added after it, on top.</summary>
     void BuildRoutedCameraLayer()
     {
-        if (Content is not Grid root) return;
+        // Picture-only layers join PictureHost so they cover the artwork, never the toolbar row.
         Panel.SetZIndex(_routedCamera, 1);
-        if (!root.Children.Contains(_routedCamera)) root.Children.Add(_routedCamera);
+        if (!PictureHost.Children.Contains(_routedCamera)) PictureHost.Children.Add(_routedCamera);
     }
 
     /// <summary>Builds the transparent layer that shows a saved clip's frame-anchored drawing.</summary>
     void BuildClipAnnotationLayer()
     {
-        if (_clipAnnotationLayer is not null || Content is not Grid root) return;
+        if (_clipAnnotationLayer is not null) return;
         _clipAnnotationHost = new ClipAnnotationHost
         {
             IsHitTestVisible = false,
@@ -228,7 +228,7 @@ public partial class OutputWindow : Window
         _clipAnnotationLayer.Children.Add(_clipAnnotationViewbox);
         // The routed camera sits above the layout, the saved drawing above both, and live ink above that.
         Panel.SetZIndex(_clipAnnotationLayer, 2);
-        root.Children.Add(_clipAnnotationLayer);
+        PictureHost.Children.Add(_clipAnnotationLayer);
         // Polling is only needed while a saved clip drawing is actually on air. Starting this
         // 80 ms timer for every output made every window do 12.5 refreshes a second forever.
         _clipAnnotationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
@@ -373,7 +373,7 @@ public partial class OutputWindow : Window
 
     void BuildAnnotationLayer()
     {
-        if (_annotationLayer is not null || Content is not Grid root) return;
+        if (_annotationLayer is not null) return;
         _annotationLayer = new Grid { Visibility = Visibility.Collapsed };
         // The ink is arranged in the scorebug's design space and stretched by a Viewbox of its own,
         // so a stroke lands on the graphic on every output however the window is shaped. A
@@ -441,22 +441,25 @@ public partial class OutputWindow : Window
             Visibility = Visibility.Collapsed,
             Background = new SolidColorBrush(Color.FromArgb(232, 15, 24, 34)),
             BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            CornerRadius = new CornerRadius(0),
             Padding = new Thickness(7, 5, 8, 5),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            // The drawing tools live at the bottom of the audience window, out of the way of the
-            // scorebug's top line and under the operator's hand.
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(12, 0, 12, 12)
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            // The drawing tools live in their own row below the picture, so opening the pen never
+            // covers any part of the audience display.
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(0)
         };
         _annotationToolbar = bar;
         // A wrap panel keeps every tool reachable on a small window: the row folds onto a second
         // line instead of pushing the last tools off the edge.
-        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
+        var panel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         bar.Child = panel;
-        var layer = _annotationLayer;
-        layer.SizeChanged += (_, _) => panel.MaxWidth = Math.Max(320, layer.ActualWidth - 32);
+        bar.SizeChanged += (_, _) => panel.MaxWidth = Math.Max(320, bar.ActualWidth - 32);
         _penToolButton = ToolbarButton("Pen", (_, _) => SetAnnotationTool(highlighter: false), "Freehand pen");
         _highlighterToolButton = ToolbarButton("Highlighter", (_, _) => SetAnnotationTool(highlighter: true), "Wide see-through highlighter");
         _lineToolButton = ToolbarButton("Line", (_, _) => SetAnnotationShape(AnnotationToolMode.Line), "Straight line");
@@ -611,13 +614,22 @@ public partial class OutputWindow : Window
         // usual way out of a full-screen overlay and keeps the bar clear of a stray click.
 
         RefreshToolButtonSelection();
-        _annotationLayer.Children.Add(bar);
+        // The bar is row 1 of the window, below the picture (row 0, PictureHost).
+        if (Content is Grid root)
+        {
+            Grid.SetRow(bar, 1);
+            root.Children.Add(bar);
+        }
+        else
+        {
+            _annotationLayer.Children.Add(bar);
+        }
         _layoutDirty = true;
         SyncLayoutSurfaces();
         SyncAnnotationEffects();
-        // Live ink sits above the routed camera and any saved clip drawing.
+        // Live ink sits above the routed camera and any saved clip drawing, inside the picture only.
         Panel.SetZIndex(_annotationLayer, 3);
-        root.Children.Add(_annotationLayer);
+        PictureHost.Children.Add(_annotationLayer);
     }
 
     Button ToolbarButton(string text, RoutedEventHandler click, string? tip = null)
