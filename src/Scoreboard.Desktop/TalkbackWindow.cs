@@ -540,19 +540,16 @@ public sealed class TalkbackWindow : Window
             else RefreshLineButtons(line);
             return;
         }
-        line.Locked = true;
-        if (_activeLine == line.Number)
-        {
-            ApplyMixBypass(line.Settings.BypassProgramMix);
-            RefreshLineButtons(line);
-            return;
-        }
-        StartTalk(line.Number);
         if (_activeLine != line.Number)
         {
-            line.Locked = false;
-            RefreshLineButtons(line);
+            // Start the line before latching it: StartTalk calls EndTalk, which clears idle
+            // latches (including this one if it were set first).
+            StartTalk(line.Number);
+            if (_activeLine != line.Number) return;
         }
+        line.Locked = true;
+        ApplyMixBypass(line.Settings.BypassProgramMix);
+        RefreshLineButtons(line);
     }
 
     void ToggleBypass(Line line)
