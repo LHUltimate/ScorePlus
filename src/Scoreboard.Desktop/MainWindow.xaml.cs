@@ -27,6 +27,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     // Node rules run against the published state unless a rule explicitly bypasses Update Output.
     readonly AutomationRuntime _automation;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    readonly DispatcherTimer _redundancyTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     // Every fifteen seconds, not five: a recovery point that overwrites the newest file within the
     // minute gains nothing from being written three times as often, and each write is a stall.
     readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(15) };
@@ -241,6 +242,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _scorebug.Rehearsal = _operations.State.Rehearsal;
         _venueControl = new VenueControlRuntime(_scorebug, _engine, _session, _venue);
         _venueControl.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
+        // Stage 2 venue services: the game-day data bridge and the redundancy monitor run with
+        // the show when the venue enables them.
+        try { GameDayBridgeWindow.EnsureStarted(_venue.Store, _engine); } catch { }
+        try { VenueRedundancyWindow.EnsureStarted(_venue.Store, _scorebug); } catch { }
         _venue.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _venue.Changed += () => Dispatcher.BeginInvoke(new Action(() => RefreshLayoutIndicators()));
         // Stage 5 is optional infrastructure: with no nodes this service is inert and the console
@@ -290,6 +295,10 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _collab.Tick(DateTimeOffset.Now);
         };
         _timer.Start();
+        // Stage 2 venue redundancy monitor runs once a second with the show, even when its window
+        // is closed, so automatic output failover and processor health stay live.
+        _redundancyTimer.Tick += (_, _) => VenueRedundancyRuntime.Current?.Tick(DateTimeOffset.Now);
+        _redundancyTimer.Start();
         SyncHistory();
         _autosave.Tick += (_, _) => AutoSave();
         _autosave.Start();
@@ -3862,6 +3871,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _timer.Stop();
         _autosave.Stop();
         _meterTimer.Stop();
+        _redundancyTimer.Stop();
         _dataDock.Stop();
         try { if (_gameStarted) AutoSave(); } catch { }
 
@@ -3870,6 +3880,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         try { _engine.Changed -= Refresh; _engine.Changed -= EngineChanged; } catch { }
         try { _leagueCloud?.Dispose(); } catch { }
         try { _hardware.Dispose(); } catch { }
+        try { GameDayBridgeRuntime.Current?.Dispose(); } catch { }
+        try { VenueRedundancyRuntime.Current?.Dispose(); } catch { }
         try { _boards.Dispose(); } catch { }
         try { HornPlayer.Stop(); } catch { }
         try { _remote?.Dispose(); } catch { }

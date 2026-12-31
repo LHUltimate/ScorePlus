@@ -30,7 +30,18 @@ public sealed class HardwareService : IDisposable
     public event Action<string>? Status;
     public event Action<string>? Raw;
 
-    public HardwareService(GameEngine engine) => _engine = engine;
+    /// <summary>The live controller service of the main window, so the game-day bridge can send
+    /// its readings through the same apply and live-publish path as a hardware controller.</summary>
+    public static HardwareService? Current { get; private set; }
+
+    public HardwareService(GameEngine engine)
+    {
+        _engine = engine;
+        Current = this;
+    }
+
+    /// <summary>Hands an outside reading (Stage 2 game-day bridge) to the normal controller path.</summary>
+    public void Inject(DeviceSnapshot snapshot) => Snapshot?.Invoke(snapshot);
 
     public HardwareSettings? Active { get; private set; }
     public bool IsRunning => _worker is { IsCompleted: false };
@@ -436,6 +447,12 @@ public sealed class HardwareService : IDisposable
     }
 
     public void Dispose()
+    {
+        if (ReferenceEquals(Current, this)) Current = null;
+        DisposeCore();
+    }
+
+    void DisposeCore()
     {
         Stop();
     }

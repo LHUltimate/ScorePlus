@@ -4362,6 +4362,212 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
     && calcFields.Contains("calc:Completion %") && calcFields.Contains("calc:Yards per carry"),
     "calculated player stats print through player bindings and appear in the Player Data + field list");
 
+// Stage 2 venue show control checks: canvases, rundowns, game-day bridge, safety and redundancy.
+{
+    var stage2StorePath = Path.Combine(Path.GetTempPath(), $"venue-stage2-{Guid.NewGuid():N}.json");
+    var stage2CatalogPath = Path.Combine(Path.GetTempPath(), $"stage2-catalog-{Guid.NewGuid():N}.json");
+    var stage2Store = new VenueStore(stage2StorePath);
+    var stage2Catalog = new ScorebugCatalog(stage2CatalogPath);
+    try
+    {
+        var channel = new VenueChannel { Name = "Ribbon", DisplayId = stage2Catalog.ActiveDisplay.Id, LayoutId = "old-layout" };
+        stage2Store.State.Channels.Add(channel);
+        var ribbon = new VenueCanvas
+        {
+            Name = "Ribbon", ChannelId = channel.Id, DisplayId = stage2Catalog.ActiveDisplay.Id, LayoutId = "l2",
+            WidthPx = 2048, HeightPx = 256, Rotation = 90, PixelAspect = 2, TilesX = 4, TilesY = 2,
+            Mapping = VenueCanvasMapping.Tile
+        };
+        stage2Store.State.Canvases.Add(ribbon);
+        var ribbonGeometry = VenueCanvasRules.Geometry(ribbon);
+        Check(ribbonGeometry.Width == 256 && ribbonGeometry.Height == 2048
+            && ribbonGeometry.SourceWidth == 256 && ribbonGeometry.SourceHeight == 4096
+            && ribbonGeometry.Tiles.Count == 8 && ribbonGeometry.IsRibbon && ribbonGeometry.Mapping == "Tile"
+            && Math.Abs(ribbonGeometry.Tiles[0].Width - 64) < 0.01 && Math.Abs(ribbonGeometry.Tiles[0].Height - 1024) < 0.01
+            && ribbonGeometry.Summary.Contains("Ribbon"),
+            "venue canvas rotation swaps output, pixel aspect widens the corrected source and tile geometry matches");
+        var uhdGeometry = VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 3840, HeightPx = 2160, TilesX = 2, TilesY = 2 });
+        var k8Geometry = VenueCanvasRules.Geometry(new VenueCanvas { WidthPx = 7680, HeightPx = 2160, TilesX = 4, TilesY = 1 });
+        Check(uhdGeometry.Is4K && !uhdGeometry.Is8K && uhdGeometry.Tiles.Count == 4 && k8Geometry.Is8K && k8Geometry.Tiles.Count == 4,
+            "venue canvas recognises 4K and 8K tiled surfaces");
+        Check(VenueCanvasRules.ApplyToChannel(stage2Store.State, ribbon) && channel.LayoutId == "l2",
+            "a venue canvas binds its layout to the matching venue channel");
+        stage2Store.Save();
+        var ribbonReloaded = VenueStore.Load(stage2StorePath);
+        var reloadedCanvas = ribbonReloaded.State.Canvases.Single();
+        Check(reloadedCanvas.Rotation == 90 && Math.Abs(reloadedCanvas.PixelAspect - 2) < 0.001 && reloadedCanvas.TilesX == 4 && reloadedCanvas.TilesY == 2,
+            "venue canvases persist in venue.json");
+
+        var runner = new ShowControlRunner();
+        var performed = new List<string>();
+        runner.Perform = cue =>
+        {
+            if (cue.LayoutId == "missing") return false;
+            performed.Add(cue.Label);
+            return true;
+        };
+        var rundown = new ShowRundown
+        {
+            Name = "Pregame",
+            Cues =
+            [
+                new ShowRundownCue { Label = "Open", Kind = ShowRundownKind.Layout, LayoutId = "l1" },
+                new ShowRundownCue { Label = "Hold", Kind = ShowRundownKind.Wait, Seconds = 5 },
+                new ShowRundownCue { Label = "Skipped", Kind = ShowRundownKind.Audio, AudioCueId = "a1", Enabled = false },
+                new ShowRundownCue { Label = "Close", Kind = ShowRundownKind.Moment, MomentId = "m1" },
+                new ShowRundownCue { Label = "Bad", Kind = ShowRundownKind.Layout, LayoutId = "missing" }
+            ]
+        };
+        runner.Load(rundown);
+        Check(runner.StandbyCue?.Label == "Open" && runner.Go(out _) && performed.SequenceEqual(["Open"]) && runner.LiveCue?.Label == "Open",
+            "show control GO performs the standby cue and advances");
+        var waitStart = DateTimeOffset.Now;
+        Check(runner.StandbyCue?.Label == "Hold" && runner.Go(out _) && runner.IsWaiting && performed.Count == 1,
+            "a wait cue holds the rundown");
+        runner.Tick(waitStart.AddSeconds(6));
+        Check(!runner.IsWaiting && runner.StandbyCue?.Label == "Close",
+            "a wait cue advances to the next enabled cue when its time expires");
+        Check(runner.Go(out _) && performed.SequenceEqual(["Open", "Close"]), "disabled cues are skipped");
+        runner.Preview(4);
+        Check(!runner.Go(out var blockedMessage) && runner.LiveCue is null && blockedMessage.Contains("BLOCKED"),
+            "a failed cue stays off the live line and reports BLOCKED");
+        var looping = new ShowControlRunner();
+        looping.Load(new ShowRundown { Loop = true, Cues = [new ShowRundownCue { Label = "One" }] });
+        looping.Go(out _);
+        Check(looping.StandbyCue?.Label == "One", "a looping rundown returns to its first cue");
+
+        var gdKeyValue = GameDayBridgeRules.ParseLine("HOME=21,AWAY=14,CLOCK=12:34,PERIOD=2,SHOT=0:24,SHOTRUN=1");
+        var gdCsv = GameDayBridgeRules.ParseLine("7,3,05:10,4,14,0", "csv");
+        var gdJson = GameDayBridgeRules.ParseLine("{\"homeScore\":10,\"awayScore\":6,\"clock\":\"02:30\",\"shotClockSeconds\":18}", "json");
+        Check(gdKeyValue is { HomeScore: 21, AwayScore: 14, Period: 2, ShotClockSeconds: 24, ShotClockRunning: true }
+            && gdKeyValue.ClockSeconds == 754 && gdKeyValue.ShotClockSeconds == 24
+            && gdCsv is { HomeScore: 7, AwayScore: 3, Period: 4, ShotClockSeconds: 14, ShotClockRunning: false } && gdCsv.ClockSeconds == 310
+            && gdJson is { HomeScore: 10, AwayScore: 6, ShotClockSeconds: 18 } && gdJson.ClockSeconds == 150,
+            "game-day bridge parses key/value, CSV and JSON scoreboard and shot clock lines");
+        var gpioInput = new GameDayInput { Kind = GameDayInputKind.Gpio, Format = "gpio", GpioPin = 3, GpioAction = GameDayGpioAction.ShotClockReset24 };
+        var gpioSnapshot = GameDayBridgeRules.ParseLine("GPIO 3 1", "gpio", gpioInput);
+        Check(gpioSnapshot is { ShotClockSeconds: 24, ShotClockRunning: false }
+            && GameDayBridgeRules.GpioPressed("GPIO 3 1", gpioInput, out var pressedAction) && pressedAction == GameDayGpioAction.ShotClockReset24
+            && !GameDayBridgeRules.GpioPressed("GPIO 3 0", gpioInput, out _) && !GameDayBridgeRules.GpioPressed("GPIO 4 1", gpioInput, out _),
+            "game-day bridge maps GPIO make edges on the configured pin to its action");
+        var gdEngine = new GameEngine();
+        gdEngine.NewGame("basketball");
+        gdEngine.State.ShotClockSeconds = 24;
+        gdEngine.State.ShotClockRunning = true;
+        var gdReadout = GameDayBridgeRules.ScreenReadout(gdEngine.State, new TimecodeSettings(), null, DateTimeOffset.Now);
+        ScoreboardTemplates.VenueTimecodeText = () => "00:01:02:03";
+        var venueToken = ScoreboardTemplates.Bind("{{VENUE_TIMECODE}} / {{SHOT_CLOCK}}", gdEngine.State);
+        ScoreboardTemplates.VenueTimecodeText = null;
+        Check(gdReadout.Contains("TC ") && gdReadout.Contains("SHOT 24 RUN") && venueToken == "00:01:02:03 / 24",
+            "venue timecode and shot clock print in screen readout and layout bindings");
+
+        var safetyState = new VenueState();
+        safetyState.Safety.LeagueProfile = "NFL";
+        safetyState.Safety.Normalize();
+        Check(safetyState.Safety.Checklist.Count == 4 && safetyState.Safety.Checklist.All(item => item.Title.Length > 0),
+            "league profile loads its rules checklist");
+        safetyState.Safety.RequireChecklist = true;
+        safetyState.Channels.Add(new VenueChannel { Name = "Board A", DisplayId = stage2Catalog.ActiveDisplay.Id, Enabled = true });
+        safetyState.Channels.Add(new VenueChannel { Name = "Board Off", DisplayId = stage2Catalog.ActiveDisplay.Id, Enabled = false });
+        var boardCheck = VenueComplianceRules.CheckBoard(safetyState, stage2Catalog.ActiveDisplay, DateTimeOffset.Now);
+        Check(!boardCheck.LiveAllowed && boardCheck.Blockers.Count == 4,
+            "required unchecked league rules block a board from going live");
+        foreach (var item in safetyState.Safety.Checklist) { item.Checked = true; item.CheckedAt = DateTimeOffset.Now; }
+        Check(VenueComplianceRules.CheckBoard(safetyState, stage2Catalog.ActiveDisplay, DateTimeOffset.Now).LiveAllowed,
+            "checking every required rule clears the board for live output");
+        safetyState.Safety.LeagueProfile = "NBA";
+        safetyState.Safety.Normalize();
+        Check(safetyState.Safety.Checklist.Count == 4 && safetyState.Safety.Checklist[0].Id.StartsWith("nba-")
+            && safetyState.Safety.Checklist.All(item => !item.Checked),
+            "switching league profile replaces the checklist with that league's rules");
+        safetyState.Safety.SafeFallbackLayoutId = "safe-card";
+        Check(VenueComplianceRules.ApplySafeFallback(safetyState) == 1
+            && safetyState.Channels[0].Offline && safetyState.Channels[0].OfflineLayoutId == "safe-card"
+            && !safetyState.Channels[1].Offline
+            && VenueComplianceRules.ClearSafeFallback(safetyState) == 1 && !safetyState.Channels[0].Offline,
+            "safe fallback covers every enabled channel and restore clears it");
+        var limits = new SponsorLimitSettings { Enabled = true, MaxSecondsPerHourPerSponsor = 60, MinGapSeconds = 20 };
+        limits.Normalize();
+        var now = DateTimeOffset.Now;
+        var overProof = new List<VenueProof> { new() { Sponsor = "Acme", At = now.AddMinutes(-5), Seconds = 40 } };
+        var gapProof = new List<VenueProof> { new() { Sponsor = "Acme", At = now.AddSeconds(-10), Seconds = 10 }, new() { Sponsor = "Acme", At = now.AddSeconds(-4), Seconds = 0 } };
+        Check(!VenueComplianceRules.SponsorAllowed(limits, "Acme", overProof, now, 30).Allowed
+            && VenueComplianceRules.SponsorAllowed(limits, "Acme", overProof, now, 20).Allowed
+            && !VenueComplianceRules.SponsorAllowed(limits, "Acme", gapProof, now, 30).Allowed
+            && VenueComplianceRules.SponsorAllowed(limits, "Other", overProof, now, 50).Allowed,
+            "sponsor limits enforce the hourly cap and minimum gap and ignore held zero-second lines");
+        var limitStore = new VenueStore(Path.Combine(Path.GetTempPath(), $"venue-sponsor-{Guid.NewGuid():N}.json"));
+        limitStore.State.Safety.SponsorLimits = new SponsorLimitSettings { Enabled = true, MaxSecondsPerHourPerSponsor = 60, MinGapSeconds = 0 };
+        var limitPlaylist = limitStore.AddPlaylist("Sponsor loop");
+        limitPlaylist.Items.Add(new VenuePlaylistItem { Kind = VenueItemKind.Page, Label = "Acme spot", Sponsor = "Acme", Seconds = 30 });
+        limitStore.State.Proof.Add(new VenueProof { Sponsor = "Acme", At = now.AddMinutes(-5), Seconds = 40 });
+        var limitEngine = new VenueEngine(stage2Catalog, new GameEngine(), limitStore);
+        limitEngine.BeginPlaylist(limitPlaylist.Id, now, "test");
+        Check(limitStore.State.Proof[0].Trigger.Contains("held by sponsor limit") && limitStore.State.Proof[0].Seconds == 0,
+            "the venue engine holds a sponsor item that is over its rotation limit");
+
+        var redPrimary = new VenuePlaybackMachine { Name = "Playback A", Role = VenueMachineRole.Primary };
+        var redBackup = new VenuePlaybackMachine { Name = "Playback B", Role = VenueMachineRole.Backup };
+        var redState = new VenueState();
+        redState.Redundancy.Machines = [redPrimary, redBackup];
+        redState.Redundancy.PrimaryMachineId = redPrimary.Id;
+        redState.Redundancy.BackupMachineId = redBackup.Id;
+        redState.Redundancy.AutoFailover = true;
+        redState.Redundancy.Normalize();
+        var redChannel = new VenueChannel { Name = "Main board", DisplayId = stage2Catalog.ActiveDisplay.Id, Enabled = true };
+        redState.Channels.Add(redChannel);
+        redPrimary.LastHeartbeatAt = now.AddSeconds(-30);
+        redBackup.LastHeartbeatAt = now;
+        redPrimary.Online = true;
+        redBackup.Online = true;
+        Check(VenueRedundancyRules.EvaluateMachine(redPrimary, now, offlineSeconds: 10).State == VenueHealthState.Offline
+            && VenueRedundancyRules.EvaluateMachine(redBackup, now, offlineSeconds: 10).State == VenueHealthState.Online,
+            "redundancy health marks a stale playback machine offline and a fresh heartbeat online");
+        var switched = VenueRedundancyRules.ApplyFailover(redState, now, out var failoverMessage);
+        Check(switched == 1 && redState.Redundancy.ChannelActiveMachine[redChannel.Id] == redBackup.Id
+            && failoverMessage.Contains("Failover"),
+            "automatic failover moves a channel to the healthy backup machine");
+        redState.Redundancy.AutoFailover = false;
+        redState.Redundancy.ChannelActiveMachine.Clear();
+        var resolved = VenueRedundancyRules.ResolveMachine(redState.Redundancy, redChannel.Id, now, out _);
+        Check(resolved is not null && resolved.Id == redPrimary.Id,
+            "with auto failover off the primary machine stays selected");
+        var processor = new LedProcessor { Name = "Tessera", Kind = LedProcessorKind.BromptonTessera, Address = "10.0.0.5", Port = 80, LastSeenAt = now.AddSeconds(-30) };
+        Check(VenueRedundancyRules.EvaluateProcessor(processor, now).State == VenueHealthState.Offline
+            && VenueRedundancyRules.EvaluateProcessor(processor, now, reachable: false).State == VenueHealthState.Offline
+            && VenueRedundancyRules.EvaluateProcessor(processor, now, reachable: true).State == VenueHealthState.Online,
+            "processor health follows the last successful probe");
+        var cacheFolder = Path.Combine(Path.GetTempPath(), $"venue-cache-{Guid.NewGuid():N}");
+        var cacheMedia = Path.Combine(Path.GetTempPath(), $"venue-cache-media-{Guid.NewGuid():N}.bin");
+        try
+        {
+            File.WriteAllText(cacheMedia, "clip");
+            var cacheManifest = VenueOfflineCacheRules.Build(stage2Catalog, cacheFolder, [cacheMedia], now, copyMedia: true);
+            var verified = VenueOfflineCacheRules.Verify(cacheFolder, now);
+            Check(cacheManifest.LayoutCount >= 1 && cacheManifest.MediaCount == 1 && cacheManifest.Complete && verified.Complete
+                && File.Exists(Path.Combine(cacheFolder, VenueOfflineCacheRules.ShowFileName))
+                && File.Exists(Path.Combine(cacheFolder, "media", Path.GetFileName(cacheMedia))),
+                "offline content cache writes the show document, copies media and verifies complete");
+            File.Delete(Path.Combine(cacheFolder, "media", Path.GetFileName(cacheMedia)));
+            Check(!VenueOfflineCacheRules.Verify(cacheFolder, now).Complete,
+                "offline cache verification reports a missing cached media file");
+            var missingBuild = VenueOfflineCacheRules.Build(stage2Catalog, cacheFolder, [cacheMedia + ".missing"], now, copyMedia: false);
+            Check(!missingBuild.Complete && missingBuild.Files.Any(file => file.Kind == "media" && !file.Present),
+                "offline cache build marks a missing source media file incomplete");
+        }
+        finally
+        {
+            try { File.Delete(cacheMedia); } catch { }
+            try { if (Directory.Exists(cacheFolder)) Directory.Delete(cacheFolder, true); } catch { }
+        }
+    }
+    finally
+    {
+        foreach (var path in new[] { stage2StorePath, stage2StorePath + ".bak", stage2CatalogPath })
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+}
+
 Stage8Tests.Run();
 Stage3Tests.Run();
 Stage4Tests.Run();

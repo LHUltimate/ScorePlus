@@ -140,6 +140,7 @@ public static class ScoreboardTemplates
         .Replace("{{TURNOVERS}}", $"{state.HomeTurnovers}–{state.AwayTurnovers}")
         .Replace("{{FOULS}}", $"{state.HomeFouls}–{state.AwayFouls}")
         .Replace("{{SHOT_CLOCK}}", state.ShotClockSeconds.ToString())
+        .Replace("{{VENUE_TIMECODE}}", VenueTimecodeNow())
         .Replace("{{BASEBALL_COUNT}}", $"{state.Balls}-{state.Strikes} · {state.Outs} OUT")
         .Replace("{{HITS}}", $"{state.HomeHits}–{state.AwayHits}")
         .Replace("{{CARDS}}", $"Y{state.HomeYellowCards}/{state.AwayYellowCards} R{state.HomeRedCards}/{state.AwayRedCards}")
@@ -177,6 +178,13 @@ public static class ScoreboardTemplates
     /// "07:05:09 PM": "TwelveSeconds", "TwelveMinutes" and "Twelve" (full with finer digits).
     /// </summary>
     public static string TimecodeNow(string? format) => TimecodeAt(DateTime.Now, format);
+
+    /// <summary>Answered by the open venue runtime so {{VENUE_TIMECODE}} prints the chased venue
+    /// clock (MTC/LTC/wall clock at the venue frame rate). Falls back to the local wall clock.</summary>
+    public static Func<string>? VenueTimecodeText { get; set; }
+
+    public static string VenueTimecodeNow() =>
+        VenueTimecodeText?.Invoke() ?? VenueTimecode.LabelAt(new TimecodeSettings(), null, DateTimeOffset.Now);
 
     /// <summary>The same time-of-day clock for one exact moment, in local time.</summary>
     public static string TimecodeAt(DateTimeOffset moment, string? format) => TimecodeAt(moment.LocalDateTime, format);

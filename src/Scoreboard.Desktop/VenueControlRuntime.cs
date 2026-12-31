@@ -51,6 +51,7 @@ public sealed class VenueControlRuntime : IDisposable
         _venue = venue;
         Hub = hub ?? new DeviceHub();
         Current = this;
+        ScoreboardTemplates.VenueTimecodeText = () => TimecodeAt();
         Timecode.SetFps(State.Timecode.Fps);
         _emergencyActive = State.Priority.Level == VenuePriority.Emergency;
         Hub.Status += message => Status?.Invoke(message);
@@ -1486,6 +1487,7 @@ public sealed class VenueControlRuntime : IDisposable
 
     public void Dispose()
     {
+        if (ReferenceEquals(Current, this)) ScoreboardTemplates.VenueTimecodeText = null;
         if (_disposed) return;
         _disposed = true;
         if (ReferenceEquals(Current, this)) Current = null;

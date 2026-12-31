@@ -191,6 +191,14 @@ public sealed class VenueState
     public EmergencyPreset Emergency { get; set; } = new();
     public TimecodeSettings Timecode { get; set; } = new();
     public IntegrationSettings Integrations { get; set; } = new();
+
+    // Stage 2: venue show control. All of it lives in venue.json so a venue moves as one file.
+    public List<VenueCanvas> Canvases { get; set; } = [];
+    public List<ShowRundown> ShowLists { get; set; } = [];
+    public string ActiveShowListId { get; set; } = "";
+    public GameDayBridgeSettings GameDay { get; set; } = new();
+    public VenueSafetySettings Safety { get; set; } = new();
+    public VenueRedundancySettings Redundancy { get; set; } = new();
 }
 
 /// <summary>One venue settings file (.spv): the app marker, when it was written and the whole
@@ -277,6 +285,16 @@ public sealed class VenueStore
         State.Timecode.Normalize();
         State.Integrations ??= new IntegrationSettings();
         State.Integrations.Normalize();
+        State.Canvases = VenueCanvasRules.NormalizeAll(State.Canvases);
+        State.ShowLists = (State.ShowLists ?? []).Where(list => list is not null).Take(32).ToList();
+        foreach (var list in State.ShowLists) list.Normalize();
+        State.ActiveShowListId = (State.ActiveShowListId ?? "").Trim();
+        State.GameDay ??= new GameDayBridgeSettings();
+        State.GameDay.Normalize();
+        State.Safety ??= new VenueSafetySettings();
+        State.Safety.Normalize();
+        State.Redundancy ??= new VenueRedundancySettings();
+        State.Redundancy.Normalize();
         foreach (var playlist in State.Playlists)
         {
             playlist.Id = string.IsNullOrWhiteSpace(playlist.Id) ? Guid.NewGuid().ToString("N") : playlist.Id.Trim();
@@ -653,6 +671,13 @@ public sealed class VenueEngine
         string? targetDisplayId = null)
     {
         var displays = TargetDisplays(string.IsNullOrWhiteSpace(targetDisplayId) ? playlist.TargetDisplayId : targetDisplayId);
+        if (!SponsorAllowed(item, now, out var sponsorReason))
+        {
+            foreach (var display in displays)
+                Record(playlist, item, display, now, 0, $"{trigger} · held by sponsor limit");
+            _store.Save();
+            return;
+        }
         var published = false;
         foreach (var display in displays)
         {
@@ -681,6 +706,19 @@ public sealed class VenueEngine
         }
         // Proof must survive a power cut, not only a clean window close.
         _store.Save();
+    }
+
+    /// <summary>True when the sponsor rotation limit lets this item play now. An item that is
+    /// over its hourly limit or inside its minimum gap is held instead of published.</summary>
+    public bool SponsorAllowed(VenuePlaylistItem item, DateTimeOffset now, out string reason)
+    {
+        var limit = State.Safety?.SponsorLimits;
+        reason = "";
+        if (limit is null || !limit.Enabled || string.IsNullOrWhiteSpace(item.Sponsor)) return true;
+        var allowance = VenueComplianceRules.SponsorAllowed(limit, item.Sponsor, State.Proof, now, item.Seconds);
+        if (allowance.Allowed) return true;
+        reason = allowance.Reason;
+        return false;
     }
 
     void Record(VenuePlaylist playlist, VenuePlaylistItem item, ScorebugDisplay? display, DateTimeOffset now,

@@ -162,14 +162,31 @@ ribbons, courtside rings, scoreboards, entrance tunnels and concourse displays.
 
 - **Venue Canvas:** arbitrary LED and ribbon outputs with mapping, rotation, pixel aspect correction
   and 4K/8K-style tiled surfaces, built on the existing venue channel and display model.
+  *(Delivered in b1.3: `VenueCanvas`/`VenueCanvasRules` in `VenueStage2.cs` and the Control Room
+  **VENUE CANVAS** window. Canvases save in `venue.json` and bind to venue channels.)*
 - **Show Control:** cue lists tying layouts, media clips, live video, lighting/venue devices and
   audio into one rundown; operator preview and one-button GO.
+  *(Delivered in b1.3: `ShowRundown`/`ShowControlRunner` and the **SHOW CONTROL** window;
+  cue lists save in `venue.json`.)*
 - **Game-day data bridge:** scoreboard and shot-clock inputs (serial/IP/GPIO) into layouts and
   feeds; venue timecode and shot clocks on every screen.
+  *(Delivered in b1.3: `GameDayBridgeRules`, `GameDayBridgeRuntime` and the **GAME-DAY BRIDGE**
+  window; serial/TCP/UDP/GPIO line inputs feed hardware snapshots, `{{VENUE_TIMECODE}}` and
+  `{{SHOT_CLOCK}}` bind on layouts.)*
 - **Safety and compliance:** emergency/takeover overrides on every channel, sponsor rotation
   limits, "safe" fallback content, and a league-rules checklist before a board goes live.
+  *(Delivered in b1.3: `VenueComplianceRules`, `LeagueRuleProfiles`, the **SAFETY & COMPLIANCE**
+  window, sponsor limits enforced by `VenueEngine`, and safe fallback on every enabled channel.)*
 - **Redundancy:** dual playback machines, automatic output failover, health monitoring for
   processors and channels, and offline content caches.
+  *(Delivered in b1.3: `VenueRedundancyRules`, `VenueOfflineCacheRules`, the **VENUE REDUNDANCY**
+  window and `VenueRedundancyRuntime`, which monitors with the show.)*
+
+**Stage 2 status (b1.3):** software deliverables are implemented and covered by build plus core
+tests. The five Stage 2 windows and layouts were not visually inspected. Serial/TCP/UDP
+listeners, GPIO contacts, LED processors, playback machines and live output failover were not
+tested with real hardware. Stage 2 still needs a venue output test with real LED processors and
+boards before Stage 3 depends on it.
 
 ---
 

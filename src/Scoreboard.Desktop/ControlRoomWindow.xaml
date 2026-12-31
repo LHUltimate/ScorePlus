@@ -518,6 +518,115 @@
           </StackPanel>
         </Grid>
       </Button>
+      <Button x:Name="VenueCanvasCard" Style="{StaticResource HubCard}" Click="VenueCanvas_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#22D3EE" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="20" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="VENUE CANVAS" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="LED boards, ribbons and tiles" Foreground="#A5F3FC" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Map LED and ribbon outputs to venue channels with rotation, pixel aspect correction and tiled 4K/8K surfaces."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="VenueCanvasStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
+
+      <Button x:Name="ShowControlCard" Style="{StaticResource HubCard}" Click="ShowControl_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#F59E0B" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="21" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="SHOW CONTROL" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="Cue lists, preview and GO" Foreground="#FDE68A" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Tie layouts, clips, live video, lighting, audio and devices into one rundown with preview and one-button GO."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="ShowControlStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
+
+      <Button x:Name="GameDayBridgeCard" Style="{StaticResource HubCard}" Click="GameDayBridge_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#A78BFA" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="22" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="GAME-DAY BRIDGE" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="Scoreboard and shot clock inputs" Foreground="#DDD6FE" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Bring serial, network and contact-closure inputs into game state, layouts and feeds with timecode and shot clock on every screen."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="GameDayBridgeStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
+
+      <Button x:Name="VenueSafetyCard" Style="{StaticResource HubCard}" Click="VenueSafety_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#F43F5E" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="23" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="SAFETY &amp; COMPLIANCE" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="Fallback, sponsor limits and rules" Foreground="#FDA4AF" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Emergency and safe fallback on every channel, sponsor rotation limits, a league-rules checklist and board go-live checks."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="VenueSafetyStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
+
+      <Button x:Name="VenueRedundancyCard" Style="{StaticResource HubCard}" Click="VenueRedundancy_Click">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <Border Background="#34D399" CornerRadius="8,8,0,0"/>
+          <StackPanel Grid.Row="1" Margin="15,12,15,12">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Right" Text="24" FontSize="10" Foreground="#5C6B7E"/>
+              <TextBlock Text="VENUE REDUNDANCY" Style="{StaticResource HubTitle}"/>
+            </DockPanel>
+            <TextBlock Text="Failover, health and offline cache" Foreground="#A7F3D0" FontSize="11" Margin="0,2,0,8"/>
+            <TextBlock Text="Dual playback machines, automatic output failover, LED processor and channel health, and an offline content cache."
+                       Foreground="#93A0B2" FontSize="10" TextWrapping="Wrap"/>
+            <Border Background="#0C0E11" CornerRadius="5" Padding="8,5" Margin="0,10,0,0">
+              <TextBlock x:Name="VenueRedundancyStatus" Text="—" Foreground="#B7C3D2" FontSize="10"/>
+            </Border>
+          </StackPanel>
+        </Grid>
+      </Button>
     </UniformGrid>
     </ScrollViewer>
 

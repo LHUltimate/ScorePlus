@@ -46,6 +46,11 @@ public partial class ControlRoomWindow : Window
     MotionMakerWindow? _transitionMaker;
     OperationsWindow? _operationsWindow;
     BroadcastCoreWindow? _broadcastCore;
+    VenueCanvasWindow? _venueCanvas;
+    ShowControlWindow? _showControl;
+    GameDayBridgeWindow? _gameDayBridge;
+    VenueSafetyWindow? _venueSafety;
+    VenueRedundancyWindow? _venueRedundancy;
     Window? _ownerWindow;
     WindowState? _ownerState;
 
@@ -109,6 +114,11 @@ public partial class ControlRoomWindow : Window
             _transitionMaker?.Close();
             _operationsWindow?.Close();
             _broadcastCore?.Close();
+            _venueCanvas?.Close();
+            _showControl?.Close();
+            _gameDayBridge?.Close();
+            _venueSafety?.Close();
+            _venueRedundancy?.Close();
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -185,6 +195,16 @@ public partial class ControlRoomWindow : Window
         }
         if (FindName("BroadcastCoreStatus") is TextBlock broadcastStatus)
             broadcastStatus.Text = BroadcastCoreWindow.ControlRoomStatus(_venue, _session);
+        if (FindName("VenueCanvasStatus") is TextBlock canvasStatus)
+            canvasStatus.Text = VenueCanvasWindow.ControlRoomStatus(_venue.Store);
+        if (FindName("ShowControlStatus") is TextBlock showControlStatus)
+            showControlStatus.Text = ShowControlWindow.ControlRoomStatus(_venue.Store);
+        if (FindName("GameDayBridgeStatus") is TextBlock gameDayStatus)
+            gameDayStatus.Text = GameDayBridgeWindow.ControlRoomStatus(_venue.Store);
+        if (FindName("VenueSafetyStatus") is TextBlock safetyStatus)
+            safetyStatus.Text = VenueSafetyWindow.ControlRoomStatus(_venue.Store, _catalog);
+        if (FindName("VenueRedundancyStatus") is TextBlock redundancyStatus)
+            redundancyStatus.Text = VenueRedundancyWindow.ControlRoomStatus(_venue.Store, _catalog);
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
     }
 
@@ -328,6 +348,51 @@ public partial class ControlRoomWindow : Window
         _broadcastCore.Closed += (_, _) => { _broadcastCore = null; Refresh(); };
         App.ShowQuiet(_broadcastCore);
         StatusText.Text = "BROADCAST CORE opened · frame clock, genlock, latency, redundant recording and replay controllers";
+    }
+
+    void VenueCanvas_Click(object sender, RoutedEventArgs e)
+    {
+        if (_venueCanvas is { IsVisible: true }) { App.ActivateQuiet(_venueCanvas); return; }
+        _venueCanvas = new VenueCanvasWindow(_venue.Store, _catalog, _theme) { Owner = this };
+        _venueCanvas.Closed += (_, _) => { _venueCanvas = null; Refresh(); };
+        App.ShowQuiet(_venueCanvas);
+        StatusText.Text = "VENUE CANVAS opened · LED boards, ribbons, rotation, aspect and tiles";
+    }
+
+    void ShowControl_Click(object sender, RoutedEventArgs e)
+    {
+        if (_showControl is { IsVisible: true }) { App.ActivateQuiet(_showControl); return; }
+        _showControl = new ShowControlWindow(_venue.Store, _catalog, _venue, _session, VenueControlRuntime.Current, _theme) { Owner = this };
+        _showControl.Closed += (_, _) => { _showControl = null; Refresh(); };
+        App.ShowQuiet(_showControl);
+        StatusText.Text = "SHOW CONTROL opened · rundowns, preview and one-button GO";
+    }
+
+    void GameDayBridge_Click(object sender, RoutedEventArgs e)
+    {
+        if (_gameDayBridge is { IsVisible: true }) { App.ActivateQuiet(_gameDayBridge); return; }
+        _gameDayBridge = new GameDayBridgeWindow(_venue.Store, _engine, _theme) { Owner = this };
+        _gameDayBridge.Closed += (_, _) => { _gameDayBridge = null; Refresh(); };
+        App.ShowQuiet(_gameDayBridge);
+        StatusText.Text = "GAME-DAY BRIDGE opened · scoreboard and shot clock inputs";
+    }
+
+    void VenueSafety_Click(object sender, RoutedEventArgs e)
+    {
+        if (_venueSafety is { IsVisible: true }) { App.ActivateQuiet(_venueSafety); return; }
+        _venueSafety = new VenueSafetyWindow(_venue.Store, _catalog, VenueControlRuntime.Current, _theme) { Owner = this };
+        _venueSafety.Closed += (_, _) => { _venueSafety = null; Refresh(); };
+        App.ShowQuiet(_venueSafety);
+        StatusText.Text = "SAFETY & COMPLIANCE opened · fallback, sponsor limits, rules checklist";
+    }
+
+    void VenueRedundancy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_venueRedundancy is { IsVisible: true }) { App.ActivateQuiet(_venueRedundancy); return; }
+        _venueRedundancy = new VenueRedundancyWindow(_venue.Store, _catalog, _theme) { Owner = this };
+        _venueRedundancy.Closed += (_, _) => { _venueRedundancy = null; Refresh(); };
+        App.ShowQuiet(_venueRedundancy);
+        StatusText.Text = "VENUE REDUNDANCY opened · failover, processor health and offline cache";
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();
