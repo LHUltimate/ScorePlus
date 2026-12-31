@@ -31,6 +31,7 @@ public partial class ControlRoomWindow : Window
     readonly CollabLink? _collaboration;
     readonly Action? _openReviewLibrary;
     readonly Action? _openSwitcherConsole;
+    readonly LeagueOpsStore? _leagueOps;
     readonly BroadcastHeadend _headend = BroadcastHeadend.Shared;
     ScorebugEditorWindow? _displayStudio;
     ContentStudioWindow? _contentStudio;
@@ -51,6 +52,7 @@ public partial class ControlRoomWindow : Window
     GameDayBridgeWindow? _gameDayBridge;
     VenueSafetyWindow? _venueSafety;
     VenueRedundancyWindow? _venueRedundancy;
+    LeagueOpsWindow? _leagueOpsWindow;
     Window? _ownerWindow;
     WindowState? _ownerState;
 
@@ -60,7 +62,8 @@ public partial class ControlRoomWindow : Window
         MediaSession? session = null, ReplayBoothController? booth = null, Action<Window>? openMultiview = null,
         Action? openVenueControl = null, OperationsStore? operations = null,
         Func<IReadOnlyList<string>>? showFiles = null, CollabLink? collaboration = null,
-        Action? openReviewLibrary = null, Action? openSwitcherConsole = null)
+        Action? openReviewLibrary = null, Action? openSwitcherConsole = null,
+        LeagueOpsStore? leagueOps = null)
     {
         InitializeComponent();
         _catalog = catalog;
@@ -81,6 +84,7 @@ public partial class ControlRoomWindow : Window
         _collaboration = collaboration;
         _openReviewLibrary = openReviewLibrary;
         _openSwitcherConsole = openSwitcherConsole;
+        _leagueOps = leagueOps;
 
         Loaded += (_, _) =>
         {
@@ -119,6 +123,7 @@ public partial class ControlRoomWindow : Window
             _gameDayBridge?.Close();
             _venueSafety?.Close();
             _venueRedundancy?.Close();
+            _leagueOpsWindow?.Close();
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -205,6 +210,8 @@ public partial class ControlRoomWindow : Window
             safetyStatus.Text = VenueSafetyWindow.ControlRoomStatus(_venue.Store, _catalog);
         if (FindName("VenueRedundancyStatus") is TextBlock redundancyStatus)
             redundancyStatus.Text = VenueRedundancyWindow.ControlRoomStatus(_venue.Store, _catalog);
+        if (FindName("LeagueOpsStatus") is TextBlock leagueOpsStatus)
+            leagueOpsStatus.Text = LeagueOpsWindow.ControlRoomStatus(_leagueOps);
         StatusText.Text = $"CONTROL ROOM READY · {display.Name} · {program?.Name ?? "no layout"}";
     }
 
@@ -393,6 +400,17 @@ public partial class ControlRoomWindow : Window
         _venueRedundancy.Closed += (_, _) => { _venueRedundancy = null; Refresh(); };
         App.ShowQuiet(_venueRedundancy);
         StatusText.Text = "VENUE REDUNDANCY opened · failover, processor health and offline cache";
+    }
+
+    /// <summary>Stage 3: officiating review, data overlay, highlights, federation and compliance.</summary>
+    void LeagueOps_Click(object sender, RoutedEventArgs e)
+    {
+        if (_leagueOps is null) { StatusText.Text = "LEAGUE OPERATIONS · no league operations document attached"; return; }
+        if (_leagueOpsWindow is { IsVisible: true }) { App.ActivateQuiet(_leagueOpsWindow); return; }
+        _leagueOpsWindow = new LeagueOpsWindow(_leagueOps, _operations, _catalog, _engine, _venue, _theme) { Owner = this };
+        _leagueOpsWindow.Closed += (_, _) => { _leagueOpsWindow = null; Refresh(); };
+        App.ShowQuiet(_leagueOpsWindow);
+        StatusText.Text = "LEAGUE OPERATIONS opened · officiating, data overlay, highlights, federation, compliance";
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();

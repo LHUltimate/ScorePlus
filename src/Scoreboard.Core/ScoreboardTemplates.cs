@@ -55,7 +55,7 @@ public static class ScoreboardTemplates
         return parentheses ? $"({clean})" : clean;
     }
 
-    static string ReplaceFixed(string content, GameState state, string? periodFormat, bool downCaps, bool playClockColon, bool gameClockLeadingZero, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null, GameClockFinalStyle gameClockFinalStyle = GameClockFinalStyle.Final) => content
+    static string ReplaceFixed(string content, GameState state, string? periodFormat, bool downCaps, bool playClockColon, bool gameClockLeadingZero, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null, GameClockFinalStyle gameClockFinalStyle = GameClockFinalStyle.Final) => DataOverlayEngine.ApplyTokens(content)
         // Team names render exactly as the operator typed them: full text, original case.
         .Replace("{{HOME_TEAM}}", state.HomeTeam)
 

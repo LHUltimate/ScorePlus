@@ -253,6 +253,30 @@ teams, fan displays and multi-venue administration without losing sync or audita
 - **Compliance and Reporting:** league rule profiles, content hold/blackout controls, retention
   policies, incident logs and post-game operations reports.
 
+### Delivered in b1.3 (software)
+
+- **Officiating Review Workspace:** `OfficiatingWorkspace.cs` with reviewer roles, multi-angle
+  synced cases, frame-accurate marks, senior decisions with rule references, SHA-256 evidence
+  manifests (optional HMAC signature) with verification, and a signed gateway outbox. Desk:
+  `LeagueOpsWindow` OFFICIATING page.
+- **Data Overlay Engine:** `DataOverlay.cs` with key/value feed ingest, validation rules, source
+  timestamps, stale detection and age-decayed confidence. Layout tokens `{{DATA:KEY}}`,
+  `{{DATA_CONFIDENCE}}` and `{{DATA_CONFIDENCE:KEY}}` are resolved in `ScoreboardTemplates.Bind`.
+- **Auto Highlights and Publishing:** `AutoHighlights.cs` with play/event detection, rights tags,
+  approve/reject queue, and export of approved clips plus manifests to Social, Stream and Archive
+  folders. Desk: HIGHLIGHTS page.
+- **Multi-Venue Cloud Operations:** `Federation.cs` with shared show package manifests and
+  verification, request signing with skew/replay checks, mergeable failover journals and offline
+  recovery snapshots, built on the House venue registry and Work Together. Desk: FEDERATION page.
+- **Compliance and Reporting:** `ComplianceReporting.cs` with league rule profiles, scoped
+  holds/blackouts, incident log and post-game HTML operations reports. Desk: COMPLIANCE page.
+- **Persistence and sync:** `LeagueOpsStore` saves `league-ops.json` with `.bak` recovery and
+  audit history; Work Together carries the document in the `windows` section. Tests are in
+  `tests/Scoreboard.Core.Tests/Stage3LeagueOpsTests.cs`.
+- **Not yet proven:** the new window/pages were not visually inspected. No central replay center,
+  tracking/league feed provider, social/stream destination or remote venue was contacted; the
+  gateway, package exchange and authentication code is not wired to live network transports.
+
 ---
 
 ## Cross-Stage Sequencing

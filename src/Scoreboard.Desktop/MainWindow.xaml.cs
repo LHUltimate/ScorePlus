@@ -24,6 +24,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly ScorebugCatalog _scorebug = new();
     // Stage 8: operators, audit, failover, backups, rollouts and rehearsal live in one document.
     readonly OperationsStore _operations = new();
+    // Stage 3 league operations: officiating, data overlay, highlights, federation and compliance.
+    readonly LeagueOpsStore _leagueOps = new();
     // Node rules run against the published state unless a rule explicitly bypasses Update Output.
     readonly AutomationRuntime _automation;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
@@ -239,6 +241,8 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // The show writes its own audit trail, and rehearsal withholds every publish. Both are the
         // same objects the Operations window edits, so a switch there takes effect immediately.
         _engine.Audit = _operations.Audit;
+        DataOverlayEngine.Active = _leagueOps.State.Overlay;
+        _leagueOps.Saved += OnLeagueOpsSaved;
         _scorebug.Rehearsal = _operations.State.Rehearsal;
         _venueControl = new VenueControlRuntime(_scorebug, _engine, _session, _venue);
         _venueControl.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
@@ -317,6 +321,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         Closed += (_, _) =>
         {
             _operations.Saved -= EnsureCollaboration;
+            _leagueOps.Saved -= OnLeagueOpsSaved;
             _engine.Changed -= _collab.NotifyLocalChange;
             _scorebug.Changed -= _collab.NotifyLocalChange;
             _venue.Changed -= _collab.NotifyLocalChange;
@@ -2359,12 +2364,20 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             _venue, OpenShowWindow, OpenVenueWindow, _nodes, _session, _booth, OpenMultiviewWindow,
             OpenVenueControlWindow, _operations,
             () => _operations.ShowFiles(_projectPath, _scorebug.FilePath, _venue.Store.FilePath), _collab,
-            openReviewLibrary: () => OpenCutupsWindow(0), openSwitcherConsole: OpenSwitcherConsoleWindow) { Owner = this };
+            openReviewLibrary: () => OpenCutupsWindow(0), openSwitcherConsole: OpenSwitcherConsoleWindow,
+            leagueOps: _leagueOps) { Owner = this };
         _controlRoom.Closed += (_, _) => _controlRoom = null;
         App.ShowQuiet(_controlRoom);
     }
 
     static readonly JsonSerializerOptions CollabJson = new() { Converters = { new JsonStringEnumConverter() } };
+
+    /// <summary>Keeps the live overlay engine on the saved document after a local or peer change.</summary>
+    void OnLeagueOpsSaved()
+    {
+        DataOverlayEngine.Active = _leagueOps.State.Overlay;
+        _collab.NotifyLocalChange();
+    }
 
     void EnsureCollaboration()
     {
@@ -2385,7 +2398,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         CollaborationSections.Playback => _session.PlaybackSnapshot(),
         CollaborationSections.Files => CollabFiles.BuildManifestJson(CollabLocalFiles(),
             _operations.State.Collaboration.MachineId, _operations.State.Collaboration.MachineName),
-        CollaborationSections.Windows => WindowSync.CaptureJson(_operations),
+        CollaborationSections.Windows => WindowSync.CaptureJson(_operations, _leagueOps),
         _ => ""
     };
 
@@ -2612,7 +2625,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
             }
             case CollaborationSections.Windows:
             {
-                if (WindowSync.ApplyJson(json, _operations))
+                if (WindowSync.ApplyJson(json, _operations, _leagueOps))
                     StatusText.Text = "WORK TOGETHER · window state updated from another machine";
                 break;
             }

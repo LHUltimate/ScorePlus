@@ -4752,5 +4752,6 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
 
 Stage8Tests.Run();
 Stage3Tests.Run();
+Stage3LeagueOpsTests.Run(Check);
 Stage4Tests.Run();
 Stage5Tests.Run();

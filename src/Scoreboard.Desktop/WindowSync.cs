@@ -20,6 +20,7 @@ public sealed class WindowSyncState
     public string CameraSwitch { get; set; } = "";
     public string ReplaySwitch { get; set; } = "";
     public string House { get; set; } = "";
+    public string LeagueOps { get; set; } = "";
 }
 
 /// <summary>
@@ -56,7 +57,7 @@ public static class WindowSync
     }
 
     /// <summary>Captures every shared window value as JSON for the Work Together section.</summary>
-    public static string CaptureJson(OperationsStore? operations = null)
+    public static string CaptureJson(OperationsStore? operations = null, LeagueOpsStore? leagueOps = null)
     {
         var state = new WindowSyncState
         {
@@ -66,7 +67,8 @@ public static class WindowSync
             LiveClips = LiveClipsWindow.CaptureSharedJson(),
             CameraSwitch = CameraSwitchWindow.CaptureSharedJson(),
             ReplaySwitch = ReplaySwitchWindow.CaptureSharedJson(),
-            House = operations is null ? "" : JsonSerializer.Serialize(operations.State.House, JsonOptions)
+            House = operations is null ? "" : JsonSerializer.Serialize(operations.State.House, JsonOptions),
+            LeagueOps = leagueOps is null ? "" : leagueOps.CaptureJson()
         };
         return JsonSerializer.Serialize(state, JsonOptions);
     }
@@ -75,7 +77,7 @@ public static class WindowSync
     /// Applies a peer's shared window values to every open window and saves the copies closed
     /// windows read on their next open. Returns true when at least one part was applied.
     /// </summary>
-    public static bool ApplyJson(string? json, OperationsStore? operations = null)
+    public static bool ApplyJson(string? json, OperationsStore? operations = null, LeagueOpsStore? leagueOps = null)
     {
         if (string.IsNullOrWhiteSpace(json)) return false;
         WindowSyncState? incoming;
@@ -109,6 +111,8 @@ public static class WindowSync
                 applied = true;
             }
         }
+        if (leagueOps is not null && !string.IsNullOrWhiteSpace(incoming.LeagueOps))
+            applied |= leagueOps.ApplyJson(incoming.LeagueOps);
         return applied;
     }
 }
