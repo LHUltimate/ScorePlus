@@ -4133,43 +4133,26 @@ internal static class Program
                 throw new Exception("FAIL: keybinds are still assigned out of the box");
             Console.WriteLine("PASS: no shortcut is assigned until the operator picks one");
 
-            // A detached panel keeps the synced chain alive even though its production header — the
-            // row with Transition Builder and Multiview — is deliberately absent.
-            var popOutRequests = 0;
+            // The standalone panel test host has no production header buttons. The main window no
+            // longer offers the New Panel feature that opened one.
             var chainPanel = new GameControlWindow(engine, () => { }, _ => { }, () => true);
-            chainPanel.NewPanelRequested += () => popOutRequests++;
             ShowForSmoke(chainPanel);
             chainPanel.UpdateLayout();
             if (FindAll<Button>(chainPanel).Any(b => (b.Content as string) is "Transition Builder" or "Animation Maker" or "Multiview" or "Display Studio" or "Save Game" or "Open Game"))
                 throw new Exception("FAIL: a detached panel still carries production-header buttons");
-            chainPanel.RequestNewPanel();
-            if (popOutRequests != 1) throw new Exception($"FAIL: the detached panel's synced chain raised the request {popOutRequests} times");
             chainPanel.Close();
-
-            // A real detached panel is the main operator body, not a second console layout. It carries
-            // the same preview rail, four desks and audience monitor, but none of the production header
-            // actions that belong to the main window only.
-            var mirrorOwner = new MainWindow(LaunchMode.New) { Width = 1440, Height = 900 };
-            ShowForSmoke(mirrorOwner);
-            mirrorOwner.UpdateLayout();
-            mirrorOwner.OpenControlPanel();
-            mirrorOwner.UpdateLayout();
-            var mirror = Application.Current.Windows.OfType<GameControlWindow>().LastOrDefault()
-                ?? throw new Exception("FAIL: the main window opened no detached panel");
-            mirror.UpdateLayout();
-            foreach (var required in new[] { "PreviewRail", "DisplaySelector", "PreviewHost", "AudienceHost",
-                         "QuickMediaHost", "QuickLayoutsHost", "ControlTab", "MediaTab", "RosterTab", "MacrosTab",
-                         "PanelHost", "MediaControl", "RosterControl", "MacroHost", "SoundMeterSegments" })
-                if (mirror.FindName(required) is null)
-                    throw new Exception($"FAIL: the detached panel is missing the main body's {required}");
-            if (mirror.FindName("PreviewRail") is Border rail && rail.Visibility != Visibility.Visible)
-                throw new Exception("FAIL: the detached panel hid its program preview rail");
-            if (FindAll<Button>(mirror).Any(b => (b.Content as string) is "Transition Builder" or "Animation Maker"
-                    or "Multiview" or "Display Studio" or "Save Game" or "Open Game"))
-                throw new Exception("FAIL: the detached panel copied the main window's production header");
-            mirror.Close();
-            mirrorOwner.Close();
-            Console.WriteLine("PASS: a detached panel mirrors the main operator body with no production header, and the synced chain still works");
+            var noPanelOwner = new MainWindow(LaunchMode.New) { Width = 1440, Height = 900 };
+            ShowForSmoke(noPanelOwner);
+            noPanelOwner.UpdateLayout();
+            if (FindAll<Button>(noPanelOwner).Any(b => (b.Content as string) == "⧉"
+                    || ((b.ToolTip as string) ?? string.Empty).Contains("New panel", StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("FAIL: the main window still shows a New Panel control");
+            if (typeof(MainWindow).GetMethod("OpenControlPanel", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) is not null)
+                throw new Exception("FAIL: the main window still exposes the detached panel opener");
+            if (Application.Current.Windows.OfType<GameControlWindow>().Any(w => w.IsVisible))
+                throw new Exception("FAIL: the main window opened a detached control panel");
+            noPanelOwner.Close();
+            Console.WriteLine("PASS: the main window has no New Panel control and opens no detached panel");
 
             // Preference defaults: follow Windows, heading tips off.
             var freshPrefs = new UserPreferences();
@@ -8026,6 +8009,11 @@ internal static class Program
                         || !panelHtml.Contains("grid-column:1/-1", StringComparison.Ordinal)
                         || !panelHtml.Contains("controls.length ? '' : 'none'", StringComparison.Ordinal))
                         throw new Exception("FAIL: the remote still shows an empty sport-values card or squeezes custom-value names out of the row");
+                    if (panelHtml.Contains("TIMEOUT CLOCK", StringComparison.OrdinalIgnoreCase)
+                        || panelHtml.Contains("timeoutclock", StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("FAIL: the remote still shows the timeout clock");
+                    if (!panelHtml.Contains("data-stat-id", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the remote custom values do not use their own sync attribute");
                     // The down line can be overridden from the phone, and the page lists the
                     // operator's own keybinds so a keyboard on the remote works.
                     if (!panelHtml.Contains("downModes", StringComparison.Ordinal)
@@ -8048,7 +8036,31 @@ internal static class Program
                     var liveOff = WaitWithPump(http.PostAsync(baseUrl + "/api/action", new System.Net.Http.StringContent("a=live.off", System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")));
                     if ((int)liveOff.StatusCode != 200 || remoteHost.LiveScoreClock)
                         throw new Exception("FAIL: the remote could not switch the live score off");
-                    Console.WriteLine("PASS: the phone remote needs its password, serves the console state and drives score, sport values and live output");
+                    // Custom values add, edit, step, remove and reflect desktop changes in /api/state.
+                    var statAdd = WaitWithPump(http.PostAsync(baseUrl + "/api/action", new System.Net.Http.StringContent("a=stat.add&value=Remote stat", System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")));
+                    var addedStat = remoteEngine.State.Stats.FirstOrDefault(stat => stat.Name == "Remote stat");
+                    if ((int)statAdd.StatusCode != 200 || addedStat is null)
+                        throw new Exception("FAIL: a remote custom value could not be added");
+                    var statSet = WaitWithPump(http.PostAsync(baseUrl + "/api/action", new System.Net.Http.StringContent($"a=stat.set&id={addedStat.Id}&value=7", System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")));
+                    if ((int)statSet.StatusCode != 200 || remoteEngine.State.Stats.First(stat => stat.Id == addedStat.Id).Display != "7")
+                        throw new Exception("FAIL: a remote custom value edit did not reach the desktop");
+                    var customState = WaitWithPump(http.GetStringAsync(baseUrl + "/api/state"));
+                    if (!customState.Contains($"\"id\":\"{addedStat.Id}\",\"name\":\"Remote stat\",\"display\":\"7\"", StringComparison.Ordinal))
+                        throw new Exception("FAIL: the remote state did not show the edited custom value");
+                    if (customState.Contains("timeoutClock", StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("FAIL: the remote state still carries the timeout clock");
+                    remoteEngine.SetStatText(addedStat.Id, "3rd");
+                    var syncedState = WaitWithPump(http.GetStringAsync(baseUrl + "/api/state"));
+                    if (!syncedState.Contains($"\"display\":\"3rd\"", StringComparison.Ordinal))
+                        throw new Exception("FAIL: a desktop custom value change did not reach the remote state");
+                    remoteEngine.SetStatText(addedStat.Id, "7");
+                    var statAdjust = WaitWithPump(http.PostAsync(baseUrl + "/api/action", new System.Net.Http.StringContent($"a=stat.adjust&id={addedStat.Id}&value=1", System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")));
+                    if ((int)statAdjust.StatusCode != 200 || remoteEngine.State.Stats.First(stat => stat.Id == addedStat.Id).Value != 8)
+                        throw new Exception("FAIL: a remote custom value stepper did not reach the desktop");
+                    var statRemove = WaitWithPump(http.PostAsync(baseUrl + "/api/action", new System.Net.Http.StringContent($"a=stat.remove&id={addedStat.Id}", System.Text.Encoding.UTF8, "application/x-www-form-urlencoded")));
+                    if ((int)statRemove.StatusCode != 200 || remoteEngine.State.Stats.Any(stat => stat.Id == addedStat.Id))
+                        throw new Exception("FAIL: a remote custom value could not be removed");
+                    Console.WriteLine("PASS: the phone remote needs its password, serves the console state and drives score, sport values, custom values and live output without a timeout clock");
                 }
 
                 // The phone's down-line overrides reach the game: Goal, Inches, PAT, 2 PT and None.
@@ -9811,7 +9823,6 @@ internal static class Program
         public void PublishOutput() => Published++;
         public bool LiveScoreClock { get; set; } = true;
         public bool HasStagedChanges => false;
-        public void OpenNewPanel() { }
         public string LayoutLabel => "1 · Test";
         public void ShiftLayout(int delta) => Shifted += delta;
     }

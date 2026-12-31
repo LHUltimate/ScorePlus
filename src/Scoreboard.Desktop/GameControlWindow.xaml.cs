@@ -50,8 +50,6 @@ public partial class GameControlWindow : Window
     /// <summary>The roster desk in this window; every panel shares one roster library.</summary>
     public RosterDock Rosters => RosterControl;
 
-    public event Action? NewPanelRequested;
-
     public GameControlWindow(GameEngine engine, Action publishOutput, Action<bool> setLiveScoreClock, Func<bool> getLiveScoreClock, MediaSession? media = null)
         : this(engine, new DelegateHost { Publish = publishOutput, SetLive = setLiveScoreClock, GetLive = getLiveScoreClock }, media)
     {
@@ -64,7 +62,6 @@ public partial class GameControlWindow : Window
         ScreenFit.Track(this);
         _engine = engine;
         _publishedEngine = engine;
-        if (host is DelegateHost detached) detached.NewPanel = () => NewPanelRequested?.Invoke();
         Panel = new ControlPanelView(engine, host);
         PanelHost.Content = Panel;
         RosterControl.Attach(engine, null, () => host.LiveScoreClock, live => host.LiveScoreClock = live);
@@ -105,7 +102,7 @@ public partial class GameControlWindow : Window
         // The monitor reads the published engine and layout, so it reflects a real audience window.
         _audience = new AudiencePreview(catalog, previewEngine, media?.Playback, Program.OutputDisplayId, automation);
         AudienceHost.Content = _audience;
-        var host = new WindowHost(Program, publishGameState, hasStagedGame, setLiveScoreClock, getLiveScoreClock, () => NewPanelRequested?.Invoke());
+        var host = new WindowHost(Program, publishGameState, hasStagedGame, setLiveScoreClock, getLiveScoreClock);
         Panel = new ControlPanelView(engine, host);
         PanelHost.Content = Panel;
         Program.Changed += ProgramChanged;
@@ -176,9 +173,6 @@ public partial class GameControlWindow : Window
         RosterControl.SetHintVisibility(show);
         PreviewAudienceHint.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    /// <summary>Allows the host to keep the panel chain going without a production header button.</summary>
-    public void RequestNewPanel() => NewPanelRequested?.Invoke();
 
     public void SyncLiveState(bool live)
     {
@@ -415,8 +409,6 @@ public partial class GameControlWindow : Window
 
     void Keybinds_Click(object sender, RoutedEventArgs e) => Panel.ShowKeybindsDialog();
 
-    void NewPanel_Click(object sender, RoutedEventArgs e) => NewPanelRequested?.Invoke();
-
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -456,12 +448,10 @@ public partial class GameControlWindow : Window
         public Action Publish = () => { };
         public Action<bool> SetLive = _ => { };
         public Func<bool> GetLive = () => true;
-        public Action NewPanel = () => { };
 
         public void PublishOutput() => Publish();
         public bool LiveScoreClock { get => GetLive(); set => SetLive(value); }
         public bool HasStagedChanges => false;
-        public void OpenNewPanel() => NewPanel();
         public string LayoutLabel => "1 · Layout";
         public void ShiftLayout(int delta) { }
     }
@@ -477,17 +467,15 @@ public partial class GameControlWindow : Window
         readonly Func<bool> _hasStagedGame;
         readonly Action<bool> _setLive;
         readonly Func<bool> _getLive;
-        readonly Action _newPanel;
 
         public WindowHost(ProgramSelection program, Action publishGameState, Func<bool> hasStagedGame,
-            Action<bool> setLive, Func<bool> getLive, Action newPanel)
+            Action<bool> setLive, Func<bool> getLive)
         {
             _program = program;
             _publishGameState = publishGameState;
             _hasStagedGame = hasStagedGame;
             _setLive = setLive;
             _getLive = getLive;
-            _newPanel = newPanel;
         }
 
         public void PublishOutput()
@@ -499,8 +487,6 @@ public partial class GameControlWindow : Window
         public bool LiveScoreClock { get => _getLive(); set => _setLive(value); }
 
         public bool HasStagedChanges => _hasStagedGame() || _program.HasStagedChanges;
-
-        public void OpenNewPanel() => _newPanel();
 
         public string LayoutLabel => _program.Label;
 

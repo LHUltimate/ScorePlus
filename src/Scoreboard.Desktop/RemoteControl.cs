@@ -633,8 +633,6 @@ public sealed class RemoteControlServer : IDisposable
                     // Typed-over clocks from the phone, which used to need a desktop dialog.
                     case "playclock.set": _engine.SetPlayClock(Number("value", _engine.State.PlayClockSeconds)); return (true, string.Empty);
                     case "shotclock.set": _engine.SetShotClock(Number("value", _engine.State.ShotClockSeconds)); return (true, string.Empty);
-                    case "timeoutclock.set": _engine.SetTimeoutClock(Number("value", _engine.State.TimeoutClockSeconds)); return (true, string.Empty);
-                    case "panel.new": _host.OpenNewPanel(); return (true, string.Empty);
                     case "period.set": _engine.SetPeriod(Number("value", _engine.State.Period)); return (true, string.Empty);
                     case "sport.set": _engine.SetSportValue(form.GetValueOrDefault("control", string.Empty), Number("value", 0)); return (true, string.Empty);
                     case "football.down.set": _engine.SetDown(Number("value", 1)); return (true, string.Empty);
@@ -760,8 +758,6 @@ public sealed class RemoteControlServer : IDisposable
             playRunning = s.PlayClockRunning,
             shotClock = s.ShotClockSeconds,
             shotRunning = s.ShotClockRunning,
-            timeoutClock = GameEngine.FormatClock(s.TimeoutClockSeconds),
-            timeoutRunning = s.TimeoutClockRunning,
             possession = s.HomePossession ? "home" : "away",
             football = s.SportId == "football",
             hasShotClock = _engine.Sport.HasShotClock,

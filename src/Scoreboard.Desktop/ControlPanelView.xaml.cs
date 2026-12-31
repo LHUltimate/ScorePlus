@@ -16,7 +16,6 @@ public interface IControlPanelHost
     void PublishOutput();
     bool LiveScoreClock { get; set; }
     bool HasStagedChanges { get; }
-    void OpenNewPanel();
 
     /// <summary>"1 · Broadcast Classic" — the layout the preview is showing and would publish.</summary>
     string LayoutLabel { get; }

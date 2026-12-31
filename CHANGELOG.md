@@ -5,6 +5,12 @@ working tree for the version below.
 
 ## b1.3
 
+### New Panel removed, remote custom value sync and no remote timeout clock
+
+- **New Panel feature removed.** The main-window top-bar `⧉` **New panel** button is gone, along with `MainWindow.OpenControlPanel`/`OpenNewPanel`, the control-panel list and its sync loops, the `panel.new` remote action, and `GameControlWindow`'s New Panel chain. `GameControlWindow` stays only as the UI smoke test host for `ControlPanelView`.
+- **Phone remote timeout clock removed.** The remote page no longer shows a TIMEOUT CLOCK card or its TO +1 / reset buttons; `/api/state` no longer sends `timeoutClock`/`timeoutRunning`, and the remote `timeoutclock.set` action is removed. Desktop timeout clock features, templates, macros and reports stay.
+- **Remote custom values sync reliably.** Custom value inputs use a dedicated `data-stat-id` attribute, update from desktop changes on each poll (even while focused if the operator has not typed unsaved text), and support add, set, +/− step and remove through the remote API. UI smoke checks now cover these remote custom value actions and the removed timeout clock.
+
 ### Multiview label placement, fitted tile images, report upgrades and Lock button label
 
 - **Multiview names can move around and sit outside tiles.** A new wall-wide `MultiviewLabelPosition` setting (LABELS row **POSITION** picker) offers inside and outside placements at top/bottom left, center and right (`TopLeft`..`BottomRight`, `OutsideTopLeft`..`OutsideBottomRight`, default `BottomLeft`). Outside placements put each name in its own row above or below the tile picture so it covers nothing; inside placements overlay the picture at the chosen corner/edge. The setting saves in preferences, wall JSON/Work Together wall, `.spml` (`MultiviewLayoutDocument.LabelPosition`, nullable for old files) and browser `/multiview` state (`multiviewLabelPosition`), and the browser wall renders all 12 placements on tiles and the enlarged view.

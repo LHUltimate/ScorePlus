@@ -59,7 +59,6 @@
           <Button Style="{StaticResource IconButton}" Content="i" Click="Info_Click" ToolTip="About ScorePlus — name, version and credits"/>
           <Button x:Name="LockButton" Style="{StaticResource IconButton}" Content="🔒" Click="Lock_Click"
                   ToolTip="Lock ScorePlus — console, media, rosters and the remote stay locked until the password is entered"/>
-          <Button Style="{StaticResource IconButton}" Content="⧉" Click="NewPanel_Click" ToolTip="New panel — open a detached control panel that stays in sync"/>
           <Button Style="{StaticResource IconButton}" Content="⌨" Click="Keybinds_Click" ToolTip="Keybinds — assign a key combination to any control"/>
           <Button Style="{StaticResource IconButton}" Content="✎" Click="Annotate_Click" ToolTip="Telestrator — choose a display, then draw on its audience picture with a pen or highlighter"/>
           <Button Style="{StaticResource IconButton}" Content="▶" Click="Output_Click" ToolTip="Audience output — choose a display and open its window (F11 fills the screen)"/>

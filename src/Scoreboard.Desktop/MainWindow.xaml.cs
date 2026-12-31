@@ -37,7 +37,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     readonly DispatcherTimer _meterTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     readonly Border[] _meterBars = new Border[22];
     int _meterLit = -1;
-    readonly List<GameControlWindow> _controlPanels = [];
     readonly ControlPanelView _panel;
     // This window's own display choice and staged layouts. Another panel can stage a different
     // display at the same time; only Update Output sends anything to an audience.
@@ -540,7 +539,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _savedDesignJson ??= DesignJson();
         _gameStarted = true;
 
-        // Panels are opened deliberately with New Panel; starting a game never spawns a second window.
+        // Starting a game never spawns a second window.
     }
 
     /// <summary>
@@ -613,7 +612,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         Unlock_Click(sender, e);
     }
 
-    /// <summary>Disables the operator surface, and every detached control panel, behind the lock.</summary>
+    /// <summary>Disables the operator surface behind the lock.</summary>
     void SetOperatorLocked(bool locked)
     {
         _operatorLocked = locked;
@@ -622,7 +621,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         Root.Opacity = locked ? 0.35 : _workspaceEnabled ? 1 : 0.55;
         LockOverlay.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
         LockButton.Content = locked ? "🔓" : "🔒";
-        foreach (var panel in _controlPanels) panel.IsEnabled = !locked;
         if (locked)
         {
             UnlockPasswordInput.Clear();
@@ -667,8 +665,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     /// <summary>The layout the preview is showing: the one that Update Output will publish.</summary>
     public string LayoutLabel => _program.Label;
 
-    public void OpenNewPanel() => OpenControlPanel();
-
     // The phone can preview any display and move that display's staged layout without taking the
     // desktop preview away from whatever the operator is working on.
     public IReadOnlyList<RemoteDisplayInfo> RemoteDisplays =>
@@ -686,7 +682,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         SyncDisplayPicker();
         RefreshLayoutIndicators();
         _panel.Refresh();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
     }
 
     public void RemoteShiftLayout(string displayId, int delta)
@@ -698,7 +693,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var display = _scorebug.FindDisplay(target);
         StatusText.Text = $"REMOTE LAYOUT · {display?.Name ?? "Display"} · {_program.LabelFor(target)} · preview only";
         _panel.Refresh();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
     }
 
     /// <summary>
@@ -927,7 +921,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         var sent = _program.OutputDisplay.Name.ToUpperInvariant();
         StatusText.Text = $"OUTPUT UPDATED · {sent} · {_program.LabelFor(_program.OutputDisplayId).ToUpperInvariant()} · {DateTime.Now:HH:mm:ss}";
         _panel.Refresh();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
     }
 
     /// <summary>Moves the previewed layout; nothing goes on air until Update Output is pressed.</summary>
@@ -942,7 +935,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                 : $"LAYOUT · {LayoutLabel} · staged for preview {_program.Display.Name} · OUTPUT stays on {_program.OutputDisplay.Name}"
             : $"LAYOUT · {LayoutLabel} · ON AIR";
         _panel.Refresh();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
     }
 
     /// <summary>
@@ -1812,7 +1804,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         RebuildPreview();
         RefreshLayoutIndicators();
         _panel?.Refresh();
-        foreach (var panel in _controlPanels.Where(panel => panel.IsVisible)) panel.Panel.Refresh();
         StatusText.Text = $"SWITCHER · STATE · {display.Name} · {layout.Name} · {stateName}";
     }
 
@@ -2824,7 +2815,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         MediaControl.ApplyTheme(_preferences.Theme);
         RosterControl.ApplyTheme(_preferences.Theme);
         _macroDock?.ApplyTheme(_preferences.Theme);
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.ApplyTheme(_preferences.Theme);
         foreach (var output in _outputs) output.SetBroadcastTheme(_preferences.Theme);
         ApplyHintVisibility();
         _panel.SetHintVisibility(_preferences.ShowHeadingHints);
@@ -2835,7 +2825,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // The quick buttons may have been switched between staging and publishing.
         _quickLayouts?.Refresh();
         _preview?.ApplyNow();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.RefreshPreview();
         foreach (var output in _outputs) output.RefreshGraphic();
         ApplyTabVisuals();
         // Turning the remote on or changing its password takes effect without a restart.
@@ -3120,21 +3109,7 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         Close();
     }
 
-    void NewPanel_Click(object sender, RoutedEventArgs e) => OpenControlPanel();
-
     void Keybinds_Click(object sender, RoutedEventArgs e) => _panel.ShowKeybindsDialog();
-
-    public void OpenControlPanel()
-    {
-        var panel = new GameControlWindow(_engine, _publishedEngine, _scorebug, PublishGameState, HasStagedGameState,
-            SetLiveScoreClock, () => _liveScoreClock, _session, _preferences.Theme, _automation);
-        panel.NewPanelRequested += OpenControlPanel;
-        panel.Closed += (_, _) => _controlPanels.Remove(panel);
-        panel.ApplyTheme(_preferences.Theme);
-        panel.SetHintVisibility(_preferences.ShowHeadingHints);
-        _controlPanels.Add(panel);
-        App.ShowQuiet(panel);
-    }
 
     /// <summary>True when the game data differs from what is on air, ignoring any layout choice.</summary>
     public bool HasStagedGameState() =>
@@ -3162,10 +3137,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         }
         finally { _sportSync = false; }
         if (!dialog.Changed) return;
-        // The catalog was edited in place, so the console and any detached panel rebuild from it
-        // now; only a new game re-reads the rules (timeouts, scoring buttons, period length).
+        // The catalog was edited in place, so the console rebuilds from it now; only a new game
+        // re-reads the rules (timeouts, scoring buttons, period length).
         _panel.Refresh();
-        foreach (var panel in _controlPanels.Where(p => p.IsVisible)) panel.Panel.Refresh();
         StatusText.Text = $"SPORT PROFILES SAVED · {_engine.Sport.Name} · start a new game to use the new rules";
     }
 
@@ -3317,7 +3291,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         SyncDisplayPicker();
         if (!restart) _session.ResetOrganization();
         if (!restart) MediaControl.ResetView();
-        if (!restart) foreach (var panel in _controlPanels.Where(panel => panel.IsVisible)) panel.Media.ResetView();
         ResetOutputToCurrentGame();
         RefreshLayoutIndicators();
         _macroDock?.RefreshView(force: true);
@@ -3501,7 +3474,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // Save a fresh reading of the file, so a Live press never writes back an older copy of the
         // media or roster settings this window happens to hold.
         try { PreferencesStore.Save(PreferencesStore.Load()); } catch { }
-        foreach (var panel in _controlPanels) panel.SyncLiveState(enabled);
         _panel.SyncLiveState(enabled);
         // The macro board mirrors the same switch, so a press on any panel relabels every copy.
         _macroDock?.SyncLiveState(enabled);
@@ -3912,7 +3884,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         try { if (ReviewHub.Current is { } reviewHub) ReviewHub.Detach(reviewHub); } catch { }
         try { _cutupsWindow?.Close(); } catch { }
         try { _session.Dispose(); } catch { }
-        foreach (var panel in _controlPanels.ToArray()) try { panel.Close(); } catch { }
         foreach (var wall in _multiviews.ToArray()) try { wall.Close(); } catch { }
         if (_wallSyncHooked) try { MultiviewWindow.WallChanged -= _nodes.PublishWall; } catch { }
         foreach (var output in _outputs.ToArray()) try { output.Close(); } catch { }

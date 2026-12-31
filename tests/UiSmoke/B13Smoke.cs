@@ -1039,7 +1039,6 @@ internal static class B13Smoke
         public void PublishOutput() { }
         public bool LiveScoreClock { get; set; }
         public bool HasStagedChanges => false;
-        public void OpenNewPanel() { }
         public string LayoutLabel => "1 · Probe layout";
         public void ShiftLayout(int delta) { }
     }

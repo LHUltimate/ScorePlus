@@ -123,7 +123,6 @@ public static class RemotePage
         let statsSignature = "";
         let live = true;
         let clock = "0:00";
-        let timeoutClock = "0:00";
         let penaltySide = "home";
 
         function flash(message) {
@@ -432,6 +431,7 @@ public static class RemotePage
               row.classList.add('wide');
               const box = row.querySelector('input');
               box.dataset.id = stat.id;
+              box.dataset.statId = stat.id;
               box.title = label;
               row.title = label;
               // The steppers must name the stat they belong to: a bare "stat.plus" reached the
@@ -449,9 +449,24 @@ public static class RemotePage
             });
             // Nothing to say when the list is empty: the field below is the way to add one.
           }
+          // Custom values use data-stat-id so their inputs never collide with sport values. A
+          // focused box that the user has not edited still follows the desktop; only typed,
+          // unsaved text is left alone.
+          const host = $('stats');
+          const boxes = host ? host.querySelectorAll('input[data-stat-id]') : [];
           stats.forEach(stat => {
-            const box = document.querySelector('[data-stat="' + stat.id + '"]');
-            if (box && document.activeElement !== box) box.value = stat.display;
+            for (let index = 0; index < boxes.length; index++) {
+              const box = boxes[index];
+              if (box.dataset.statId !== stat.id) continue;
+              if (document.activeElement === box) {
+                if (box.dataset.was !== undefined && box.value !== box.dataset.was) break;
+                box.value = stat.display;
+                box.dataset.was = stat.display;
+                break;
+              }
+              box.value = stat.display;
+              break;
+            }
           });
         }
 
@@ -521,9 +536,6 @@ public static class RemotePage
           $('periodsTotal').textContent = state.periodLabel + ' · ' + state.periods + ' in the game';
           $('clockToggle').textContent = state.clockRunning ? 'Stop' : 'Start';
           $('clockToggle').classList.toggle('plus', !state.clockRunning);
-          timeoutClock = state.timeoutClock;
-          setField('timeoutClock', state.timeoutClock);
-          $('timeoutClockToggle').textContent = state.timeoutRunning ? 'Stop' : 'Start';
           setField('playClock', String(state.playClock));
           $('playClockToggle').textContent = state.playRunning ? 'Stop' : 'Start';
           $('playCard').style.display = state.football ? '' : 'none';
@@ -1157,12 +1169,6 @@ public static class RemotePage
               <input id="shotClock" data-set="shotclock.set" inputmode="numeric" title="Shot clock — type it and press Enter"/>
               <button class="minus" data-act="basketball.shotclock.minus">−</button>
             </div>
-            <div class="value">
-              <span class="l">TIMEOUT CLOCK</span>
-              <button class="small" id="timeoutClockToggle" data-act="timeoutclock.toggle">Start</button>
-              <input id="timeoutClock" data-set="timeoutclock.set" data-kind="clock" title="Timeout clock M:SS — press Enter to set"/>
-              <button class="minus" data-act="timeoutclock.minus1">−</button>
-            </div>
           </div>
           <div class="row">
             <button class="small plus" data-act="football.playclock.plus">Play +1</button>
@@ -1170,8 +1176,6 @@ public static class RemotePage
             <button class="small" data-act="football.playclock.reset25">:25</button>
             <button class="small plus" data-act="basketball.shotclock.plus">Shot +1</button>
             <button class="small" data-act="basketball.shotclock.reset">24</button>
-            <button class="small" data-act="timeoutclock.plus1">TO +1</button>
-            <button class="small" data-act="timeoutclock.reset">↺ 1:00</button>
           </div>
         </div>
 
