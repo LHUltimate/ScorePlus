@@ -5,6 +5,13 @@ working tree for the version below.
 
 ## b1.3
 
+### Game stats per period, editable drives and auto-play distance fix
+
+- **Yards, passing, rushing, plays, points and time of possession for each period.** `GameStatCalculator.Team` now adds per-period rows (`Yards · Quarter 1`, `Passing yards · Quarter 1`, `Rushing yards · Quarter 1`, `Plays · Quarter 1`, `Time of possession · Quarter 1`, `Points · Quarter 1`, and overtime labels such as `OT`) using each play's period and the new per-period possession tracking (`GameAnalytics.PeriodPossession`, `AddPossession`). A `Drives` row shows drive counts and average yards per drive.
+- **Editable drives.** `GameDriveRecord` records team, drive number, start/end period and clock, possession time, plays, yards, passing/rushing yards, result and notes. Drives fill in automatically from plays and possession time; manually edited drives keep their values. The Game tab has a new **DRIVES** card with **＋ Add Drive**, **EDIT** and remove buttons, plus an **Edit Stats** dialog for team totals (yards, turnovers, drives, plays and time of possession). `GameEngine.SaveDrive`, `RemoveDrive` and `SetTeamStats` save with the game and support Undo.
+- **Auto-play distance fix.** After pressing Next Down, repeated distance changes (for example 1st & 10 → 2nd & 9 → 2nd & 8) now update the same play from the original snap distance. The play shows `1st & 10`, 2 yards, and `1st & 10 → 2nd & 8` instead of `1st & 9` or 1 yard.
+- **Verification note.** The core test suite passed with new tests for repeated distance adjustments, per-period stats, automatic and manual drives, edited team totals, drive add/remove and save/load. Desktop Debug and UiSmoke builds passed. The new DRIVES card and both edit dialogs were not visually inspected.
+
 ### Canvas resize centering, operator-facing text cleanup
 
 - **Canvas-only resize keeps items centered.** With **Resize items** off, a layout resize keeps every item's size and font and shifts each item by half the width and height change, so items keep the same place relative to the canvas center instead of drifting toward the left or top.

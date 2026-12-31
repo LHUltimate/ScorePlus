@@ -10,6 +10,7 @@ public sealed class GamePlayRecord
     public long Sequence { get; set; }
     public int Period { get; set; }
     public int ClockSeconds { get; set; }
+    public int Drive { get; set; }
     public bool HomeHasBall { get; set; }
     public int Down { get; set; }
     public int Distance { get; set; }
@@ -49,6 +50,7 @@ public sealed class GamePlayRecord
         ScoreEventId = (ScoreEventId ?? "").Trim();
         Points = Math.Max(0, Points);
         Period = Math.Max(0, Period);
+        Drive = Math.Max(0, Drive);
         Down = Math.Clamp(Down, 0, 99);
         Distance = Math.Clamp(Distance, 0, 99);
         if (RecordedAt == default) RecordedAt = DateTimeOffset.Now;
@@ -86,6 +88,84 @@ public sealed class GameScoreEvent
     }
 }
 
+/// <summary>One drive in the game: who had the ball, when it started and ended, and its
+/// possession time, plays, yards and result. Auto tracking fills these in; the operator can edit them.</summary>
+public sealed class GameDriveRecord
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public int Sequence { get; set; }
+    public bool HomeHasBall { get; set; }
+    public int StartPeriod { get; set; } = 1;
+    public int StartClockSeconds { get; set; }
+    public int EndPeriod { get; set; } = 1;
+    public int EndClockSeconds { get; set; }
+    public double PossessionSeconds { get; set; }
+    public int Plays { get; set; }
+    public int Yards { get; set; }
+    public int PassingYards { get; set; }
+    public int RushingYards { get; set; }
+    public string Result { get; set; } = "";
+    public string Notes { get; set; } = "";
+    public bool ManualEdited { get; set; }
+
+    public void Normalize()
+    {
+        if (string.IsNullOrWhiteSpace(Id)) Id = Guid.NewGuid().ToString("N");
+        Id = Id.Trim();
+        Sequence = Math.Max(0, Sequence);
+        StartPeriod = Math.Max(1, StartPeriod);
+        EndPeriod = Math.Max(1, EndPeriod);
+        StartClockSeconds = Math.Max(0, StartClockSeconds);
+        EndClockSeconds = Math.Max(0, EndClockSeconds);
+        PossessionSeconds = double.IsFinite(PossessionSeconds) && PossessionSeconds > 0 ? PossessionSeconds : 0;
+        Plays = Math.Max(0, Plays);
+        Yards = Math.Max(0, Yards);
+        PassingYards = Math.Max(0, PassingYards);
+        RushingYards = Math.Max(0, RushingYards);
+        Result = (Result ?? "").Trim();
+        if (Result.Length > 80) Result = Result[..80];
+        Notes = (Notes ?? "").Trim();
+        if (Notes.Length > 500) Notes = Notes[..500];
+    }
+
+    public GameDriveRecord Copy()
+    {
+        Normalize();
+        return new GameDriveRecord
+        {
+            Id = Id, Sequence = Sequence, HomeHasBall = HomeHasBall,
+            StartPeriod = StartPeriod, StartClockSeconds = StartClockSeconds,
+            EndPeriod = EndPeriod, EndClockSeconds = EndClockSeconds,
+            PossessionSeconds = PossessionSeconds, Plays = Plays, Yards = Yards,
+            PassingYards = PassingYards, RushingYards = RushingYards,
+            Result = Result, Notes = Notes, ManualEdited = ManualEdited
+        };
+    }
+
+    public override string ToString() => $"Drive {Sequence}";
+}
+
+/// <summary>Possession time for one period, split by team.</summary>
+public sealed class PeriodPossessionRecord
+{
+    public int Period { get; set; } = 1;
+    public double HomeSeconds { get; set; }
+    public double AwaySeconds { get; set; }
+
+    public void Normalize()
+    {
+        Period = Math.Max(1, Period);
+        HomeSeconds = double.IsFinite(HomeSeconds) && HomeSeconds > 0 ? HomeSeconds : 0;
+        AwaySeconds = double.IsFinite(AwaySeconds) && AwaySeconds > 0 ? AwaySeconds : 0;
+    }
+
+    public PeriodPossessionRecord Copy()
+    {
+        Normalize();
+        return new PeriodPossessionRecord { Period = Period, HomeSeconds = HomeSeconds, AwaySeconds = AwaySeconds };
+    }
+}
+
 /// <summary>The game-level stats saved with the game: drives, play counts, possession time and
 /// the scoring/play history. Kept inside GameState so saves and undo snapshots carry it.</summary>
 public sealed class GameAnalytics
@@ -102,16 +182,52 @@ public sealed class GameAnalytics
     public double CurrentDrivePossessionSeconds { get; set; }
     public List<GamePlayRecord> Plays { get; set; } = [];
     public List<GameScoreEvent> ScoreEvents { get; set; } = [];
+    public List<GameDriveRecord> Drives { get; set; } = [];
+    public List<PeriodPossessionRecord> PeriodPossession { get; set; } = [];
     public long NextSequence { get; set; }
 
     public void Normalize()
     {
         Plays ??= [];
         ScoreEvents ??= [];
+        Drives ??= [];
+        PeriodPossession ??= [];
         Plays = Plays.Where(play => play is not null).ToList();
         ScoreEvents = ScoreEvents.Where(score => score is not null).ToList();
         foreach (var play in Plays) play.Normalize();
         foreach (var score in ScoreEvents) score.Normalize();
+        var seenDrives = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var drives = new List<GameDriveRecord>();
+        foreach (var drive in Drives.Where(drive => drive is not null))
+        {
+            drive.Normalize();
+            if (!seenDrives.Add(drive.Id)) continue;
+            drives.Add(drive);
+        }
+        drives.Sort((left, right) =>
+        {
+            var bySequence = left.Sequence.CompareTo(right.Sequence);
+            return bySequence != 0 ? bySequence : string.CompareOrdinal(left.Id, right.Id);
+        });
+        Drives = drives.Take(200).ToList();
+        var periods = new Dictionary<int, PeriodPossessionRecord>();
+        foreach (var row in PeriodPossession.Where(row => row is not null))
+        {
+            row.Normalize();
+            if (!periods.TryGetValue(row.Period, out var existing))
+            {
+                periods[row.Period] = new PeriodPossessionRecord
+                {
+                    Period = row.Period, HomeSeconds = row.HomeSeconds, AwaySeconds = row.AwaySeconds
+                };
+            }
+            else
+            {
+                existing.HomeSeconds += row.HomeSeconds;
+                existing.AwaySeconds += row.AwaySeconds;
+            }
+        }
+        PeriodPossession = periods.Values.OrderBy(row => row.Period).Take(100).ToList();
         CurrentDrive = Math.Max(0, CurrentDrive);
         HomeDrives = Math.Max(0, HomeDrives);
         AwayDrives = Math.Max(0, AwayDrives);
@@ -125,6 +241,39 @@ public sealed class GameAnalytics
         // Keep play and score sequences ahead of anything already in the lists (hand-edited files).
         var highest = Plays.Select(play => play.Sequence).Concat(ScoreEvents.Select(score => score.Sequence)).DefaultIfEmpty(0).Max();
         if (NextSequence < highest) NextSequence = highest;
+    }
+
+    /// <summary>Adds possession time to the overall totals, the current drive and the period row.</summary>
+    public void AddPossession(bool home, int period, double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds <= 0) return;
+        period = Math.Max(1, period);
+        if (home) HomePossessionSeconds += seconds; else AwayPossessionSeconds += seconds;
+        CurrentDrivePossessionSeconds += seconds;
+        var row = PeriodPossession.FirstOrDefault(p => p.Period == period);
+        if (row is null)
+        {
+            row = new PeriodPossessionRecord { Period = period };
+            PeriodPossession.Add(row);
+        }
+        if (home) row.HomeSeconds += seconds; else row.AwaySeconds += seconds;
+    }
+
+    /// <summary>Keeps live clock possession after undo or redo restores a snapshot.</summary>
+    public void SyncPossessionFrom(GameAnalytics live)
+    {
+        if (live is null) return;
+        HomePossessionSeconds = SanitizeSeconds(live.HomePossessionSeconds);
+        AwayPossessionSeconds = SanitizeSeconds(live.AwayPossessionSeconds);
+        CurrentDrivePossessionSeconds = SanitizeSeconds(live.CurrentDrivePossessionSeconds);
+        PeriodPossession = (live.PeriodPossession ?? []).Where(p => p is not null).Select(p => p.Copy()).ToList();
+        foreach (var liveDrive in live.Drives ?? [])
+        {
+            if (liveDrive is null) continue;
+            var match = Drives.FirstOrDefault(d => d is not null && string.Equals(d.Id, liveDrive.Id, StringComparison.OrdinalIgnoreCase))
+                ?? Drives.FirstOrDefault(d => d is not null && d.Sequence == liveDrive.Sequence && d.ManualEdited == liveDrive.ManualEdited);
+            if (match is not null) match.PossessionSeconds = SanitizeSeconds(liveDrive.PossessionSeconds);
+        }
     }
 
     static double SanitizeSeconds(double value) => double.IsFinite(value) && value > 0 ? value : 0;
@@ -478,13 +627,25 @@ public static class GameStatCalculator
         var totalPossession = a.HomePossessionSeconds + a.AwayPossessionSeconds;
         var homePct = totalPossession > 0 ? a.HomePossessionSeconds / totalPossession * 100.0 : 0;
         var awayPct = totalPossession > 0 ? a.AwayPossessionSeconds / totalPossession * 100.0 : 0;
+        var sport = (state.SportId ?? "").Trim().ToLowerInvariant();
 
         rows.Add(new CalculatedStat("Current drive", a.CurrentDrive.ToString(CultureInfo.InvariantCulture), $"{offense} · {driveSeconds}"));
+        if (sport == "football")
+        {
+            var recordedDrives = a.Drives.Where(drive => drive is not null).ToList();
+            string DriveAverage(bool homeSide, Func<GameDriveRecord, int> selector)
+            {
+                var list = recordedDrives.Where(drive => drive.HomeHasBall == homeSide).ToList();
+                return list.Count == 0 ? "—" : (list.Average(selector)).ToString("0.0", CultureInfo.InvariantCulture);
+            }
+            var driveDetail = recordedDrives.Count == 0 ? "No drives recorded"
+                : $"Avg yards/drive {home} {DriveAverage(true, drive => drive.Yards)} · {away} {DriveAverage(false, drive => drive.Yards)}";
+            rows.Add(new CalculatedStat("Drives", $"{home} {a.HomeDrives} · {away} {a.AwayDrives}", driveDetail));
+        }
         rows.Add(new CalculatedStat("Plays", a.TotalPlays.ToString(CultureInfo.InvariantCulture), $"{home} {a.HomePlays} · {away} {a.AwayPlays}"));
         rows.Add(new CalculatedStat("Time of possession", $"{home} {FormatPossession(a.HomePossessionSeconds)} · {away} {FormatPossession(a.AwayPossessionSeconds)}", $"Drive time {driveSeconds}"));
         rows.Add(new CalculatedStat("Possession %", totalPossession > 0 ? $"{home} {homePct:0.0}% · {away} {awayPct:0.0}%" : "—", $"{home} · {away}"));
 
-        var sport = (state.SportId ?? "").Trim().ToLowerInvariant();
         if (sport == "football")
         {
             rows.Add(new CalculatedStat("Total yards", $"{home} {state.HomeYards} · {away} {state.AwayYards}", "Recorded team yards"));
@@ -494,22 +655,15 @@ public static class GameStatCalculator
             int homePass = 0, awayPass = 0, homeRush = 0, awayRush = 0, homeYac = 0, awayYac = 0, homeRec = 0, awayRec = 0;
             foreach (var play in a.Plays)
             {
-                var yards = play.YardsGained != 0 ? play.YardsGained : play.AirYards + play.YardsAfterCatch;
-                var passing = !string.IsNullOrWhiteSpace(play.PasserName) || play.AirYards != 0 ||
-                              play.PlayType.Contains("pass", StringComparison.OrdinalIgnoreCase);
-                var rushing = !string.IsNullOrWhiteSpace(play.RusherName) ||
-                              play.PlayType.Contains("rush", StringComparison.OrdinalIgnoreCase) ||
-                              play.PlayType.Contains("run", StringComparison.OrdinalIgnoreCase);
+                var yards = PlayYards(play);
+                var passing = IsPassingPlay(play);
+                var rushing = IsRushingPlay(play);
                 if (passing)
                 {
                     if (play.HomeHasBall) { homePass += yards; homeYac += Math.Max(0, play.YardsAfterCatch); homeRec++; }
                     else { awayPass += yards; awayYac += Math.Max(0, play.YardsAfterCatch); awayRec++; }
                 }
-                if (rushing && !passing)
-                {
-                    if (play.HomeHasBall) homeRush += yards; else awayRush += yards;
-                }
-                else if (rushing && passing && !string.IsNullOrWhiteSpace(play.RusherName))
+                if (RushCounts(play, passing, rushing))
                 {
                     if (play.HomeHasBall) homeRush += yards; else awayRush += yards;
                 }
@@ -541,12 +695,52 @@ public static class GameStatCalculator
             rows.Add(new CalculatedStat("Score", $"{home} {state.HomeScore} · {away} {state.AwayScore}", "Current score"));
         }
 
-        var periods = a.ScoreEvents.GroupBy(e => Math.Max(1, e.Period)).OrderBy(g => g.Key).ToList();
-        foreach (var period in periods)
+        var includedPeriods = new HashSet<int>();
+        foreach (var play in a.Plays)
+            if (play.Period > 0) includedPeriods.Add(play.Period);
+        foreach (var score in a.ScoreEvents)
+            if (score.Period > 0) includedPeriods.Add(score.Period);
+        foreach (var possession in a.PeriodPossession)
+            if (possession is not null && (possession.HomeSeconds > 0 || possession.AwaySeconds > 0)) includedPeriods.Add(possession.Period);
+        foreach (var drive in a.Drives)
         {
-            var homePoints = period.Where(e => e.HomeScoring).Sum(e => e.Points);
-            var awayPoints = period.Where(e => !e.HomeScoring).Sum(e => e.Points);
-            rows.Add(new CalculatedStat($"Scoring · {state.PeriodLabel} {period.Key}", $"{home} {homePoints} · {away} {awayPoints}", $"{period.Count()} scoring play(s)"));
+            if (drive is null) continue;
+            if (drive.StartPeriod > 0) includedPeriods.Add(drive.StartPeriod);
+            if (drive.EndPeriod > 0) includedPeriods.Add(drive.EndPeriod);
+        }
+        foreach (var period in includedPeriods.Where(period => period > 0).OrderBy(period => period))
+        {
+            var periodName = PeriodName(state, period);
+            int homeYards = 0, awayYards = 0, homePassPeriod = 0, awayPassPeriod = 0;
+            int homeRushPeriod = 0, awayRushPeriod = 0, homePlaysPeriod = 0, awayPlaysPeriod = 0;
+            foreach (var play in a.Plays.Where(play => play.Period == period))
+            {
+                var yards = PlayYards(play);
+                var passing = IsPassingPlay(play);
+                var rushing = IsRushingPlay(play);
+                if (play.HomeHasBall) homePlaysPeriod++; else awayPlaysPeriod++;
+                if (play.HomeHasBall) homeYards += yards; else awayYards += yards;
+                if (passing)
+                {
+                    if (play.HomeHasBall) homePassPeriod += yards; else awayPassPeriod += yards;
+                }
+                if (RushCounts(play, passing, rushing))
+                {
+                    if (play.HomeHasBall) homeRushPeriod += yards; else awayRushPeriod += yards;
+                }
+            }
+            var periodScores = a.ScoreEvents.Where(score => score.Period == period).ToList();
+            var homePoints = periodScores.Where(score => score.HomeScoring).Sum(score => score.Points);
+            var awayPoints = periodScores.Where(score => !score.HomeScoring).Sum(score => score.Points);
+            var possession = a.PeriodPossession.FirstOrDefault(row => row is not null && row.Period == period);
+            rows.Add(new CalculatedStat($"Yards · {periodName}", $"{home} {homeYards} · {away} {awayYards}", "From recorded plays"));
+            rows.Add(new CalculatedStat($"Passing yards · {periodName}", $"{home} {homePassPeriod} · {away} {awayPassPeriod}", "From recorded pass plays"));
+            rows.Add(new CalculatedStat($"Rushing yards · {periodName}", $"{home} {homeRushPeriod} · {away} {awayRushPeriod}", "From recorded run plays"));
+            rows.Add(new CalculatedStat($"Plays · {periodName}", $"{home} {homePlaysPeriod} · {away} {awayPlaysPeriod}", "Recorded plays in this period"));
+            rows.Add(new CalculatedStat($"Time of possession · {periodName}",
+                $"{home} {FormatPossession(possession?.HomeSeconds ?? 0)} · {away} {FormatPossession(possession?.AwaySeconds ?? 0)}",
+                "Recorded possession time"));
+            rows.Add(new CalculatedStat($"Points · {periodName}", $"{home} {homePoints} · {away} {awayPoints}", $"{periodScores.Count} scoring play(s)"));
         }
         return rows;
     }
@@ -614,6 +808,37 @@ public static class GameStatCalculator
                 b.Car > 0 ? b.RushYds / (double)b.Car : 0));
         }
         return result.OrderBy(line => line.Home).ThenByDescending(line => line.PassingYards + line.ReceivingYards + line.RushingYards).ToList();
+    }
+
+    static int PlayYards(GamePlayRecord play) =>
+        play.YardsGained != 0 ? play.YardsGained : play.AirYards + play.YardsAfterCatch;
+
+    static bool IsPassingPlay(GamePlayRecord play) =>
+        !string.IsNullOrWhiteSpace(play.PasserName) || play.AirYards != 0
+        || play.PlayType.Contains("pass", StringComparison.OrdinalIgnoreCase);
+
+    static bool IsRushingPlay(GamePlayRecord play) =>
+        !string.IsNullOrWhiteSpace(play.RusherName)
+        || play.PlayType.Contains("rush", StringComparison.OrdinalIgnoreCase)
+        || play.PlayType.Contains("run", StringComparison.OrdinalIgnoreCase);
+
+    static bool RushCounts(GamePlayRecord play, bool passing, bool rushing) =>
+        (rushing && !passing) || (rushing && passing && !string.IsNullOrWhiteSpace(play.RusherName));
+
+    static string PeriodName(GameState state, int period)
+    {
+        var label = (state.PeriodLabel ?? "").Trim();
+        if (label.Length == 0) label = "Period";
+        if (label.Equals("Quarter", StringComparison.OrdinalIgnoreCase))
+        {
+            if (state.TotalPeriods > 0 && period > state.TotalPeriods)
+            {
+                var overtime = period - state.TotalPeriods;
+                return overtime == 1 ? "OT" : $"{overtime}OT";
+            }
+            return $"Quarter {period}";
+        }
+        return $"{label} {period}";
     }
 
     static void AddDownConversionRow(List<CalculatedStat> rows, GameAnalytics analytics, int down, string label, string home, string away)

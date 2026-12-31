@@ -19,9 +19,12 @@ public sealed class GameStatsPanel : UserControl
     readonly TextBlock _subline = new();
     readonly Button _autoButton = new();
     readonly Button _addPlayButton = new();
+    readonly Button _editStatsButton = new();
+    readonly Button _addDriveButton = new();
     readonly WrapPanel _summaryHost = new();
     readonly WrapPanel _statsHost = new();
     readonly StackPanel _playsHost = new();
+    readonly StackPanel _drivesHost = new();
     readonly StackPanel _timelineHost = new();
 
     public GameStatsPanel()
@@ -83,11 +86,23 @@ public sealed class GameStatsPanel : UserControl
             if (_engine is null) return;
             _engine.SetGameStatsAuto(!_engine.Analytics.AutoEnabled);
         };
+        StyleButton(_editStatsButton);
+        _editStatsButton.Content = "Edit Stats";
+        _editStatsButton.Margin = new Thickness(6, 0, 0, 0);
+        _editStatsButton.Click += (_, _) => ShowTeamStatsDialog();
+        _editStatsButton.ToolTip = "Edit team totals by hand: yards, turnovers, drives, plays and time of possession.";
+        StyleButton(_addDriveButton);
+        _addDriveButton.Content = "＋ Add Drive";
+        _addDriveButton.Margin = new Thickness(6, 0, 0, 0);
+        _addDriveButton.Click += (_, _) => ShowDriveDialog();
+        _addDriveButton.ToolTip = "Record or adjust a drive by hand: team, periods, clocks, plays, yards, possession time and result.";
         StyleButton(_addPlayButton);
         _addPlayButton.Content = "＋ Add Play";
         _addPlayButton.Margin = new Thickness(6, 0, 0, 0);
         _addPlayButton.Click += (_, _) => ShowPlayDialog();
         actions.Children.Add(_autoButton);
+        actions.Children.Add(_editStatsButton);
+        actions.Children.Add(_addDriveButton);
         actions.Children.Add(_addPlayButton);
         DockPanel.SetDock(actions, Dock.Right);
         action.Children.Add(actions);
@@ -109,6 +124,8 @@ public sealed class GameStatsPanel : UserControl
         var right = new Grid();
         right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
         right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var statsCard = BuildListCard("CALCULATED TEAM STATS", _statsHost);
@@ -116,8 +133,13 @@ public sealed class GameStatsPanel : UserControl
         Grid.SetRow(statsCard, 0);
         right.Children.Add(statsCard);
 
+        var drivesCard = BuildListCard("DRIVES", _drivesHost);
+        drivesCard.MaxHeight = 190;
+        Grid.SetRow(drivesCard, 2);
+        right.Children.Add(drivesCard);
+
         var timelineCard = BuildListCard("SCORING TIMELINE", _timelineHost);
-        Grid.SetRow(timelineCard, 2);
+        Grid.SetRow(timelineCard, 4);
         right.Children.Add(timelineCard);
 
         Grid.SetColumn(right, 2);
@@ -181,12 +203,15 @@ public sealed class GameStatsPanel : UserControl
         _autoButton.ToolTip = auto
             ? "Auto tracking is on: the game controls update drives, plays, time of possession and the scoring timeline by themselves. Add Play still works while Auto is on. Press to turn auto tracking off."
             : "Auto tracking is off: game controls no longer add plays by themselves. Use Add Play to record or edit each play, or press to turn auto tracking back on.";
+        _editStatsButton.IsEnabled = true;
+        _addDriveButton.IsEnabled = true;
         _addPlayButton.IsEnabled = true;
         _addPlayButton.ToolTip = "Add or edit a play by hand: yards gained, passer, receiver, yards after catch, scoring and more. Works whether Auto is on or off.";
 
         BuildSummary(state, analytics, auto);
         BuildTeamStats();
         BuildPlays();
+        BuildDrives();
         BuildTimeline();
     }
 
@@ -422,6 +447,77 @@ public sealed class GameStatsPanel : UserControl
         border.SetResourceReference(Border.BorderBrushProperty, "RosterBorderBrush");
         border.Child = row;
         _playsHost.Children.Add(border);
+    }
+
+    void BuildDrives()
+    {
+        _drivesHost.Children.Clear();
+        var drives = _engine!.Analytics.Drives.OrderByDescending(drive => drive.Sequence).ToList();
+        if (drives.Count == 0)
+        {
+            AddEmpty(_drivesHost, "No drives recorded yet. Drives fill in from plays and possession, or press ＋ Add Drive to record or adjust one by hand.");
+            return;
+        }
+        foreach (var drive in drives) AddDriveRow(drive);
+    }
+
+    void AddDriveRow(GameDriveRecord drive)
+    {
+        var state = _engine!.State;
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var stack = new StackPanel();
+        var heading = new TextBlock
+        {
+            Text = $"Drive {drive.Sequence} · {TeamFor(drive.HomeHasBall)}"
+                + (string.IsNullOrWhiteSpace(drive.Result) ? "" : $" · {drive.Result}")
+                + (drive.ManualEdited ? " · edited" : ""),
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "RosterTextBrush");
+        stack.Children.Add(heading);
+
+        var details = new List<string>
+        {
+            $"{drive.Plays} play{(drive.Plays == 1 ? "" : "s")}",
+            $"{drive.Yards} yds (pass {drive.PassingYards} · rush {drive.RushingYards})",
+            $"TOP {GameStatCalculator.FormatPossession(drive.PossessionSeconds)}",
+            $"{PeriodText(state, drive.StartPeriod)} {FormatClock(drive.StartClockSeconds)} → {PeriodText(state, drive.EndPeriod)} {FormatClock(drive.EndClockSeconds)}"
+        };
+        if (!string.IsNullOrWhiteSpace(drive.Notes)) details.Add(drive.Notes);
+        var detail = new TextBlock { Text = string.Join(" · ", details), FontSize = 10.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+        detail.SetResourceReference(TextBlock.ForegroundProperty, "RosterMutedBrush");
+        stack.Children.Add(detail);
+        row.Children.Add(stack);
+
+        var rowActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        var edit = MakeEditButton("Edit this drive: team, periods, clocks, plays, yards, possession time and result");
+        edit.Click += (_, _) => ShowDriveDialog(drive);
+        rowActions.Children.Add(edit);
+        var remove = MakeRemoveButton("Remove this drive record");
+        remove.Click += (_, _) =>
+        {
+            if (_engine is not null) _engine.RemoveDrive(drive.Id);
+        };
+        rowActions.Children.Add(remove);
+        Grid.SetColumn(rowActions, 1);
+        row.Children.Add(rowActions);
+
+        var border = new Border
+        {
+            Margin = new Thickness(0, 0, 0, 6),
+            Padding = new Thickness(8, 5, 6, 5),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1)
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "RosterSurfaceAltBrush");
+        border.SetResourceReference(Border.BorderBrushProperty, "RosterBorderBrush");
+        border.Child = row;
+        _drivesHost.Children.Add(border);
     }
 
     void BuildTimeline()
@@ -985,6 +1081,426 @@ public sealed class GameStatsPanel : UserControl
             window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
         }
         window.ShowDialog();
+    }
+
+    // ---------- drive and team stat dialogs ----------
+
+    Window CreateStatDialog(string title, string heading, string description, double width,
+        out Grid form, out StackPanel root, out TextBlock error)
+    {
+        var window = new Window
+        {
+            Title = title,
+            Width = width,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            ShowInTaskbar = false,
+            FontFamily = new FontFamily("Segoe UI"),
+            FontSize = 12
+        };
+        RosterPalette.Apply(_theme, window.Resources);
+        var panelBrush = window.Resources["RosterPanelBrush"] as Brush ?? Brushes.Black;
+        var textBrush = window.Resources["RosterTextBrush"] as Brush ?? Brushes.White;
+        var mutedBrush = window.Resources["RosterMutedBrush"] as Brush ?? Brushes.Gray;
+        var dangerBrush = window.Resources["RosterDangerBrush"] as Brush ?? Brushes.OrangeRed;
+        window.Background = panelBrush;
+        window.Foreground = textBrush;
+
+        root = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+        root.Children.Add(new TextBlock
+        {
+            Text = heading,
+            FontSize = 16,
+            FontWeight = FontWeights.Bold,
+            Foreground = textBrush,
+            Margin = new Thickness(0, 0, 0, 2)
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = description,
+            FontSize = 11,
+            Foreground = mutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10)
+        });
+        form = new Grid();
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        error = new TextBlock
+        {
+            Foreground = dangerBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 6),
+            Visibility = Visibility.Collapsed
+        };
+        return window;
+    }
+
+    static TextBox DialogBox(Window window, string text, int maxLength = 100)
+    {
+        var inputBrush = window.Resources["RosterInputBrush"] as Brush ?? Brushes.Black;
+        var textBrush = window.Resources["RosterTextBrush"] as Brush ?? Brushes.White;
+        var borderBrush = window.Resources["RosterBorderBrush"] as Brush ?? Brushes.Gray;
+        return new TextBox
+        {
+            Text = text,
+            MinHeight = 28,
+            Padding = new Thickness(6, 3, 6, 3),
+            Background = inputBrush,
+            Foreground = textBrush,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1),
+            CaretBrush = textBrush,
+            MaxLength = maxLength
+        };
+    }
+
+    static ComboBox DialogCombo(Window window)
+    {
+        var inputBrush = window.Resources["RosterInputBrush"] as Brush ?? Brushes.Black;
+        var surfaceBrush = window.Resources["RosterSurfaceBrush"] as Brush ?? Brushes.Black;
+        var textBrush = window.Resources["RosterTextBrush"] as Brush ?? Brushes.White;
+        var borderBrush = window.Resources["RosterBorderBrush"] as Brush ?? Brushes.Gray;
+        var combo = new ComboBox
+        {
+            MinHeight = 28,
+            Padding = new Thickness(6, 2, 6, 2),
+            Background = inputBrush,
+            Foreground = textBrush,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1)
+        };
+        var itemStyle = new Style(typeof(ComboBoxItem));
+        itemStyle.Setters.Add(new Setter(Control.ForegroundProperty, textBrush));
+        itemStyle.Setters.Add(new Setter(Control.BackgroundProperty, surfaceBrush));
+        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 4, 8, 4)));
+        combo.ItemContainerStyle = itemStyle;
+        return combo;
+    }
+
+    static TextBlock DialogLabel(Window window, string text)
+    {
+        var mutedBrush = window.Resources["RosterMutedBrush"] as Brush ?? Brushes.Gray;
+        return new TextBlock
+        {
+            Text = text,
+            Foreground = mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 8),
+            TextWrapping = TextWrapping.Wrap
+        };
+    }
+
+    static void AddDialogPair(Window window, Grid form, int rowIndex, string label1, FrameworkElement field1,
+        string? label2, FrameworkElement? field2)
+    {
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var l1 = DialogLabel(window, label1);
+        Grid.SetRow(l1, rowIndex);
+        Grid.SetColumn(l1, 0);
+        form.Children.Add(l1);
+        Grid.SetRow(field1, rowIndex);
+        Grid.SetColumn(field1, 1);
+        field1.Margin = new Thickness(0, 0, 12, 8);
+        form.Children.Add(field1);
+        if (label2 is not null && field2 is not null)
+        {
+            var l2 = DialogLabel(window, label2);
+            Grid.SetRow(l2, rowIndex);
+            Grid.SetColumn(l2, 2);
+            form.Children.Add(l2);
+            Grid.SetRow(field2, rowIndex);
+            Grid.SetColumn(field2, 3);
+            field2.Margin = new Thickness(0, 0, 0, 8);
+            form.Children.Add(field2);
+        }
+    }
+
+    static Button DialogButton(Window window, string text, bool primary, bool isDefault = false, bool isCancel = false)
+    {
+        var textBrush = window.Resources["RosterTextBrush"] as Brush ?? Brushes.White;
+        var altBrush = window.Resources["RosterSurfaceAltBrush"] as Brush ?? Brushes.Black;
+        var borderBrush = window.Resources["RosterBorderBrush"] as Brush ?? Brushes.Gray;
+        var accentBrush = window.Resources["RosterAccentBrush"] as Brush ?? Brushes.LimeGreen;
+        var accentText = window.Resources["RosterAccentTextBrush"] as Brush ?? Brushes.Black;
+        return new Button
+        {
+            Content = text,
+            MinHeight = 32,
+            Padding = new Thickness(14, 5, 14, 5),
+            Margin = new Thickness(6, 0, 0, 0),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            BorderThickness = new Thickness(1),
+            Background = primary ? accentBrush : altBrush,
+            Foreground = primary ? accentText : textBrush,
+            BorderBrush = borderBrush,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            IsDefault = isDefault,
+            IsCancel = isCancel
+        };
+    }
+
+    static bool TryDialogInt(TextBox box, string label, int min, int max, TextBlock error, out int value)
+    {
+        if (!int.TryParse(box.Text.Trim(), out value) || value < min || value > max)
+        {
+            error.Text = $"{label} must be a whole number from {min} to {max}.";
+            error.Visibility = Visibility.Visible;
+            box.Focus();
+            box.SelectAll();
+            return false;
+        }
+        return true;
+    }
+
+    static bool TryDialogClock(TextBox box, string label, TextBlock error, out double seconds)
+    {
+        seconds = 0;
+        var parts = box.Text.Trim().Split(':');
+        if (parts.Length != 2
+            || !int.TryParse(parts[0].Trim(), out var minutes) || minutes < 0 || minutes > 999
+            || !int.TryParse(parts[1].Trim(), out var secs) || secs < 0 || secs > 59)
+        {
+            error.Text = $"{label} must be MM:SS (for example 07:30).";
+            error.Visibility = Visibility.Visible;
+            box.Focus();
+            box.SelectAll();
+            return false;
+        }
+        seconds = minutes * 60 + secs;
+        return true;
+    }
+
+    static void ShowDialogWindow(Window window, Window owner, FrameworkElement content)
+    {
+        window.Content = content;
+        if (owner is not null && owner.IsLoaded)
+        {
+            window.Owner = owner;
+            window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        }
+        window.ShowDialog();
+    }
+
+    void ShowDriveDialog(GameDriveRecord? existing = null)
+    {
+        if (_engine is null) return;
+        var state = _engine.State;
+        var analytics = _engine.Analytics;
+        var window = CreateStatDialog(existing is not null ? "Edit Drive" : "Add Drive",
+            existing is not null ? "Edit drive" : "Record a drive",
+            "Drive totals and time of possession fill in while Auto is on. Editing or adding a drive saves your numbers as edited; that drive is not overwritten by automatic updates. The clock and possession boxes are MM:SS.",
+            650, out var form, out var root, out var error);
+
+        var teamBox = DialogCombo(window);
+        var teamChoices = new[]
+        {
+            new TeamChoice(true, $"Home · {TeamName(state, true)}"),
+            new TeamChoice(false, $"Visitors · {TeamName(state, false)}")
+        };
+        teamBox.ItemsSource = teamChoices;
+        teamBox.SelectedIndex = existing is not null ? (existing.HomeHasBall ? 0 : 1) : (state.HomePossession ? 0 : 1);
+
+        var nextSequence = analytics.Drives.Count == 0 ? Math.Max(1, analytics.CurrentDrive)
+            : Math.Max(analytics.Drives.Max(drive => drive.Sequence), analytics.CurrentDrive) + (existing is null ? 1 : 0);
+        var sequenceBox = DialogBox(window, (existing?.Sequence ?? Math.Max(1, nextSequence)).ToString(), 3);
+        var startPeriodBox = DialogBox(window, Math.Max(1, existing?.StartPeriod ?? state.Period).ToString(), 3);
+        var startClockBox = DialogBox(window, FormatClock(existing?.StartClockSeconds ?? Math.Max(0, state.ClockSeconds)), 6);
+        var endPeriodBox = DialogBox(window, Math.Max(1, existing?.EndPeriod ?? state.Period).ToString(), 3);
+        var endClockBox = DialogBox(window, FormatClock(existing?.EndClockSeconds ?? Math.Max(0, state.ClockSeconds)), 6);
+        var possessionBox = DialogBox(window, GameStatCalculator.FormatPossession(existing?.PossessionSeconds ?? 0), 6);
+        var playsBox = DialogBox(window, (existing?.Plays ?? 0).ToString(), 4);
+        var yardsBox = DialogBox(window, (existing?.Yards ?? 0).ToString(), 6);
+        var passBox = DialogBox(window, (existing?.PassingYards ?? 0).ToString(), 6);
+        var rushBox = DialogBox(window, (existing?.RushingYards ?? 0).ToString(), 6);
+        var resultBox = DialogCombo(window);
+        resultBox.IsEditable = true;
+        resultBox.ItemsSource = new[] { "Touchdown", "Field Goal", "Punt", "Turnover", "Downs", "End of Half", "End of Game", "Other" };
+        resultBox.Text = existing?.Result ?? "";
+        var notesBox = DialogBox(window, existing?.Notes ?? "", 180);
+
+        AddDialogPair(window, form, 0, "Team", teamBox, "Drive number", sequenceBox);
+        AddDialogPair(window, form, 1, "Start period", startPeriodBox, "Start clock", startClockBox);
+        AddDialogPair(window, form, 2, "End period", endPeriodBox, "End clock", endClockBox);
+        AddDialogPair(window, form, 3, "Possession (MM:SS)", possessionBox, "Plays", playsBox);
+        AddDialogPair(window, form, 4, "Total yards", yardsBox, "Passing yards", passBox);
+        AddDialogPair(window, form, 5, "Rushing yards", rushBox, "Result", resultBox);
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var notesLabel = DialogLabel(window, "Notes");
+        Grid.SetRow(notesLabel, 6);
+        Grid.SetColumn(notesLabel, 0);
+        form.Children.Add(notesLabel);
+        Grid.SetRow(notesBox, 6);
+        Grid.SetColumn(notesBox, 1);
+        Grid.SetColumnSpan(notesBox, 3);
+        notesBox.Margin = new Thickness(0, 0, 0, 6);
+        form.Children.Add(notesBox);
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(error, 7);
+        Grid.SetColumn(error, 0);
+        Grid.SetColumnSpan(error, 4);
+        form.Children.Add(error);
+        root.Children.Add(form);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var saveButton = DialogButton(window, existing is not null ? "Save Drive" : "Add Drive", true, isDefault: true);
+        var cancelButton = DialogButton(window, "Cancel", false, isCancel: true);
+        saveButton.Click += (_, _) =>
+        {
+            error.Visibility = Visibility.Collapsed;
+            if (_engine is null) return;
+            if (!TryDialogInt(sequenceBox, "Drive number", 1, 999, error, out var sequence)) return;
+            if (!TryDialogInt(startPeriodBox, "Start period", 1, 99, error, out var startPeriod)) return;
+            if (!TryDialogClock(startClockBox, "Start clock", error, out var startClock)) return;
+            if (!TryDialogInt(endPeriodBox, "End period", 1, 99, error, out var endPeriod)) return;
+            if (!TryDialogClock(endClockBox, "End clock", error, out var endClock)) return;
+            if (!TryDialogClock(possessionBox, "Possession", error, out var possession)) return;
+            if (!TryDialogInt(playsBox, "Plays", 0, 999, error, out var plays)) return;
+            if (!TryDialogInt(yardsBox, "Total yards", -9999, 9999, error, out var yards)) return;
+            if (!TryDialogInt(passBox, "Passing yards", -9999, 9999, error, out var passYards)) return;
+            if (!TryDialogInt(rushBox, "Rushing yards", -9999, 9999, error, out var rushYards)) return;
+            var record = new GameDriveRecord
+            {
+                Id = existing?.Id ?? Guid.NewGuid().ToString("N"),
+                Sequence = sequence,
+                HomeHasBall = teamBox.SelectedItem is TeamChoice { Home: true },
+                StartPeriod = startPeriod,
+                StartClockSeconds = (int)Math.Round(startClock),
+                EndPeriod = endPeriod,
+                EndClockSeconds = (int)Math.Round(endClock),
+                PossessionSeconds = possession,
+                Plays = plays,
+                Yards = yards,
+                PassingYards = passYards,
+                RushingYards = rushYards,
+                Result = (resultBox.Text ?? "").Trim(),
+                Notes = notesBox.Text.Trim(),
+                ManualEdited = true
+            };
+            if (!_engine.SaveDrive(record))
+            {
+                error.Text = "The drive could not be saved.";
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+            if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) window.DialogResult = true;
+            else window.Close();
+        };
+        cancelButton.Click += (_, _) =>
+        {
+            if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) window.DialogResult = false;
+            else window.Close();
+        };
+        buttons.Children.Add(saveButton);
+        buttons.Children.Add(cancelButton);
+        root.Children.Add(buttons);
+        ShowDialogWindow(window, Window.GetWindow(this), root);
+    }
+
+    void ShowTeamStatsDialog()
+    {
+        if (_engine is null) return;
+        var state = _engine.State;
+        var analytics = _engine.Analytics;
+        var window = CreateStatDialog("Edit Team Stats", "Edit team stats",
+            "Correct the displayed team totals by hand: total yards, turnovers, drives, plays and time of possession. Possession is MM:SS. Per-period rows and the drives list still come from plays, recorded possession and saved drives.",
+            620, out var form, out var root, out var error);
+        form.ColumnDefinitions.Clear();
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var homeHeader = DialogLabel(window, $"Home · {TeamName(state, true)}");
+        homeHeader.FontWeight = FontWeights.Bold;
+        var awayHeader = DialogLabel(window, $"Visitors · {TeamName(state, false)}");
+        awayHeader.FontWeight = FontWeights.Bold;
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(homeHeader, 0);
+        Grid.SetColumn(homeHeader, 1);
+        form.Children.Add(homeHeader);
+        Grid.SetRow(awayHeader, 0);
+        Grid.SetColumn(awayHeader, 2);
+        form.Children.Add(awayHeader);
+
+        var homeYards = DialogBox(window, state.HomeYards.ToString(), 6);
+        var awayYards = DialogBox(window, state.AwayYards.ToString(), 6);
+        var homeTurnovers = DialogBox(window, state.HomeTurnovers.ToString(), 5);
+        var awayTurnovers = DialogBox(window, state.AwayTurnovers.ToString(), 5);
+        var homeDrives = DialogBox(window, analytics.HomeDrives.ToString(), 5);
+        var awayDrives = DialogBox(window, analytics.AwayDrives.ToString(), 5);
+        var homePlays = DialogBox(window, analytics.HomePlays.ToString(), 5);
+        var awayPlays = DialogBox(window, analytics.AwayPlays.ToString(), 5);
+        var homePossession = DialogBox(window, GameStatCalculator.FormatPossession(analytics.HomePossessionSeconds), 7);
+        var awayPossession = DialogBox(window, GameStatCalculator.FormatPossession(analytics.AwayPossessionSeconds), 7);
+
+        void AddStatRow(int row, string label, FrameworkElement homeField, FrameworkElement awayField)
+        {
+            form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var caption = DialogLabel(window, label);
+            Grid.SetRow(caption, row);
+            Grid.SetColumn(caption, 0);
+            form.Children.Add(caption);
+            Grid.SetRow(homeField, row);
+            Grid.SetColumn(homeField, 1);
+            homeField.Margin = new Thickness(0, 0, 12, 8);
+            form.Children.Add(homeField);
+            Grid.SetRow(awayField, row);
+            Grid.SetColumn(awayField, 2);
+            awayField.Margin = new Thickness(0, 0, 0, 8);
+            form.Children.Add(awayField);
+        }
+
+        AddStatRow(1, "Total yards", homeYards, awayYards);
+        AddStatRow(2, "Turnovers", homeTurnovers, awayTurnovers);
+        AddStatRow(3, "Drives", homeDrives, awayDrives);
+        AddStatRow(4, "Plays", homePlays, awayPlays);
+        AddStatRow(5, "Time of possession (MM:SS)", homePossession, awayPossession);
+        form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(error, 6);
+        Grid.SetColumn(error, 0);
+        Grid.SetColumnSpan(error, 3);
+        form.Children.Add(error);
+        root.Children.Add(form);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var saveButton = DialogButton(window, "Save Stats", true, isDefault: true);
+        var cancelButton = DialogButton(window, "Cancel", false, isCancel: true);
+        saveButton.Click += (_, _) =>
+        {
+            error.Visibility = Visibility.Collapsed;
+            if (_engine is null) return;
+            if (!TryDialogInt(homeYards, "Home total yards", 0, 9999, error, out var hy)) return;
+            if (!TryDialogInt(awayYards, "Visitors total yards", 0, 9999, error, out var ay)) return;
+            if (!TryDialogInt(homeTurnovers, "Home turnovers", 0, 9999, error, out var hto)) return;
+            if (!TryDialogInt(awayTurnovers, "Visitors turnovers", 0, 9999, error, out var ato)) return;
+            if (!TryDialogInt(homeDrives, "Home drives", 0, 999, error, out var hd)) return;
+            if (!TryDialogInt(awayDrives, "Visitors drives", 0, 999, error, out var ad)) return;
+            if (!TryDialogInt(homePlays, "Home plays", 0, 9999, error, out var hp)) return;
+            if (!TryDialogInt(awayPlays, "Visitors plays", 0, 9999, error, out var ap)) return;
+            if (!TryDialogClock(homePossession, "Home time of possession", error, out var hposs)) return;
+            if (!TryDialogClock(awayPossession, "Visitors time of possession", error, out var aposs)) return;
+            if (!_engine.SetTeamStats(hy, ay, hto, ato, hd, ad, hp, ap, hposs, aposs))
+            {
+                error.Text = "The team stats could not be saved.";
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+            if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) window.DialogResult = true;
+            else window.Close();
+        };
+        cancelButton.Click += (_, _) =>
+        {
+            if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) window.DialogResult = false;
+            else window.Close();
+        };
+        buttons.Children.Add(saveButton);
+        buttons.Children.Add(cancelButton);
+        root.Children.Add(buttons);
+        ShowDialogWindow(window, Window.GetWindow(this), root);
     }
 
     // ---------- formatting helpers ----------

@@ -4155,9 +4155,77 @@ statsEngine.SetFootballDistance(10);
 statsEngine.AdvanceDown();
 statsEngine.SetYardsToGo(8);
 Check(statsEngine.Analytics.TotalPlays == 1 && statsEngine.Analytics.HomePlays == 1
-    && statsEngine.Analytics.Plays[0].Down == 1 && statsEngine.Analytics.Plays[0].Distance == 8
+    && statsEngine.Analytics.Plays[0].Down == 1 && statsEngine.Analytics.Plays[0].Distance == 10
     && statsEngine.Analytics.Plays[0].YardsGained == 2,
-    "auto tracking turns 1st & 10 to 2nd & 8 into one 2-yard play");
+    "auto tracking turns 1st & 10 to 2nd & 8 into one 2-yard play with the snap distance");
+var autoAdjustEngine = new GameEngine();
+autoAdjustEngine.NewGame("football");
+autoAdjustEngine.AdvanceDown();
+autoAdjustEngine.SetYardsToGo(9);
+autoAdjustEngine.SetYardsToGo(8);
+Check(autoAdjustEngine.Analytics.Plays.Count == 1 && autoAdjustEngine.Analytics.Plays[0].Down == 1
+    && autoAdjustEngine.Analytics.Plays[0].Distance == 10 && autoAdjustEngine.Analytics.Plays[0].YardsGained == 2
+    && autoAdjustEngine.Analytics.Plays[0].Description.Contains("1st & 10 → 2nd & 8"),
+    "repeated distance edits after Next Down keep one 2-yard play from 1st & 10 to 2nd & 8");
+var periodStatsEngine = new GameEngine();
+periodStatsEngine.NewGame("football");
+periodStatsEngine.SetPossession(true);
+periodStatsEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = true, Period = 1, ClockSeconds = 700, Down = 1, Distance = 10, PlayType = "Pass", YardsGained = 12, AirYards = 8, YardsAfterCatch = 4, PasserName = "QB One", ReceiverName = "WR One" });
+periodStatsEngine.SetPossession(false);
+periodStatsEngine.SetPeriod(2);
+periodStatsEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = false, Period = 2, ClockSeconds = 600, Down = 2, Distance = 7, PlayType = "Run", YardsGained = 5, AirYards = 0, YardsAfterCatch = 0, RusherName = "RB Two" });
+periodStatsEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = false, Period = 2, ClockSeconds = 500, Down = 1, Distance = 10, PlayType = "Pass", YardsGained = 20, AirYards = 20, PasserName = "QB Two", ReceiverName = "WR Two", IsScoring = true, ScoringHome = false, Points = 6, ScoreType = "Touchdown" });
+periodStatsEngine.State.ClockSeconds = 400;
+periodStatsEngine.State.ClockRunning = true;
+Thread.Sleep(1150);
+periodStatsEngine.Tick();
+periodStatsEngine.State.ClockRunning = false;
+var periodRows = GameStatCalculator.Team(periodStatsEngine.State);
+Check(periodRows.Any(stat => stat.Label == "Yards · Quarter 1" && stat.Value == "HOME 12 · AWAY 0")
+    && periodRows.Any(stat => stat.Label == "Yards · Quarter 2" && stat.Value == "HOME 0 · AWAY 25")
+    && periodRows.Any(stat => stat.Label == "Passing yards · Quarter 2" && stat.Value.Contains("AWAY 20"))
+    && periodRows.Any(stat => stat.Label == "Rushing yards · Quarter 2" && stat.Value.Contains("AWAY 5"))
+    && periodRows.Any(stat => stat.Label == "Plays · Quarter 1" && stat.Value.Contains("HOME 1"))
+    && periodRows.Any(stat => stat.Label == "Points · Quarter 2" && stat.Value.Contains("AWAY 6"))
+    && periodRows.Any(stat => stat.Label == "Time of possession · Quarter 1" && stat.Value.Contains("HOME"))
+    && periodRows.Any(stat => stat.Label == "Time of possession · Quarter 2" && stat.Value.Contains("AWAY"))
+    && periodRows.Any(stat => stat.Label == "Drives"),
+    "team stats show yards, passing, rushing, plays, points and possession for each period plus drives");
+var driveStatsState = periodStatsEngine.State;
+var firstDrive = driveStatsState.Analytics.Drives.FirstOrDefault(drive => drive.Sequence == 1);
+Check(firstDrive is not null && firstDrive.Plays >= 1 && firstDrive.Yards == 12 && firstDrive.PassingYards == 12
+    && driveStatsState.Analytics.Drives.Any(drive => drive.HomeHasBall == false && drive.Yards == 25),
+    "drives are tracked automatically from plays with yards and passing/rushing splits");
+var editedDrive = firstDrive!.Copy();
+editedDrive.Yards = 44; editedDrive.Plays = 5; editedDrive.Result = "Touchdown"; editedDrive.Notes = "Corrected from film";
+Check(periodStatsEngine.SaveDrive(editedDrive), "a drive can be edited by hand");
+periodStatsEngine.RecordGamePlay(new GamePlayRecord { HomeHasBall = true, Period = 2, ClockSeconds = 300, Down = 1, Distance = 10, PlayType = "Run", YardsGained = 3, RusherName = "RB One" });
+var savedEditedDrive = periodStatsEngine.Analytics.Drives.Single(drive => drive.Sequence == 1);
+Check(savedEditedDrive.ManualEdited && savedEditedDrive.Yards == 44 && savedEditedDrive.Result == "Touchdown" && savedEditedDrive.Notes.Contains("film"),
+    "a hand-edited drive keeps its values when new plays are tracked");
+Check(periodStatsEngine.SetTeamStats(120, 85, 1, 2, 3, 4, 12, 15, 900, 720)
+    && periodStatsEngine.State.HomeYards == 120 && periodStatsEngine.State.AwayTurnovers == 2
+    && periodStatsEngine.Analytics.HomeDrives == 3 && periodStatsEngine.Analytics.AwayDrives == 4
+    && periodStatsEngine.Analytics.TotalPlays == 27 && periodStatsEngine.Analytics.HomePossessionSeconds == 900
+    && periodStatsEngine.Analytics.AwayPossessionSeconds == 720,
+    "team totals, drives, plays and possession can be edited by hand");
+var manualDrive = new GameDriveRecord { Sequence = 9, HomeHasBall = false, StartPeriod = 2, EndPeriod = 2, Plays = 3, Yards = 25, Result = "Punt" };
+Check(periodStatsEngine.SaveDrive(manualDrive) && periodStatsEngine.Analytics.Drives.Any(drive => drive.Sequence == 9 && drive.Result == "Punt")
+    && periodStatsEngine.RemoveDrive(manualDrive.Id) && !periodStatsEngine.Analytics.Drives.Any(drive => drive.Id == manualDrive.Id),
+    "a manual drive can be added and removed");
+var driveSavePath = Path.Combine(Path.GetTempPath(), $"game-drives-{Guid.NewGuid():N}.spg");
+try
+{
+    periodStatsEngine.Save(driveSavePath);
+    var reloadedDrives = new GameEngine();
+    reloadedDrives.Load(driveSavePath);
+    Check(reloadedDrives.Analytics.Drives.Any(drive => drive.ManualEdited && drive.Yards == 44)
+        && reloadedDrives.Analytics.PeriodPossession.Any(row => row.Period == 2)
+        && reloadedDrives.Analytics.Plays.Any(play => play.Drive > 0)
+        && reloadedDrives.State.HomeYards == 120,
+        "drives, per-period possession and edited team totals save with the game");
+}
+finally { if (File.Exists(driveSavePath)) File.Delete(driveSavePath); }
 statsEngine.SetGameStatsAuto(false);
 Check(!statsEngine.Analytics.AutoEnabled, "the auto switch turns automatic play tracking off");
 var manualPlay = statsEngine.RecordGamePlay(new GamePlayRecord
