@@ -306,7 +306,7 @@ public sealed class ShowControlWindow : Window
         footer.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
         footer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var footerPanel = new DockPanel { LastChildFill = true };
-        var footerNote = Text("Stage 2 show control · cue changes save automatically", 10, muted: true);
+        var footerNote = Text("Show control · cue changes save automatically", 10, muted: true);
         DockPanel.SetDock(footerNote, Dock.Right);
         footerPanel.Children.Add(footerNote);
         _status.Text = "SHOW CONTROL READY";

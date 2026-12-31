@@ -166,7 +166,7 @@ public sealed class CutupsWindow : Window
         _status.Margin = new Thickness(2, 0, 0, 0);
         var sharedNote = new TextBlock
         {
-            Text = "Shared live log · b1.3 Stage 3",
+            Text = "Shared live log · b1.3",
             FontSize = 10,
             Foreground = Brush("OperatorTextBrush", Color.FromRgb(147, 160, 178)),
             Margin = new Thickness(12, 0, 0, 0)

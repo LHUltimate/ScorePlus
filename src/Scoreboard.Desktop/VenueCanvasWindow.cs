@@ -266,7 +266,7 @@ public sealed class VenueCanvasWindow : Window
         footer.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
         footer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var footerPanel = new DockPanel { LastChildFill = true };
-        var footerNote = Text("Stage 2 venue canvas · saved in venue.json", 10, muted: true);
+        var footerNote = Text("Venue canvas · saved in venue.json", 10, muted: true);
         DockPanel.SetDock(footerNote, Dock.Right);
         footerPanel.Children.Add(footerNote);
         _status.Text = "VENUE CANVAS READY";

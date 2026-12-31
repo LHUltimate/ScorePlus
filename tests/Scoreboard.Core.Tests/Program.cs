@@ -4568,12 +4568,12 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
             var canvasOnly = layoutObjectCatalog.FindLayout(hostLayoutId)!;
             var canvasOnlyItem = canvasOnly.Elements.Single();
             Check(canvasOnly.Width == 2560 && canvasOnly.Height == 1440
-                && canvasOnlyItem.X == 100 && canvasOnlyItem.Y == 50 && canvasOnlyItem.Width == 400
-                && canvasOnlyItem.Height == 300 && canvasOnlyItem.FontSize == 24,
-                "a canvas resize with items off changes only the canvas and leaves items where they are");
+                && Math.Abs(canvasOnlyItem.X - 740) < 0.001 && Math.Abs(canvasOnlyItem.Y - 410) < 0.001
+                && canvasOnlyItem.Width == 400 && canvasOnlyItem.Height == 300 && canvasOnlyItem.FontSize == 24,
+                "a canvas resize with items off keeps item size and centers items with the canvas");
             layoutObjectCatalog.Resize(1920, 1080, scaleItems: true);
             var scaledItem = layoutObjectCatalog.FindLayout(hostLayoutId)!.Elements.Single();
-            Check(Math.Abs(scaledItem.X - 75) < 0.001 && Math.Abs(scaledItem.Y - 37.5) < 0.001
+            Check(Math.Abs(scaledItem.X - 555) < 0.001 && Math.Abs(scaledItem.Y - 307.5) < 0.001
                 && Math.Abs(scaledItem.Width - 300) < 0.001 && Math.Abs(scaledItem.Height - 225) < 0.001,
                 "a canvas resize with items on still scales the items with the canvas");
         }

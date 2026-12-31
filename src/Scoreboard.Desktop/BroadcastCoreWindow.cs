@@ -257,7 +257,7 @@ public sealed class BroadcastCoreWindow : Window
         footer.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
         footer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var footerPanel = new DockPanel { LastChildFill = true };
-        var footerNote = Text("Stage 1 broadcast core · values refresh automatically", 10, muted: true);
+        var footerNote = Text("Broadcast core · values refresh automatically", 10, muted: true);
         footerNote.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         DockPanel.SetDock(footerNote, Dock.Right);
         footerPanel.Children.Add(footerNote);

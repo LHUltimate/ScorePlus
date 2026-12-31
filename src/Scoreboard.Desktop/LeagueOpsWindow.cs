@@ -252,7 +252,7 @@ public sealed class LeagueOpsWindow : Window
         var title = Text("LEAGUE OPERATIONS", 18, bold: true);
         title.Margin = new Thickness(0, 0, 0, 2);
         heading.Children.Add(title);
-        heading.Children.Add(Text("Stage 3 · officiating review, data overlay, auto highlights, multi-venue cloud operations and compliance reports.", 11, muted: true));
+        heading.Children.Add(Text("Officiating review, data overlay, auto highlights, multi-venue cloud operations and compliance reports.", 11, muted: true));
         Grid.SetRow(heading, 0);
         root.Children.Add(heading);
 

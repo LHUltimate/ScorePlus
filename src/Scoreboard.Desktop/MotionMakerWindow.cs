@@ -191,7 +191,7 @@ public sealed class MotionMakerWindow : Window
             _clip.TimelineLayoutId = layoutId;
         }
 
-        Title = kind == MotionKind.Transition ? "ScorePlus — Stage 6.5 Transition Builder" : "ScorePlus — Stage 6.5 Animation Maker";
+        Title = kind == MotionKind.Transition ? "ScorePlus — Transition Builder" : "ScorePlus — Animation Maker";
         // Fit the working area: the window is a working surface, not something to drag around a
         // desktop it does not fit on.
         var work = SystemParameters.WorkArea;

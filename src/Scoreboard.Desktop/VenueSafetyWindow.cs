@@ -243,7 +243,7 @@ public sealed class VenueSafetyWindow : Window
         footer.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
         footer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var footerPanel = new DockPanel { LastChildFill = true };
-        var footerNote = Text("Stage 2 safety and compliance · checklist templates are not legal advice", 10, muted: true);
+        var footerNote = Text("Safety and compliance · checklist templates are not legal advice", 10, muted: true);
         DockPanel.SetDock(footerNote, Dock.Right);
         footerPanel.Children.Add(footerNote);
         _status.Text = "SAFETY DESK READY";

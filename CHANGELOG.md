@@ -5,6 +5,12 @@ working tree for the version below.
 
 ## b1.3
 
+### Canvas resize centering, operator-facing text cleanup
+
+- **Canvas-only resize keeps items centered.** With **Resize items** off, a layout resize keeps every item's size and font and shifts each item by half the width and height change, so items keep the same place relative to the canvas center instead of drifting toward the left or top.
+- **Stage labels removed from the interface.** Operator-facing text no longer shows roadmap stage numbers: the League Operations heading, Broadcast Core, Game Day Bridge, Show Control, Venue Canvas, Venue Redundancy, Safety & Compliance and Review Library notes, the Operations window title, the Transition Builder and Animation Maker titles, and the machine-role status tooltip. The League Operations window text was not visually inspected.
+- **Verification note.** The core test suite and Desktop Debug build passed, including the updated canvas resize test.
+
 ### Stage 3 league operations: officiating, data overlay, highlights, federation and compliance
 
 - **Officiating Review Workspace.** `OfficiatingWorkspace` adds named reviewers with roles (Reviewer, SeniorReviewer, EvidenceCustodian, Coordinator), review cases with frame-synced cameras and frame-accurate marks, senior/coordinator-only decisions with a rule reference, and protected evidence export (SHA-256 manifest, optional HMAC-SHA256 signature) with verification. A controlled `CentralReplayGateway` outbox queues signed envelopes when offline and records send state for a central replay center. No network call is made by the module and no replay center was contacted.

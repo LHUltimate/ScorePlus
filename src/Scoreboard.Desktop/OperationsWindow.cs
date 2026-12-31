@@ -133,7 +133,7 @@ public sealed class OperationsWindow : Window
         _theme = theme;
         _snapshotFiles = snapshotFiles;
         _collab = collaboration;
-        Title = "ScorePlus — Stage 8 Operations";
+        Title = "ScorePlus — Operations";
         Width = 1080;
         Height = 800;
         MinWidth = 900;

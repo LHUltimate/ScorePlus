@@ -2706,17 +2706,22 @@ public sealed class ScorebugCatalog
 
     /// <summary>
     /// Re-sizes the layout being designed. With <paramref name="scaleItems"/> on (the default) every
-    /// element scales with the canvas, so a 720p design survives a move to 4K. With it off only the
-    /// canvas changes and every element keeps its position, size and font.
+    /// element scales with the canvas, so a 720p design survives a move to 4K. With it off the canvas
+    /// changes, every element keeps its size and font, and each element shifts by half the canvas
+    /// size change so it stays at the same place relative to the canvas center.
     /// </summary>
     public void Resize(int width, int height, bool scaleItems = true)
     {
         width = (int)Math.Clamp(width, 320, 7680);
         height = (int)Math.Clamp(height, 240, 7680);
         if (width == Layout.Width && height == Layout.Height) return;
-        var scaleX = (double)width / Layout.Width;
-        var scaleY = (double)height / Layout.Height;
+        var oldWidth = Layout.Width;
+        var oldHeight = Layout.Height;
+        var scaleX = (double)width / oldWidth;
+        var scaleY = (double)height / oldHeight;
         var scale = Math.Min(scaleX, scaleY);
+        var offsetX = (width - oldWidth) / 2.0;
+        var offsetY = (height - oldHeight) / 2.0;
         Update(layout =>
         {
             if (scaleItems)
@@ -2728,6 +2733,14 @@ public sealed class ScorebugCatalog
                     item.Width *= scaleX;
                     item.Height *= scaleY;
                     item.FontSize *= scale;
+                }
+            }
+            else
+            {
+                foreach (var item in layout.Elements)
+                {
+                    item.X += offsetX;
+                    item.Y += offsetY;
                 }
             }
             layout.Width = width;

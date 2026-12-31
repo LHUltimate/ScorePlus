@@ -286,7 +286,7 @@ public sealed class GameDayBridgeWindow : Window
         footer.SetResourceReference(Border.BackgroundProperty, "OperatorSurfaceBrush");
         footer.SetResourceReference(Border.BorderBrushProperty, "OperatorBorderBrush");
         var footerPanel = new DockPanel { LastChildFill = true };
-        var footerNote = Text("Stage 2 game-day data bridge · listeners run until you stop them", 10, muted: true);
+        var footerNote = Text("Game-day data bridge · listeners run until you stop them", 10, muted: true);
         DockPanel.SetDock(footerNote, Dock.Right);
         footerPanel.Children.Add(footerNote);
         _status.Text = "GAME-DAY BRIDGE READY";
