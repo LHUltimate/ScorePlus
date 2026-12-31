@@ -259,6 +259,11 @@ public partial class LiveSwitchWindow : Window
                 _previewLayers.Clear();
                 _previewLayerLayoutId = "";
             }
+            if (!string.Equals(_previewObjectLayoutId, preview.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _previewObjects.Clear();
+                _previewObjectLayoutId = "";
+            }
             // A layer chip stages a visibility change in the same preview monitor as a state chip.
             // The copy draws the look on air with the staged layers, so nothing publishes early.
             var previewLook = StagedLook(preview, staged);
@@ -267,8 +272,9 @@ public partial class LiveSwitchWindow : Window
             DisplayBox.SelectedItem = DisplayBox.Items.OfType<DisplayChoice>().FirstOrDefault(choice => choice.Id == display.Id);
             MultiviewDisplayName.Text = $"   {display.Name}";
             ProgramLabel.Text = $"PROGRAM · {program.Name}";
+            var stagedParts = _previewLayers.Count + _previewObjects.Count;
             PreviewLabel.Text = staged is null
-                ? _previewLayers.Count == 0 ? $"PREVIEW · {preview.Name}" : $"PREVIEW · {preview.Name} · {_previewLayers.Count} layer change{(_previewLayers.Count == 1 ? "" : "s")}"
+                ? stagedParts == 0 ? $"PREVIEW · {preview.Name}" : $"PREVIEW · {preview.Name} · {stagedParts} change{(stagedParts == 1 ? "" : "s")}"
                 : $"PREVIEW · {preview.Name} · {staged.Name}";
 
             RefreshTransitions();
@@ -287,8 +293,8 @@ public partial class LiveSwitchWindow : Window
             RefreshGameData();
             SwitchStatus.Text = staged is not null
                 ? $"Previewing {staged.Name}. TAKE puts it on air."
-                : _previewLayers.Count > 0
-                    ? $"{_previewLayers.Count} layer change{(_previewLayers.Count == 1 ? "" : "s")} in preview. TAKE puts them on air."
+                : stagedParts > 0
+                    ? $"{stagedParts} change{(stagedParts == 1 ? "" : "s")} in preview. TAKE puts them on air."
                 : publishedIndex == _previewIndex
                     ? $"{program.Name} is on air. Choose another source to preview."
                     : $"Next: {preview.Name}";
@@ -927,6 +933,10 @@ public partial class LiveSwitchWindow : Window
     // TAKE is what puts it on the programme.
     readonly Dictionary<string, bool> _previewLayers = new(StringComparer.OrdinalIgnoreCase);
     string _previewLayerLayoutId = "";
+    // A live layout object's chosen source layout is staged the same way: element id -> layout id.
+    readonly Dictionary<string, string> _previewObjects = new(StringComparer.OrdinalIgnoreCase);
+    string _previewObjectLayoutId = "";
+    bool _buildingLiveLayouts;
     // The preview monitor gets a synthetic publish serial and hand-over for its staged look, so a
     // state or layer staged there animates just like the program take without touching the catalog.
     int _previewStageSerial;
@@ -938,7 +948,7 @@ public partial class LiveSwitchWindow : Window
     /// </summary>
     ScorebugLayout StagedLook(ScorebugLayout preview, LayoutState? staged)
     {
-        if (staged is null && _previewLayers.Count == 0)
+        if (staged is null && _previewLayers.Count == 0 && _previewObjects.Count == 0)
         {
             _previewStageSignature = "";
             return preview;
@@ -950,9 +960,18 @@ public partial class LiveSwitchWindow : Window
                 string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase));
             if (element is not null) element.Visible = change.Value;
         }
+        foreach (var change in _previewObjects)
+        {
+            var element = copy.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase)
+                && item.Kind == ScorebugElementKind.Layout);
+            if (element is not null) element.NestedLayoutId = change.Value;
+        }
         var layerKey = string.Join(";", _previewLayers.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .Select(pair => $"{pair.Key}={pair.Value}"));
-        var signature = $"{preview.Id}|{preview.ActiveStateId}|{staged?.Id ?? ""}|{layerKey}";
+        var objectKey = string.Join(";", _previewObjects.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair => $"{pair.Key}={pair.Value}"));
+        var signature = $"{preview.Id}|{preview.ActiveStateId}|{staged?.Id ?? ""}|{layerKey}|{objectKey}";
         if (!string.Equals(signature, _previewStageSignature, StringComparison.Ordinal))
         {
             _previewStageSignature = signature;
@@ -993,7 +1012,7 @@ public partial class LiveSwitchWindow : Window
                 Clip = null
             };
         }
-        if (_previewLayers.Count > 0)
+        if (_previewLayers.Count > 0 || _previewObjects.Count > 0)
         {
             // PartOff is used when a staged chip takes a visible layer off; PartOn when it puts one
             // back. A mixed set still animates every changed item on one motion instead of snapping.
@@ -1016,6 +1035,7 @@ public partial class LiveSwitchWindow : Window
         LayerPanel.Children.Clear();
         GroupPanel.Children.Clear();
         StatePanel.Children.Clear();
+        LiveLayoutPanel.Children.Clear();
         RefreshPartMotions(layout);
         // Every layer of this layout gets a chip. The list used to stop at fourteen, so a layout with
         // more layers looked as if it had lost them, and its own on/off marks could not be reached.
@@ -1081,6 +1101,76 @@ public partial class LiveSwitchWindow : Window
             GroupPanel.Children.Add(new TextBlock
             {
                 Text = "No groups — group layers in Display Studio to expose them here",
+                FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        // Every live layout object on this layout gets a picker: choosing a layout stages it in the
+        // preview monitor, and TAKE puts the chosen source on air.
+        var liveChoices = new List<LayoutPick>();
+        foreach (var display in _catalog.Displays)
+            foreach (var candidate in display.Layouts)
+                liveChoices.Add(new LayoutPick(candidate.Id, $"{display.Name} · {candidate.Name}"));
+        foreach (var element in layout.Elements.Where(item => item.Kind == ScorebugElementKind.Layout))
+        {
+            var item = element;
+            var staged = _previewObjects.TryGetValue(item.Id, out var stagedId)
+                && string.Equals(_previewObjectLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase)
+                ? stagedId : null;
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 4),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(item.Name) ? "Live layout" : item.Name,
+                FontSize = 9, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xBF, 0xE7, 0xFA)), Margin = new Thickness(0, 0, 5, 0)
+            });
+            var picker = new ComboBox
+            {
+                MinHeight = 24, Width = 172, FontSize = 9,
+                ToolTip = $"Layout shown inside {item.Name}. Choosing one previews it; TAKE puts it on air."
+            };
+            _buildingLiveLayouts = true;
+            try
+            {
+                picker.ItemsSource = liveChoices;
+                picker.SelectedItem = liveChoices.FirstOrDefault(choice =>
+                    string.Equals(choice.Id, staged ?? item.NestedLayoutId, StringComparison.OrdinalIgnoreCase));
+            }
+            finally { _buildingLiveLayouts = false; }
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (_buildingLiveLayouts || picker.SelectedItem is not LayoutPick picked) return;
+                if (string.Equals(picked.Id, item.NestedLayoutId, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Back to the layout the object already shows: drop the staged change.
+                    if (string.Equals(_previewObjectLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase))
+                        _previewObjects.Remove(item.Id);
+                }
+                else
+                {
+                    if (!string.Equals(_previewObjectLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _previewObjects.Clear();
+                        _previewObjectLayoutId = layout.Id;
+                    }
+                    _previewObjects[item.Id] = picked.Id;
+                }
+                _previewStateId = null;
+                _previewStateLayoutId = "";
+                StatusText.Text = $"LIVE LAYOUT · {item.Name} → {picked.Label} in preview · press TAKE to put it on air";
+                Refresh();
+                CaptureLivePreview();
+            };
+            row.Children.Add(picker);
+            LiveLayoutPanel.Children.Add(row);
+        }
+        if (LiveLayoutPanel.Children.Count == 0)
+            LiveLayoutPanel.Children.Add(new TextBlock
+            {
+                Text = "No live layout objects — add a Layout element in Display Studio",
                 FontSize = 9, Foreground = new SolidColorBrush(Color.FromRgb(0x5C, 0x6B, 0x7E)),
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -1548,6 +1638,42 @@ public partial class LiveSwitchWindow : Window
         return true;
     }
 
+    /// <summary>
+    /// Publishes every staged live layout object change as one take: each layout object gets its
+    /// chosen source layout through the layout's normal part motion. True when at least one
+    /// layout object changed.
+    /// </summary>
+    bool ApplyPreviewLayoutObjects(ScorebugLayout layout)
+    {
+        if (_previewObjects.Count == 0
+            || !string.Equals(_previewObjectLayoutId, layout.Id, StringComparison.OrdinalIgnoreCase)) return false;
+        var changes = _previewObjects.ToArray();
+        _previewObjects.Clear();
+        _previewObjectLayoutId = "";
+        var current = _catalog.FindLayout(layout.Id);
+        var changed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var change in changes)
+        {
+            var target = current?.Elements.FirstOrDefault(item =>
+                string.Equals(item.Id, change.Key, StringComparison.OrdinalIgnoreCase)
+                && item.Kind == ScorebugElementKind.Layout);
+            if (target is null) continue;
+            if (string.Equals(target.NestedLayoutId, change.Value, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_catalog.FindLayout(change.Value) is null) continue;
+            if (_catalog.WouldCreateLayoutCycle(layout.Id, change.Value)) continue;
+            changed[change.Key] = change.Value;
+        }
+        if (changed.Count == 0) return false;
+        void Edit(ScorebugLayout edit)
+        {
+            foreach (var item in edit.Elements.Where(candidate =>
+                candidate.Kind == ScorebugElementKind.Layout && changed.ContainsKey(candidate.Id)))
+                item.NestedLayoutId = changed[item.Id];
+        }
+        if (!_catalog.PublishPartChanges(layout.Id, false, Edit)) _catalog.UpdateLayout(layout.Id, Edit);
+        return true;
+    }
+
     void PublishPartGroup(string layoutId, bool leave, IEnumerable<string> elementIds)
     {
         var ids = new HashSet<string>(elementIds, StringComparer.OrdinalIgnoreCase);
@@ -1583,8 +1709,10 @@ public partial class LiveSwitchWindow : Window
     {
         var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
         var layout = index >= 0 && index < display.Layouts.Count ? display.Layouts[index] : null;
-        // Staged layers are published first, so a state take that follows still wins.
+        // Staged layers and live layout objects are published first, so a state take that
+        // follows still wins.
         var layersTaken = layout is not null && ApplyPreviewLayers(layout);
+        var objectsTaken = layout is not null && ApplyPreviewLayoutObjects(layout);
         // A staged state is applied for real here, with its own saved hand-over, and published.
         if (_previewStateId is { } stateId)
         {
@@ -1601,10 +1729,11 @@ public partial class LiveSwitchWindow : Window
                 return;
             }
         }
-        if (layersTaken)
+        if (layersTaken || objectsTaken)
         {
             _previewIndex = index;
-            StatusText.Text = $"TAKEN · {display.Name} · {layout?.Name} · layer change on air";
+            var what = layersTaken && objectsTaken ? "layer and layout" : layersTaken ? "layer" : "layout";
+            StatusText.Text = $"TAKEN · {display.Name} · {layout?.Name} · {what} change on air";
             ScheduleRefresh(capturePreview: true);
             return;
         }
@@ -1617,6 +1746,8 @@ public partial class LiveSwitchWindow : Window
         _previewStateLayoutId = "";
         _previewLayers.Clear();
         _previewLayerLayoutId = "";
+        _previewObjects.Clear();
+        _previewObjectLayoutId = "";
         var display = _catalog.FindDisplay(_displayId) ?? _catalog.ActiveDisplay;
         if (index < 0 || index >= display.Layouts.Count) return;
         var transition = cut
@@ -1654,6 +1785,8 @@ public partial class LiveSwitchWindow : Window
         var stateLayoutId = _previewStateLayoutId;
         var layerLayoutId = _previewLayerLayoutId;
         var layers = new Dictionary<string, bool>(_previewLayers, StringComparer.OrdinalIgnoreCase);
+        var objectLayoutId = _previewObjectLayoutId;
+        var objects = new Dictionary<string, string>(_previewObjects, StringComparer.OrdinalIgnoreCase);
         PreviewSync.Update(() =>
         {
             PreviewSync.Shared.LiveDisplayId = displayId;
@@ -1662,6 +1795,8 @@ public partial class LiveSwitchWindow : Window
             PreviewSync.Shared.LiveStateLayoutId = stateLayoutId;
             PreviewSync.Shared.LiveLayerLayoutId = layerLayoutId;
             PreviewSync.Shared.LiveLayers = layers;
+            PreviewSync.Shared.LiveObjectLayoutId = objectLayoutId;
+            PreviewSync.Shared.LiveObjects = objects;
         });
     }
 
@@ -1757,7 +1892,8 @@ public partial class LiveSwitchWindow : Window
         if (_refreshing) return;
         var shared = PreviewSync.Shared.Copy();
         if (shared.LiveDisplayId.Length == 0 && shared.LivePreviewIndex == 0
-            && shared.LiveStateId is null && shared.LiveLayers.Count == 0 && shared.LiveLayerLayoutId.Length == 0)
+            && shared.LiveStateId is null && shared.LiveLayers.Count == 0 && shared.LiveLayerLayoutId.Length == 0
+            && shared.LiveObjects.Count == 0 && shared.LiveObjectLayoutId.Length == 0)
             return;
         var changed = false;
         var display = _catalog.FindDisplay(shared.LiveDisplayId);
@@ -1811,6 +1947,26 @@ public partial class LiveSwitchWindow : Window
         {
             _previewLayers.Clear();
             _previewLayerLayoutId = "";
+            changed = true;
+        }
+        if (!string.IsNullOrWhiteSpace(shared.LiveObjectLayoutId) || shared.LiveObjects.Count > 0)
+        {
+            var sameObjects = string.Equals(_previewObjectLayoutId, shared.LiveObjectLayoutId, StringComparison.OrdinalIgnoreCase)
+                && _previewObjects.Count == shared.LiveObjects.Count
+                && shared.LiveObjects.All(pair => _previewObjects.TryGetValue(pair.Key, out var target)
+                    && string.Equals(target, pair.Value, StringComparison.OrdinalIgnoreCase));
+            if (!sameObjects)
+            {
+                _previewObjectLayoutId = shared.LiveObjectLayoutId;
+                _previewObjects.Clear();
+                foreach (var pair in shared.LiveObjects) _previewObjects[pair.Key] = pair.Value;
+                changed = true;
+            }
+        }
+        else if (_previewObjects.Count > 0 || _previewObjectLayoutId.Length > 0)
+        {
+            _previewObjects.Clear();
+            _previewObjectLayoutId = "";
             changed = true;
         }
         if (changed) Refresh();

@@ -2704,8 +2704,12 @@ public sealed class ScorebugCatalog
         return text[1..].Length is 3 or 4 or 6 or 8 && text[1..].All(Uri.IsHexDigit);
     }
 
-    /// <summary>Re-sizes the layout being designed and scales every element with it, so a 720p design survives a move to 4K.</summary>
-    public void Resize(int width, int height)
+    /// <summary>
+    /// Re-sizes the layout being designed. With <paramref name="scaleItems"/> on (the default) every
+    /// element scales with the canvas, so a 720p design survives a move to 4K. With it off only the
+    /// canvas changes and every element keeps its position, size and font.
+    /// </summary>
+    public void Resize(int width, int height, bool scaleItems = true)
     {
         width = (int)Math.Clamp(width, 320, 7680);
         height = (int)Math.Clamp(height, 240, 7680);
@@ -2715,13 +2719,16 @@ public sealed class ScorebugCatalog
         var scale = Math.Min(scaleX, scaleY);
         Update(layout =>
         {
-            foreach (var item in layout.Elements)
+            if (scaleItems)
             {
-                item.X *= scaleX;
-                item.Y *= scaleY;
-                item.Width *= scaleX;
-                item.Height *= scaleY;
-                item.FontSize *= scale;
+                foreach (var item in layout.Elements)
+                {
+                    item.X *= scaleX;
+                    item.Y *= scaleY;
+                    item.Width *= scaleX;
+                    item.Height *= scaleY;
+                    item.FontSize *= scale;
+                }
             }
             layout.Width = width;
             layout.Height = height;
@@ -3876,6 +3883,30 @@ public sealed class ScorebugCatalog
     }
 
     // ---------- layout states and layer groups ----------
+
+    /// <summary>
+    /// Changes which layout a live layout object (a layout placed on another layout) shows. The
+    /// target layout must exist and must not loop back into the host layout.
+    /// </summary>
+    public bool SetLayoutObjectSource(string? layoutId, string? elementId, string? sourceLayoutId)
+    {
+        var layout = FindLayout(layoutId);
+        if (layout is null || string.IsNullOrWhiteSpace(elementId)) return false;
+        var element = layout.Elements.FirstOrDefault(item =>
+            item.Kind == ScorebugElementKind.Layout
+            && string.Equals(item.Id, elementId, StringComparison.OrdinalIgnoreCase));
+        if (element is null) return false;
+        var targetText = (sourceLayoutId ?? "").Trim();
+        if (targetText.Length == 0) return false;
+        var target = FindLayout(targetText);
+        if (target is null) return false;
+        if (WouldCreateLayoutCycle(layout.Id, target.Id)) return false;
+        if (string.Equals(element.NestedLayoutId, target.Id, StringComparison.OrdinalIgnoreCase)) return true;
+        element.NestedLayoutId = target.Id;
+        Save();
+        Changed?.Invoke();
+        return true;
+    }
 
     /// <summary>Shows or hides one layer of a layout, the same change the Live Switch chips make.</summary>
     public bool SetElementVisible(string? layoutId, string? elementId, bool visible)

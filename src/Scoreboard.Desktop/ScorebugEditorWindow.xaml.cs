@@ -1794,6 +1794,9 @@ public partial class ScorebugEditorWindow : Window
         GroupResizeHandle.PreviewMouseLeftButtonUp+=Resize_MouseUp;
         ThemeManager.Apply(this,theme);
         ApplyTipVisibility(PreferencesStore.Load().ShowHeadingHints);
+        _canvasResizeItemsLoading=true;
+        try { CanvasResizeItemsInput.IsChecked=PreferencesStore.Load().LayoutResizeItems; }
+        finally { _canvasResizeItemsLoading=false; }
         // The studio opens filling the desktop (windowed, so the title bar and taskbar stay), and it
         // can never be sized past the working area: a window that runs off the bottom of the screen
         // hides the lower edge of the artwork, which read as a canvas you could not drag into.
@@ -4906,7 +4909,7 @@ public partial class ScorebugEditorWindow : Window
     {
         if(width<320||height<240)return;
         _localArtworkEdit++;
-        try { _catalog.Resize(width,height); }
+        try { _catalog.Resize(width,height,CanvasResizeItemsInput?.IsChecked!=false); }
         finally { _localArtworkEdit--; }
         SaveSelectedState();
         Render();
@@ -6247,6 +6250,21 @@ public partial class ScorebugEditorWindow : Window
     {
         _gridSnap=CanvasGridInput.IsChecked==true;
         RefreshCanvasGrid();
+    }
+
+    bool _canvasResizeItemsLoading;
+
+    /// <summary>Remembers whether a canvas resize scales the items too, so the next studio opens the same way.</summary>
+    void CanvasResizeItems_Changed(object sender,RoutedEventArgs e)
+    {
+        if(_canvasResizeItemsLoading)return;
+        try
+        {
+            var preferences=PreferencesStore.Load();
+            preferences.LayoutResizeItems=CanvasResizeItemsInput.IsChecked==true;
+            PreferencesStore.Save(preferences);
+        }
+        catch { }
     }
 
     void RefreshCanvasGrid()

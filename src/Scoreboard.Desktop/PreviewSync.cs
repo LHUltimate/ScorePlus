@@ -29,6 +29,8 @@ public sealed class PreviewSharedState
     public string LiveStateLayoutId { get; set; } = "";
     public string LiveLayerLayoutId { get; set; } = "";
     public Dictionary<string, bool> LiveLayers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string LiveObjectLayoutId { get; set; } = "";
+    public Dictionary<string, string> LiveObjects { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public void Normalize()
     {
@@ -49,6 +51,12 @@ public sealed class PreviewSharedState
                 .GroupBy(pair => pair.Key.Trim(), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.Last().Value, StringComparer.OrdinalIgnoreCase),
             StringComparer.OrdinalIgnoreCase);
+        LiveObjectLayoutId = (LiveObjectLayoutId ?? "").Trim();
+        LiveObjects = new Dictionary<string, string>(
+            (LiveObjects ?? []).Where(pair => !string.IsNullOrWhiteSpace(pair.Key) && !string.IsNullOrWhiteSpace(pair.Value))
+                .GroupBy(pair => pair.Key.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Last().Value.Trim(), StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
     }
 
     public PreviewSharedState Copy()
@@ -61,7 +69,9 @@ public sealed class PreviewSharedState
             LiveDisplayId = LiveDisplayId, LivePreviewIndex = LivePreviewIndex,
             LiveStateId = LiveStateId, LiveStateLayoutId = LiveStateLayoutId,
             LiveLayerLayoutId = LiveLayerLayoutId,
-            LiveLayers = new Dictionary<string, bool>(LiveLayers, StringComparer.OrdinalIgnoreCase)
+            LiveLayers = new Dictionary<string, bool>(LiveLayers, StringComparer.OrdinalIgnoreCase),
+            LiveObjectLayoutId = LiveObjectLayoutId,
+            LiveObjects = new Dictionary<string, string>(LiveObjects, StringComparer.OrdinalIgnoreCase)
         };
     }
 }
@@ -108,6 +118,8 @@ public static class PreviewSync
             Shared.LiveStateLayoutId = incoming.LiveStateLayoutId;
             Shared.LiveLayerLayoutId = incoming.LiveLayerLayoutId;
             Shared.LiveLayers = new Dictionary<string, bool>(incoming.LiveLayers, StringComparer.OrdinalIgnoreCase);
+            Shared.LiveObjectLayoutId = incoming.LiveObjectLayoutId;
+            Shared.LiveObjects = new Dictionary<string, string>(incoming.LiveObjects, StringComparer.OrdinalIgnoreCase);
             change = Difference(before, Shared);
         }
         if (change != PreviewChange.None) Notify(change);
@@ -179,7 +191,9 @@ public static class PreviewSync
             || !string.Equals(before.LiveStateId, after.LiveStateId, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(before.LiveStateLayoutId, after.LiveStateLayoutId, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(before.LiveLayerLayoutId, after.LiveLayerLayoutId, StringComparison.OrdinalIgnoreCase)
-            || !SameMap(before.LiveLayers, after.LiveLayers))
+            || !SameMap(before.LiveLayers, after.LiveLayers)
+            || !string.Equals(before.LiveObjectLayoutId, after.LiveObjectLayoutId, StringComparison.OrdinalIgnoreCase)
+            || !SameMap(before.LiveObjects, after.LiveObjects))
             change |= PreviewChange.Live;
         return change;
     }

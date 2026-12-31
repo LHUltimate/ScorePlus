@@ -615,6 +615,19 @@
             <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
                        Text="A layer or group step turns artwork on or off; a state step takes a whole saved look; a data-layer step turns off every layer showing a chosen field (such as all play clock layers, on one layout or all layouts). The optional layout check only runs the step while that layout is on air."/>
           </StackPanel>
+          <StackPanel x:Name="LayoutObjectPanel" Visibility="Collapsed">
+            <TextBlock Text="LAYOUT" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="ObjectLayoutBox" Style="{StaticResource MacroCombo}" SelectionChanged="ObjectLayout_Changed"
+                      ToolTip="The layout that holds the live layout object"/>
+            <TextBlock Text="LAYOUT OBJECT" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="ObjectElementBox" Style="{StaticResource MacroCombo}"
+                      ToolTip="A live layout object (Layout element) inside the chosen layout"/>
+            <TextBlock Text="NEW LAYOUT TO SHOW" Style="{StaticResource MacroLabel}"/>
+            <ComboBox x:Name="ObjectSourceBox" Style="{StaticResource MacroCombo}"
+                      ToolTip="The layout the chosen layout object shows after this step"/>
+            <TextBlock Style="{StaticResource MacroHint}" Margin="0,3,0,0"
+                       Text="A live layout object is a layout placed on another layout. This step changes which layout it shows on air at once, for example switching a projection layout object from Layout A to Layout B. A target that would loop back into the host layout is skipped."/>
+          </StackPanel>
           <StackPanel x:Name="ClockPanel">
             <TextBlock Text="CLOCK" Style="{StaticResource MacroLabel}"/>
             <ComboBox x:Name="ClockBox" Style="{StaticResource MacroCombo}"/>

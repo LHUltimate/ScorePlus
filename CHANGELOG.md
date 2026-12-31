@@ -5,6 +5,12 @@ working tree for the version below.
 
 ## b1.3
 
+### Live layout object switching and canvas-only resize
+
+- **Live layout objects can switch their layout from macros, conditionals and Live Switch.** A layout object (a Layout element placed on another layout, for example Projection Layout A) can show a different layout: `ScorebugCatalog.SetLayoutObjectSource(layoutId, elementId, sourceLayoutId)` sets the source and rejects missing targets or loops. Display Studio's macro editor has a **Layout object** step (host layout, layout object, new layout to show) that runs at once, with the optional on-air layout guard; layout conditionals have a **Layout Object** action that swaps the shown layout while the rule matches and restores the designed layout when it clears; Live Switch's SOURCES card has a **LIVE LAYOUTS** row with one layout picker per layout object, staged in the preview monitor and put on air with TAKE through the normal part motion. The staged choices sync in the Work Together preview section (`LiveObjectLayoutId`/`LiveObjects`).
+- **Display Studio canvas-only resize.** A **Resize items** checkbox sits beside the canvas Resize button and presets (on by default). Checked scales every item with the canvas; unchecked changes only the canvas width and height and leaves item position, size and font where they are. The choice saves in `preferences.json` (`LayoutResizeItems`).
+- **Verification note.** See the build, test and release results reported for this change. The new macro step panel, conditional action card, Live Switch pickers and resize checkbox were not visually inspected.
+
 ### Stage 2 canvas output, nested layout crop/transparent, Telestrator sizing and save sync
 
 - **Venue canvas geometry on the real output picture (Stage 2 follow-up).** `VenueCanvasRules.Map` lays the layout out on the corrected unrotated board with Fill, Fit, Crop or Tile placement, then rotates and scales it into the canvas output raster. `VenueCanvasPresenter` captures the live source and paints the mapped frame (letterboxed in a Viewbox, never stretched) in the audience output (`OutputWindow` now takes the venue store and channel id), the Live Channel preview and MJPEG stream (stream size follows the canvas output raster) and node output (`NodeWindow` reads the package `venue.json`). Changing a canvas in Venue Canvas or receiving a venue update over Work Together refreshes open outputs. The new output mapping was not visually inspected or tested on LED hardware.

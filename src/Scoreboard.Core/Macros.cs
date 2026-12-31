@@ -72,7 +72,9 @@ public enum MacroActionKind
     /// <summary>Fire a venue moment: graphic, lighting, audio and devices on one GO.</summary>
     VenueMoment,
     /// <summary>Send one value to a venue device (OSC, MIDI, DMX, HTTP, serial or IR).</summary>
-    VenueSend
+    VenueSend,
+    /// <summary>Change which layout a live layout object (a layout placed on another layout) shows.</summary>
+    LayoutObject
 }
 
 /// <summary>What starts a macro automatically when its automation triggers match.</summary>
@@ -288,6 +290,7 @@ public sealed class MacroAction
         MacroActionKind.LayoutData => $"Data · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} {(Home ? "on" : "off")}{LayoutGuardSuffix}",
         MacroActionKind.VenueMoment => $"Moment · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}",
         MacroActionKind.VenueSend => $"Device · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)} · {Value}",
+        MacroActionKind.LayoutObject => $"Layout object · {(string.IsNullOrWhiteSpace(Label) ? Path : Label)}{LayoutGuardSuffix}",
         _ => Kind.ToString()
     };
 

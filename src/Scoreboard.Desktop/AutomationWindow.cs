@@ -980,6 +980,20 @@ public sealed class AutomationWindow : Window
                 // An old color or text in Value is not a quarter style, so start from Quarter 1.
                 action.Value = AutomationRules.IsQuarterStyle(action.Value)
                     ? AutomationRules.NormalizeQuarterStyle(action.Value) : "Full";
+            if (choice.Kind == AutomationActionKind.SetLayoutObject)
+            {
+                // Only a layout object (a Layout element) can show another layout, and the previous
+                // kind may have stored a color or a token in Value, so start from real choices.
+                var objects = LayoutObjectElementChoices(_catalog.FindDisplay(_displayId));
+                if (!objects.Any(option => string.Equals(option.ElementId, action.ElementId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    action.ElementId = objects.FirstOrDefault()?.ElementId ?? "";
+                    action.LayoutId = objects.FirstOrDefault()?.LayoutId ?? action.LayoutId;
+                }
+                var targets = AllLayoutChoices();
+                if (!targets.Any(option => string.Equals(option.Id, action.Value, StringComparison.OrdinalIgnoreCase)))
+                    action.Value = targets.FirstOrDefault()?.Id ?? "";
+            }
             Persist();
             RefreshGraph();
         };
@@ -1339,6 +1353,82 @@ public sealed class AutomationWindow : Window
                 Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
             });
         }
+        else if (action.Kind == AutomationActionKind.SetLayoutObject)
+        {
+            // A layout object placed on another layout shows a source layout. While the rule matches
+            // it shows the chosen layout and goes back to its own source when the rule stops.
+            var objects = LayoutObjectElementChoices(display);
+            var targets = AllLayoutChoices();
+            if (objects.Length == 0)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "This display has no live layout object. Add a Layout element in Display Studio first.",
+                    Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 5)
+                });
+                var noObjectRemove = new Button { Content = "Remove action", FontSize = 9, Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 7, 0, 0) };
+                noObjectRemove.Click += (_, _) =>
+                {
+                    _selected?.Actions.Remove(action);
+                    Persist();
+                    RefreshGraph();
+                };
+                panel.Children.Add(noObjectRemove);
+                return card;
+            }
+            if (!objects.Any(choice => string.Equals(choice.ElementId, action.ElementId, StringComparison.OrdinalIgnoreCase)))
+            {
+                action.ElementId = objects[0].ElementId;
+                action.LayoutId = objects[0].LayoutId;
+                Dispatcher.BeginInvoke(() => Persist());
+            }
+            if (!targets.Any(choice => string.Equals(choice.Id, action.Value, StringComparison.OrdinalIgnoreCase)))
+            {
+                action.Value = targets.FirstOrDefault()?.Id ?? "";
+                Dispatcher.BeginInvoke(() => Persist());
+            }
+            var elementPicker = new ComboBox
+            {
+                ItemsSource = objects,
+                DisplayMemberPath = "Label",
+                SelectedItem = objects.FirstOrDefault(choice =>
+                    string.Equals(choice.ElementId, action.ElementId, StringComparison.OrdinalIgnoreCase)),
+                FontSize = 11, MinHeight = 28,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            elementPicker.SelectionChanged += (_, _) =>
+            {
+                if (_building || elementPicker.SelectedItem is not ElementChoice choice) return;
+                action.ElementId = choice.ElementId;
+                action.LayoutId = choice.LayoutId;
+                Persist();
+            };
+            panel.Children.Add(FieldLabel("Live layout object"));
+            panel.Children.Add(elementPicker);
+            var targetPicker = new ComboBox
+            {
+                ItemsSource = targets,
+                DisplayMemberPath = "Label",
+                SelectedItem = targets.FirstOrDefault(choice =>
+                    string.Equals(choice.Id, action.Value, StringComparison.OrdinalIgnoreCase)),
+                FontSize = 11, MinHeight = 28,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            targetPicker.SelectionChanged += (_, _) =>
+            {
+                if (_building || targetPicker.SelectedItem is not LayoutTargetChoice choice) return;
+                action.Value = choice.Id;
+                Persist();
+            };
+            panel.Children.Add(FieldLabel("Layout to show inside it"));
+            panel.Children.Add(targetPicker);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "While the rule matches, the layout object shows this layout; its own source layout returns when the rule stops matching.",
+                Foreground = MutedBrush, FontSize = 9, TextWrapping = TextWrapping.Wrap
+            });
+        }
         else if (action.Kind == AutomationActionKind.MoveObjects)
         {
             // One press moves a whole layer: a plate and its labels travel together, which is what
@@ -1656,6 +1746,24 @@ public sealed class AutomationWindow : Window
             .ToArray();
     }
 
+    /// <summary>Only a Layout-kind element (a live layout object) can show another layout.</summary>
+    static ElementChoice[] LayoutObjectElementChoices(ScorebugDisplay? display)
+    {
+        if (display is null) return [];
+        return display.Layouts
+            .SelectMany(layout => layout.Elements
+                .Where(element => element.Kind == ScorebugElementKind.Layout)
+                .Select(element => new ElementChoice(
+                    layout.Id, element.Id, $"{layout.Name} · {element.Name}")))
+            .ToArray();
+    }
+
+    /// <summary>Every layout in the show, so a layout object can show one from any display.</summary>
+    LayoutTargetChoice[] AllLayoutChoices() => _catalog.Displays
+        .SelectMany(display => display.Layouts.Select(layout =>
+            new LayoutTargetChoice(layout.Id, $"{display.Name} · {layout.Name}")))
+        .ToArray();
+
     void AddCard(Border card, double x, double y, double width)
     {
         card.Width = width;
@@ -1787,6 +1895,7 @@ public sealed class AutomationWindow : Window
     sealed record ActionChoice(AutomationActionKind Kind, string Label) { public override string ToString() => Label; }
     sealed record QuarterStyleChoice(string Key, string Label) { public override string ToString() => Label; }
     sealed record ElementChoice(string LayoutId, string ElementId, string Label) { public override string ToString() => Label; }
+    sealed record LayoutTargetChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record ObjectChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record LayoutChoice(string Id, string Label) { public override string ToString() => Label; }
     sealed record PhaseChoice(AutomationActionPhase Phase, string Label) { public override string ToString() => Label; }

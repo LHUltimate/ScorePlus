@@ -287,6 +287,7 @@ public partial class MacroDock : UserControl
             new KindChoice(MacroActionKind.LayoutGroup, "Group — show or hide a Display Studio group"),
             new KindChoice(MacroActionKind.LayoutState, "State — take a saved layout look"),
             new KindChoice(MacroActionKind.LayoutData, "Data layers — turn off every layer showing a data field"),
+            new KindChoice(MacroActionKind.LayoutObject, "Layout object — change the layout shown inside a live layout object"),
             new KindChoice(MacroActionKind.PenaltyFlag, "Flag — put a flag down or clear it"),
             new KindChoice(MacroActionKind.RosterStat, "Roster stat — change any player's stat"),
             new KindChoice(MacroActionKind.PlayerOnAir, "Player — put a chosen player on air"),
@@ -1583,6 +1584,8 @@ public partial class MacroDock : UserControl
         if (layoutTarget && (LayerLayoutBox.Items.Count == 0
             || _layerChoicesIncludeAll != (kind == MacroActionKind.LayoutData))) RefreshLayerTargets();
         if (kind == MacroActionKind.LayoutData) RefreshDataFields();
+        LayoutObjectPanel.Visibility = kind == MacroActionKind.LayoutObject ? Visibility.Visible : Visibility.Collapsed;
+        if (kind == MacroActionKind.LayoutObject) RefreshLayoutObjectTargets();
         CommandPanel.Visibility = kind == MacroActionKind.Control ? Visibility.Visible : Visibility.Collapsed;
         SportValuePanel.Visibility = kind == MacroActionKind.SportValue ? Visibility.Visible : Visibility.Collapsed;
         CustomValuePanel.Visibility = kind == MacroActionKind.CustomValue ? Visibility.Visible : Visibility.Collapsed;
@@ -1648,7 +1651,7 @@ public partial class MacroDock : UserControl
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
         or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
-        or MacroActionKind.LayoutData
+        or MacroActionKind.LayoutData or MacroActionKind.LayoutObject
         or MacroActionKind.VenueMoment or MacroActionKind.VenueSend or MacroActionKind.PlayerOnAir;
 
     /// <summary>The step path for each entry in the replay action picker.</summary>
@@ -2100,6 +2103,66 @@ public partial class MacroDock : UserControl
     void LayerLayout_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_syncing) RefreshLayerParts();
+    }
+
+    /// <summary>
+    /// Fills the pickers for a layout-object step: the host layout, the live layout objects inside
+    /// it, and the layout each object should show.
+    /// </summary>
+    void RefreshLayoutObjectTargets()
+    {
+        if (ObjectLayoutBox is null || ObjectElementBox is null || ObjectSourceBox is null) return;
+        var selectedDisplay = (ObjectLayoutBox.SelectedItem as LayoutChoice)?.DisplayId;
+        var selectedLayout = (ObjectLayoutBox.SelectedItem as LayoutChoice)?.LayoutId;
+        var hostChoices = _catalog?.Displays
+            .SelectMany(display => display.Layouts.Select(layout =>
+                new LayoutChoice(display.Id, layout.Id, $"{display.Name} · {layout.Name}")))
+            .ToList() ?? [];
+        ObjectLayoutBox.ItemsSource = hostChoices;
+        var host = hostChoices.FirstOrDefault(choice =>
+                string.Equals(choice.DisplayId, selectedDisplay, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(choice.LayoutId, selectedLayout, StringComparison.OrdinalIgnoreCase))
+            ?? hostChoices.FirstOrDefault();
+        ObjectLayoutBox.SelectedItem = host;
+        RefreshLayoutObjectElements();
+        var selectedSource = (ObjectSourceBox.SelectedItem as LayoutChoice)?.LayoutId;
+        var sourceChoices = _catalog?.Displays
+            .SelectMany(display => display.Layouts.Select(layout =>
+                new LayoutChoice(display.Id, layout.Id, $"{display.Name} · {layout.Name}")))
+            .ToList() ?? [];
+        ObjectSourceBox.ItemsSource = sourceChoices;
+        ObjectSourceBox.SelectedItem = sourceChoices.FirstOrDefault(choice =>
+                string.Equals(choice.LayoutId, selectedSource, StringComparison.OrdinalIgnoreCase))
+            ?? sourceChoices.FirstOrDefault();
+    }
+
+    void RefreshLayoutObjectElements()
+    {
+        if (ObjectElementBox is null) return;
+        if (ObjectLayoutBox?.SelectedItem is not LayoutChoice host)
+        {
+            ObjectElementBox.ItemsSource = Array.Empty<EffectElementChoice>();
+            return;
+        }
+        var selected = (ObjectElementBox.SelectedItem as EffectElementChoice)?.Id;
+        var layout = _catalog?.FindLayout(host.DisplayId, host.LayoutId);
+        var choices = layout?.Elements
+            .Where(element => element.Kind == ScorebugElementKind.Layout)
+            .Select(element =>
+            {
+                var source = _catalog?.FindLayout(element.NestedLayoutId);
+                return new EffectElementChoice(element.Id,
+                    $"{element.Name} · currently {(source?.Name ?? "no layout")}");
+            })
+            .ToList() ?? [];
+        ObjectElementBox.ItemsSource = choices;
+        ObjectElementBox.SelectedItem = choices.FirstOrDefault(choice =>
+            string.Equals(choice.Id, selected, StringComparison.OrdinalIgnoreCase)) ?? choices.FirstOrDefault();
+    }
+
+    void ObjectLayout_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_syncing) RefreshLayoutObjectElements();
     }
 
     void LayerOnlyOnLayout_Changed(object sender, RoutedEventArgs e)
@@ -2916,6 +2979,9 @@ public partial class MacroDock : UserControl
         var layerGroup = LayerGroupBox.SelectedItem as EffectElementChoice;
         var layerState = LayerStateBox.SelectedItem as EffectElementChoice;
         var layerData = LayerDataBox.SelectedItem as DataFieldChoice;
+        var objectLayout = ObjectLayoutBox.SelectedItem as LayoutChoice;
+        var objectElement = ObjectElementBox.SelectedItem as EffectElementChoice;
+        var objectSource = ObjectSourceBox.SelectedItem as LayoutChoice;
         var layerKind = kind is MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup
             or MacroActionKind.LayoutState or MacroActionKind.LayoutData;
         var replaySeconds = double.TryParse(ReplaySecondsBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var replayBack)
@@ -2930,6 +2996,7 @@ public partial class MacroDock : UserControl
             MacroActionKind.Note => NoteTextBox.Text.Trim(),
             MacroActionKind.CopyValue => copySource?.Source.Token ?? "",
             MacroActionKind.LayerEffect => (EffectColorBox.Text ?? "").Trim(),
+            MacroActionKind.LayoutObject => objectSource?.LayoutId ?? "",
             _ => ""
         };
         return new MacroAction
@@ -2955,6 +3022,7 @@ public partial class MacroDock : UserControl
                 MacroActionKind.LayoutGroup => layerGroup?.Id ?? "",
                 MacroActionKind.LayoutState => layerState?.Id ?? "",
                 MacroActionKind.LayoutData => layerData?.Token ?? "",
+                MacroActionKind.LayoutObject => objectElement?.Id ?? "",
                 MacroActionKind.PenaltyFlag => flagType,
                 MacroActionKind.Control => command?.Id ?? "",
                 MacroActionKind.SportValue => sportValue?.Id ?? "",
@@ -2980,6 +3048,8 @@ public partial class MacroDock : UserControl
                 : kind == MacroActionKind.LayoutGroup ? layerGroup?.Label ?? ""
                 : kind == MacroActionKind.LayoutState ? layerState?.Label ?? ""
                 : kind == MacroActionKind.LayoutData ? layerData?.Label ?? ""
+                : kind == MacroActionKind.LayoutObject
+                    ? $"{(objectElement is null ? "layout object" : StripObjectStatus(objectElement.Label))} → {(objectSource?.Label ?? "no layout")}"
                 : kind == MacroActionKind.PenaltyFlag ? flagType
                 : kind == MacroActionKind.MediaVolume ? volumeMedia?.Label ?? ""
                 : kind == MacroActionKind.RunMacro ? chained?.Label ?? ""
@@ -2992,8 +3062,10 @@ public partial class MacroDock : UserControl
             DisplayId = kind == MacroActionKind.SwitchLayout
                     ? (LayoutDisplayBox.SelectedItem as LayoutDisplayChoice)?.DisplayId ?? ""
                 : kind == MacroActionKind.LayerEffect ? effectLayout?.DisplayId ?? ""
+                : kind == MacroActionKind.LayoutObject ? objectLayout?.DisplayId ?? ""
                 : layerKind ? layerLayout?.DisplayId ?? "" : "",
             LayoutId = kind == MacroActionKind.LayerEffect ? effectLayout?.LayoutId ?? ""
+                : kind == MacroActionKind.LayoutObject ? objectLayout?.LayoutId ?? ""
                 : layerKind ? layerLayout?.LayoutId ?? "" : "",
             OnlyIfLayoutId = layerKind && LayerOnlyOnLayoutBox.IsChecked == true
                 ? (LayerGuardLayoutBox.SelectedItem as LayoutChoice)?.LayoutId ?? ""
@@ -3011,6 +3083,13 @@ public partial class MacroDock : UserControl
                     ? CustomDeltaBox.IsChecked == true
                     : DeltaBox.IsChecked == true
         };
+    }
+
+    /// <summary>Strips the “ · currently …” suffix from a layout-object label for a step summary.</summary>
+    static string StripObjectStatus(string label)
+    {
+        var cut = label.IndexOf(" ·", StringComparison.Ordinal);
+        return cut < 0 ? label : label[..cut];
     }
 
     void AddStep_Click(object sender, RoutedEventArgs e)
@@ -3184,6 +3263,23 @@ public partial class MacroDock : UserControl
                 LayerGuardLayoutBox.Visibility = LayerOnlyOnLayoutBox.IsChecked == true
                     ? Visibility.Visible : Visibility.Collapsed;
                 LayerVisibleBox.IsChecked = action.Home;
+            }
+            if (action.Kind == MacroActionKind.LayoutObject)
+            {
+                RefreshLayoutObjectTargets();
+                var hostChoice = ObjectLayoutBox.Items.OfType<LayoutChoice>().FirstOrDefault(choice =>
+                    string.Equals(choice.DisplayId, action.DisplayId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(choice.LayoutId, action.LayoutId, StringComparison.OrdinalIgnoreCase))
+                    ?? ObjectLayoutBox.Items.OfType<LayoutChoice>().FirstOrDefault(choice =>
+                        string.Equals(choice.LayoutId, action.LayoutId, StringComparison.OrdinalIgnoreCase));
+                if (hostChoice is not null) ObjectLayoutBox.SelectedItem = hostChoice;
+                RefreshLayoutObjectElements();
+                ObjectElementBox.SelectedItem = ObjectElementBox.Items.OfType<EffectElementChoice>()
+                    .FirstOrDefault(choice => string.Equals(choice.Id, action.Path, StringComparison.OrdinalIgnoreCase))
+                    ?? ObjectElementBox.Items.OfType<EffectElementChoice>().FirstOrDefault();
+                ObjectSourceBox.SelectedItem = ObjectSourceBox.Items.OfType<LayoutChoice>()
+                    .FirstOrDefault(choice => string.Equals(choice.LayoutId, action.Text, StringComparison.OrdinalIgnoreCase))
+                    ?? ObjectSourceBox.Items.OfType<LayoutChoice>().FirstOrDefault();
             }
             if (action.Kind == MacroActionKind.ClockControl)
             {

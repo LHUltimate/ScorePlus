@@ -302,9 +302,15 @@
             </WrapPanel>
           </DockPanel>
           <!-- Display Studio groups are layers here: one chip turns a whole stat panel on. -->
-          <DockPanel Margin="0,2,0,0">
-            <TextBlock Text="GROUPS" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
-            <WrapPanel x:Name="GroupPanel"/>
+          <DockPanel Margin="0,2,0,0">
+            <TextBlock Text="GROUPS" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <WrapPanel x:Name="GroupPanel"/>
+          </DockPanel>
+          <!-- Live layout objects: a layout placed on this layout can show a different layout.
+               Choosing one stages it in the preview monitor; TAKE puts it on air. -->
+          <DockPanel Margin="0,2,0,0">
+            <TextBlock Text="LIVE LAYOUTS" Style="{StaticResource SectionTitle}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+            <WrapPanel x:Name="LiveLayoutPanel"/>
           </DockPanel>
           <!-- Layout states are made in Display Studio; here they are just the looks to take. -->
           <StackPanel Margin="0,2,0,0">

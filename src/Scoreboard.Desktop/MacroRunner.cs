@@ -69,7 +69,7 @@ public sealed class MacroRunner
         or MacroActionKind.MediaVolume or MacroActionKind.Replay
         or MacroActionKind.StoryboardScene or MacroActionKind.LayerEffect
         or MacroActionKind.LayoutLayer or MacroActionKind.LayoutGroup or MacroActionKind.LayoutState
-        or MacroActionKind.LayoutData
+        or MacroActionKind.LayoutData or MacroActionKind.LayoutObject
         or MacroActionKind.ClockMessage or MacroActionKind.VenueMoment or MacroActionKind.VenueSend;
 
     async Task RunStepsAsync(IEnumerable<MacroAction> steps, RunScope scope, int depth)
@@ -176,6 +176,8 @@ public sealed class MacroRunner
                 return ApplyLayoutState(action);
             case MacroActionKind.LayoutData:
                 return ApplyLayoutData(action);
+            case MacroActionKind.LayoutObject:
+                return ApplyLayoutObject(action);
             case MacroActionKind.VenueMoment:
                 return _venueControl?.FireMoment(action.Path) == true;
             case MacroActionKind.VenueSend:
@@ -417,6 +419,18 @@ public sealed class MacroRunner
     {
         if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
         return _catalog.ApplyLayoutState(LayerTargetLayout(action), action.Path);
+    }
+
+    /// <summary>
+    /// Changes which layout a live layout object (a layout nested on another layout) shows. The
+    /// target layout is stored in Text; the object element in Path; the host layout in LayoutId.
+    /// </summary>
+    bool ApplyLayoutObject(MacroAction action)
+    {
+        if (_catalog is null || string.IsNullOrWhiteSpace(action.Path) || !LayoutGuardMatches(action)) return false;
+        var host = LayerTargetLayout(action);
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        return _catalog.SetLayoutObjectSource(host, action.Path, action.Text);
     }
 
     bool ApplyLayoutData(MacroAction action)

@@ -472,7 +472,11 @@
               <ComboBox x:Name="CanvasPreset" Width="170" FontSize="11" ToolTip="Canvas size presets" SelectionChanged="CanvasPreset_Changed"/>
               <TextBox x:Name="CanvasWidthInput" Width="58" FontSize="11" Margin="4,0,0,0" ToolTip="Canvas width in pixels"/>
               <TextBox x:Name="CanvasHeightInput" Width="58" FontSize="11" Margin="4,0,0,0" ToolTip="Canvas height in pixels"/>
-              <Button Content="Resize" FontSize="11" Padding="8,4" Margin="4,0,0,0" Click="CanvasResize_Click" ToolTip="Scale the whole layout into this canvas size"/>
+              <Button Content="Resize" FontSize="11" Padding="8,4" Margin="4,0,0,0" Click="CanvasResize_Click" ToolTip="Resize the canvas to this size. Resize items decides whether every item scales with it."/>
+              <CheckBox x:Name="CanvasResizeItemsInput" Content="Resize items" FontSize="11" Foreground="{DynamicResource OperatorTextBrush}"
+                        VerticalAlignment="Center" Margin="8,0,0,0" IsChecked="True"
+                        Checked="CanvasResizeItems_Changed" Unchecked="CanvasResizeItems_Changed"
+                        ToolTip="Checked: resizing the canvas scales every item with it. Unchecked: only the canvas size changes, so the items stay put."/>
             </StackPanel>
             <TextBlock x:Name="CanvasInfo" Text="wheel zooms · arrow keys nudge · Shift+arrow moves 10 px" Foreground="#93A0B2" VerticalAlignment="Center" ToolTip="Select an item, then use the arrow keys to nudge it. Hold Shift for bigger steps."/>
           </DockPanel>

@@ -4500,6 +4500,84 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
             && Math.Abs(wtCanvas.PixelAspect - 2) < 0.001,
             "Work Together design and venue sections carry nested layout crop and venue canvas geometry");
 
+        // Live layout objects can switch their shown layout, and a canvas resize can leave items put.
+        var layoutObjectCatalogPath = Path.Combine(Path.GetTempPath(), $"layout-object-{Guid.NewGuid():N}.json");
+        try
+        {
+            var layoutObjectCatalog = new ScorebugCatalog(layoutObjectCatalogPath);
+            var sourceA = layoutObjectCatalog.Layout.Id;
+            layoutObjectCatalog.AddLayout("Projection Layout B");
+            var sourceB = layoutObjectCatalog.Layout.Id;
+            layoutObjectCatalog.AddLayout("Projection Host");
+            var hostLayoutId = layoutObjectCatalog.Layout.Id;
+            layoutObjectCatalog.Update(layout =>
+            {
+                layout.Elements.Clear();
+                layout.Elements.Add(new ScorebugElement
+                {
+                    Name = "Projection box", Kind = ScorebugElementKind.Layout, NestedLayoutId = sourceA,
+                    X = 100, Y = 50, Width = 400, Height = 300, FontSize = 24
+                });
+            });
+            var layoutObjectId = layoutObjectCatalog.Layout.Elements.Single().Id;
+            Check(layoutObjectCatalog.SetLayoutObjectSource(hostLayoutId, layoutObjectId, sourceB)
+                && layoutObjectCatalog.FindLayout(hostLayoutId)!.Elements.Single().NestedLayoutId == sourceB,
+                "a layout object can switch which layout it shows");
+            Check(!layoutObjectCatalog.SetLayoutObjectSource(hostLayoutId, layoutObjectId, hostLayoutId)
+                && layoutObjectCatalog.FindLayout(hostLayoutId)!.Elements.Single().NestedLayoutId == sourceB
+                && !layoutObjectCatalog.SetLayoutObjectSource(hostLayoutId, layoutObjectId, "missing-layout"),
+                "a layout object refuses a loop or a missing target layout");
+            var layoutObjectReloaded = new ScorebugCatalog(layoutObjectCatalogPath);
+            Check(layoutObjectReloaded.FindLayout(hostLayoutId)!.Elements.Single().NestedLayoutId == sourceB,
+                "the layout object source switch saves in the catalog file");
+            ScorebugFiles.SaveLayout(canvasSplPath, layoutObjectReloaded.FindLayout(hostLayoutId)!);
+            Check(ScorebugFiles.LoadLayout(canvasSplPath)!.Elements.Single().NestedLayoutId == sourceB,
+                ".spl saves the switched layout object source");
+            var layoutObjectDoc = JsonSerializer.Serialize(layoutObjectReloaded.ExportDocument(), wtOptions);
+            var layoutObjectSynced = new ScorebugCatalog(Path.Combine(Path.GetTempPath(), $"layout-object-wt-{Guid.NewGuid():N}.json"));
+            layoutObjectSynced.ApplyDocument(JsonSerializer.Deserialize<ScorebugDocument>(layoutObjectDoc, wtOptions));
+            Check(layoutObjectSynced.FindLayout(hostLayoutId)?.Elements.Single().NestedLayoutId == sourceB,
+                "Work Together design sync carries the switched layout object source");
+            var layoutObjectStep = new MacroAction
+            {
+                Kind = MacroActionKind.LayoutObject, LayoutId = hostLayoutId, Path = layoutObjectId,
+                Text = sourceB, Label = "Projection box → Projection Layout B"
+            };
+            layoutObjectStep.Normalize();
+            var layoutObjectStepCopy = layoutObjectStep.Copy();
+            Check(layoutObjectStepCopy.Kind == MacroActionKind.LayoutObject
+                && layoutObjectStepCopy.LayoutId == hostLayoutId && layoutObjectStepCopy.Path == layoutObjectId
+                && layoutObjectStepCopy.Text == sourceB
+                && layoutObjectStepCopy.Summary.Contains("Layout object", StringComparison.Ordinal),
+                "a macro layout object step keeps its host, object and target through copy and summary");
+            var layoutObjectRule = AutomationRules.Normalize([new AutomationRule
+            {
+                Actions = [new AutomationAction
+                {
+                    Kind = AutomationActionKind.SetLayoutObject, LayoutId = hostLayoutId,
+                    ElementId = layoutObjectId, Value = sourceB
+                }]
+            }]).Single().Actions[0];
+            Check(layoutObjectRule.Kind == AutomationActionKind.SetLayoutObject && layoutObjectRule.Value == sourceB
+                && AutomationRules.Actions.Any(option => option.Kind == AutomationActionKind.SetLayoutObject)
+                && !AutomationRules.IsCommandAction(AutomationActionKind.SetLayoutObject)
+                && AutomationRules.Describe(layoutObjectRule, "Projection box").Contains(sourceB, StringComparison.Ordinal),
+                "a conditional can switch a live layout object and keeps its target through normalize and describe");
+            layoutObjectCatalog.Resize(2560, 1440, scaleItems: false);
+            var canvasOnly = layoutObjectCatalog.FindLayout(hostLayoutId)!;
+            var canvasOnlyItem = canvasOnly.Elements.Single();
+            Check(canvasOnly.Width == 2560 && canvasOnly.Height == 1440
+                && canvasOnlyItem.X == 100 && canvasOnlyItem.Y == 50 && canvasOnlyItem.Width == 400
+                && canvasOnlyItem.Height == 300 && canvasOnlyItem.FontSize == 24,
+                "a canvas resize with items off changes only the canvas and leaves items where they are");
+            layoutObjectCatalog.Resize(1920, 1080, scaleItems: true);
+            var scaledItem = layoutObjectCatalog.FindLayout(hostLayoutId)!.Elements.Single();
+            Check(Math.Abs(scaledItem.X - 75) < 0.001 && Math.Abs(scaledItem.Y - 37.5) < 0.001
+                && Math.Abs(scaledItem.Width - 300) < 0.001 && Math.Abs(scaledItem.Height - 225) < 0.001,
+                "a canvas resize with items on still scales the items with the canvas");
+        }
+        finally { try { if (File.Exists(layoutObjectCatalogPath)) File.Delete(layoutObjectCatalogPath); } catch { } }
+
         var runner = new ShowControlRunner();
         var performed = new List<string>();
         runner.Perform = cue =>

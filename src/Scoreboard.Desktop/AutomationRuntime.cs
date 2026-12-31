@@ -457,6 +457,7 @@ public sealed class AutomationRuntime : IDisposable
         public double? DeltaHeight { get; set; }
         public bool ResizeLinked { get; set; }
         public string? QuarterStyle { get; set; }
+        public string? NestedLayoutId { get; set; }
         public bool? Visible { get; set; }
         public bool? Bold { get; set; }
         public bool? Italic { get; set; }
@@ -468,7 +469,8 @@ public sealed class AutomationRuntime : IDisposable
                 .Append('|').Append(Content).Append('|').Append(Opacity).Append('|').Append(X)
                 .Append('|').Append(Y).Append('|').Append(DeltaX).Append('|').Append(DeltaY)
                 .Append('|').Append(DeltaWidth).Append('|').Append(DeltaHeight).Append('|').Append(ResizeLinked)
-                .Append('|').Append(QuarterStyle is null ? "\u0001" : "\u0002" + QuarterStyle).Append('|').Append(Visible)
+                .Append('|').Append(QuarterStyle is null ? "\u0001" : "\u0002" + QuarterStyle)
+                .Append('|').Append(NestedLayoutId is null ? "\u0001" : "\u0002" + NestedLayoutId).Append('|').Append(Visible)
                 .Append('|').Append(Bold).Append('|').Append(Italic).Append('|').Append(ClockDecimals);
         }
 
@@ -511,6 +513,9 @@ public sealed class AutomationRuntime : IDisposable
                     break;
                 case AutomationActionKind.SetQuarterStyle:
                     QuarterStyle = AutomationRules.NormalizeQuarterStyle(action.Value);
+                    break;
+                case AutomationActionKind.SetLayoutObject:
+                    NestedLayoutId = (action.Value ?? "").Trim();
                     break;
                 case AutomationActionKind.Show:
                     Visible = true;
@@ -585,6 +590,7 @@ public sealed class AutomationRuntime : IDisposable
                 }
             }
             if (QuarterStyle is not null) element.PeriodFormat = QuarterStyle.Length == 0 ? null : QuarterStyle;
+            if (NestedLayoutId is not null) element.NestedLayoutId = NestedLayoutId.Length == 0 ? null : NestedLayoutId;
             if (Visible is { } visible) element.Visible = visible;
             if (Bold is { } bold) element.Bold = bold;
             if (Italic is { } italic) element.Italic = italic;

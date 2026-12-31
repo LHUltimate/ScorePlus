@@ -314,6 +314,12 @@ public sealed class UserPreferences
     /// </summary>
     public bool QuickMediaPublish { get; set; }
 
+    /// <summary>
+    /// On by default: resizing the canvas in Display Studio scales every item with it. Off changes
+    /// only the canvas size and leaves every item where it is.
+    /// </summary>
+    public bool LayoutResizeItems { get; set; } = true;
+
     /// <summary>Controller input and its connection details.</summary>
     public HardwareSettings Hardware { get; set; } = new();
 
@@ -384,6 +390,7 @@ public sealed class UserPreferences
         QuickMedia = QuickMedia.Select(binding => new QuickMediaBinding { Label = binding.Label, Path = binding.Path }).ToList(),
         QuickLayoutsPublish = QuickLayoutsPublish,
         QuickMediaPublish = QuickMediaPublish,
+        LayoutResizeItems = LayoutResizeItems,
         MultiviewShowLabels = MultiviewShowLabels,
         MultiviewColumns = MultiviewColumns,
         MultiviewBorderThickness = MultiviewBorderThickness,

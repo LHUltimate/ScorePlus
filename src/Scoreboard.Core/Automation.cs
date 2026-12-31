@@ -128,7 +128,13 @@ public enum AutomationActionKind
     /// matches, and puts the element's own style back when it stops. <see cref="AutomationAction.Value"/>
     /// stores the <see cref="PeriodDisplay"/> format key, or empty for the game's own choice.
     /// </summary>
-    SetQuarterStyle
+    SetQuarterStyle,
+    /// <summary>
+    /// Changes which layout a live layout object (a layout placed on another layout) shows while the
+    /// rule matches, and puts its own source layout back when it stops. <see cref="AutomationAction.Value"/>
+    /// stores the layout id to show.
+    /// </summary>
+    SetLayoutObject
 }
 
 /// <summary>When an action runs in a rule whose conditions include a wait-until step.</summary>
@@ -435,7 +441,8 @@ public static class AutomationRules
         (AutomationActionKind.SetItalic, "Italic"),
         (AutomationActionKind.PlayMedia, "Play Media · mark in · chroma"),
         (AutomationActionKind.ClockMessage, "Clock Shows"),
-        (AutomationActionKind.SetQuarterStyle, "Quarter Style")
+        (AutomationActionKind.SetQuarterStyle, "Quarter Style"),
+        (AutomationActionKind.SetLayoutObject, "Layout Object")
     ];
 
     /// <summary>Quarter styles a SetQuarterStyle action can choose. Empty is the game's own choice.</summary>
@@ -851,6 +858,7 @@ public static class AutomationRules
             AutomationActionKind.SetItalic => $"{target} italic → {(action.Number >= 0.5 ? "on" : "off")}",
             AutomationActionKind.ClockMessage => $"clock shows → {ClockMessageLabel(ParseClockMessage(action.Value))}",
             AutomationActionKind.SetQuarterStyle => $"{target} quarter style → {QuarterStyleLabel(action.Value)}",
+            AutomationActionKind.SetLayoutObject => $"{target} shows {(string.IsNullOrWhiteSpace(action.Value) ? "no layout" : action.Value.Trim())}",
             _ => action.Kind.ToString()
         };
     }
