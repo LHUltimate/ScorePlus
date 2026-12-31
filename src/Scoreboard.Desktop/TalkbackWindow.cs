@@ -251,7 +251,7 @@ public sealed class TalkbackWindow : Window
         var volume = new Slider { Minimum = 0, Maximum = 1, Value = 1, Width = 170, VerticalAlignment = VerticalAlignment.Center };
         var lockButton = new Button
         {
-            Content = "Lock",
+            Content = "LOCK · OFF",
             MinHeight = 34,
             FontSize = 11,
             FontWeight = FontWeights.SemiBold,
@@ -525,7 +525,7 @@ public sealed class TalkbackWindow : Window
             ? (line.Locked ? $"LOCKED ON · LINE {lineNumber} · CLICK LOCK TO END" : $"TALKING · LINE {lineNumber} · RELEASE TO RETURN")
             : $"HOLD TO TALK · LINE {lineNumber}";
         line.Talk.SetResourceReference(Control.BackgroundProperty, talking ? "Accent" : "OperatorSurfaceBrush");
-        line.Lock.Content = line.Locked ? "LOCK · ON" : "Lock";
+        line.Lock.Content = line.Locked ? "LOCK · ON" : "LOCK · OFF";
         line.Lock.SetResourceReference(Control.BackgroundProperty, line.Locked ? "Accent" : "OperatorSurfaceBrush");
         line.Bypass.Content = line.Settings.BypassProgramMix ? "BYPASS MIX · ON" : "BYPASS MIX · OFF";
         line.Bypass.SetResourceReference(Control.BackgroundProperty, line.Settings.BypassProgramMix ? "Accent" : "OperatorSurfaceBrush");
