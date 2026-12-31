@@ -493,8 +493,8 @@ public partial class OutputWindow : Window
             // A fresh audience window has no toolbar until the operator asks for one. Without this,
             // its default Visible state made every output report AnnotationToolsOpen = true.
             Visibility = Visibility.Collapsed,
-            Background = new SolidColorBrush(Color.FromArgb(232, 15, 24, 34)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+            Background = new SolidColorBrush(Color.FromArgb(238, 0, 0, 0)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(58, 58, 58)),
             BorderThickness = new Thickness(0, 2, 0, 0),
             CornerRadius = new CornerRadius(0),
             // A taller, roomier bar under the display so every tool is easy to see and press.
@@ -559,8 +559,8 @@ public partial class OutputWindow : Window
             FontSize = 15, Padding = new Thickness(2, 0, 2, 0),
             Margin = new Thickness(3, 3, 3, 3), TextAlignment = TextAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(Color.FromRgb(11, 17, 24)),
-            Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+            Background = new SolidColorBrush(Color.FromRgb(0, 0, 0)),
+            Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 58, 58)),
             ToolTip = "Pen width — type 1–24 or use − / +"
         };
         _annotationWidthBox.TextChanged += (_, _) =>
@@ -615,8 +615,8 @@ public partial class OutputWindow : Window
             FontSize = 15, Padding = new Thickness(2, 0, 2, 0),
             Margin = new Thickness(3, 3, 3, 3), TextAlignment = TextAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(Color.FromRgb(11, 17, 24)),
-            Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+            Background = new SolidColorBrush(Color.FromRgb(0, 0, 0)),
+            Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(58, 58, 58)),
             ToolTip = "Shadow size 0–10 (0 turns it off); follows every pen mark"
         };
         _annotationShadowSizeBox.TextChanged += (_, _) =>
@@ -707,8 +707,8 @@ public partial class OutputWindow : Window
             Content = text, FontSize = 15, FontWeight = FontWeights.SemiBold,
             MinWidth = 44, MinHeight = 44, Padding = new Thickness(14, 6, 14, 6),
             Margin = new Thickness(4, 3, 4, 3),
-            Background = new SolidColorBrush(Color.FromRgb(25, 34, 46)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+            Background = new SolidColorBrush(Color.FromRgb(14, 14, 14)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(58, 58, 58)),
             BorderThickness = new Thickness(1), Foreground = new SolidColorBrush(Color.FromRgb(226, 233, 242))
         };
         button.Click += click;
@@ -723,10 +723,10 @@ public partial class OutputWindow : Window
             if (button is null) return;
             button.Background = new SolidColorBrush(selected
                 ? Color.FromRgb(11, 107, 80)
-                : Color.FromRgb(25, 34, 46));
+                : Color.FromRgb(14, 14, 14));
             button.BorderBrush = new SolidColorBrush(selected
                 ? Color.FromRgb(56, 215, 163)
-                : Color.FromRgb(58, 69, 82));
+                : Color.FromRgb(58, 58, 58));
             // Keep the border width and weight fixed so selecting a tool never shifts the toolbar.
             button.BorderThickness = new Thickness(1);
             button.FontWeight = FontWeights.SemiBold;
@@ -756,7 +756,7 @@ public partial class OutputWindow : Window
 
     Border ToolbarSeparator() => new()
     {
-        Width = 1, Background = new SolidColorBrush(Color.FromRgb(58, 69, 82)),
+        Width = 1, Background = new SolidColorBrush(Color.FromRgb(58, 58, 58)),
         Margin = new Thickness(4, 2, 4, 2)
     };
 

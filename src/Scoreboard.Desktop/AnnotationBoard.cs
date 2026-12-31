@@ -172,8 +172,12 @@ public sealed class AnnotationBoard
     void CompleteClear()
     {
         if (Strokes.Count > 0) Strokes.Clear();
-        if (Zones.Count > 0) Zones.Clear();
+        var zonesCleared = Zones.Count > 0;
+        if (zonesCleared) Zones.Clear();
         _clearing = false;
+        // Zones are drawn by every window from ZonesChanged; without this they stayed on screen
+        // after Clear or fade until the next mark redrew the layer.
+        if (zonesCleared) ZonesChanged?.Invoke();
         Cleared?.Invoke();
     }
 

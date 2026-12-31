@@ -5,6 +5,11 @@ working tree for the version below.
 
 ## b1.3
 
+### Telestrator zone clear and black toolbar
+
+- **Zone and Spot marks clear properly.** `AnnotationBoard.CompleteClear` now raises `ZonesChanged` after it clears zones, so every output removes the zone shapes at once on Clear or hold-fade instead of leaving them until the next mark is drawn.
+- **Telestrator toolbar is black.** The drawing toolbar, its buttons, separators and value boxes use black/neutral dark grey instead of navy; the selected tool stays green and Clear stays red. The toolbar was not visually inspected.
+
 ### Multiview label style and per-tile names; main-window readout font
 
 - **Bigger Multiview name labels in a chosen font.** The tile name plate now defaults to 22 px (range 8–72) and uses a font picked in the Multiview edit menu (**LABELS** font picker and size box). The choice saves in `preferences.json` (`MultiviewLabelFont`, `MultiviewLabelSize`), wall JSON, `.spml` and the browser `/multiview` wall.
