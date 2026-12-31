@@ -486,18 +486,61 @@ public sealed class ReplayBoothController : IDisposable
     }
 
     // The Replay Switch decodes its own pictures, one per fill, so an angle it lists can be
-    // replayed even when the booth's own wall hides it. These clips are read once, then kept until
-    // the desk asks for them again (REFRESH, or its own timed update), so nothing moves on screen
-    // behind the operator's back.
+    // replayed even when the booth's own wall hides it. These clips are kept between reads so the
+    // picture does not jump while the operator works. An empty result is never kept (a camera that
+    // has not finished its first clip yet must be retried), and cached clips whose files were
+    // pruned by the camera's rolling buffer are dropped and replaced from a fresh snapshot.
     readonly Dictionary<int, List<CameraSegment>> _previewClips = [];
+    readonly Dictionary<int, DateTime> _previewCheckedAt = [];
+    readonly Dictionary<int, DateTime> _previewSnapshotAt = [];
+    const double PreviewCheckSeconds = 0.75;
+    const double PreviewRefreshSeconds = 1.0;
+    // Longer than the half-second minimum clip CameraFeed needs, so retrying an empty camera does
+    // not keep closing its writer before the first clip can finish.
+    const double PreviewEmptyRetrySeconds = 1.25;
 
-    IReadOnlyList<CameraSegment> PreviewSegments(int cameraIndex)
+    IReadOnlyList<CameraSegment> PreviewSegments(int cameraIndex, bool force = false)
     {
-        if (_previewClips.TryGetValue(cameraIndex, out var cached)) return cached;
+        if (cameraIndex < 0) return [];
+        var now = DateTime.UtcNow;
+        var hasCache = _previewClips.TryGetValue(cameraIndex, out var cached) && cached is { Count: > 0 };
+        if (!force && hasCache)
+        {
+            var checkedRecently = _previewCheckedAt.TryGetValue(cameraIndex, out var checkedAt)
+                && now - checkedAt < TimeSpan.FromSeconds(PreviewCheckSeconds);
+            if (checkedRecently) return cached!;
+            _previewCheckedAt[cameraIndex] = now;
+            // CameraFeed.PruneSegments deletes old clips as the rolling buffer advances. A cached
+            // path that no longer exists must not keep failing the fill's decoder: read the camera
+            // again (at most once a second) so ClipAt only returns files that can open.
+            if (cached!.All(segment => File.Exists(segment.Path))) return cached;
+        }
+        var lastSnapshot = _previewSnapshotAt.TryGetValue(cameraIndex, out var at) ? at : DateTime.MinValue;
+        var wait = hasCache ? PreviewRefreshSeconds : PreviewEmptyRetrySeconds;
+        if (!force && now - lastSnapshot < TimeSpan.FromSeconds(wait))
+            return hasCache ? _previewClips[cameraIndex] : [];
         try { CameraFeed.Get(cameraIndex).Start(); } catch { }
         var fresh = CameraFeed.Get(cameraIndex).Snapshot().ToList();
-        _previewClips[cameraIndex] = fresh;
-        return fresh;
+        _previewSnapshotAt[cameraIndex] = now;
+        _previewCheckedAt[cameraIndex] = now;
+        if (fresh.Count > 0)
+        {
+            _previewClips[cameraIndex] = fresh;
+            return fresh;
+        }
+        _previewClips.Remove(cameraIndex);
+        return [];
+    }
+
+    /// <summary>Reads one camera's recordings again right now, dropping its cached list. Used when a
+    /// replay fill is loaded or taken so the fill and the session resolve the same live edge.</summary>
+    public void RefreshPreviewCamera(int cameraIndex)
+    {
+        if (cameraIndex < 0) return;
+        _previewClips.Remove(cameraIndex);
+        _previewCheckedAt.Remove(cameraIndex);
+        _previewSnapshotAt.Remove(cameraIndex);
+        PreviewSegments(cameraIndex, force: true);
     }
 
     /// <summary>
@@ -558,6 +601,8 @@ public sealed class ReplayBoothController : IDisposable
     public void RefreshPreviewClips()
     {
         _previewClips.Clear();
+        _previewCheckedAt.Clear();
+        _previewSnapshotAt.Clear();
         RefreshBuffer();
     }
 

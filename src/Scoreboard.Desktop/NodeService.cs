@@ -264,7 +264,8 @@ public sealed class NodeService : IDisposable
                 TestPattern = node.Output.TestPattern,
                 MultiviewWall = _multiviewWall,
                 // The console's own endpoints, so a node's operator can aim talkback back here.
-                TalkbackDevices = TalkbackSharing.Local("console", Environment.MachineName, 0).AsJson()
+                // The Work Together listener registers this machine's reachable talkback port.
+                TalkbackDevices = TalkbackSharing.LocalRegistered().AsJson()
             };
             _ = SendStateAsync(node, message);
         }
@@ -296,24 +297,17 @@ public sealed class NodeService : IDisposable
         if (share is null) return;
         var filled = share with
         {
-            NodeId = string.IsNullOrWhiteSpace(share.NodeId) ? node.Id : share.NodeId,
+            // Keep one talkback entry per configured node even when its node process restarts and
+            // generates a new agent id.
+            NodeId = string.IsNullOrWhiteSpace(node.Id) ? share.NodeId : node.Id,
             Machine = string.IsNullOrWhiteSpace(share.Machine) ? node.Name : share.Machine,
             Address = node.Address,
             Port = node.Port
         };
-        lock (_gate)
-        {
-            _peers[filled.NodeId] = filled;
-            try
-            {
-                var folder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus");
-                Directory.CreateDirectory(folder);
-                File.WriteAllText(Path.Combine(folder, "talkback-peers.json"),
-                    JsonSerializer.Serialize(_peers.Values.ToList(), JsonOptions));
-            }
-            catch { /* a read-only profile must not stop the show */ }
-        }
+        lock (_gate) _peers[filled.NodeId] = filled;
+        // The shared directory keeps peers from node health and Work Together exchanges in one
+        // file, so both lists appear in the talkback dropdowns.
+        TalkbackSharing.RecordPeer(filled);
     }
 
     /// <summary>Publishes a wall change to every enabled node with the next state broadcast.</summary>

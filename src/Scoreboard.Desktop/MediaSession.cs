@@ -116,6 +116,10 @@ public sealed class MediaSession
     // those as a single still frame (or nothing) where an MJPEG decoder is missing.
     ReplayFeed _replay;
     ReplayFeed? _previewReplay;
+    // The operator chose a playhead (scrub, take position or Go To TC). Start replay must respect
+    // that moment instead of stepping the replay back from the live edge on its own.
+    bool _replaySeeked;
+    bool _previewReplaySeeked;
 
     public MediaSession(UserPreferences preferences)
     {
@@ -369,6 +373,10 @@ public sealed class MediaSession
 
     /// <summary>True once Start replay put that replay on air; false while it is preview only.</summary>
     public bool ReplayOnAir => IsReplaying && _replayOnAir;
+
+    /// <summary>True while the replay transport itself is rolling. Background audio beds do not
+    /// count, so the Replay Switch Play button and its preview loop follow the replay only.</summary>
+    public bool ReplayTransportPlaying => HasReplayPreview ? _previewReplayPlaying : IsReplaying && _playing;
 
     /// <summary>The replay currently on air, even while a newer one is waiting in the preview.</summary>
     public MediaEntry? OnAirReplayEntry => _onAirReplayEntry;
@@ -1970,6 +1978,8 @@ public sealed class MediaSession
         Playback.AttachReplay(_replay);
         Playback.AttachPreviewReplay(_replay);
         SeekPrimaryReplay(0);
+        // Opening on the newest frame is the player's default, not an operator-chosen playhead.
+        _replaySeeked = false;
         StateChanged?.Invoke();
         Status?.Invoke($"REPLAY READY · {source.Label} · in the preview only · drag the bar, then Start replay to go to air");
         return true;
@@ -1994,6 +2004,7 @@ public sealed class MediaSession
         IsReplaying = true;
         Playback.AttachPreviewReplay(feed);
         SeekPreviewReplay(0);
+        _previewReplaySeeked = false;
         StateChanged?.Invoke();
     }
 
@@ -2014,7 +2025,7 @@ public sealed class MediaSession
         // clip: going to air there would be a freeze frame at the end and, if it rolled, would finish
         // before a frame moved. Step back a few seconds first, but never move a playhead the operator
         // has scrubbed to on purpose.
-        if (!_replayOnAir && ReplayDepth > 2 && ReplayBack < 0.5)
+        if (!_replayOnAir && !_replaySeeked && ReplayDepth > 2 && ReplayBack < 0.5)
             SeekReplay(Math.Min(ReplayDepth - 0.5, 6));
         if (!_replayOnAir)
         {
@@ -2039,7 +2050,7 @@ public sealed class MediaSession
         if (!HasReplayPreview) return false;
         // As with any Start replay, if the operator has not scrubbed, step back from the live edge
         // so the first frame they see is not the end of the recording.
-        if (_previewReplayDepth > 2 && _previewReplayBack < 0.5)
+        if (!_previewReplaySeeked && _previewReplayDepth > 2 && _previewReplayBack < 0.5)
             SeekPreviewReplay(Math.Min(_previewReplayDepth - 0.5, 6));
         var incoming = _previewReplay!;
         var entry = _previewReplayEntry;
@@ -2065,6 +2076,8 @@ public sealed class MediaSession
         // first on-air frame belongs to the new replay rather than the old recording.
         _replay = incoming;
         BindPrimaryReplay(incoming);
+        _replaySeeked = _previewReplaySeeked;
+        _previewReplaySeeked = false;
         _previewReplay = null;
         _previewReplayBuffer.Clear();
         _previewReplayIndex = -1;
@@ -2095,6 +2108,22 @@ public sealed class MediaSession
         else SeekPrimaryReplay(secondsBack);
     }
 
+    /// <summary>Moves the replay playhead to a real recording time, clamped to what this replay
+    /// holds. The Replay Switch uses this so a fill taken from the desk starts on the same moment
+    /// its preview showed, even when the camera kept recording in the meantime.</summary>
+    public bool SeekReplayToMoment(DateTimeOffset moment)
+    {
+        if (!IsReplaying) return false;
+        var buffer = HasReplayPreview ? _previewReplayBuffer : _replayBuffer;
+        if (buffer.Count == 0) return false;
+        var oldest = buffer[0].StartedAt;
+        var newest = buffer[^1].EndsAt;
+        var target = moment < oldest ? oldest : moment > newest ? newest : moment;
+        var depth = Math.Min(CameraFeed.ReplayWindowSeconds, Math.Max(0, (newest - oldest).TotalSeconds));
+        SeekReplay(Math.Clamp((newest - target).TotalSeconds, 0, depth));
+        return true;
+    }
+
     void SeekPrimaryReplay(double secondsBack)
     {
         if (_replayBuffer.Count == 0) return;
@@ -2105,6 +2134,7 @@ public sealed class MediaSession
         var segment = _replayBuffer[index];
         var offset = Math.Clamp((target - segment.StartedAt).TotalSeconds, 0, Math.Max(0, segment.Seconds - 0.05));
         _replayBack = back;
+        _replaySeeked = true;
         OpenReplaySegment(index, offset, _playing);
         TransportChanged?.Invoke();
     }
@@ -2119,6 +2149,7 @@ public sealed class MediaSession
         var segment = _previewReplayBuffer[index];
         var offset = Math.Clamp((target - segment.StartedAt).TotalSeconds, 0, Math.Max(0, segment.Seconds - 0.05));
         _previewReplayBack = back;
+        _previewReplaySeeked = true;
         OpenPreviewReplaySegment(index, offset, _previewReplayPlaying);
         TransportChanged?.Invoke();
     }
@@ -2392,6 +2423,8 @@ public sealed class MediaSession
         _previewReplayDepth = 0;
         _previewReplayPlaying = false;
         _playing = false;
+        _replaySeeked = false;
+        _previewReplaySeeked = false;
         _onAirReplayEntry = null;
         _onAirReplayCamera = null;
         _previewReplayEntry = null;
@@ -2420,6 +2453,7 @@ public sealed class MediaSession
         _previewReplayBack = 0;
         _previewReplayDepth = 0;
         _previewReplayPlaying = false;
+        _previewReplaySeeked = false;
         _previewReplayEntry = null;
         _previewReplayCamera = null;
         Playback.AttachPreviewReplay(_replay);

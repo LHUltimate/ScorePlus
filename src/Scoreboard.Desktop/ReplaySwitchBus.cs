@@ -12,7 +12,9 @@ public sealed class ReplaySwitchBus
 {
     public static ReplaySwitchBus Shared { get; } = new();
     public const int FillCount = 12;
-    const string Empty = "No replay loaded";
+    // A fill with nothing loaded is blank: its Multiview tile shows no text unless the operator
+    // gives it a custom colour or image.
+    const string Empty = "";
 
     public event Action? Changed;
 

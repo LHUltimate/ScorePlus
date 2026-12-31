@@ -113,6 +113,15 @@ public sealed class ReplayFeed : IDisposable
         {
             _playing = true;
             _run = true;
+            if (_failed)
+            {
+                // A previous open failed (a missing clip, a transient read error). Retrying Play
+                // opens the same path again at the last shown position instead of staying dead.
+                _failed = false;
+                Error = null;
+                _seekTo = _position;
+                _restart = true;
+            }
         }
         StartThread();
     }
@@ -157,14 +166,19 @@ public sealed class ReplayFeed : IDisposable
 
     void StartThread()
     {
-        Thread? existing;
-        lock (_gate) existing = _thread;
-        if (existing is { IsAlive: true }) return;
-        int generation;
-        lock (_gate) generation = ++_generation;
-        var thread = new Thread(() => Loop(generation)) { IsBackground = true, Name = "Replay clip" };
-        _thread = thread;
-        thread.Start();
+        Thread thread;
+        lock (_gate)
+        {
+            if (_thread is { IsAlive: true }) return;
+            var generation = ++_generation;
+            thread = new Thread(() => Loop(generation)) { IsBackground = true, Name = "Replay clip" };
+            _thread = thread;
+        }
+        try { thread.Start(); }
+        catch
+        {
+            lock (_gate) { if (ReferenceEquals(_thread, thread)) _thread = null; }
+        }
     }
 
     /// <summary>
@@ -235,22 +249,36 @@ public sealed class ReplayFeed : IDisposable
 
                 if (restart)
                 {
-                    index = (long)Math.Round(Math.Max(0, seekTo) * fps);
-                    try { capture.Set(VideoCaptureProperties.PosFrames, index); } catch { }
-                    // Draw the frame at the new point even while paused: a scrub has to show.
-                    var read = capture.Read(frame) && !frame.Empty();
-                    // The live edge sits about one frame past the end of the newest recording, so a
-                    // prepared replay could land where Read has nothing and stay blank until the
-                    // operator scrubbed. Walk back a few frames until there is a picture.
-                    for (var attempt = 0; !read && attempt < 8 && index > 0; attempt++)
+                    // Draw the frame at the new point even while paused: a scrub has to show. The
+                    // live edge can sit a frame past the last recorded frame, so walk back until
+                    // there is a picture; the reported frame and the next read follow the frame
+                    // actually shown, not the requested index.
+                    var requested = (long)Math.Round(Math.Max(0d, seekTo) * fps);
+                    long totalFrames = 0;
+                    try { totalFrames = (long)Math.Round((double)capture.FrameCount); } catch { }
+                    if (totalFrames > 0 && totalFrames < int.MaxValue)
+                        requested = Math.Min(requested, Math.Max(0, totalFrames - 1));
+                    var frameIndex = requested;
+                    var read = false;
+                    for (var attempt = 0; attempt < 48; attempt++)
                     {
-                        index--;
-                        try { capture.Set(VideoCaptureProperties.PosFrames, index); } catch { }
+                        try { capture.Set(VideoCaptureProperties.PosFrames, frameIndex); } catch { }
                         read = capture.Read(frame) && !frame.Empty();
+                        if (read) break;
+                        if (frameIndex <= 0) break;
+                        frameIndex = Math.Max(0, frameIndex - 1);
                     }
-                    if (read) Publish(frame);
-                    Report(index / fps);
-                    index++;
+                    if (read)
+                    {
+                        index = frameIndex + 1;
+                        Publish(frame);
+                        Report(frameIndex / fps);
+                    }
+                    else
+                    {
+                        index = requested;
+                        Report(requested / fps);
+                    }
                     clock.Restart();
                     continue;
                 }
@@ -289,7 +317,20 @@ public sealed class ReplayFeed : IDisposable
         finally
         {
             try { capture?.Release(); capture?.Dispose(); } catch { }
-            lock (_gate) _run = false;
+            bool restart = false;
+            lock (_gate)
+            {
+                // An Open that arrived while this thread was failing or finishing set _run and
+                // _restart again but StartThread saw the old thread still alive. Hand the work to a
+                // fresh thread instead of leaving the decoder dead with the new frame never drawn.
+                if (ReferenceEquals(_thread, Thread.CurrentThread))
+                {
+                    _thread = null;
+                    if (generation == _generation && _run && _restart) restart = true;
+                    else if (generation == _generation) _run = false;
+                }
+            }
+            if (restart) StartThread();
         }
     }
 

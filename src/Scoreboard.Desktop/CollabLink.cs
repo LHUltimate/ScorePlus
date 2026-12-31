@@ -146,6 +146,8 @@ public sealed class CollabLink : IDisposable
         }
         Stop();
         _settings = copy;
+        TalkbackSharing.WorkTogetherToken = copy.Token;
+        TalkbackSharing.RegisterLocalEndpoint(copy.MachineId, copy.MachineName, 0);
         _fingerprint = print;
         _sections.Clear();
         _peerErrors.Clear();
@@ -187,6 +189,9 @@ public sealed class CollabLink : IDisposable
             var token = _stop.Token;
             var listener = _listener;
             _ = Task.Run(() => AcceptLoopAsync(listener, token));
+            // The Work Together listener is also the talkback endpoint for this machine. Keeping
+            // its port here lets peers and nodes aim audio at this machine's speakers/microphones.
+            TalkbackSharing.RegisterLocalEndpoint(copy.MachineId, copy.MachineName, copy.Port);
             RefreshStatus();
         }
         catch (Exception ex)
@@ -198,6 +203,7 @@ public sealed class CollabLink : IDisposable
 
     public void Stop()
     {
+        TalkbackSharing.RegisterLocalEndpoint(_settings.MachineId, _settings.MachineName, 0);
         _generation++;
         try { _stop?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
@@ -285,7 +291,8 @@ public sealed class CollabLink : IDisposable
         var exchange = new CollaborationExchange
         {
             MachineId = _settings.MachineId, MachineName = _settings.MachineName,
-            Port = _settings.Port, Clock = _clock
+            Port = _settings.Port, Clock = _clock,
+            TalkbackDevices = TalkbackSharing.LocalRegistered().AsJson()
         };
         foreach (var name in CollaborationSections.All)
         {
@@ -397,6 +404,12 @@ public sealed class CollabLink : IDisposable
     {
         exchange.Normalize();
         _clock = Math.Max(_clock, exchange.Clock);
+        if (!string.IsNullOrWhiteSpace(exchange.TalkbackDevices))
+        {
+            var host = HostOfUrl(peerUrl);
+            TalkbackSharing.RecordPeerJson(exchange.TalkbackDevices, exchange.MachineId, exchange.MachineName,
+                host, exchange.Port);
+        }
         string? filesManifest = null;
         _applyingRemote = true;
         try
@@ -536,13 +549,54 @@ public sealed class CollabLink : IDisposable
                 var raw = request.Path ?? "";
                 var queryAt = raw.IndexOf('?');
                 var path = (queryAt >= 0 ? raw[..queryAt] : raw).TrimEnd('/').ToLowerInvariant();
+                var queryText = queryAt >= 0 ? raw[(queryAt + 1)..] : "";
                 var settings = _settings;
+                bool TalkbackAllowed()
+                {
+                    // Talkback always requires the Work Together shared token. It is sent in the
+                    // X-ScorePlus-Token header (or the token query value for simple clients).
+                    if (string.IsNullOrWhiteSpace(settings.Token)) return false;
+                    var supplied = request.Headers.TryGetValue("x-scoreplus-token", out var headerToken)
+                        ? headerToken : QueryValue(queryText, "token");
+                    return string.Equals(supplied, settings.Token, StringComparison.Ordinal);
+                }
+                // Talkback audio to this machine: raw 48 kHz / 16-bit / mono PCM for one of this
+                // machine's speakers or headsets. No file is written; the bytes are played as they
+                // arrive, so a held line is heard continuously.
+                if (string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(path, "/talkback", StringComparison.Ordinal))
+                {
+                    if (!TalkbackAllowed()) { await ReplyAsync(stream, 403, "token", timeout.Token).ConfigureAwait(false); return; }
+                    if (request.BodyBytes.Length <= 0) { await ReplyAsync(stream, 411, "pcm length required", timeout.Token).ConfigureAwait(false); return; }
+                    if (request.BodyBytes.Length > 4 * 1024 * 1024) { await ReplyAsync(stream, 413, "pcm too large", timeout.Token).ConfigureAwait(false); return; }
+                    var session = QueryValue(queryText, "session");
+                    var device = QueryValue(queryText, "device");
+                    var heard = TalkbackSharing.PlayOnDevice(string.IsNullOrWhiteSpace(session) ? "peer" : session,
+                        device, request.BodyBytes, request.BodyBytes.Length);
+                    await ReplyAsync(stream, 200, heard ? "{\"accepted\":true}" : "{\"accepted\":false}", timeout.Token).ConfigureAwait(false);
+                    return;
+                }
+                // Microphone capture for another machine: streams this machine's chosen capture
+                // device as raw PCM until the client closes the line or the show stops.
+                if (string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(path, "/talkback/mic", StringComparison.Ordinal))
+                {
+                    if (!TalkbackAllowed()) { await ReplyAsync(stream, 403, "token", timeout.Token).ConfigureAwait(false); return; }
+                    if (!int.TryParse(QueryValue(queryText, "device"), out var mic) || mic < 0)
+                    {
+                        await ReplyAsync(stream, 400, "device required", timeout.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    timeout.CancelAfter(TimeSpan.FromHours(2));
+                    await TalkbackSharing.StreamMicrophoneHttpAsync(stream, mic, timeout.Token).ConfigureAwait(false);
+                    return;
+                }
                 if (string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(path, "/collab/file", StringComparison.Ordinal))
                 {
                     // File bodies can be large, so this one request gets a long-lived timeout.
                     timeout.CancelAfter(TimeSpan.FromHours(2));
-                    var key = QueryValue(queryAt >= 0 ? raw[(queryAt + 1)..] : "", "key");
+                    var key = QueryValue(queryText, "key");
                     var supplied = request.Headers.TryGetValue("x-scoreplus-token", out var fileToken) ? fileToken : "";
                     var signed = request.Headers.TryGetValue("x-scoreplus-signature", out var fileSignature) ? fileSignature : "";
                     var wanted = CollaborationRules.FileSignature(settings.Token, key);
@@ -653,7 +707,14 @@ public sealed class CollabLink : IDisposable
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
 
-    sealed record HttpRequestData(string Method, string Path, Dictionary<string, string> Headers, string BodyText);
+    sealed record HttpRequestData(string Method, string Path, Dictionary<string, string> Headers, string BodyText, byte[] BodyBytes);
+
+    static string HostOfUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "";
+        try { return Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : ""; }
+        catch { return ""; }
+    }
 
     static async Task<HttpRequestData?> ReadRequestAsync(NetworkStream stream, CancellationToken token)
     {
@@ -699,7 +760,7 @@ public sealed class CollabLink : IDisposable
         var body = new byte[contentLength];
         if (contentLength > 0)
             Buffer.BlockCopy(memory.GetBuffer(), bodyStart, body, 0, contentLength);
-        return new HttpRequestData(first[0], first[1], headers, Encoding.UTF8.GetString(body));
+        return new HttpRequestData(first[0], first[1], headers, Encoding.UTF8.GetString(body), body);
     }
 
     static int FindHeaderEnd(MemoryStream memory)
@@ -721,6 +782,7 @@ public sealed class CollabLink : IDisposable
         var reason = code switch
         {
             200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found",
+            411 => "Length Required", 413 => "Payload Too Large", 503 => "Service Unavailable",
             _ => "Error"
         };
         var header = $"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n"

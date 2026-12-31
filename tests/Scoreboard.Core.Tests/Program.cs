@@ -54,6 +54,14 @@ try
     MultiviewLayoutFiles.Save(multiviewPath,replayTextWall);
     var replayTextAgain=MultiviewLayoutFiles.Load(multiviewPath);
     Check(replayTextAgain is not null&&replayTextAgain.Tiles[0].TextReplayFill==7&&replayTextAgain.Tiles[1].TextReplayFill==-1,"multiview layouts round-trip a text tile's chosen replay fill and reset an invalid fill to the live clock");
+    var fillBackdrop=Path.Combine(Path.GetTempPath(),"wall-fill.png");
+    var fillWall=new MultiviewLayoutDocument{Name="Fill wall",Tiles=[new MultiviewLayoutTile{Source="blank",FillColor="#112233",FillImage=fillBackdrop},new MultiviewLayoutTile{Source="replay-a",FillColor="#AABBCC",FillImage=fillBackdrop}]};
+    MultiviewLayoutFiles.Save(multiviewPath,fillWall);
+    var fillAgain=MultiviewLayoutFiles.Load(multiviewPath);
+    Check(fillAgain is not null&&fillAgain.Tiles.Count==2&&fillAgain.Tiles[0].Source=="blank"&&fillAgain.Tiles[0].FillColor=="#112233"&&fillAgain.Tiles[0].FillImage==fillBackdrop&&fillAgain.Tiles[1].FillColor=="#AABBCC"&&fillAgain.Tiles[1].FillImage==fillBackdrop,"multiview layouts round-trip custom spacer/fill colours and images through .spml");
+    var talkbackExchange=new CollaborationExchange{TalkbackDevices=new string('x',40000)};
+    talkbackExchange.Normalize();
+    Check(talkbackExchange.TalkbackDevices.Length==32768,"a Work Together exchange carries and caps remote talkback device lists");
     File.WriteAllText(multiviewPath,"not a layout");
     Check(MultiviewLayoutFiles.Load(multiviewPath) is null,"a foreign file is rejected instead of replacing the wall");
 }

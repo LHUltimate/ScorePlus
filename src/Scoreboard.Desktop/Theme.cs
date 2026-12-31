@@ -404,6 +404,7 @@ public sealed class UserPreferences
         MultiviewBorderThickness = MultiviewBorderThickness,
         MultiviewBorderColor = MultiviewBorderColor,
         MultiviewBorderImagePath = MultiviewBorderImagePath,
+        MultiviewTiles = (MultiviewTiles ?? []).Where(tile => tile is not null).Select(tile => tile.Copy()).ToList(),
         CameraRoutes = CameraRoutes.Select(route => route.Copy()).ToList(),
         ProgrammeRoute = ProgrammeRoute.Copy(),
         CameraSlots = [.. CameraSlots],
@@ -588,6 +589,16 @@ public static class PreferencesStore
         preferences.MultiviewBorderThickness = MultiviewWindow.NormalizeBorderThickness(preferences.MultiviewBorderThickness);
         preferences.MultiviewBorderColor = MultiviewWindow.NormalizeBorderColor(preferences.MultiviewBorderColor);
         preferences.MultiviewBorderImagePath = MultiviewWindow.NormalizeBorderImagePath(preferences.MultiviewBorderImagePath);
+        preferences.MultiviewTiles = (preferences.MultiviewTiles ?? [])
+            .Where(tile => tile is not null)
+            .Select(tile =>
+            {
+                var copy = tile.Copy();
+                copy.FillColor = MultiviewWindow.NormalizeFillColor(copy.FillColor);
+                copy.FillImage = MultiviewWindow.NormalizeFillImage(copy.FillImage);
+                return copy;
+            })
+            .ToList();
         // A malformed speed must not make the replay run at zero or a thousand times real time.
         if (!double.IsFinite(preferences.ReplaySpeed) || preferences.ReplaySpeed <= 0) preferences.ReplaySpeed = 1;
         preferences.ReplaySpeed = Math.Clamp(preferences.ReplaySpeed, 0.1, 2.0);

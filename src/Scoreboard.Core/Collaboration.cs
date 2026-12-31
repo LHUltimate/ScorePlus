@@ -115,6 +115,10 @@ public sealed class CollaborationExchange
     public int Port { get; set; }
     public long Clock { get; set; }
     public List<CollaborationSection> Sections { get; set; } = [];
+    /// <summary>This machine's talkback endpoints as JSON (see TalkbackDeviceShare on the desktop).
+    /// Carried on every exchange so each peer can list the other machine's microphones and
+    /// speakers/headsets and send talkback audio between machines.</summary>
+    public string TalkbackDevices { get; set; } = "";
 
     public void Normalize()
     {
@@ -122,6 +126,8 @@ public sealed class CollaborationExchange
         MachineName = (MachineName ?? "").Trim();
         if (Port < 0 || Port > 65535) Port = 0;
         if (Clock < 0) Clock = 0;
+        TalkbackDevices ??= "";
+        if (TalkbackDevices.Length > 32768) TalkbackDevices = TalkbackDevices[..32768];
         Sections ??= [];
         Sections = Sections.Where(section => section is not null)
             .Take(CollaborationSections.All.Length).ToList();

@@ -43,6 +43,10 @@ public sealed class MultiviewLayoutTile
     /// <summary>For a Text tile: the Replay Switch fill (0..11 = A..L) whose replay timecode the
     /// tile follows instead of the live time of day; -1 keeps the live clock.</summary>
     public int TextReplayFill { get; set; } = -1;
+    /// <summary>Background colour for a blank/spacer tile or an empty fill tile.</summary>
+    public string FillColor { get; set; } = "";
+    /// <summary>Background image path for a blank/spacer tile or an empty fill tile.</summary>
+    public string FillImage { get; set; } = "";
 }
 
 /// <summary>A portable wall of preview, audience, camera, replay and blank tiles.</summary>
@@ -103,6 +107,8 @@ public static class MultiviewLayoutFiles
                 tile.Text ??= "";
                 tile.TextTimecodeFormat = ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat);
                 if (tile.TextReplayFill is < 0 or > 11) tile.TextReplayFill = -1;
+                tile.FillColor ??= "";
+                tile.FillImage ??= "";
             }
             if (document.LabelSize is double labelSize)
                 document.LabelSize = double.IsFinite(labelSize) && labelSize > 0 ? Math.Clamp(labelSize, 8, 72) : 22;

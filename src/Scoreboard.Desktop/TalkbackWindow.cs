@@ -1,11 +1,18 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
+using NAudio.Wave;
 using Scoreboard.Core;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace Scoreboard.Desktop;
 
@@ -22,9 +29,14 @@ public sealed class TalkbackWindow : Window
     /// <summary>One talkback line: which microphone, which speaker, how loud.</summary>
     public sealed class LineSettings
     {
+        /// <summary>Old local microphone index. Kept so an older talkback.json still loads.</summary>
         public int Microphone { get; set; } = -1;
+        /// <summary>Stable microphone choice: local:&lt;index&gt; or peer:&lt;nodeId&gt;:mic:&lt;index&gt;.</summary>
+        public string MicrophoneId { get; set; } = "";
         public string? Output { get; set; }
         public double Volume { get; set; } = 1;
+        /// <summary>True: talking mutes the programme mix. False: the programme mix stays audible.</summary>
+        public bool BypassProgramMix { get; set; } = true;
     }
 
     /// <summary>
@@ -53,13 +65,19 @@ public sealed class TalkbackWindow : Window
     {
         public required int Number { get; init; }
         public required ComboBox Microphones { get; init; }
+        // The microphone id behind each microphone row, in list order.
+        public required List<string> MicrophoneIds { get; init; }
         public required ComboBox Outputs { get; init; }
         // The device id behind each output row, in list order (a string item cannot carry it).
         public required List<string> OutputIds { get; init; }
         public required Slider Volume { get; init; }
+        public required Button Lock { get; init; }
+        public required Button Bypass { get; init; }
         public required Button Talk { get; init; }
         public required TextBlock Status { get; init; }
         public LineSettings Settings { get; set; } = new();
+        /// <summary>Latched talk: when on, the line stays open without holding the talk button.</summary>
+        public bool Locked { get; set; }
     }
 
     const int LineCount = 3;
@@ -84,14 +102,18 @@ public sealed class TalkbackWindow : Window
     List<SavedPage> _pages = [];
     int _page;
     int _activeLine = -1;
+    PeerMicTalk? _remoteMicTalk;
+    PeerTalk? _peerTalk;
+    readonly DispatcherTimer _deviceRefresh = new() { Interval = TimeSpan.FromSeconds(2) };
+    string _deviceSignature = "";
 
     public TalkbackWindow()
     {
         Title = "Talkback";
-        Width = 560;
-        Height = 660;
-        MinWidth = 480;
-        MinHeight = 420;
+        Width = 580;
+        Height = 760;
+        MinWidth = 500;
+        MinHeight = 520;
         ResizeMode = ResizeMode.CanResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FontFamily = new FontFamily("Segoe UI");
@@ -109,18 +131,22 @@ public sealed class TalkbackWindow : Window
         ApplySettings();
         Loaded += (_, _) => FillDevices();
         Loaded += (_, _) => Focus();
+        Loaded += (_, _) => _deviceRefresh.Start();
         Closed += (_, _) =>
         {
+            _deviceRefresh.Stop();
             EndTalk();
             if (ReferenceEquals(_open, this)) _open = null;
         };
-        // A pushed button that is still down when the window loses focus would stay open forever.
-        Deactivated += (_, _) => EndTalk();
+        // A pushed button that is still down when the window loses focus would stay open forever,
+        // unless the line is locked on: a locked line stays open until its lock is turned off.
+        Deactivated += (_, _) => ReleaseTalk();
         // Space is press-and-hold, like the buttons: release ends the line, so a tapped key can
-        // never leave line 1 talking with no way back.
+        // never leave line 1 talking with no way back. A locked line stays open.
         KeyDown += (_, e) => { if (e.Key == Key.Space && _lines.Count > 0) { StartTalk(0); e.Handled = true; } };
-        KeyUp += (_, e) => { if (e.Key == Key.Space) EndTalk(); };
-        KeyUp += (_, e) => { if (e.Key == Key.Space) { EndTalk(); e.Handled = true; } };
+        KeyUp += (_, e) => { if (e.Key == Key.Space) ReleaseTalk(); };
+        KeyUp += (_, e) => { if (e.Key == Key.Space) { ReleaseTalk(); e.Handled = true; } };
+        _deviceRefresh.Tick += (_, _) => RefreshDevicesIfChanged();
     }
 
     /// <summary>The one talkback window, so the top-row button and the window share one state.</summary>
@@ -143,6 +169,15 @@ public sealed class TalkbackWindow : Window
 
     public static void StopLine() => _open?.EndTalk();
 
+    /// <summary>Ends a held line, but leaves a locked-on line talking.</summary>
+    public void ReleaseTalk()
+    {
+        if (_activeLine < 0) return;
+        var line = GetLine(_activeLine);
+        if (line is { Locked: true }) return;
+        EndTalk();
+    }
+
     /// <summary>Press once to open a line, press again to close it (a latching talk key on a panel).</summary>
     public static void ToggleLine(int line)
     {
@@ -163,7 +198,7 @@ public sealed class TalkbackWindow : Window
             Open();
             if (wasOpen) _open?.StartTalk(0);
         }
-        else _open?.EndTalk();
+        else _open?.ReleaseTalk();
     }
 
     UIElement Build()
@@ -178,8 +213,9 @@ public sealed class TalkbackWindow : Window
             Margin = new Thickness(0, 0, 0, 4)
         });
         _hint.Text = "Three lines. Hold a line's button, or the microphone button in the top row (line 1), "
-                   + "to talk to that line's speaker. The programme mix is bypassed while you hold it "
-                   + "and comes back the moment you let go.";
+                   + "to talk to that line's speaker or headset. LOCK keeps a line open without holding; "
+                   + "BYPASS MIX ON mutes the programme mix while you talk, OFF keeps it audible. "
+                   + "Microphones and speakers/headsets on other Work Together machines are listed too.";
         _hint.SetResourceReference(TextBlock.ForegroundProperty, "OperatorTextBrush");
         panel.Children.Add(_hint);
 
@@ -210,8 +246,32 @@ public sealed class TalkbackWindow : Window
         var microphones = new ComboBox { MinWidth = 210, Margin = new Thickness(0, 0, 8, 0) };
         // Plain text items here too, for the same reason: the record's own form must never show.
         var outputs = new ComboBox { MinWidth = 210 };
+        var microphoneIds = new List<string>();
         var outputIds = new List<string>();
         var volume = new Slider { Minimum = 0, Maximum = 1, Value = 1, Width = 170, VerticalAlignment = VerticalAlignment.Center };
+        var lockButton = new Button
+        {
+            Content = "LOCK · OFF",
+            MinHeight = 34,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 8, 0),
+            ToolTip = "Lock this line on so the microphone stays open without holding, or lock it off to close. Click again to change."
+        };
+        lockButton.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        lockButton.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        lockButton.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
+        var bypassButton = new Button
+        {
+            Content = "BYPASS MIX · ON",
+            MinHeight = 34,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            ToolTip = "On: talking mutes the programme mix. Off: the programme mix stays audible while talking."
+        };
+        bypassButton.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        bypassButton.SetResourceReference(Control.ForegroundProperty, "OperatorTextBrush");
+        bypassButton.SetResourceReference(Control.BorderBrushProperty, "OperatorBorderBrush");
         var talk = new Button
         {
             Content = $"HOLD TO TALK · LINE {index + 1}",
@@ -231,9 +291,12 @@ public sealed class TalkbackWindow : Window
         {
             Number = index,
             Microphones = microphones,
+            MicrophoneIds = microphoneIds,
             Outputs = outputs,
             OutputIds = outputIds,
             Volume = volume,
+            Lock = lockButton,
+            Bypass = bypassButton,
             Talk = talk,
             Status = status
         };
@@ -265,6 +328,11 @@ public sealed class TalkbackWindow : Window
         volumeRow.Children.Add(percent);
         body.Children.Add(volumeRow);
 
+        var toggleRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 4) };
+        toggleRow.Children.Add(lockButton);
+        toggleRow.Children.Add(bypassButton);
+        body.Children.Add(toggleRow);
+
         TalkBindings(line);
         body.Children.Add(talk);
         body.Children.Add(status);
@@ -279,8 +347,12 @@ public sealed class TalkbackWindow : Window
 
         line.Microphones.SelectionChanged += (_, _) =>
         {
-            // The list is added in device-index order, so the position is the device index.
-            if (line.Microphones.SelectedIndex >= 0) line.Settings.Microphone = line.Microphones.SelectedIndex;
+            if (line.Microphones.SelectedIndex >= 0 && line.Microphones.SelectedIndex < line.MicrophoneIds.Count)
+            {
+                var id = line.MicrophoneIds[line.Microphones.SelectedIndex];
+                line.Settings.MicrophoneId = id;
+                line.Settings.Microphone = int.TryParse(id.StartsWith("local:", StringComparison.Ordinal) ? id[6..] : "", out var local) ? local : -1;
+            }
             SaveSettings();
         };
         line.Outputs.SelectionChanged += (_, _) =>
@@ -292,13 +364,20 @@ public sealed class TalkbackWindow : Window
         line.Volume.ValueChanged += (_, _) =>
         {
             line.Settings.Volume = line.Volume.Value;
-            if (_activeLine == index && line.Settings.Microphone >= 0)
-                MicrophoneFeed.Get(line.Settings.Microphone).SetVolume(line.Volume.Value);
+            if (_activeLine == index && LocalMicIndex(line.Settings) is var localMic && localMic >= 0)
+                MicrophoneFeed.Get(localMic).SetVolume(line.Volume.Value);
+            if (_activeLine == index) _remoteMicTalk?.SetVolume(line.Volume.Value);
             SaveSettings();
         };
 
-        // Push to talk: down holds the microphone open, up releases it. Dragging off the button
-        // while talking is normal on a touch surface, so mouse leave is not a release.
+        // Lock is a latch: turn it on to keep the line open with no button held, turn it off to
+        // end the line. The line's bypass button decides whether talking mutes the programme mix.
+        line.Lock.Click += (_, _) => ToggleLock(line);
+        line.Bypass.Click += (_, _) => ToggleBypass(line);
+
+        // Push to talk: down holds the microphone open, up releases it. A locked line stays open.
+        // Dragging off the button while talking is normal on a touch surface, so mouse leave is
+        // not a release.
         line.Talk.PreviewMouseLeftButtonDown += (_, e) =>
         {
             StartTalk(index);
@@ -307,11 +386,11 @@ public sealed class TalkbackWindow : Window
         };
         line.Talk.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            EndTalk();
+            ReleaseTalk();
             line.Talk.ReleaseMouseCapture();
             e.Handled = true;
         };
-        line.Talk.LostMouseCapture += (_, _) => EndTalk();
+        line.Talk.LostMouseCapture += (_, _) => ReleaseTalk();
     }
 
     StackPanel Row(string text, FrameworkElement field)
@@ -335,24 +414,67 @@ public sealed class TalkbackWindow : Window
         return label;
     }
 
+    string DeviceSignature()
+    {
+        var localMics = string.Join("|", MicrophoneFeed.NamedDevices().Select(device => $"{device.Index}:{device.Name}"));
+        var localOuts = string.Join("|", AudioRouter.Devices().Select(device => $"{device.Id}:{device.Name}"));
+        var peers = string.Join("|", TalkbackSharing.LoadPeers().Select(peer =>
+            $"{peer.NodeId}:{peer.Machine}:{peer.Address}:{peer.Port}:"
+            + string.Join(",", peer.Capture.Select(device => $"c{device.Id}:{device.Name}")) + ":"
+            + string.Join(",", peer.Render.Select(device => $"r{device.Id}:{device.Name}"))));
+        return localMics + "||" + localOuts + "||" + peers;
+    }
+
+    void RefreshDevicesIfChanged()
+    {
+        if (IsTalking || _lines.Any(line => line.Microphones.IsDropDownOpen || line.Outputs.IsDropDownOpen)) return;
+        if (string.Equals(DeviceSignature(), _deviceSignature, StringComparison.Ordinal)) return;
+        FillDevices();
+    }
+
     void FillDevices()
     {
         var microphones = MicrophoneFeed.NamedDevices().ToList();
         var outputs = AudioRouter.Devices().ToList();
+        var peers = TalkbackSharing.LoadPeers()
+            .Where(peer => !string.IsNullOrWhiteSpace(peer.Address) && peer.Port > 0)
+            .OrderBy(peer => peer.Machine, StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.NodeId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _deviceSignature = DeviceSignature();
 
         foreach (var line in _lines)
         {
             line.Microphones.Items.Clear();
+            line.MicrophoneIds.Clear();
             foreach (var device in microphones)
+            {
                 // A device with no readable name is shown by its position, never by the record's
                 // printed form, which read "MicrophoneDevice { Index = 0, Name = ... }".
+                line.MicrophoneIds.Add($"local:{device.Index}");
                 line.Microphones.Items.Add(string.IsNullOrWhiteSpace(device.Name)
                     ? $"Microphone {device.Index + 1}"
                     : device.Name);
-            var chosen = line.Settings.Microphone >= 0 && line.Settings.Microphone < line.Microphones.Items.Count
-                ? line.Settings.Microphone
-                : line.Microphones.Items.Count > 0 ? 0 : -1;
+            }
+            // Microphones on other machines: a Work Together peer or node publishes its capture
+            // devices with its exchange/health. The talk line streams that microphone over HTTP.
+            foreach (var peer in peers)
+                foreach (var device in peer.Capture)
+                {
+                    line.MicrophoneIds.Add($"peer:{peer.NodeId}:mic:{device.Id}");
+                    line.Microphones.Items.Add($"{peer.Machine} · {device.Name} (other machine)");
+                }
+            var wantedMic = (line.Settings.MicrophoneId ?? "").Trim();
+            if (wantedMic.Length == 0 && line.Settings.Microphone >= 0) wantedMic = $"local:{line.Settings.Microphone}";
+            var chosen = line.MicrophoneIds.IndexOf(wantedMic);
+            if (chosen < 0) chosen = line.MicrophoneIds.FindIndex(id => id == "local:0");
+            if (chosen < 0 && line.MicrophoneIds.Count > 0) chosen = 0;
             line.Microphones.SelectedIndex = chosen;
+            if (chosen >= 0 && chosen < line.MicrophoneIds.Count)
+            {
+                line.Settings.MicrophoneId = line.MicrophoneIds[chosen];
+                line.Settings.Microphone = int.TryParse(line.Settings.MicrophoneId.StartsWith("local:", StringComparison.Ordinal)
+                    ? line.Settings.MicrophoneId[6..] : "", out var localMic) ? localMic : -1;
+            }
 
             line.Outputs.Items.Clear();
             line.OutputIds.Clear();
@@ -361,9 +483,9 @@ public sealed class TalkbackWindow : Window
                 line.OutputIds.Add(device.Id);
                 line.Outputs.Items.Add(string.IsNullOrWhiteSpace(device.Name) ? "Speaker" : device.Name);
             }
-            // Other machines on the network, from the console's latest health poll: a speaker or
-            // headphone on the far machine is a valid talkback target exactly like a local one.
-            foreach (var peer in LoadPeers())
+            // Other machines on the network: a speaker or headphone on the far machine is a valid
+            // talkback target exactly like a local one.
+            foreach (var peer in peers)
                 foreach (var device in peer.Render)
                 {
                     line.OutputIds.Add($"peer:{peer.NodeId}:{device.Id}");
@@ -374,84 +496,234 @@ public sealed class TalkbackWindow : Window
             line.Outputs.SelectedIndex = saved >= 0 ? saved : line.Outputs.Items.Count > 0 ? 0 : -1;
 
             line.Volume.Value = Math.Clamp(line.Settings.Volume, 0, 1);
-            line.Status.Text = line.Microphones.Items.Count == 0
-                ? "No microphone found. Connect one, then reopen this window."
-                : "Ready.";
+            if (!IsTalking || _activeLine != line.Number)
+                line.Status.Text = line.Microphones.Items.Count == 0
+                    ? "No microphone found. Connect one, or check the other machine is online."
+                    : "Ready.";
+            RefreshLineButtons(line);
         }
 
-        if (microphones.Count == 0)
-            _hint.Text = "No microphone found. Connect one, then reopen this window.";
+        _hint.Text = microphones.Count == 0 && peers.All(peer => peer.Capture.Count == 0)
+            ? "No microphone found. Connect one or open Work Together with a peer, then refresh devices."
+            : "Three lines. Hold a line's button, or use LOCK to keep a line open without holding. "
+              + "BYPASS MIX ON mutes the programme mix while talking; OFF keeps it audible. "
+              + "Microphones and headsets on other Work Together machines are listed too.";
     }
 
-    /// <summary>Opens one line's microphone to its speaker and bypasses the programme mix.</summary>
+    static int LocalMicIndex(LineSettings settings)
+    {
+        var id = (settings.MicrophoneId ?? "").Trim();
+        if (id.StartsWith("local:", StringComparison.Ordinal) && int.TryParse(id[6..], out var index)) return index;
+        return id.Length == 0 ? settings.Microphone : -1;
+    }
+
+    void RefreshLineButtons(Line line)
+    {
+        var lineNumber = line.Number + 1;
+        var talking = _activeLine == line.Number;
+        line.Talk.Content = talking
+            ? (line.Locked ? $"LOCKED ON · LINE {lineNumber} · TURN LOCK OFF TO END" : $"TALKING · LINE {lineNumber} · RELEASE TO RETURN")
+            : $"HOLD TO TALK · LINE {lineNumber}";
+        line.Talk.SetResourceReference(Control.BackgroundProperty, talking ? "Accent" : "OperatorSurfaceBrush");
+        line.Lock.Content = line.Locked ? "LOCK · ON" : "LOCK · OFF";
+        line.Lock.SetResourceReference(Control.BackgroundProperty, line.Locked ? "Accent" : "OperatorSurfaceBrush");
+        line.Bypass.Content = line.Settings.BypassProgramMix ? "BYPASS MIX · ON" : "BYPASS MIX · OFF";
+        line.Bypass.SetResourceReference(Control.BackgroundProperty, line.Settings.BypassProgramMix ? "Accent" : "OperatorSurfaceBrush");
+    }
+
+    void ToggleLock(Line line)
+    {
+        if (line.Locked)
+        {
+            line.Locked = false;
+            if (_activeLine == line.Number) EndTalk();
+            else RefreshLineButtons(line);
+            return;
+        }
+        line.Locked = true;
+        if (_activeLine == line.Number)
+        {
+            ApplyMixBypass(line.Settings.BypassProgramMix);
+            RefreshLineButtons(line);
+            return;
+        }
+        StartTalk(line.Number);
+        if (_activeLine != line.Number)
+        {
+            line.Locked = false;
+            RefreshLineButtons(line);
+        }
+    }
+
+    void ToggleBypass(Line line)
+    {
+        line.Settings.BypassProgramMix = !line.Settings.BypassProgramMix;
+        SaveSettings();
+        RefreshLineButtons(line);
+        if (_activeLine == line.Number)
+        {
+            ApplyMixBypass(line.Settings.BypassProgramMix);
+            line.Status.Text = line.Settings.BypassProgramMix
+                ? "Talking · programme mix bypassed."
+                : "Talking · programme mix stays on.";
+        }
+        else
+        {
+            line.Status.Text = line.Settings.BypassProgramMix
+                ? "Ready. Talking will bypass the programme mix."
+                : "Ready. Talking will keep the programme mix on.";
+        }
+    }
+
+    void ApplyMixBypass(bool bypass) =>
+        SystemAudioTap.Duck = bypass ? 0f : 1f;
+
+    void FailTalk(Line target, string message)
+    {
+        target.Status.Text = message;
+        target.Locked = false;
+        SystemAudioTap.Duck = 1f;
+        RefreshLineButtons(target);
+    }
+
+    /// <summary>Opens one line's microphone to its speaker or headset, local or on another machine.</summary>
     public void StartTalk(int line)
     {
         if (GetLine(line) is not { } target) return;
-        if (_activeLine == line) return;
+        if (_activeLine == line) { RefreshLineButtons(target); return; }
         EndTalk();
-        if (target.Settings.Microphone < 0) { target.Status.Text = "Choose a microphone first."; return; }
+        var micId = (target.Settings.MicrophoneId ?? "").Trim();
+        if (micId.Length == 0 && target.Settings.Microphone >= 0) micId = $"local:{target.Settings.Microphone}";
+        if (micId.Length == 0) { FailTalk(target, "Choose a microphone first."); return; }
         var chosen = target.Settings.Output ?? "";
         var talkingTo = target.Outputs.SelectedIndex >= 0 && target.Outputs.SelectedIndex < target.Outputs.Items.Count
             ? target.Outputs.Items[target.Outputs.SelectedIndex] as string
             : null;
-        if (chosen.StartsWith("peer:", StringComparison.Ordinal))
+        if (micId.StartsWith("peer:", StringComparison.Ordinal))
         {
-            // A speaker on another machine. The voice travels as raw PCM to that machine, which
-            // plays it on the named device; nothing is written to disk on either side.
-            var bits = chosen.Split(':', 3);
-            var peer = bits.Length == 3 ? LoadPeers().FirstOrDefault(p => p.NodeId == bits[1]) : null;
-            if (peer is null || string.IsNullOrWhiteSpace(peer.Address))
+            // A microphone on another machine. Its PCM comes over HTTP and plays on the chosen
+            // local headset/speaker, or is sent on to another peer's headset.
+            var micBits = micId.Split(':', 4);
+            var sourcePeer = micBits.Length == 4 && micBits[2].Equals("mic", StringComparison.Ordinal)
+                ? TalkbackSharing.LoadPeers().FirstOrDefault(p => p.NodeId == micBits[1]) : null;
+            if (sourcePeer is null || string.IsNullOrWhiteSpace(sourcePeer.Address) || sourcePeer.Port <= 0
+                || !int.TryParse(micBits![3], out var remoteMic) || remoteMic < 0)
             {
-                target.Status.Text = "That machine is not on the network now. Refresh devices.";
+                FailTalk(target, "That microphone's machine is not on the network now. Refresh devices.");
                 return;
             }
-            _peerTalk?.Dispose();
-            _peerTalk = new PeerTalk();
-            _peerTalk.Start(peer.Address, peer.Port, bits[2], target.Settings.Microphone, target.Volume.Value);
-            if (_peerTalk.Error is { Length: > 0 } peerError)
+            string? localOutput = null, targetAddress = null, targetRender = null;
+            var targetPort = 0;
+            if (chosen.StartsWith("peer:", StringComparison.Ordinal))
             {
-                target.Status.Text = peerError;
-                _peerTalk.Dispose();
-                _peerTalk = null;
-                SystemAudioTap.Duck = 1f;
+                var outBits = chosen.Split(':', 3);
+                var targetPeer = outBits.Length == 3 ? TalkbackSharing.LoadPeers().FirstOrDefault(p => p.NodeId == outBits[1]) : null;
+                if (targetPeer is null || string.IsNullOrWhiteSpace(targetPeer.Address) || targetPeer.Port <= 0)
+                {
+                    FailTalk(target, "That machine's headset is not on the network now. Refresh devices.");
+                    return;
+                }
+                targetAddress = targetPeer.Address; targetPort = targetPeer.Port; targetRender = outBits[2];
+            }
+            else localOutput = chosen;
+            var remote = new PeerMicTalk();
+            remote.Failed += message =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!ReferenceEquals(_remoteMicTalk, remote) || _activeLine != line) return;
+                    EndTalk();
+                    if (GetLine(line) is { } failedLine) failedLine.Status.Text = message;
+                }));
+            };
+            if (!remote.Start(sourcePeer.Address, sourcePeer.Port, remoteMic, localOutput,
+                    targetAddress, targetPort, targetRender, target.Volume.Value, out var startError))
+            {
+                remote.Dispose();
+                FailTalk(target, startError);
                 return;
+            }
+            _remoteMicTalk?.Dispose();
+            _remoteMicTalk = remote;
+        }
+        else if (micId.StartsWith("local:", StringComparison.Ordinal) && int.TryParse(micId[6..], out var micIndex) && micIndex >= 0)
+        {
+            if (chosen.StartsWith("peer:", StringComparison.Ordinal))
+            {
+                // A speaker on another machine. The voice travels as raw PCM to that machine, which
+                // plays it on the named device; nothing is written to disk on either side.
+                var bits = chosen.Split(':', 3);
+                var peer = bits.Length == 3 ? TalkbackSharing.LoadPeers().FirstOrDefault(p => p.NodeId == bits[1]) : null;
+                if (peer is null || string.IsNullOrWhiteSpace(peer.Address) || peer.Port <= 0)
+                {
+                    FailTalk(target, "That machine is not on the network now. Refresh devices.");
+                    return;
+                }
+                _peerTalk?.Dispose();
+                _peerTalk = new PeerTalk();
+                _peerTalk.Start(peer.Address, peer.Port, bits[2], micIndex, target.Volume.Value);
+                if (_peerTalk.Error is { Length: > 0 } peerError)
+                {
+                    var message = peerError;
+                    _peerTalk.Dispose();
+                    _peerTalk = null;
+                    FailTalk(target, message);
+                    return;
+                }
+            }
+            else
+            {
+                var feed = MicrophoneFeed.Get(micIndex);
+                feed.SetVolume(target.Volume.Value);
+                feed.Start(chosen);
+                if (feed.Error is { Length: > 0 } error)
+                {
+                    var message = error;
+                    FailTalk(target, message);
+                    return;
+                }
             }
         }
         else
         {
-            var feed = MicrophoneFeed.Get(target.Settings.Microphone);
-            feed.SetVolume(target.Volume.Value);
-            feed.Start(target.Settings.Output);
-            if (feed.Error is { Length: > 0 } error)
-            {
-                target.Status.Text = error;
-                SystemAudioTap.Duck = 1f;
-                return;
-            }
+            FailTalk(target, "Choose a microphone first.");
+            return;
         }
         _activeLine = line;
-        // The operator is heard in the room instead of the programme. Nothing else is touched, so
-        // the audience never sees a change and the mix returns with no ramp to undo.
-        SystemAudioTap.Duck = 0f;
-        target.Talk.Content = $"TALKING · LINE {line + 1} · RELEASE TO RETURN";
-        target.Talk.SetResourceReference(Control.BackgroundProperty, "Accent");
-        target.Status.Text = $"Talking to {talkingTo ?? "the default speaker"}.";
+        // The operator is heard in the room instead of the programme unless the line is set to
+        // leave the programme mix on. Nothing else is touched, so the mix returns on release.
+        ApplyMixBypass(target.Settings.BypassProgramMix);
+        target.Status.Text = $"Talking to {talkingTo ?? "the default speaker"}" + (target.Settings.BypassProgramMix
+            ? " · programme mix bypassed."
+            : " · programme mix stays on.");
+        RefreshLineButtons(target);
     }
 
-    /// <summary>Closes the open line and restores the programme mix immediately.</summary>
+    /// <summary>Closes the open line, clears its lock and restores the programme mix immediately.</summary>
     public void EndTalk()
     {
         SystemAudioTap.Duck = 1f;
-        if (_activeLine < 0) return;
+        if (_activeLine < 0)
+        {
+            foreach (var idle in _lines.Where(item => item.Locked))
+            {
+                idle.Locked = false;
+                RefreshLineButtons(idle);
+            }
+            return;
+        }
         var line = _activeLine;
         _activeLine = -1;
-        if (GetLine(line) is not { } target) return;
+        _remoteMicTalk?.Dispose();
+        _remoteMicTalk = null;
         _peerTalk?.Dispose();
         _peerTalk = null;
-        if (target.Settings.Microphone >= 0) MicrophoneFeed.Get(target.Settings.Microphone).Stop();
-        target.Talk.Content = $"HOLD TO TALK · LINE {line + 1}";
-        target.Talk.SetResourceReference(Control.BackgroundProperty, "OperatorSurfaceBrush");
+        if (GetLine(line) is not { } target) return;
+        var localMic = LocalMicIndex(target.Settings);
+        if (localMic >= 0) MicrophoneFeed.Get(localMic).Stop();
+        target.Locked = false;
         target.Status.Text = "Programme back on air.";
+        RefreshLineButtons(target);
         if (_pendingSharedJson is { Length: > 0 } pending)
         {
             _pendingSharedJson = null;
@@ -664,8 +936,10 @@ public sealed class TalkbackWindow : Window
         return new LineSettings
         {
             Microphone = line?.Microphone ?? -1,
+            MicrophoneId = (line?.MicrophoneId ?? "").Trim(),
             Output = line?.Output,
-            Volume = Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1)
+            Volume = Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1),
+            BypassProgramMix = line?.BypassProgramMix ?? true
         };
     }
 
@@ -838,26 +1112,6 @@ public sealed class TalkbackWindow : Window
         SaveSettings();
     }
 
-    /// <summary>Talkback sent to another machine, so the window can close it on release.</summary>
-    PeerTalk? _peerTalk;
-
-    /// <summary>
-    /// Every machine's speakers and headphones the console has heard from. NodeService writes
-    /// this file on each health poll, so the window needs no direct handle on the transport.
-    /// </summary>
-    static IReadOnlyList<TalkbackDeviceShare> LoadPeers()
-    {
-        try
-        {
-            var folder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScorePlus");
-            var file = Path.Combine(folder, "talkback-peers.json");
-            if (!File.Exists(file)) return [];
-            return JsonSerializer.Deserialize<List<TalkbackDeviceShare>>(File.ReadAllText(file),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
-        }
-        catch { return []; }
-    }
 }
 
 /// <summary>
@@ -870,12 +1124,77 @@ public sealed class TalkbackWindow : Window
 public static class TalkbackSharing
 {
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PeerSession> Sessions = new();
+    static readonly object DirectoryGate = new();
+    static readonly object ShareGate = new();
+    static string _endpointNodeId = "console";
+    static string _endpointMachine = Environment.MachineName;
+    static int _endpointPort;
+    static TalkbackDeviceShare? _cachedLocalShare;
+    static DateTime _cachedAt = DateTime.MinValue;
+    static string _cachedKey = "";
+
+    /// <summary>The current Work Together shared token, used on peer talkback requests.</summary>
+    public static string WorkTogetherToken { get; set; } = "";
 
     sealed class PeerSession
     {
         public required NAudio.Wave.BufferedWaveProvider Buffer { get; init; }
         public required NAudio.Wave.IWavePlayer Output { get; init; }
         public DateTime Last { get; set; } = DateTime.UtcNow;
+    }
+
+    static string PeersPath => AppPaths.Combine("talkback-peers.json");
+
+    static string LocalAddress()
+    {
+        try
+        {
+            using var socket = new System.Net.Sockets.Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.Connect("8.8.8.8", 65530);
+            if (socket.LocalEndPoint is IPEndPoint endPoint) return endPoint.Address.ToString();
+        }
+        catch { }
+        try
+        {
+            var host = Dns.GetHostAddresses(Dns.GetHostName());
+            return host.FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)?.ToString() ?? "127.0.0.1";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>Work Together registers its listening port here so peer machines and nodes can reach this machine.</summary>
+    public static void RegisterLocalEndpoint(string? nodeId, string? machine, int port)
+    {
+        lock (ShareGate)
+        {
+            _endpointNodeId = string.IsNullOrWhiteSpace(nodeId) ? "console" : nodeId.Trim();
+            _endpointMachine = string.IsNullOrWhiteSpace(machine) ? Environment.MachineName : machine.Trim();
+            _endpointPort = port is > 0 and <= 65535 ? port : 0;
+            _cachedLocalShare = null;
+        }
+    }
+
+    /// <summary>The share for this machine, using the port last registered by Work Together or Node mode.
+    /// Device enumeration is cached briefly so the 500 ms Work Together exchange does not poll audio COM.</summary>
+    public static TalkbackDeviceShare LocalRegistered()
+    {
+        lock (ShareGate)
+        {
+            var key = $"{_endpointNodeId}|{_endpointMachine}|{_endpointPort}";
+            if (_cachedLocalShare is not null && _cachedKey == key
+                && (DateTime.UtcNow - _cachedAt).TotalSeconds < 1) return _cachedLocalShare;
+            _cachedLocalShare = Local(_endpointNodeId, _endpointMachine, _endpointPort);
+            _cachedKey = key;
+            _cachedAt = DateTime.UtcNow;
+            return _cachedLocalShare;
+        }
+    }
+
+    public static string HostForUrl(string? address)
+    {
+        var clean = (address ?? "").Trim().TrimEnd('/');
+        if (clean.Contains(':', StringComparison.Ordinal) && !clean.StartsWith('[')) clean = $"[{clean}]";
+        return clean;
     }
 
     /// <summary>This machine's endpoints. Read fresh each time, so a late headset shows up.</summary>
@@ -895,10 +1214,145 @@ public static class TalkbackSharing
                 capture.Add(new TalkbackDevice(device.Index.ToString(), string.IsNullOrWhiteSpace(device.Name) ? $"Microphone {device.Index + 1}" : device.Name, "microphone"));
         }
         catch { }
-        return new TalkbackDeviceShare { NodeId = nodeId, Machine = machine, Render = render, Capture = capture, Port = port };
+        return new TalkbackDeviceShare
+        {
+            NodeId = nodeId, Machine = machine, Render = render, Capture = capture,
+            Address = LocalAddress(), Port = port is > 0 and <= 65535 ? port : 0
+        };
     }
 
     public static string AsJson(this TalkbackDeviceShare share) => JsonSerializer.Serialize(share);
+
+    static List<TalkbackDeviceShare> ReadPeersUnlocked()
+    {
+        try
+        {
+            if (!File.Exists(PeersPath)) return [];
+            var list = JsonSerializer.Deserialize<List<TalkbackDeviceShare>>(File.ReadAllText(PeersPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return list?.Where(peer => peer is not null).ToList() ?? [];
+        }
+        catch { return []; }
+    }
+
+    static void WritePeersUnlocked(List<TalkbackDeviceShare> peers)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PeersPath)!);
+            var temp = PeersPath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(peers,
+                new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull }));
+            File.Move(temp, PeersPath, true);
+        }
+        catch { /* a read-only profile must not stop talkback on this machine */ }
+    }
+
+    /// <summary>Every other machine's endpoints we have heard from, from Work Together exchanges and node health.</summary>
+    public static IReadOnlyList<TalkbackDeviceShare> LoadPeers()
+    {
+        lock (DirectoryGate)
+        {
+            return ReadPeersUnlocked()
+                .Where(peer => !string.IsNullOrWhiteSpace(peer.Address) && peer.Port > 0)
+                .OrderBy(peer => peer.Machine, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(peer => peer.NodeId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+    }
+
+    static TalkbackDeviceShare CleanPeer(TalkbackDeviceShare peer)
+    {
+        static List<TalkbackDevice> CleanDevices(List<TalkbackDevice>? devices)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<TalkbackDevice>();
+            foreach (var device in devices ?? [])
+            {
+                if (device is null || string.IsNullOrWhiteSpace(device.Id)) continue;
+                var id = device.Id.Trim();
+                if (!seen.Add(id)) continue;
+                result.Add(new TalkbackDevice(id,
+                    string.IsNullOrWhiteSpace(device.Name) ? "Device" : device.Name.Trim(),
+                    string.IsNullOrWhiteSpace(device.Kind) ? "audio" : device.Kind.Trim()));
+                if (result.Count >= 64) break;
+            }
+            return result;
+        }
+        return peer with
+        {
+            NodeId = (peer.NodeId ?? "").Trim(),
+            Machine = (peer.Machine ?? "").Trim(),
+            Address = (peer.Address ?? "").Trim(),
+            Port = peer.Port is > 0 and <= 65535 ? peer.Port : 0,
+            Render = CleanDevices(peer.Render),
+            Capture = CleanDevices(peer.Capture)
+        };
+    }
+
+    /// <summary>Adds or updates one machine's share in talkback-peers.json. Invalid or unreachable
+    /// shares (no address or port) are ignored so the dropdown never lists a dead target.</summary>
+    public static void RecordPeer(TalkbackDeviceShare? peer)
+    {
+        if (peer is null) return;
+        var clean = CleanPeer(peer);
+        if (clean.NodeId.Length == 0 || clean.Address.Length == 0 || clean.Port <= 0) return;
+        lock (DirectoryGate)
+        {
+            var peers = ReadPeersUnlocked();
+            var index = peers.FindIndex(existing => string.Equals(existing.NodeId, clean.NodeId, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                if (SamePeer(peers[index], clean)) return;
+                peers[index] = clean;
+            }
+            else peers.Add(clean);
+            WritePeersUnlocked(peers.TakeLast(32).ToList());
+        }
+    }
+
+    static bool SamePeer(TalkbackDeviceShare left, TalkbackDeviceShare right) =>
+        string.Equals(left.Machine, right.Machine, StringComparison.Ordinal)
+        && string.Equals(left.Address, right.Address, StringComparison.Ordinal)
+        && left.Port == right.Port
+        && (left.Render ?? []).SequenceEqual(right.Render ?? [])
+        && (left.Capture ?? []).SequenceEqual(right.Capture ?? []);
+
+    /// <summary>Parses a peer's TalkbackDevices JSON and records it with fallback identity and address.</summary>
+    public static TalkbackDeviceShare? RecordPeerJson(string? json, string? fallbackNodeId, string? fallbackMachine,
+        string? fallbackAddress, int fallbackPort)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        TalkbackDeviceShare? share;
+        try
+        {
+            share = JsonSerializer.Deserialize<TalkbackDeviceShare>(json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch { return null; }
+        if (share is null) return null;
+        var clean = CleanPeer(share with
+        {
+            NodeId = string.IsNullOrWhiteSpace(share.NodeId) ? fallbackNodeId ?? "" : share.NodeId,
+            Machine = string.IsNullOrWhiteSpace(share.Machine) ? fallbackMachine ?? "" : share.Machine,
+            Address = !string.IsNullOrWhiteSpace(fallbackAddress) ? fallbackAddress! : share.Address,
+            Port = share.Port > 0 ? share.Port : fallbackPort
+        });
+        RecordPeer(clean);
+        return clean;
+    }
+
+    public static bool IsMicrophoneIndex(int index)
+    {
+        try { return index >= 0 && index < NAudio.Wave.WaveInEvent.DeviceCount; }
+        catch { return false; }
+    }
+
+    static void AddTokenHeader(HttpRequestMessage request)
+    {
+        var token = WorkTogetherToken;
+        if (!string.IsNullOrWhiteSpace(token)) request.Headers.TryAddWithoutValidation("X-ScorePlus-Token", token);
+    }
 
     /// <summary>Plays a talkback chunk on one speaker. A session keeps one player open, so the
     /// sound is continuous instead of a new device open per packet.</summary>
@@ -910,10 +1364,15 @@ public static class TalkbackSharing
             if (!Sessions.TryGetValue(session, out var state))
             {
                 NAudio.CoreAudioApi.MMDevice? device = null;
-                try {
-                    using var enumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator();
-                    device = enumerator.GetDevice(deviceId);
-                } catch { }
+                if (!string.IsNullOrWhiteSpace(deviceId))
+                {
+                    try
+                    {
+                        using var enumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+                        device = enumerator.GetDevice(deviceId);
+                    }
+                    catch { }
+                }
                 NAudio.Wave.IWavePlayer output = device is null
                     ? new NAudio.Wave.WaveOutEvent()
                     : new NAudio.Wave.WasapiOut(device, NAudio.CoreAudioApi.AudioClientShareMode.Shared, false, 60);
@@ -927,13 +1386,20 @@ public static class TalkbackSharing
                 output.Play();
                 state = new PeerSession { Buffer = buffer, Output = output };
                 Sessions[session] = state;
-                Sweep();
             }
             state.Last = DateTime.UtcNow;
             state.Buffer.AddSamples(pcm, 0, count);
+            Sweep();
             return true;
         }
         catch { return false; }
+    }
+
+    /// <summary>Closes one playback session immediately when its talk line ends.</summary>
+    public static void StopPlayback(string session)
+    {
+        if (!Sessions.TryRemove(session, out var state)) return;
+        try { state.Output.Stop(); state.Output.Dispose(); } catch { }
     }
 
     /// <summary>Stops a session that has gone quiet for four seconds, so a dropped link releases
@@ -945,6 +1411,72 @@ public static class TalkbackSharing
             if (DateTime.UtcNow - pair.Value.Last < TimeSpan.FromSeconds(4)) continue;
             if (!Sessions.TryRemove(pair.Key, out var state)) continue;
             try { state.Output.Stop(); state.Output.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>Streams one capture device as raw 48 kHz / 16-bit / mono PCM over HTTP until the
+    /// client disconnects or the token is cancelled. The capture device is always released on exit.</summary>
+    public static async Task StreamMicrophoneHttpAsync(Stream stream, int deviceIndex, CancellationToken token)
+    {
+        async Task Reply(int code, string reason, string text)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+            try { await stream.WriteAsync(head, token).ConfigureAwait(false); await stream.WriteAsync(bytes, token).ConfigureAwait(false); await stream.FlushAsync(token).ConfigureAwait(false); } catch { }
+        }
+        if (!IsMicrophoneIndex(deviceIndex))
+        {
+            await Reply(404, "Not Found", "{\"error\":\"microphone not found\"}").ConfigureAwait(false);
+            return;
+        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var wave = new NAudio.Wave.WaveInEvent
+        {
+            DeviceNumber = deviceIndex,
+            WaveFormat = new NAudio.Wave.WaveFormat(48000, 16, 1),
+            BufferMilliseconds = 60,
+            NumberOfBuffers = 3
+        };
+        var channel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(12)
+        {
+            SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest
+        });
+        void OnData(object? sender, NAudio.Wave.WaveInEventArgs e)
+        {
+            if (e.BytesRecorded <= 0) return;
+            var pcm = new byte[e.BytesRecorded];
+            Array.Copy(e.Buffer, pcm, e.BytesRecorded);
+            channel.Writer.TryWrite(pcm);
+        }
+        wave.DataAvailable += OnData;
+        wave.RecordingStopped += (_, _) => channel.Writer.TryComplete();
+        try { wave.StartRecording(); }
+        catch (Exception ex)
+        {
+            await Reply(503, "Service Unavailable", JsonSerializer.Serialize(new { error = ex.Message })).ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            var header = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                + "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(header, linked.Token).ConfigureAwait(false);
+            await stream.FlushAsync(linked.Token).ConfigureAwait(false);
+            while (await channel.Reader.WaitToReadAsync(linked.Token).ConfigureAwait(false))
+            {
+                while (channel.Reader.TryRead(out var pcm))
+                {
+                    await stream.WriteAsync(pcm, linked.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(linked.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch { /* the client closed the line or the show is stopping */ }
+        finally
+        {
+            linked.Cancel();
+            try { wave.DataAvailable -= OnData; } catch { }
+            try { wave.StopRecording(); } catch { }
         }
     }
 }
@@ -965,7 +1497,7 @@ sealed class PeerTalk : IDisposable
 
     public void Start(string address, int port, string deviceId, int microphone, double volume)
     {
-        _url = $"http://{address.Trim().TrimEnd('/')}:{port}/talkback?session={_session}&device={Uri.EscapeDataString(deviceId)}";
+        _url = $"http://{TalkbackSharing.HostForUrl(address)}:{port}/talkback?session={_session}&device={Uri.EscapeDataString(deviceId)}";
         try
         {
             var level = Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1);
@@ -1000,9 +1532,12 @@ sealed class PeerTalk : IDisposable
         await _one.WaitAsync().ConfigureAwait(false);
         try
         {
-            using var body = new System.Net.Http.ByteArrayContent(pcm);
-            body.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
-            using var response = await _http.PostAsync(_url, body).ConfigureAwait(false);
+            using var request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, _url);
+            request.Content = new System.Net.Http.ByteArrayContent(pcm);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            var token = TalkbackSharing.WorkTogetherToken;
+            if (!string.IsNullOrWhiteSpace(token)) request.Headers.TryAddWithoutValidation("X-ScorePlus-Token", token);
+            using var response = await _http.SendAsync(request).ConfigureAwait(false);
         }
         catch { /* a lost peer must not stop the operator's own talkback */ }
         finally { _one.Release(); }
@@ -1016,4 +1551,136 @@ sealed class PeerTalk : IDisposable
     }
 
     public void Dispose() { Stop(); _http.Dispose(); _one.Dispose(); }
+}
+
+/// <summary>
+/// Talkback whose microphone is on another machine: the peer's microphone streams raw PCM over
+/// HTTP and this machine plays it on a local headset/speaker, or forwards it to a third machine's
+/// speaker. Volume is applied locally before playing.
+/// </summary>
+sealed class PeerMicTalk : IDisposable
+{
+    readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    readonly HttpClient _post = new() { Timeout = TimeSpan.FromSeconds(4) };
+    readonly SemaphoreSlim _one = new(1, 1);
+    readonly CancellationTokenSource _stop = new();
+    readonly string _session = Guid.NewGuid().ToString("N");
+    Task? _pump;
+    string _urlMic = "";
+    string? _postUrl;
+    string _localDeviceId = "";
+    double _volume = 1;
+    bool _disposed;
+    public string? Error { get; private set; }
+    public event Action<string>? Failed;
+
+    public bool Start(string sourceAddress, int sourcePort, int microphone, string? localOutput,
+        string? targetAddress, int targetPort, string? targetRender, double volume, out string error)
+    {
+        error = "";
+        if (microphone < 0)
+        {
+            error = "Choose a microphone on the other machine.";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(sourceAddress) || sourcePort <= 0)
+        {
+            error = "That microphone's machine is not on the network now. Refresh devices.";
+            return false;
+        }
+        _urlMic = $"http://{TalkbackSharing.HostForUrl(sourceAddress)}:{sourcePort}/talkback/mic?device={microphone}";
+        _localDeviceId = localOutput ?? "";
+        if (!string.IsNullOrWhiteSpace(targetAddress) && targetPort > 0 && !string.IsNullOrWhiteSpace(targetRender))
+            _postUrl = $"http://{TalkbackSharing.HostForUrl(targetAddress)}:{targetPort}/talkback?session={_session}&device={Uri.EscapeDataString(targetRender)}";
+        _volume = Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1);
+        _pump = Task.Run(() => PumpAsync(_stop.Token));
+        return true;
+    }
+
+    public void SetVolume(double volume) => Volatile.Write(ref _volume,
+        Math.Clamp(double.IsFinite(volume) ? volume : 1, 0, 1));
+
+    void Notify(string message)
+    {
+        Error = message;
+        try { Failed?.Invoke(message); } catch { }
+    }
+
+    static byte[] Scale(byte[] source, int count, double level)
+    {
+        var pcm = new byte[count];
+        if (level >= 0.999)
+        {
+            Array.Copy(source, pcm, count);
+            return pcm;
+        }
+        for (var index = 0; index + 1 < count; index += 2)
+        {
+            var sample = (short)(BitConverter.ToInt16(source, index) * level);
+            pcm[index] = (byte)(sample & 0xFF);
+            pcm[index + 1] = (byte)((sample >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
+    async Task PumpAsync(CancellationToken token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, _urlMic);
+            var shared = TalkbackSharing.WorkTogetherToken;
+            if (!string.IsNullOrWhiteSpace(shared)) request.Headers.TryAddWithoutValidation("X-ScorePlus-Token", shared);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                Notify(response.StatusCode == HttpStatusCode.NotFound
+                    ? "That microphone is not available on the other machine."
+                    : $"The microphone on the other machine refused the line (HTTP {(int)response.StatusCode}).");
+                return;
+            }
+            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            var buffer = new byte[3840];
+            while (!token.IsCancellationRequested)
+            {
+                var read = await stream.ReadAsync(buffer, token).ConfigureAwait(false);
+                if (read <= 0) break;
+                var pcm = Scale(buffer, read, Volatile.Read(ref _volume));
+                if (_postUrl is not null) await ForwardAsync(pcm, token).ConfigureAwait(false);
+                else TalkbackSharing.PlayOnDevice("peermic:" + _session, _localDeviceId, pcm, pcm.Length);
+            }
+            if (!token.IsCancellationRequested) Notify("The microphone on the other machine stopped sending sound.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested) Notify("Could not hear the microphone on the other machine: " + ex.Message);
+        }
+    }
+
+    async Task ForwardAsync(byte[] pcm, CancellationToken token)
+    {
+        await _one.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, _postUrl);
+            request.Content = new ByteArrayContent(pcm);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            var shared = TalkbackSharing.WorkTogetherToken;
+            if (!string.IsNullOrWhiteSpace(shared)) request.Headers.TryAddWithoutValidation("X-ScorePlus-Token", shared);
+            using var response = await _post.SendAsync(request, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* a lost target peer must not stop the remote microphone stream */ }
+        finally { _one.Release(); }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _stop.Cancel(); } catch { }
+        TalkbackSharing.StopPlayback("peermic:" + _session);
+        try { _http.Dispose(); } catch { }
+        try { _post.Dispose(); } catch { }
+    }
 }

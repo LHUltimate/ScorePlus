@@ -2383,6 +2383,9 @@ public sealed class ReplaySwitchWindow : Window
         fill.Preview.Source = null;
         if (CameraFeed.Get(source.CameraIndex).LastFrame is { } latest) fill.Preview.Source = latest;
         _booth?.SelectCamera(source.CameraIndex);
+        // Read this camera's recordings again when a source is loaded, so a stale or empty preview
+        // cache never becomes the fill's rewind window.
+        _booth?.RefreshPreviewCamera(source.CameraIndex);
         var depth = Math.Max(1, Depth(source.CameraIndex));
         _syncingFills = true;
         try
@@ -2426,6 +2429,7 @@ public sealed class ReplaySwitchWindow : Window
         fill.Preview.Source = null;
         if (CameraFeed.Get(camera.Index).LastFrame is { } latest) fill.Preview.Source = latest;
         _booth?.SelectCamera(camera.Index);
+        _booth?.RefreshPreviewCamera(camera.Index);
         var depth = Math.Max(1, Depth(camera.Index));
         _syncingFills = true;
         try
@@ -2474,10 +2478,21 @@ public sealed class ReplaySwitchWindow : Window
             PublishFill(fill);
             return;
         }
-        // Without a finished recording there is no tape to watch, so the live camera is the honest
-        // picture. The fill stays locked so touching the scrub bar still stops live updates.
-        if (CameraFeed.Get(fill.CameraIndex).LastFrame is { } live) fill.Preview.Source = live;
+        // A fill that is already on air keeps its replay picture; the audience decoder owns that
+        // frame and must never be replaced by a live still.
+        if (_onAirFill == fill.Index || (_transportFill == fill.Index && _session is { IsReplaying: true }))
+        {
+            if (_session?.Playback.ReplayFrames?.Frame is { } replayFrame) fill.Preview.Source = replayFrame;
+            PublishFill(fill);
+            return;
+        }
+        // No finished recording yet (the camera has just started): keep following the live camera
+        // instead of freezing on one still. The next scrub retries once a clip exists.
+        fill.ScrubLocked = false;
+        fill.Playing = false;
+        EnsureLive(fill);
         PublishFill(fill);
+        _status.Text = $"FILL {fill.Name} · no finished recording yet · showing live camera";
     }
 
     /// <summary>
@@ -2488,6 +2503,13 @@ public sealed class ReplaySwitchWindow : Window
     {
         if (_disposed) return false;
         var clip = _booth?.ClipAt(fill.CameraIndex, secondsBack);
+        // A cached clip can be pruned by CameraFeed between the cache check and the open. Read the
+        // camera once more and retry before treating the fill as having no footage.
+        if (clip is not null && !File.Exists(clip.Value.Path))
+        {
+            _booth?.RefreshPreviewCamera(fill.CameraIndex);
+            clip = _booth?.ClipAt(fill.CameraIndex, secondsBack);
+        }
         if (clip is null)
         {
             ClosePreview(fill);
@@ -2525,8 +2547,14 @@ public sealed class ReplaySwitchWindow : Window
             if (_disposed || !ReferenceEquals(fill.Feed, feed) || fill.CameraIndex != cameraIndex || !fill.ScrubLocked) return;
             if ((DateTime.UtcNow - lastLoop).TotalSeconds < 1) return;
             lastLoop = DateTime.UtcNow;
-            // A roll loops back to the fill's own moment. A held fill stays held.
-            OpenPreview(fill, fill.RewindSeconds, fill.Playing && _session is { IsPlaying: true });
+            // A roll loops back to the fill's own moment. A held fill stays held. Only the replay
+            // transport counts; a playing background audio bed must not roll a held preview.
+            OpenPreview(fill, fill.RewindSeconds, fill.Playing && _session is { ReplayTransportPlaying: true });
+        };
+        feed.Failed += message =>
+        {
+            if (_disposed || !ReferenceEquals(fill.Feed, feed) || fill.CameraIndex != cameraIndex) return;
+            _status.Text = $"FILL {fill.Name} · replay preview could not decode: {message}";
         };
         return feed;
     }
@@ -2663,6 +2691,7 @@ public sealed class ReplaySwitchWindow : Window
             fill.Speed.IsEnabled = _session is not null;
             if (_session is { IsReplaying: true } replaying && _transportFill == fill.Index)
             {
+                fill.Playing = replaying.ReplayTransportPlaying;
                 var tape = Math.Max(0.1, replaying.ReplayDepth);
                 var back = Math.Max(0, replaying.ReplayBack);
                 // The rate is the show's replay rate, so a change made in another window shows here.
@@ -2672,7 +2701,7 @@ public sealed class ReplaySwitchWindow : Window
                     try { fill.Speed.Value = replaying.ReplaySpeed; }
                     finally { _syncingFills = false; }
                 }
-                fill.Play.Content = replaying.IsPlaying ? "❚❚" : "▶";
+                fill.Play.Content = replaying.ReplayTransportPlaying ? "❚❚" : "▶";
                 var transport = $"{(replaying.ReplayOnAir ? "ON AIR" : "PREVIEW")} · {back:0.0}s back · {tape:0}s recorded";
                 if (!string.Equals(fill.TransportText.Text, transport, StringComparison.Ordinal)) fill.TransportText.Text = transport;
             }
@@ -3724,6 +3753,13 @@ public sealed class ReplaySwitchWindow : Window
         if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return; }
         if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no source. Pick one from the wall first."; return; }
 
+        // Remember the real moment the fill was showing before re-reading the camera, so the take
+        // starts on that same moment even when the camera kept recording since the fill was loaded.
+        var desiredMoment = fill.RewindSeconds > 0.05
+            ? _booth?.MomentAt(fill.CameraIndex, fill.RewindSeconds)
+            : null;
+        _booth?.RefreshPreviewCamera(fill.CameraIndex);
+
         var entry = CameraEntry(fill.CameraIndex, fill.CameraLabel);
         // CUT ignores the fill's picker and always hard cuts. TAKE uses the fill's own choice: a
         // preset, a saved video transition, or the camera's own switch.
@@ -3778,9 +3814,12 @@ public sealed class ReplaySwitchWindow : Window
                 return;
             }
             // BeginReplay opens on the newest frame; the start bar is what the operator set, so seek
-            // there before going to air. A take at zero is the live edge, which is a freeze frame.
+            // there before going to air. Use the recorded moment so the taken replay and the fill
+            // preview agree even if the booth's window was older than this fresh snapshot. A take at
+            // zero is the live edge: let Start replay step back from it on its own.
             _session.SetReplaySpeed(fill.Speed.Value);
-            if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+            if (desiredMoment is { } moment) _session.SeekReplayToMoment(moment);
+            else if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
             // Nothing starts on its own. The send bar takes the fill to air on the frame it holds, and
             // ▶ is what rolls it from there, so a correction or a still frame goes out exactly as set.
             takenOnAir = _session.PlayReplay();
@@ -3799,6 +3838,13 @@ public sealed class ReplaySwitchWindow : Window
         // picture. The lock lasts until the replay is cleared or returned to live.
         fill.ScrubLocked = true;
         DetachLive(fill);
+        if (takenOnAir && _session is not null)
+        {
+            // The session may have clamped the chosen moment or stepped back from the live edge.
+            // Show the frame it actually holds in the fill card too, and keep Playing in step.
+            SyncFillRewind(fill, Math.Max(0, _session.ReplayBack));
+            fill.Playing = _session.ReplayTransportPlaying;
+        }
         OpenPreview(fill, fill.RewindSeconds, fill.Playing);
         _transportFill = index;
         _onAirFill = index;
@@ -3823,6 +3869,10 @@ public sealed class ReplaySwitchWindow : Window
         if (_session is null) { _status.Text = "No media session; this window needs the main show window."; return false; }
         if (!fill.Ready) { _status.Text = $"FILL {fill.Name} has no source. Pick one from the wall first."; return false; }
         if (_transportFill == fill.Index && _session.IsReplaying) return true;
+        var desiredMoment = fill.RewindSeconds > 0.05
+            ? _booth?.MomentAt(fill.CameraIndex, fill.RewindSeconds)
+            : null;
+        _booth?.RefreshPreviewCamera(fill.CameraIndex);
         _session.SetReplayTag(EffectiveOutputTag(fill));
         _session.Select(CameraEntry(fill.CameraIndex, fill.CameraLabel));
         // PLAY only stages a preview; do not carry an earlier take's one-take video hand-over
@@ -3832,9 +3882,30 @@ public sealed class ReplaySwitchWindow : Window
             _status.Text = $"FILL {fill.Name} · {FillDisplayName(fill)} has nothing recorded yet. Open its camera for a few seconds, then press play again.";
             return false;
         }
-        if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
+        if (desiredMoment is { } moment) _session.SeekReplayToMoment(moment);
+        else if (fill.RewindSeconds > 0.05) _session.SeekReplay(fill.RewindSeconds);
         _transportFill = fill.Index;
+        SyncFillRewind(fill, Math.Max(0, _session.ReplayBack));
         return true;
+    }
+
+    /// <summary>Sets a fill's start point and bar to a seconds-back value without firing the scrub
+    /// bar's change handler, and updates the depth readout from the current preview window.</summary>
+    void SyncFillRewind(Fill fill, double secondsBack)
+    {
+        var depth = Depth(fill.CameraIndex);
+        if (depth <= 0.05 && _session is not null) depth = _session.ReplayDepth;
+        var maximum = Math.Max(1, depth);
+        _syncingFills = true;
+        try
+        {
+            fill.Rewind.Maximum = maximum;
+            fill.RewindSeconds = Math.Clamp(double.IsFinite(secondsBack) ? secondsBack : 0, 0, maximum);
+            fill.Rewind.Value = fill.RewindSeconds;
+        }
+        finally { _syncingFills = false; }
+        fill.RewindText.Text = RewindLabel(fill);
+        fill.RewindValue.Text = $"{fill.RewindSeconds:0.0}s back";
     }
 
     /// <summary>PLAY/STOP for one fill: it rolls the replay from the fill's start point and holds it again.</summary>
@@ -3850,19 +3921,29 @@ public sealed class ReplaySwitchWindow : Window
         // Playing a fill is an explicit replay use; stop live updates while it is shown.
         fill.ScrubLocked = true;
         DetachLive(fill);
-        fill.Playing = !_session.IsPlaying;
+        var wasPlaying = _session.ReplayTransportPlaying;
+        var playing = !wasPlaying;
+        fill.Playing = playing;
         _session.SetReplaySpeed(fill.Speed.Value);
-        if (fill.Playing)
+        if (playing)
         {
             // A roll always begins at the fill's start point, so the bar is the start of the replay.
+            // At the exact live edge there is no next frame; step back like Start replay does so the
+            // first Play press rolls footage instead of immediately hitting the end of the clip.
+            if (fill.RewindSeconds < 0.5 && _session.ReplayDepth > 0.2)
+                SyncFillRewind(fill, Math.Min(_session.ReplayDepth - 0.05, Math.Min(6, _session.ReplayDepth * 0.5)));
             _session.SeekReplay(fill.RewindSeconds);
-            if (!_session.IsPlaying) _session.TogglePlayPause();
+            if (!_session.ReplayTransportPlaying) _session.TogglePlayPause();
         }
-        else if (_session.IsPlaying) _session.TogglePlayPause();
+        else if (wasPlaying)
+        {
+            _session.TogglePlayPause();
+        }
+        fill.Playing = _session.ReplayTransportPlaying;
         // The fill's own picture follows the button, so ▶ and ❚❚ visibly roll and hold the footage.
         OpenPreview(fill, fill.Playing ? fill.RewindSeconds : Math.Max(0, _session.ReplayBack),
-            fill.Playing && _session.IsPlaying);
-        _status.Text = _session.IsPlaying
+            fill.Playing);
+        _status.Text = _session.ReplayTransportPlaying
             ? $"FILL {fill.Name} · replay rolling {fill.Speed.Value:0.0}× from {fill.RewindSeconds:0.0}s back."
             : $"FILL {fill.Name} · replay held on a frame at {Math.Max(0, _session.ReplayBack):0.0}s back.";
         RefreshFills();

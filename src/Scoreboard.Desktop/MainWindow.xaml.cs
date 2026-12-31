@@ -472,7 +472,9 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
                             textTimecode = tile.TextTimecode,
                             textTimecodeFormat = tile.TextTimecodeFormat,
                             showTimecode = tile.ShowTimecode,
-                            textReplayFill = tile.TextReplayFill
+                            textReplayFill = tile.TextReplayFill,
+                            fillColor = tile.FillColor,
+                            fillImage = MultiviewWindow.FillImageDataUrl(tile.FillImage)
                         }),
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 // The multiview border look travels with the wall state so the browser wall matches

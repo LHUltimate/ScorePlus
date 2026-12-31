@@ -39,7 +39,7 @@ public sealed record MultiviewBrowserTile(
     string Text = "", string TextColor = "", double TextSize = 0, bool TextBold = false,
     string TextBackground = "", string TextFont = "", bool TextBottom = false,
     bool TextTimecode = false, string TextTimecodeFormat = "", bool ShowTimecode = false,
-    int TextReplayFill = -1, string Name = "");
+    int TextReplayFill = -1, string Name = "", string FillColor = "", string FillImage = "");
 
 /// <summary>One saved multiview tile. The source name is a string so old preference files stay readable.</summary>
 public sealed class MultiviewTileBinding
@@ -76,6 +76,33 @@ public sealed class MultiviewTileBinding
     /// <summary>A Text tile timecode follows this Replay Switch fill (0..11 = A..L); -1 uses the
     /// live time of day.</summary>
     public int TextReplayFill { get; set; } = -1;
+    /// <summary>Background colour for a blank/spacer tile or an empty fill tile.</summary>
+    public string FillColor { get; set; } = "";
+    /// <summary>Background image path for a blank/spacer tile or an empty fill tile.</summary>
+    public string FillImage { get; set; } = "";
+
+    public MultiviewTileBinding Copy() => new()
+    {
+        Source = Source,
+        Name = Name ?? "",
+        DisplayId = DisplayId ?? "",
+        CameraIndex = CameraIndex,
+        LayoutId = LayoutId ?? "",
+        Size = Size,
+        Text = Text ?? "",
+        TextColor = TextColor ?? "",
+        TextSize = TextSize,
+        TextBold = TextBold,
+        TextBackground = TextBackground ?? "",
+        TextFont = TextFont ?? "",
+        TextBottom = TextBottom,
+        TextTimecode = TextTimecode,
+        TextTimecodeFormat = TextTimecodeFormat ?? "",
+        ShowTimecode = ShowTimecode,
+        TextReplayFill = TextReplayFill,
+        FillColor = FillColor ?? "",
+        FillImage = FillImage ?? ""
+    };
 }
 
 /// <summary>
@@ -129,6 +156,8 @@ public sealed class MultiviewWindow : Window
         public string TextTimecodeFormat { get; set; } = "";
         public bool ShowTimecode { get; set; }
         public int TextReplayFill { get; set; } = -1;
+        public string FillColor { get; set; } = "";
+        public string FillImage { get; set; } = "";
     }
 
     sealed record TileSizeChoice(int Span, string Label)
@@ -1159,6 +1188,13 @@ public sealed class MultiviewWindow : Window
 
     public static string NormalizeBorderColor(string? value) => NormalizeTextColor(value);
 
+    public static string NormalizeFillColor(string? value) => NormalizeTextColor(value);
+
+    public static string NormalizeFillImage(string? value) => NormalizeBorderImagePath(value);
+
+    /// <summary>The fill image for the browser wall as a cached JPEG data URL.</summary>
+    public static string FillImageDataUrl(string? path) => BorderPhotoDataUrl(NormalizeFillImage(path));
+
     public static string NormalizeBorderImagePath(string? value)
     {
         var clean = (value ?? "").Trim();
@@ -1333,6 +1369,7 @@ public sealed class MultiviewWindow : Window
             if (kind == MultiviewSourceKind.Camera && camera is null) kind = MultiviewSourceKind.Blank;
             if ((kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput) && display is null)
                 kind = MultiviewSourceKind.Blank;
+            var supportsFill = kind == MultiviewSourceKind.Blank || IsFillKind(kind);
             _tiles.Add(new TileConfig
             {
                 Kind = kind,
@@ -1357,7 +1394,9 @@ public sealed class MultiviewWindow : Window
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(binding.TextTimecodeFormat) : "",
                 ShowTimecode = IsReplayFillKind(kind) && binding.ShowTimecode,
                 TextReplayFill = kind == MultiviewSourceKind.Text
-                    ? NormalizeTextReplayFill(binding.TextReplayFill) : -1
+                    ? NormalizeTextReplayFill(binding.TextReplayFill) : -1,
+                FillColor = supportsFill ? NormalizeFillColor(binding.FillColor) : "",
+                FillImage = supportsFill ? NormalizeFillImage(binding.FillImage) : ""
             });
         }
         if (_tiles.Count == 0) DefaultTiles();
@@ -1431,6 +1470,7 @@ public sealed class MultiviewWindow : Window
                 ? DisplayFor(binding.DisplayId) : null;
             if (kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput && display is null)
                 kind = MultiviewSourceKind.Blank;
+            var supportsFill = kind == MultiviewSourceKind.Blank || IsFillKind(kind);
             var layoutId = kind == MultiviewSourceKind.ProgramPreview ? binding.LayoutId ?? "" : "";
             var layout = !string.IsNullOrWhiteSpace(layoutId) ? catalog.FindLayout(layoutId) : null;
             var camera = kind == MultiviewSourceKind.Camera
@@ -1471,7 +1511,9 @@ public sealed class MultiviewWindow : Window
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(binding.TextTimecodeFormat) : "",
                 IsReplayFillKind(kind) && binding.ShowTimecode,
                 kind == MultiviewSourceKind.Text ? NormalizeTextReplayFill(binding.TextReplayFill) : -1,
-                NormalizeTileName(binding.Name)));
+                NormalizeTileName(binding.Name),
+                supportsFill ? NormalizeFillColor(binding.FillColor) : "",
+                supportsFill ? NormalizeFillImage(binding.FillImage) : ""));
         }
         if (tiles.Count == 0)
         {
@@ -1546,7 +1588,11 @@ public sealed class MultiviewWindow : Window
                             ? ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat) : "",
                         ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode,
                         TextReplayFill = tile.Kind == MultiviewSourceKind.Text
-                            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1
+                            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1,
+                        FillColor = tile.Kind == MultiviewSourceKind.Blank || IsFillKind(tile.Kind)
+                            ? NormalizeFillColor(tile.FillColor) : "",
+                        FillImage = tile.Kind == MultiviewSourceKind.Blank || IsFillKind(tile.Kind)
+                            ? NormalizeFillImage(tile.FillImage) : ""
                     };
                 }).ToList()
             };
@@ -1590,6 +1636,7 @@ public sealed class MultiviewWindow : Window
             if (kind == MultiviewSourceKind.Camera && camera is null) kind = MultiviewSourceKind.Blank;
             if (kind is MultiviewSourceKind.ProgramPreview or MultiviewSourceKind.AudienceOutput && display is null)
                 kind = MultiviewSourceKind.Blank;
+            var supportsFill = kind == MultiviewSourceKind.Blank || IsFillKind(kind);
             imported.Add(new TileConfig
             {
                 Kind = kind,
@@ -1616,7 +1663,9 @@ public sealed class MultiviewWindow : Window
                     ? ScoreboardTemplates.NormalizeTimecodeFormat(source.TextTimecodeFormat) : "",
                 ShowTimecode = IsReplayFillKind(kind) && source.ShowTimecode,
                 TextReplayFill = kind == MultiviewSourceKind.Text
-                    ? NormalizeTextReplayFill(source.TextReplayFill) : -1
+                    ? NormalizeTextReplayFill(source.TextReplayFill) : -1,
+                FillColor = supportsFill ? NormalizeFillColor(source.FillColor) : "",
+                FillImage = supportsFill ? NormalizeFillImage(source.FillImage) : ""
             });
         }
         if (imported.Count == 0) imported.Add(new TileConfig { Kind = MultiviewSourceKind.Blank });
@@ -1800,7 +1849,11 @@ public sealed class MultiviewWindow : Window
             ? ScoreboardTemplates.NormalizeTimecodeFormat(tile.TextTimecodeFormat) : "",
         ShowTimecode = IsReplayFillKind(tile.Kind) && tile.ShowTimecode,
         TextReplayFill = tile.Kind == MultiviewSourceKind.Text
-            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1
+            ? NormalizeTextReplayFill(tile.TextReplayFill) : -1,
+        FillColor = tile.Kind == MultiviewSourceKind.Blank || IsFillKind(tile.Kind)
+            ? NormalizeFillColor(tile.FillColor) : "",
+        FillImage = tile.Kind == MultiviewSourceKind.Blank || IsFillKind(tile.Kind)
+            ? NormalizeFillImage(tile.FillImage) : ""
     }).ToList();
 
     /// <summary>This wall as text: the tile order and size of each tile plus the wall's cell size.</summary>
@@ -2226,6 +2279,11 @@ public sealed class MultiviewWindow : Window
             {
                 DockPanel.SetDock(microphoneRow, Dock.Top);
                 stack.Children.Add(microphoneRow);
+            }
+            if (FillEditorRow(tile) is { } fillRow)
+            {
+                DockPanel.SetDock(fillRow, Dock.Top);
+                stack.Children.Add(fillRow);
             }
             if (TextEditorRow(tile, bodyContent) is { } textRow)
             {
@@ -2725,6 +2783,174 @@ public sealed class MultiviewWindow : Window
         });
         row.Children.Add(format);
         return row;
+    }
+
+    /// <summary>Editor fields for a spacer tile or a fill tile shown with no picture: the tile's
+    /// background colour and/or image. The tile stays blank with no text when neither is set.</summary>
+    FrameworkElement? FillEditorRow(TileConfig tile)
+    {
+        if (tile.Kind != MultiviewSourceKind.Blank && !IsFillKind(tile.Kind)) return null;
+        void Apply()
+        {
+            SaveTiles();
+            Dispatcher.BeginInvoke(new Action(RenderTiles));
+        }
+
+        var chip = new Border
+        {
+            Width = 16,
+            Height = 16,
+            CornerRadius = new CornerRadius(3),
+            BorderBrush = _borderBrush,
+            BorderThickness = new Thickness(1),
+            Background = Solid("#000000")
+        };
+        ThemeManager.SetSkipTheme(chip, true);
+        var caption = new TextBlock
+        {
+            Text = "Default",
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(5, 0, 0, 0)
+        };
+        void RefreshSwatch()
+        {
+            var custom = NormalizeFillColor(tile.FillColor);
+            chip.Background = custom.Length > 0 ? Solid(custom) : Solid("#000000");
+            caption.Text = custom.Length > 0 ? "Color" : "Default";
+        }
+        void SetColor(string color)
+        {
+            var next = NormalizeFillColor(color);
+            if (string.Equals(next, tile.FillColor, StringComparison.OrdinalIgnoreCase)) return;
+            tile.FillColor = next;
+            Apply();
+        }
+        RefreshSwatch();
+        var pick = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { chip, caption }
+            },
+            MinHeight = 26,
+            MinWidth = 66,
+            Padding = new Thickness(6, 0, 8, 0),
+            FontSize = 10,
+            Margin = new Thickness(0, 0, 4, 0),
+            ToolTip = "Choose color… opens the color chooser for this tile's background when it has no picture"
+        };
+        pick.Click += (_, _) =>
+        {
+            var initial = NormalizeFillColor(tile.FillColor);
+            if (ColorPickerWindow.Pick(this, initial.Length > 0 ? initial : "#000000") is not string picked) return;
+            SetColor(picked);
+        };
+        var colorRow = new DockPanel { Margin = new Thickness(7, 0, 5, 4) };
+        colorRow.Children.Add(new TextBlock
+        {
+            Text = "FILL", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        colorRow.Children.Add(pick);
+        var swatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var swatch in new[] { "", "#000000", "#101820", "#1D3C50", "#17634D", "#7A1E1E", "#FFD166" })
+        {
+            var color = swatch;
+            var dot = new Button
+            {
+                Width = 20,
+                Height = 20,
+                MinHeight = 20,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, 3, 0),
+                Background = color.Length == 0 ? Solid("#000000") : Solid(color),
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                ToolTip = color.Length == 0 ? "Solid black (default)" : color,
+                Content = color.Length == 0 ? "×" : ""
+            };
+            ThemeManager.SetSkipTheme(dot, true);
+            if (color.Length == 0) dot.Foreground = Brushes.White;
+            dot.Click += (_, _) => SetColor(color);
+            swatches.Children.Add(dot);
+        }
+        colorRow.Children.Add(swatches);
+
+        var imageName = new TextBlock
+        {
+            Text = tile.FillImage.Length == 0 ? "No image"
+                : File.Exists(tile.FillImage) ? Path.GetFileName(tile.FillImage) : $"Missing: {Path.GetFileName(tile.FillImage)}",
+            FontSize = 10,
+            Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 150
+        };
+        var choose = new Button
+        {
+            Content = "Choose image…",
+            MinHeight = 26,
+            FontSize = 10,
+            Padding = new Thickness(8, 0, 8, 0),
+            ToolTip = "Choose an image to show on this tile when it has no picture"
+        };
+        choose.Click += (_, _) =>
+        {
+            var dialog = new OpenFileDialog
+            {
+                Title = "Choose an image for this multiview tile",
+                Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp|All files (*.*)|*.*",
+                CheckFileExists = true
+            };
+            if (tile.FillImage.Length > 0)
+            {
+                try
+                {
+                    var folder = Path.GetDirectoryName(tile.FillImage);
+                    if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
+                }
+                catch { }
+            }
+            if (dialog.ShowDialog(this) != true) return;
+            var next = NormalizeFillImage(dialog.FileName);
+            if (string.Equals(next, tile.FillImage, StringComparison.OrdinalIgnoreCase)) return;
+            tile.FillImage = next;
+            Apply();
+        };
+        var clear = new Button
+        {
+            Content = "Remove image",
+            MinHeight = 26,
+            FontSize = 10,
+            Padding = new Thickness(8, 0, 8, 0),
+            Margin = new Thickness(4, 0, 0, 0),
+            IsEnabled = tile.FillImage.Length > 0,
+            ToolTip = "Remove this tile's background image"
+        };
+        clear.Click += (_, _) =>
+        {
+            if (tile.FillImage.Length == 0) return;
+            tile.FillImage = "";
+            Apply();
+        };
+        var imageRow = new WrapPanel { Margin = new Thickness(7, 0, 5, 4) };
+        imageRow.Children.Add(new TextBlock
+        {
+            Text = "IMAGE", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+        });
+        imageRow.Children.Add(choose);
+        imageRow.Children.Add(imageName);
+        imageRow.Children.Add(clear);
+
+        var panel = new StackPanel();
+        panel.Children.Add(colorRow);
+        panel.Children.Add(imageRow);
+        return panel;
     }
 
     /// <summary>Editor fields for a text tile: the words, colour, size (0 fits the tile) and bold.</summary>
@@ -3508,14 +3734,14 @@ public sealed class MultiviewWindow : Window
             case MultiviewSourceKind.ClipFill:
             {
                 var fill = EffectiveFill(tile.Kind, tile.FillIndex);
-                return FeedTile(() => LiveClipsBus.Shared.FillPictureFor(fill), $"No clip loaded · Live Clips Fill {FillLetter(fill)}");
+                return FeedTile(() => LiveClipsBus.Shared.FillPictureFor(fill), tile);
             }
             case MultiviewSourceKind.ReplayPreviewA:
             case MultiviewSourceKind.ReplayPreviewB:
             case MultiviewSourceKind.ReplayPreviewFill:
             {
                 var fill = EffectiveFill(tile.Kind, tile.FillIndex);
-                var feed = FeedTile(() => ReplaySwitchBus.Shared.PictureFor(fill), $"No replay loaded · Replay Switch Fill {FillLetter(fill)}");
+                var feed = FeedTile(() => ReplaySwitchBus.Shared.PictureFor(fill), tile);
                 if (!tile.ShowTimecode) return feed;
                 var host = new Grid();
                 host.Children.Add(feed);
@@ -3525,14 +3751,31 @@ public sealed class MultiviewWindow : Window
             case MultiviewSourceKind.CameraSwitchFill:
             {
                 var fill = EffectiveFill(tile.Kind, tile.FillIndex);
-                return FeedTile(() => CameraSwitchBus.Shared.PictureFor(fill), $"No camera loaded · Camera Switch Fill {FillLetter(fill)}");
+                return FeedTile(() => CameraSwitchBus.Shared.PictureFor(fill), tile);
             }
             case MultiviewSourceKind.Text:
                 return TextTile(tile);
             default:
-                // A spacer is a deliberate black hole in the wall, not a card with instructions.
-                return new Border { Background = Brushes.Black };
+                // A spacer is a deliberate hole in the wall: black or its chosen colour/image, no text.
+                return FillTile(tile);
         }
+    }
+
+    /// <summary>The background of a spacer or an empty fill tile: its chosen image over its chosen
+    /// colour, or solid black when neither is set.</summary>
+    static Brush FillBackdrop(TileConfig tile)
+    {
+        if (LoadWallImageBrush(tile.FillImage) is { } image) return image;
+        var custom = NormalizeFillColor(tile.FillColor);
+        return custom.Length > 0 ? Solid(custom) : Solid("#000000");
+    }
+
+    /// <summary>A spacer tile: no content, only its background colour and/or image.</summary>
+    UIElement FillTile(TileConfig tile)
+    {
+        var body = new Grid { Background = FillBackdrop(tile), ClipToBounds = true };
+        ThemeManager.SetSkipTheme(body, true);
+        return body;
     }
 
     UIElement ProgramPreview(string displayId, string layoutId)
@@ -3551,25 +3794,20 @@ public sealed class MultiviewWindow : Window
         return view;
     }
 
-    /// <summary>A live feed tile fed by a shared picture source (clips fill or replay preview).</summary>
-    UIElement FeedTile(Func<ImageSource?> picture, string emptyText)
+    /// <summary>A live feed tile fed by a shared picture source (clips fill, replay preview or
+    /// camera fill). With no picture it is blank: its chosen colour/image, and never text.</summary>
+    UIElement FeedTile(Func<ImageSource?> picture, TileConfig tile)
     {
         var image = new Image { Stretch = Stretch.Uniform };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        var hint = new TextBlock
-        {
-            Text = emptyText, FontSize = 11, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12)
-        };
-        var host = new Grid { Background = Brushes.Black, ClipToBounds = true };
+        var host = new Grid { Background = FillBackdrop(tile), ClipToBounds = true };
+        ThemeManager.SetSkipTheme(host, true);
         host.Children.Add(image);
-        host.Children.Add(hint);
         void Update()
         {
             var source = picture();
             if (!ReferenceEquals(image.Source, source)) image.Source = source;
-            hint.Visibility = source is null ? Visibility.Visible : Visibility.Collapsed;
+            image.Visibility = source is null ? Visibility.Collapsed : Visibility.Visible;
         }
         Update();
         _feedUpdaters.Add(Update);

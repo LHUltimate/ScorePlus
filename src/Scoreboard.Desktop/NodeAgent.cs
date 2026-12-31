@@ -270,8 +270,12 @@ public sealed class NodeAgent : IDisposable
                     if (split > 0) headers[line[..split].Trim()] = line[(split + 1)..].Trim();
                 }
 
+                // The talkback client sends the shared Work Together token header; the console sends
+                // the node token header. Either is accepted when it matches this node's token.
+                var suppliedToken = headers.TryGetValue(TokenHeader, out var nodeToken) ? nodeToken
+                    : headers.TryGetValue("X-ScorePlus-Token", out var sharedToken) ? sharedToken : "";
                 var authorized = string.IsNullOrWhiteSpace(_options.Token)
-                    || (headers.TryGetValue(TokenHeader, out var supplied) && string.Equals(supplied, _options.Token, StringComparison.Ordinal));
+                    || string.Equals(suppliedToken, _options.Token, StringComparison.Ordinal);
                 if (!authorized)
                 {
                     await WriteResponse(stream, 401, "application/json", "{\"error\":\"token required\"}").ConfigureAwait(false);
@@ -358,6 +362,23 @@ public sealed class NodeAgent : IDisposable
                     return;
                 }
 
+                // Microphone capture for another machine's talkback line: stream this node's chosen
+                // capture device as raw 48 kHz / 16-bit / mono PCM until the client closes it.
+                if (route == ("GET", "/talkback/mic"))
+                {
+                    var values = query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(pair => pair.Split('=', 2))
+                        .Where(pair => pair.Length == 2)
+                        .ToDictionary(pair => pair[0], pair => Uri.UnescapeDataString(pair[1]), StringComparer.OrdinalIgnoreCase);
+                    if (!int.TryParse(values.GetValueOrDefault("device"), out var mic) || mic < 0)
+                    {
+                        await WriteResponse(stream, 400, "application/json", "{\"error\":\"device required\"}").ConfigureAwait(false);
+                        return;
+                    }
+                    await TalkbackSharing.StreamMicrophoneHttpAsync(stream, mic, _stop.Token).ConfigureAwait(false);
+                    return;
+                }
+
                 if (contentLength > MaxJsonBodyBytes)
                 {
                     await WriteResponse(stream, 413, "application/json", "{\"error\":\"body too large\"}").ConfigureAwait(false);
@@ -397,6 +418,12 @@ public sealed class NodeAgent : IDisposable
                         if (state is null) throw new InvalidOperationException("State message was empty.");
                         _lastStateAt = DateTimeOffset.UtcNow;
                         SaveMultiviewWall(state);
+                        // Remember the console's talkback endpoints so this node's talkback window
+                        // can list and reach the console's speakers and microphones too.
+                        var consoleAddress = client.Client.RemoteEndPoint is IPEndPoint consoleEnd
+                            ? (consoleEnd.Address.IsIPv4MappedToIPv6 ? consoleEnd.Address.MapToIPv4().ToString() : consoleEnd.Address.ToString())
+                            : "";
+                        TalkbackSharing.RecordPeerJson(state.TalkbackDevices, "console", "Console", consoleAddress, 0);
                         _ = ApplyStateAsync(state);
                         await WriteJson(stream, new { accepted = true, sequence = state.Sequence }).ConfigureAwait(false);
                         return;
@@ -713,8 +740,8 @@ public sealed class NodeAgent : IDisposable
         var bytes = Encoding.UTF8.GetBytes(body);
         var reason = status switch
         {
-            200 => "OK", 401 => "Unauthorized", 404 => "Not Found", 411 => "Length Required",
-            413 => "Payload Too Large", 500 => "Internal Server Error", _ => "Error"
+            200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 411 => "Length Required",
+            413 => "Payload Too Large", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error"
         };
         var header = $"HTTP/1.1 {status} {reason}\r\nContent-Type: {contentType}; charset=utf-8\r\nContent-Length: {bytes.Length}\r\n"
             + "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
