@@ -181,6 +181,11 @@ The theme provides these brushes. Use them; do not type a fixed color for a cont
 - **Multiview TileSoundMeter labels.** `MultiviewWindow.TileSoundMeter` is wider (`Width = 53`) and has a `Grid` with a top header row showing **L** and **R** above the two `MeterChannel` bars, a tick `Canvas` over columns 0–2 and a label `Canvas` in column 4. `BuildScale(ticks, labels)` marks `0, -10, -20, -30, -40, -50, -60` dBFS and prints the matching Consolas labels beside the bars. The frame still clips red when a channel clips.
 - **Tests.** `tests/UiSmoke/Program.cs` checks the main-window `MasterSoundMeter` has the 10 dB labels and no visible empty `CLIP` label. The tile meter labels and clip-badge visibility were checked with a temporary WPF harness.
 
+## 7k. Display Studio layer lock buttons stay visible
+
+- **Layer list scrolling.** `ScorebugEditorWindow.xaml` sets `ScrollViewer.HorizontalScrollBarVisibility="Disabled"` and `ScrollViewer.VerticalScrollBarVisibility="Auto"` on the `Layers` ListBox. A horizontal scroll bar used to appear when layer names were long, widen each row and push the `LayerLock_Click` button off the right edge under the scroll bars. With horizontal scrolling off, the label column trims long names and the lock button stays inside the panel next to the vertical scroll bar.
+- **Tests.** `tests/UiSmoke/Program.cs` checks that the Display Studio `Layers` list has horizontal scrolling disabled and that layer rows include lock buttons.
+
 ## 8. Code style that this repo already uses
 
 - Operator windows are built in code (not XAML) with the theme brushes above. A style that sets its own colors must be based on the app's button style, or the control stays navy in every theme.

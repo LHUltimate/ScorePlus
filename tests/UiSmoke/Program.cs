@@ -2118,6 +2118,10 @@ internal static class Program
             conditionals.Close();
 
             var layers = (ListBox)editor.FindName("Layers")!;
+            if (ScrollViewer.GetHorizontalScrollBarVisibility(layers) != ScrollBarVisibility.Disabled)
+                throw new Exception("FAIL: the Display Studio layer list can scroll sideways and hide the lock buttons");
+            if (!FindAll<Button>(layers).Any(button => (button.ToolTip as string ?? "").Contains("lock", StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("FAIL: the Display Studio layer rows have no lock buttons");
             var nameInput = (TextBox)editor.FindName("NameInput")!;
             var backgroundInput = (TextBox)editor.FindName("BackgroundInput")!;
             var widthInput = (TextBox)editor.FindName("WidthInput")!;

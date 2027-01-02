@@ -5,6 +5,11 @@ working tree for the version below.
 
 ## b1.3
 
+### Display Studio layer lock buttons stay visible
+
+- **Layer lock buttons no longer hide behind scroll bars.** The Display Studio layer list now disables its horizontal scroll bar and keeps vertical scrolling only. Long layer names trim with an ellipsis, so every row fits the panel and the lock button stays visible beside the vertical scroll bar.
+- **Verification note.** See build and harness results reported with this change; the layer list was checked with long layer names in a temporary WPF harness.
+
 ### Sound meter 10 dB scale, Multiview L/R labels and hidden empty CLIP badge
 
 - **10 dB sound meter scale.** `MasterSoundMeter` now marks its dBFS scale in 10 dB steps: **0, -10, -20, -30, -40, -50, -60**.

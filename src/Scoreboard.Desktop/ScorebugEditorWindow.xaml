@@ -418,6 +418,8 @@
                   Click="Remove_Click" ToolTip="Delete the selected layers from the artwork (Delete)"/>
         </StackPanel>
         <ListBox x:Name="Layers" Background="#10151D" Foreground="White" BorderBrush="#364151"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
                  ItemContainerStyle="{StaticResource LayerRow}"
                  SelectionMode="Extended"
                  SelectionChanged="Layers_SelectionChanged"
