@@ -112,12 +112,6 @@
               <TextBlock x:Name="DisplayHintText" Text="  Each display gets its own audience window." Foreground="#5C6B7E" FontSize="10" VerticalAlignment="Center" Margin="10,0,0,0"/>
             </StackPanel>
           </DockPanel>
-          <!-- Per-display choice: MASTER A/B either cover the whole screen behind the artwork, or
-               only show inside layout video boxes set to source MASTER A or MASTER B. -->
-          <CheckBox x:Name="MasterFullFrameInput" Content="MASTER A/B fills this display's whole screen"
-                    FontSize="10" Foreground="{DynamicResource OperatorTextBrush}" HorizontalAlignment="Left"
-                    Margin="10,6,0,0" Checked="MasterFullFrame_Changed" Unchecked="MasterFullFrame_Changed"
-                    ToolTip="On: videos on source MASTER A or MASTER B cover this display's whole screen behind the artwork; taking one master takes the other off video. Off: put video boxes set to source MASTER A or MASTER B in the layout instead, and both masters can show."/>
           <!-- One thumbnail per display, the way a production switcher shows its outputs: what is
                on air, which display is being edited, and a click to move the studio there. -->
           <ScrollViewer Margin="0,7,0,0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
@@ -301,6 +295,7 @@
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <StackPanel Orientation="Horizontal">
             <Border Width="3" Height="12" CornerRadius="2" Background="{DynamicResource Accent}" Margin="0,0,7,0"/>
@@ -332,6 +327,13 @@
                         HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
             <StackPanel x:Name="LayoutStrip" Orientation="Horizontal"/>
           </ScrollViewer>
+          <!-- Per-layout choice: MASTER A/B either cover this layout's whole screen behind the
+               artwork, or only show inside layout video boxes set to source MASTER A or MASTER B. -->
+          <CheckBox x:Name="MasterFullFrameInput" Grid.Row="2" Grid.ColumnSpan="2"
+                    Content="MASTER A/B fills this layout's whole screen"
+                    FontSize="10" Foreground="{DynamicResource OperatorTextBrush}" HorizontalAlignment="Left"
+                    Margin="3,7,0,0" Checked="MasterFullFrame_Changed" Unchecked="MasterFullFrame_Changed"
+                    ToolTip="On: videos on source MASTER A or MASTER B cover this layout's whole screen behind the artwork; taking one master takes the other off video. Off: put video boxes set to source MASTER A or MASTER B in this layout instead, and both masters can show."/>
         </Grid>
       </Border>
     </StackPanel>

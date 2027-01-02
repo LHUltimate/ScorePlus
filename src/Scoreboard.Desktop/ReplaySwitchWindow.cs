@@ -993,6 +993,13 @@ public sealed class ReplaySwitchWindow : Window
         };
         clear.Click += (_, _) => ClearReplay();
         actions.Children.Add(clear);
+        var clearAll = new Button
+        {
+            Content = "CLEAR ALL", MinHeight = 32, MinWidth = 96, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Clear every clip, image, replay, audio, camera and microphone from all live outputs"
+        };
+        clearAll.Click += (_, _) => ClearAllLiveOutputs();
+        actions.Children.Add(clearAll);
         var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
         returnLive.Click += (_, _) => ReturnToLive();
         actions.Children.Add(returnLive);
@@ -4149,6 +4156,26 @@ public sealed class ReplaySwitchWindow : Window
         _status.Text = "Replay cleared · the audience output is back on the published layout.";
         RefreshFills();
         ApplyPendingSharedReload();
+    }
+
+    /// <summary>CLEAR ALL: takes every media source off every live output and resets this desk's on-air state.</summary>
+    void ClearAllLiveOutputs()
+    {
+        if (_session is null)
+        {
+            _status.Text = "No media session; this window needs the main show window.";
+            return;
+        }
+        FinishAutoClip("all live outputs cleared");
+        _session.ClearLiveOutputs();
+        _onAirFill = -1;
+        _transportFill = -1;
+        _onAir.Text = "PROGRAMME · layout";
+        LiveClipsBus.Shared.SetLive("Layout", null);
+        ResumeFillsLive();
+        RefreshFills();
+        ApplyPendingSharedReload();
+        _status.Text = "All live outputs cleared · every clip, image, replay, audio, camera and microphone is off the programme.";
     }
 
     void ReturnToLive()

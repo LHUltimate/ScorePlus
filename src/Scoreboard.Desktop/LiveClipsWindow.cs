@@ -393,6 +393,13 @@ public sealed class LiveClipsWindow : Window
             _status.Text = "PROGRAMME · clips and replays cleared, published layout on screen";
         };
         actions.Children.Add(clear);
+        var clearAll = new Button
+        {
+            Content = "CLEAR ALL", MinHeight = 32, MinWidth = 96, Margin = new Thickness(0, 0, 6, 0),
+            ToolTip = "Clear every clip, image, replay, audio, camera and microphone from all live outputs"
+        };
+        clearAll.Click += (_, _) => ClearAllLiveOutputs();
+        actions.Children.Add(clearAll);
         var close = new Button { Content = "Close", MinHeight = 32, MinWidth = 68 };
         close.Click += (_, _) => Close();
         actions.Children.Add(close);
@@ -1818,6 +1825,26 @@ public sealed class LiveClipsWindow : Window
         SyncTransport(channel);
         NotifyShared();
         _status.Text = $"FILL {FillLetter(channel)} · stopped" + (wasLive ? " · removed from the programme" : "");
+    }
+
+    /// <summary>CLEAR ALL: takes every media source off every live output, keeping the loaded fills for reuse.</summary>
+    void ClearAllLiveOutputs()
+    {
+        ClearStillPreview();
+        _session?.ClearLiveOutputs();
+        _playback?.SetPreview(null);
+        CameraRouting.Clear();
+        _onAirFill = -1;
+        for (var fill = 0; fill < FillCount; fill++)
+        {
+            SetBadge(fill, _entries[fill] is null ? "CLEAR" : "PREVIEW",
+                _entries[fill] is null ? "#93A0B2" : "#8DEBCB",
+                _entries[fill] is null ? "#0B0B0B" : "#10231D");
+        }
+        _onAir.Text = "PROGRAMME · layout";
+        LiveClipsBus.Shared.SetLive("Layout", null);
+        _status.Text = "PROGRAMME · all live media cleared, published layout on screen";
+        NotifyShared();
     }
 
     void Clear(int channel)

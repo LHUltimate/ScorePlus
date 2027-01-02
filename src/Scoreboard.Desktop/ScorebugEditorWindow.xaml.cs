@@ -2272,10 +2272,11 @@ public partial class ScorebugEditorWindow : Window
             if(DisplayBox.ItemsSource is not IEnumerable<DisplayOption> existing||!existing.Select(x=>x.Label).SequenceEqual(options.Select(x=>x.Label)))
                 DisplayBox.ItemsSource=options;
             DisplayBox.SelectedIndex=_catalog.ActiveDisplayIndex;
-            if(MasterFullFrameInput is not null)MasterFullFrameInput.IsChecked=_catalog.ActiveDisplay.MasterFullFrame;
-            // The hand-over belongs to the layout being designed, so every layout can arrive
-            // differently; the pickers follow both the display and the layout selection.
+            // The full-screen MASTER A/B setting and the hand-over belong to the layout being
+            // designed, so every layout can arrive differently; the pickers follow both the
+            // display and the layout selection.
             var layout=_catalog.Layout;
+            if(MasterFullFrameInput is not null)MasterFullFrameInput.IsChecked=layout.MasterFullFrame;
             TransitionBox.SelectedItem=layout.TransitionClip is { } handover
                 ? (object)MotionChoice(TransitionBox,handover)
                 : LayoutTransitions.FirstOrDefault(option=>option.Transition==layout.Transition)??LayoutTransitions[1];
@@ -4193,12 +4194,13 @@ public partial class ScorebugEditorWindow : Window
         _catalog.SelectDisplay(index);
     }
 
-    /// <summary>Chooses whether MASTER A/B cover this display's whole screen or need a tagged video box.</summary>
+    /// <summary>Chooses whether MASTER A/B cover this layout's whole screen or need a tagged video box.</summary>
     void MasterFullFrame_Changed(object sender,RoutedEventArgs e)
     {
-        if(_displayLoading||_catalog is null)return;
+        if(_displayLoading||_layoutLoading||_catalog is null)return;
         var want=MasterFullFrameInput?.IsChecked==true;
-        _catalog.SetMasterFullFrame(_catalog.ActiveDisplay.Id,want);
+        if(_catalog.Layout.MasterFullFrame==want)return;
+        EditLayout(layout=>layout.MasterFullFrame=want);
     }
 
     void DisplayNew_Click(object sender,RoutedEventArgs e)

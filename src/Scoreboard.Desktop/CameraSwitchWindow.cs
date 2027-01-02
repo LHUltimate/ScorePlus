@@ -181,10 +181,17 @@ public sealed class CameraSwitchWindow : Window
         actions.Children.Add(timecodeBox);
         var returnLive = new Button { Content = "RETURN TO LIVE", MinHeight = 32, MinWidth = 126, Margin = new Thickness(0, 0, 6, 0) };
         returnLive.Click += (_, _) => ReturnToLive();
-        var clear = new Button { Content = "CLEAR TARGET", MinHeight = 32, MinWidth = 110 };
+        var clear = new Button { Content = "CLEAR TARGET", MinHeight = 32, MinWidth = 110, Margin = new Thickness(0, 0, 6, 0) };
         clear.Click += (_, _) => Clear(_target);
+        var clearAll = new Button
+        {
+            Content = "CLEAR ALL", MinHeight = 32, MinWidth = 96,
+            ToolTip = "Clear every clip, image, replay, audio, camera and microphone from all live outputs"
+        };
+        clearAll.Click += (_, _) => ClearAllLiveOutputs();
         actions.Children.Add(returnLive);
         actions.Children.Add(clear);
+        actions.Children.Add(clearAll);
         DockPanel.SetDock(actions, Dock.Right);
         header.Children.Add(actions);
         var titles = new StackPanel();
@@ -684,6 +691,23 @@ public sealed class CameraSwitchWindow : Window
         LiveClipsBus.Shared.SetLive("Layout", null);
         _status.Text = "Returned the programme to the published layout.";
         RefreshFillChrome();
+    }
+
+    /// <summary>CLEAR ALL: takes every media source off every live output and resets this desk's on-air state.</summary>
+    void ClearAllLiveOutputs()
+    {
+        ClearCameraTransition();
+        _session?.ClearLiveOutputs();
+        CameraRouting.Clear();
+        _onAirFill = -1;
+        _onAir.Text = "PROGRAMME · layout";
+        LiveClipsBus.Shared.SetLive("Layout", null);
+        _status.Text = "All live outputs cleared · every clip, image, replay, audio, camera and microphone is off the programme.";
+        RefreshTileBadges();
+        RefreshFillChrome();
+        RefreshRouteSummary();
+        RefreshOutputTags();
+        NotifyShared();
     }
 
     void SelectTarget(int fill)

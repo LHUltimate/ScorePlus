@@ -346,11 +346,9 @@ public sealed class ScorebugCanvasView : Grid
         _syncingMasterLayers = true;
         try
         {
-            // Each display chooses whether MASTER A / MASTER B cover its whole screen. With the
+            // Each layout chooses whether MASTER A / MASTER B cover its whole screen. With the
             // toggle off, those clips only show inside layout video boxes tagged MASTER A/B.
-            var masterDisplay = _displayId is not null ? _catalog.FindDisplay(_displayId) : null;
-            masterDisplay ??= _catalog.FindDisplayOfLayout(layout.Id);
-            if (masterDisplay is not null && !masterDisplay.MasterFullFrame)
+            if (!layout.MasterFullFrame)
             {
                 RemoveAllMasterLayers();
                 return;
@@ -360,10 +358,10 @@ public sealed class ScorebugCanvasView : Grid
             var orders = new int[MediaLibrary.MasterTags.Length];
             for (var index = 0; index < orders.Length; index++)
                 orders[index] = _playback.MasterOrder(MediaLibrary.MasterTags[index], preview: _muteVideo && !_onAirVideo);
-            // On a full-screen display only the newest master channel stays on video: taking MASTER A
+            // On a full-screen layout only the newest master channel stays on video: taking MASTER A
             // takes MASTER B off video, and the other way round. With the toggle off, layout boxes
             // tagged MASTER A and MASTER B can show both masters at the same time.
-            var keep = ScorebugDisplay.FullFrameMasterIndex(masterDisplay?.MasterFullFrame ?? true, orders);
+            var keep = ScorebugDisplay.FullFrameMasterIndex(layout.MasterFullFrame, orders);
             var targetTag = keep >= 0 && keep < MediaLibrary.MasterTags.Length ? MediaLibrary.MasterTags[keep] : "";
             var activeTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < MediaLibrary.MasterTags.Length; index++)
@@ -693,6 +691,11 @@ public sealed class ScorebugCanvasView : Grid
         var zIndex=0;
         foreach(var item in layout.Elements)
         {
+            // A layout with full-frame MASTER A/B on already draws those channels on the master
+            // layer behind the artwork. Its own video boxes tagged MASTER A/B would be a second
+            // live surface showing the same cue, so two switch animations would cut into each
+            // other. Leave them out while full-frame is on; turning it off brings the boxes back.
+            if(layout.MasterFullFrame&&item.Kind==ScorebugElementKind.Video&&MediaLibrary.IsMasterTag(item.MediaTag))continue;
             // The preview and the audience screen stay empty when nothing is cued; the studio is
             // the only place the tag placeholder is drawn.
             // A video box that still exists keeps its live surface. Rebuilding it stopped the

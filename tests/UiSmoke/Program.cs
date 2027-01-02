@@ -1076,6 +1076,31 @@ internal static class Program
             foreach (var heading in new[] { "CLIPS · FILL A", "CLIPS · FILL B", "LIVE · PROGRAMME", "PREVIEW · NEXT" })
                 if (monitorLabels.All(text => !text.Contains(heading, StringComparison.Ordinal)))
                     throw new Exception($"FAIL: the show page monitor {heading} is missing");
+            // Each clip monitor can be pointed at any fill A..L from the Show page header.
+            if (MacroDock.ShowFillName(2) != "FILL C" || MacroDock.ShowFillName(11) != "FILL L"
+                || macroDock.ShowClipFillA != 0 || macroDock.ShowClipFillB != 1)
+                throw new Exception("FAIL: the Show page clip fills do not start at Fill A and Fill B");
+            var clipASelector = showWindow.FindName("ClipFillASelector") as ComboBox
+                ?? throw new Exception("FAIL: the Show page has no first clip fill picker");
+            var clipBSelector = showWindow.FindName("ClipFillBSelector") as ComboBox
+                ?? throw new Exception("FAIL: the Show page has no second clip fill picker");
+            if (clipASelector.Items.Count != LiveClipsBus.FillCount || clipBSelector.Items.Count != LiveClipsBus.FillCount)
+                throw new Exception("FAIL: the Show page clip fill pickers do not list fills A to L");
+            clipASelector.SelectedIndex = 2;
+            clipBSelector.SelectedIndex = 3;
+            Pump(TimeSpan.FromMilliseconds(80));
+            if (macroDock.ShowClipFillA != 2 || macroDock.ShowClipFillB != 3)
+                throw new Exception("FAIL: the Show page clip fill pickers did not change the monitors' fills");
+            monitorLabels = FindAll<TextBlock>(showMonitors).Select(text => text.Text).ToList();
+            if (monitorLabels.All(text => !text.Contains("CLIPS · FILL C", StringComparison.Ordinal))
+                || monitorLabels.All(text => !text.Contains("CLIPS · FILL D", StringComparison.Ordinal)))
+                throw new Exception("FAIL: the Show page monitors did not show Fill C and Fill D after the pickers changed");
+            clipASelector.SelectedIndex = 0;
+            clipBSelector.SelectedIndex = 1;
+            Pump(TimeSpan.FromMilliseconds(80));
+            if (macroDock.ShowClipFillA != 0 || macroDock.ShowClipFillB != 1
+                || FindAll<Button>(showWindow).All(button => button.Content as string != "CLEAR ALL"))
+                throw new Exception("FAIL: Show did not restore Fill A/B or lost its CLEAR ALL button");
             var firstRun = FindAll<Button>(macroCards[0]).FirstOrDefault(button => button.Tag is SavedMacro)
                 ?? throw new Exception("FAIL: the macro card has no run button");
             firstRun.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -7066,8 +7091,21 @@ internal static class Program
                 if (Contrast(rosterText, rosterSurface) < 4.5 || Contrast(rosterMuted, rosterAlt) < 4.5)
                     throw new Exception("FAIL: roster text and muted labels are not readable on the black cards");
 
+                // Opening the stats tab starts on the visitors' roster side.
+                if (rosterDock.ShowingHome || rosterDock.ActivePanel.IsHome)
+                    throw new Exception("FAIL: the roster desk does not open on the visitors side");
+                var awayPanel = rosterDock.ActivePanel;
+                var awayRosterBox = (ComboBox)awayPanel.FindName("RosterBox")!;
+                if (awayRosterBox.Items.Count != 2)
+                    throw new Exception($"FAIL: the visitors roster picker lists {awayRosterBox.Items.Count} rosters instead of 2");
+                awayRosterBox.SelectedIndex = 1;
+                rosterWindow.UpdateLayout();
+                if (rosterEngine.State.AwayPlayer is not null)
+                    throw new Exception($"FAIL: picking the visitors roster put {rosterEngine.State.AwayPlayer.Name} on the graphic without Select player");
+                ((Button)rosterDock.FindName("HomeSideTab")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                rosterWindow.UpdateLayout();
                 if (!rosterDock.ShowingHome || !rosterDock.ActivePanel.IsHome)
-                    throw new Exception("FAIL: the roster desk does not open on the home side");
+                    throw new Exception("FAIL: the home side tab did not switch the desk");
                 var homePanel = rosterDock.ActivePanel;
                 var homeRosterBox = (ComboBox)homePanel.FindName("RosterBox")!;
                 if (homeRosterBox.Items.Count != 2)
@@ -7081,20 +7119,6 @@ internal static class Program
                 // The stat columns arrive with the roster, so nothing has to be named first.
                 if (homeRoster.Players[0].Stat("Passing yards") != 0 || !homeRoster.Players[0].Stats.Any(s => s.Name == "Tackles"))
                     throw new Exception("FAIL: a player did not arrive with the sport's stat columns");
-
-                // The visitors are their own desk, reached with the side switch.
-                ((Button)rosterDock.FindName("AwaySideTab")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                rosterWindow.UpdateLayout();
-                if (rosterDock.ShowingHome || rosterDock.ActivePanel.IsHome)
-                    throw new Exception("FAIL: the visitors side tab did not switch the desk");
-                var awayPanel = rosterDock.ActivePanel;
-                ((ComboBox)awayPanel.FindName("RosterBox")!).SelectedIndex = 1;
-                rosterWindow.UpdateLayout();
-                if (rosterEngine.State.AwayPlayer is not null)
-                    throw new Exception($"FAIL: picking the visitors roster put {rosterEngine.State.AwayPlayer.Name} on the graphic without Select player");
-                ((Button)rosterDock.FindName("HomeSideTab")!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                rosterWindow.UpdateLayout();
-                homePanel = rosterDock.ActivePanel;
 
                 // The list feeds the editor; search filters it, and "Select player" switches the player.
                 var playerList = (ListBox)homePanel.FindName("PlayerList")!;

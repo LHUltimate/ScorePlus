@@ -823,23 +823,43 @@ public sealed class MediaSession
     }
 
     /// <summary>
+    /// Takes every media cue off every live output at once: all file clips on every tag, images,
+    /// replays on air or staged, background audio, live cameras and live microphones. Nothing in
+    /// the library, its folders or the playlists is removed. The published layouts stay visible.
+    /// </summary>
+    public void ClearLiveOutputs() => ClearOffAir(
+        "ALL LIVE MEDIA CLEARED · clips, images, replays, audio, cameras and microphones are off every output · library, folders and playlists kept");
+
+    /// <summary>
     /// The Clear button's job: take the media side off air without touching the library. Every
     /// video overlay stops, the live cameras are released and every microphone is muted, so a
     /// camera holding its last frame cannot stay on the scorebug. Clips, folders and playlists stay.
     /// </summary>
-    public void ClearOnAir()
+    public void ClearOnAir() => ClearOffAir("MEDIA CLEARED OFF AIR · library, folders and playlists kept");
+
+    /// <summary>Shared off-air reset for <see cref="ClearOnAir"/> and <see cref="ClearLiveOutputs"/>.</summary>
+    void ClearOffAir(string status)
     {
         _pendingQuickMedia = null;
+        // Stop closes the transport, background audio, clip routers, live cameras/microphones,
+        // replay decoders and every tagged file cue, and clears the playback cue.
         Stop(keepStatus: true);
-        StopLiveSources();
+        // Clear preview, staged replay and any cue left in the playback layer as well, so nothing
+        // waiting in a preview can reappear on a video box after the reset.
+        Playback.ClearOnAir();
+        Playback.CancelStage();
+        Playback.SetPreview(null);
         Playback.Stop();
+        StopLiveSources();
         Current = null;
         Selected = null;
         CameraEntry = null;
         MicrophoneEntry = null;
+        _backgroundAudio = null;
+        _backgroundPlaying = false;
         Save();
         StateChanged?.Invoke();
-        Status?.Invoke("MEDIA CLEARED OFF AIR · library, folders and playlists kept");
+        Status?.Invoke(status);
     }
 
     /// <summary>True when the library entry can be removed without breaking a play, cutup or

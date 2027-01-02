@@ -1116,6 +1116,11 @@ public sealed class ScorebugLayout
     /// </summary>
     public bool OnlyAnimateChanges { get; set; } = true;
 
+    /// <summary>When true, clips tagged MASTER A or MASTER B cover this layout's whole screen
+    /// behind the artwork, with no video box needed. When false, those clips only show inside
+    /// layout video boxes tagged MASTER A or MASTER B.</summary>
+    public bool MasterFullFrame { get; set; } = true;
+
     /// <summary>
     /// A hand-over built in the transition maker. When it is set it replaces the preset
     /// <see cref="Transition"/> for this layout, keyframe for keyframe, and travels with the layout
@@ -1573,11 +1578,6 @@ public sealed class ScorebugDisplay
     /// <summary>Show, wayfinding or emergency. Everything renders the same way; the kind only
     /// decides which lists a display is offered in and which boards may claim it.</summary>
     public DisplayKind Kind { get; set; } = DisplayKind.Show;
-
-    /// <summary>When true, clips tagged MASTER A or MASTER B cover this display's whole screen
-    /// behind the artwork, with no video box needed. When false, those clips only show inside
-    /// layout video boxes tagged MASTER A or MASTER B.</summary>
-    public bool MasterFullFrame { get; set; } = true;
 
     /// <summary>
     /// The index of the full-screen MASTER channel this display keeps on video, or -1 for none.
@@ -2049,6 +2049,7 @@ public sealed class ScorebugCatalog
             Transition = first.Transition,
             TransitionSeconds = first.TransitionSeconds,
             OnlyAnimateChanges = first.OnlyAnimateChanges,
+            MasterFullFrame = first.MasterFullFrame,
             TransitionClip = first.TransitionClip,
             TouchdownAnimation = first.TouchdownAnimation,
             FieldGoalAnimation = first.FieldGoalAnimation,
@@ -2339,12 +2340,13 @@ public sealed class ScorebugCatalog
         return true;
     }
 
-    /// <summary>Turns the full-screen MASTER A/B layer on or off for one display.</summary>
-    public bool SetMasterFullFrame(string? displayId, bool enabled)
+    /// <summary>Turns the full-screen MASTER A/B layer on or off for one layout. A blank id
+    /// targets the layout being designed, so the studio can call it without a lookup.</summary>
+    public bool SetMasterFullFrame(string? layoutId, bool enabled)
     {
-        var display = FindDisplay(displayId);
-        if (display is null || display.MasterFullFrame == enabled) return false;
-        display.MasterFullFrame = enabled;
+        var layout = string.IsNullOrWhiteSpace(layoutId) ? Layout : FindLayout(layoutId);
+        if (layout is null || layout.MasterFullFrame == enabled) return false;
+        layout.MasterFullFrame = enabled;
         Validate();
         Save();
         Changed?.Invoke();

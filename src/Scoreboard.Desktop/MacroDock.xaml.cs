@@ -104,6 +104,10 @@ public partial class MacroDock : UserControl
     Func<string, ScorebugLayout?>? _previewLayout;
     readonly List<(string Slot, Image Image, TextBlock Caption)> _showMonitors = [];
     bool _monitorHooked;
+    // Which Live Clips fill (0 = A … 11 = L) the Show page's two clip monitors show. They are
+    // kept on the shared board so closing and reopening Show keeps the chosen fills.
+    int _showClipFillA;
+    int _showClipFillB = 1;
 
     sealed record KindChoice(MacroActionKind Kind, string Label)
     {
@@ -982,6 +986,61 @@ public partial class MacroDock : UserControl
 
     void StoreBoard() => _engine.StoreMacros(_macros, _pageCount);
 
+    /// <summary>The fill shown by the Show page's first clip monitor (0 = Fill A … 11 = Fill L).</summary>
+    public int ShowClipFillA => _showClipFillA;
+
+    /// <summary>The fill shown by the Show page's second clip monitor (0 = Fill A … 11 = Fill L).</summary>
+    public int ShowClipFillB => _showClipFillB;
+
+    /// <summary>Readable fill name, for example Fill A or Fill L.</summary>
+    public static string ShowFillName(int fill) =>
+        $"FILL {(char)('A' + Math.Clamp(fill, 0, LiveClipsBus.FillCount - 1))}";
+
+    /// <summary>Chooses which fill the Show page clip monitor for slot A or B shows.</summary>
+    public void SetShowClipFill(string slot, int fill)
+    {
+        fill = Math.Clamp(fill, 0, LiveClipsBus.FillCount - 1);
+        if (string.Equals(slot, "B", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_showClipFillB == fill) return;
+            _showClipFillB = fill;
+        }
+        else
+        {
+            if (_showClipFillA == fill) return;
+            _showClipFillA = fill;
+        }
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshShowMonitors)); return; }
+        RefreshShowMonitors();
+    }
+
+    string ShowMonitorHeading(string slot) => slot switch
+    {
+        "A" => $"CLIPS · {ShowFillName(_showClipFillA)}",
+        "B" => $"CLIPS · {ShowFillName(_showClipFillB)}",
+        _ => OutputSlotName(slot)
+    };
+
+    /// <summary>
+    /// CLEAR ALL for the Show page: takes every clip, replay, camera and microphone off every live
+    /// output and leaves the published layouts on screen. The library, folders and macros stay.
+    /// </summary>
+    public bool ClearLiveOutputs()
+    {
+        if (_session is null)
+        {
+            Status?.Invoke("CLEAR ALL · no media session is attached");
+            return false;
+        }
+        _session.ClearLiveOutputs();
+        _previewMacroId = null;
+        LiveClipsBus.Shared.SetLive("Layout", null);
+        LiveClipsBus.Shared.SetPreview("Nothing staged", null);
+        Status?.Invoke("ALL LIVE OUTPUTS CLEARED · clips, replays, cameras and microphones are off air");
+        RefreshShowMonitors();
+        return true;
+    }
+
     // ---------- show page monitors ----------
 
     void BuildShowMonitors()
@@ -993,8 +1052,8 @@ public partial class MacroDock : UserControl
         // The four pictures are 16:9 like every display, not short banners. The grid has four equal
         // columns, so its height is the cell width converted to 16:9.
         ShowMonitors.SizeChanged += (_, _) => SizeShowMonitors();
-        AddMonitor("A", "CLIPS · FILL A", "#3D8FB8");
-        AddMonitor("B", "CLIPS · FILL B", "#8A6BC8");
+        AddMonitor("A", ShowMonitorHeading("A"), "#3D8FB8");
+        AddMonitor("B", ShowMonitorHeading("B"), "#8A6BC8");
         AddMonitor("LIVE", "LIVE · PROGRAMME", "#E63B3B");
         AddMonitor("PREVIEW", "PREVIEW · NEXT", "#38D7A3");
         SizeShowMonitors();
@@ -1129,8 +1188,8 @@ public partial class MacroDock : UserControl
             ? published.Name : bus.LiveLabel;
         var preview = _previewMacroId is null ? null
             : _macros.FirstOrDefault(macro => macro.Id == _previewMacroId)?.Label;
-        SetMonitor("A", "CLIPS · FILL A", bus.FillAPicture, bus.FillALabel);
-        SetMonitor("B", "CLIPS · FILL B", bus.FillBPicture, bus.FillBLabel);
+        SetMonitor("A", ShowMonitorHeading("A"), bus.FillPictureFor(_showClipFillA), bus.FillLabelFor(_showClipFillA));
+        SetMonitor("B", ShowMonitorHeading("B"), bus.FillPictureFor(_showClipFillB), bus.FillLabelFor(_showClipFillB));
         SetMonitor("LIVE", "LIVE · PROGRAMME", live ?? bus.LivePicture, liveLabel);
         // The preview monitor is never blank: it shows the working program picture, and names
         // the macro that last changed it when there is one.
@@ -1144,8 +1203,8 @@ public partial class MacroDock : UserControl
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(RefreshFeedMonitors); return; }
         if (!_compact || _showMonitors.Count == 0 || !IsLoaded) return;
         var bus = LiveClipsBus.Shared;
-        SetMonitor("A", "CLIPS · FILL A", bus.FillAPicture, bus.FillALabel);
-        SetMonitor("B", "CLIPS · FILL B", bus.FillBPicture, bus.FillBLabel);
+        SetMonitor("A", ShowMonitorHeading("A"), bus.FillPictureFor(_showClipFillA), bus.FillLabelFor(_showClipFillA));
+        SetMonitor("B", ShowMonitorHeading("B"), bus.FillPictureFor(_showClipFillB), bus.FillLabelFor(_showClipFillB));
     }
 
     void SetMonitor(string slot, string heading, ImageSource? picture, string caption)

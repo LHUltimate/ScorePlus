@@ -370,6 +370,7 @@ public partial class GameControlWindow : Window
     /// <summary>Switches between the console, media, roster and macro desks; all fill one pane.</summary>
     void ShowTab(ConsoleTab tab)
     {
+        var previous = _tab;
         if (_tab == ConsoleTab.Macros && tab != ConsoleTab.Macros) _macroDock?.CommitPendingEdits();
         _tab = tab;
         PanelHost.Visibility = tab == ConsoleTab.Control ? Visibility.Visible : Visibility.Collapsed;
@@ -378,7 +379,12 @@ public partial class GameControlWindow : Window
         MacroHost.Visibility = tab == ConsoleTab.Macros ? Visibility.Visible : Visibility.Collapsed;
         ApplyTabVisuals();
         if (tab == ConsoleTab.Media) MediaControl.RefreshView();
-        if (tab == ConsoleTab.Rosters) RosterControl.RefreshView();
+        if (tab == ConsoleTab.Rosters)
+        {
+            // Every opening of the stats tab starts on the visitors' roster side.
+            if (previous != ConsoleTab.Rosters) RosterControl.ShowVisitors();
+            RosterControl.RefreshView();
+        }
         if (tab == ConsoleTab.Macros) _macroDock?.RefreshView(force: true);
     }
 

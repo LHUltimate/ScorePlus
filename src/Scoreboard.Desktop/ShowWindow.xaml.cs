@@ -68,6 +68,7 @@ public partial class ShowWindow : Window
         if (_program is not null) _program.Changed += Changed;
         Refresh();
         SyncDisplayPickers();
+        SyncClipFillPickers();
         Closed += (_, _) =>
         {
             _catalog.Changed -= Changed;
@@ -98,6 +99,7 @@ public partial class ShowWindow : Window
         MacroBadge.Text = $"{_engine.State.Macros.Count} MACROS";
         StatusText.Text = $"SHOW READY · {_catalog.ActiveDisplay.Name} · {_engine.State.Macros.Count} macros";
         SyncDisplayPickers();
+        SyncClipFillPickers();
         ShowBoard.RefreshMonitors();
     }
 
@@ -131,6 +133,47 @@ public partial class ShowWindow : Window
         // watch one screen here while another is on air.
         ShowBoard.SetViewDisplay(_catalog.Displays[ViewDisplaySelector.SelectedIndex].Id);
         SyncDisplayPickers();
+    }
+
+    /// <summary>Both clip monitor pickers list every Live Clips fill and show the shared board's choice.</summary>
+    void SyncClipFillPickers()
+    {
+        if (ClipFillASelector is null || ClipFillBSelector is null) return;
+        _pickerSync = true;
+        try
+        {
+            var names = Enumerable.Range(0, LiveClipsBus.FillCount)
+                .Select(index => MacroDock.ShowFillName(index)).ToArray();
+            if (ClipFillASelector.ItemsSource is not IEnumerable<string> first || !first.SequenceEqual(names))
+            {
+                ClipFillASelector.ItemsSource = names;
+                ClipFillBSelector.ItemsSource = names;
+            }
+            var firstFill = Math.Clamp(ShowBoard.ShowClipFillA, 0, names.Length - 1);
+            var secondFill = Math.Clamp(ShowBoard.ShowClipFillB, 0, names.Length - 1);
+            if (ClipFillASelector.SelectedIndex != firstFill) ClipFillASelector.SelectedIndex = firstFill;
+            if (ClipFillBSelector.SelectedIndex != secondFill) ClipFillBSelector.SelectedIndex = secondFill;
+        }
+        finally { _pickerSync = false; }
+    }
+
+    void ClipFillA_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pickerSync || ClipFillASelector.SelectedIndex < 0) return;
+        ShowBoard.SetShowClipFill("A", ClipFillASelector.SelectedIndex);
+    }
+
+    void ClipFillB_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pickerSync || ClipFillBSelector.SelectedIndex < 0) return;
+        ShowBoard.SetShowClipFill("B", ClipFillBSelector.SelectedIndex);
+    }
+
+    void ClearAll_Click(object sender, RoutedEventArgs e)
+    {
+        StatusText.Text = ShowBoard.ClearLiveOutputs()
+            ? "ALL LIVE OUTPUTS CLEARED · clips, replays, cameras and microphones are off air"
+            : "CLEAR ALL · no media session is attached";
     }
 
 

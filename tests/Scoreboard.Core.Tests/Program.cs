@@ -3565,14 +3565,42 @@ finally
     }));
     Check(ledDoc is not null && ledDoc.Bindings.Single().LedLabel == led.LedLabel,
         "the LED label saves and reloads with the switcher document");
-    Check(new ScorebugDisplay().MasterFullFrame && !new ScorebugDisplay { MasterFullFrame = false }.MasterFullFrame,
-        "a display turns full-screen MASTER A/B on by default and can turn it off");
+    Check(new ScorebugLayout().MasterFullFrame, "a layout turns full-screen MASTER A/B on by default");
     Check(ScorebugDisplay.FullFrameMasterIndex(true, [1, 2]) == 1
         && ScorebugDisplay.FullFrameMasterIndex(true, [2, 1]) == 0
         && ScorebugDisplay.FullFrameMasterIndex(true, [0, 3]) == 1
         && ScorebugDisplay.FullFrameMasterIndex(true, [0, 0]) == -1
         && ScorebugDisplay.FullFrameMasterIndex(false, [1, 2]) == -1,
-        "a full-screen display keeps only the newest master on video and keeps both off when turned off");
+        "a full-screen layout keeps only the newest master on video and keeps both off when turned off");
+    var masterPath = Path.Combine(Path.GetTempPath(), $"sp-master-{Guid.NewGuid():N}.json");
+    var masterSpl = Path.Combine(Path.GetTempPath(), $"sp-master-{Guid.NewGuid():N}.spl");
+    var masterSpd = Path.Combine(Path.GetTempPath(), $"sp-master-{Guid.NewGuid():N}.spd");
+    var masterCopyPath = Path.Combine(Path.GetTempPath(), $"sp-master-copy-{Guid.NewGuid():N}.json");
+    try
+    {
+        var masterCatalog = new ScorebugCatalog(masterPath);
+        Check(masterCatalog.SetMasterFullFrame(masterCatalog.Layout.Id, false)
+            && !new ScorebugCatalog(masterPath).Layout.MasterFullFrame,
+            "the full-screen MASTER A/B setting belongs to a layout and saves with the show");
+        ScorebugFiles.SaveLayout(masterSpl, masterCatalog.Layout);
+        Check(ScorebugFiles.LoadLayout(masterSpl) is { MasterFullFrame: false },
+            "a layout keeps its full-screen MASTER A/B setting in an .spl file");
+        ScorebugFiles.SaveDisplay(masterSpd, masterCatalog.ActiveDisplay);
+        Check(ScorebugFiles.LoadDisplay(masterSpd) is { Layouts.Count: > 0 } savedMasterDisplay
+            && !savedMasterDisplay.Layouts[0].MasterFullFrame,
+            "a display layout keeps its full-screen MASTER A/B setting in an .spd file");
+        var masterDocument = masterCatalog.ExportDocument();
+        var masterCopy = new ScorebugCatalog(masterCopyPath);
+        masterCopy.ApplyDocument(masterDocument);
+        Check(!masterCopy.Layout.MasterFullFrame
+            && !masterCatalog.Layout.Copy("Copy").MasterFullFrame,
+            "the layout's full-screen MASTER A/B setting travels in the Work Together design document and copies with the layout");
+    }
+    finally
+    {
+        foreach (var path in new[] { masterPath, masterSpl, masterSpd, masterCopyPath })
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
     var textTile = new MultiviewLayoutTile { Text = "Hello", TextColor = "#FFCC00", TextSize = 42, TextBold = true, TextBackground = "#112233", TextFont = "Segoe UI", TextBottom = true, TextTimecode = true, TextTimecodeFormat = "Minutes", ShowTimecode = true };
     Check(textTile.Text == "Hello" && textTile.TextColor == "#FFCC00" && textTile.TextSize == 42 && textTile.TextBold
         && textTile.TextBackground == "#112233" && textTile.TextFont == "Segoe UI" && textTile.TextBottom

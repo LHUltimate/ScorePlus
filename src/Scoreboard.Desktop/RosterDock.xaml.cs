@@ -13,7 +13,8 @@ namespace Scoreboard.Desktop;
 public partial class RosterDock : UserControl
 {
     GameEngine? _engine;
-    bool _showingHome = true;
+    // The stats desk opens on the visitors' roster; the home roster is one side-tab click away.
+    bool _showingHome;
     bool _showingGame;
     // The console's Live switch is the show's live state. When a host provides it, the stats desk
     // reads and drives the same switch instead of keeping a second one that can disagree.
@@ -115,6 +116,9 @@ public partial class RosterDock : UserControl
         AwayPanel.SetHintVisibility(show);
         HomePanel.SetHintVisibility(show);
     }
+
+    /// <summary>Opens the desk on the visitors' roster side (the default when the tab opens).</summary>
+    public void ShowVisitors() => ShowSide(false);
 
     /// <summary>The roster side currently on the desk, for the checks.</summary>
     public bool ShowingHome => !_showingGame && _showingHome;

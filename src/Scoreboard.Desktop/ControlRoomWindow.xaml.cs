@@ -42,6 +42,7 @@ public partial class ControlRoomWindow : Window
     GraphicsOutputWindow? _graphics;
     CameraSwitchWindow? _cameraSwitch;
     ReplaySwitchWindow? _replaySwitch;
+    ReplayBoothWindow? _replayBooth;
     FeedManagerWindow? _feedManager;
     MotionMakerWindow? _animationMaker;
     MotionMakerWindow? _transitionMaker;
@@ -104,26 +105,8 @@ public partial class ControlRoomWindow : Window
             _catalog.Changed -= Changed;
             _engine.Changed -= Changed;
             _venue.Changed -= Changed;
-            _displayStudio?.Close();
-            _contentStudio?.Close();
-            _liveSwitch?.Close();
-            _liveClips?.Close();
-            _liveChannel?.Close();
-            _liveBook?.Close();
-            _graphics?.Close();
-            _cameraSwitch?.Close();
-            _replaySwitch?.Close();
-            _feedManager?.Close();
-            _animationMaker?.Close();
-            _transitionMaker?.Close();
-            _operationsWindow?.Close();
-            _broadcastCore?.Close();
-            _venueCanvas?.Close();
-            _showControl?.Close();
-            _gameDayBridge?.Close();
-            _venueSafety?.Close();
-            _venueRedundancy?.Close();
-            _leagueOpsWindow?.Close();
+            // The surface windows are not children of the Control Room. Closing the room must
+            // leave every open desk, studio and monitor window exactly where the operator put it.
             Dispatcher.BeginInvoke(new Action(RestoreOwnerIfMinimized));
         };
     }
@@ -135,6 +118,44 @@ public partial class ControlRoomWindow : Window
         if (_ownerState is null or WindowState.Minimized) return;
         _ownerWindow.WindowState = _ownerState.Value;
         App.ActivateQuiet(_ownerWindow);
+    }
+
+    /// <summary>
+    /// Opens a surface window or focuses the copy that is already open. The Control Room owns none
+    /// of these windows: they belong to the main console (or stand alone), so closing the room
+    /// leaves them running. A window opened before the room was closed is adopted when the room
+    /// is reopened instead of making a second copy.
+    /// </summary>
+    T OpenSurface<T>(T? current, Func<T> create, Action<T?> store, string status, Func<T, bool>? matches = null)
+        where T : Window
+    {
+        if (current is not null && Application.Current?.Windows.OfType<Window>().Contains(current) == true)
+        {
+            if (!current.IsVisible) current.Show();
+            if (current.WindowState == WindowState.Minimized) current.WindowState = WindowState.Normal;
+            App.ActivateQuiet(current);
+            StatusText.Text = status;
+            return current;
+        }
+        var existing = Application.Current?.Windows.OfType<T>().FirstOrDefault(window =>
+            !ReferenceEquals(window, this) && window.IsLoaded && (matches is null || matches(window)));
+        if (existing is not null)
+        {
+            store(existing);
+            existing.Closed += (_, _) => { store(null); Refresh(); };
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            App.ActivateQuiet(existing);
+            StatusText.Text = status;
+            return existing;
+        }
+        var window = create();
+        var owner = _ownerWindow ?? Owner;
+        if (owner is not null && !ReferenceEquals(owner, this)) window.Owner = owner;
+        store(window);
+        window.Closed += (_, _) => { store(null); Refresh(); };
+        App.ShowQuiet(window);
+        StatusText.Text = status;
+        return window;
     }
 
     void Changed()
@@ -231,54 +252,51 @@ public partial class ControlRoomWindow : Window
     void Operations_Click(object sender, RoutedEventArgs e)
     {
         if (_operations is null) { StatusText.Text = "OPERATIONS · no operations document attached"; return; }
-        if (_operationsWindow is { IsVisible: true }) { App.ActivateQuiet(_operationsWindow); return; }
-        _operationsWindow = new OperationsWindow(_catalog, _engine, _venue, _operations, _theme, _showFiles, _collaboration) { Owner = this };
-        _operationsWindow.Closed += (_, _) => { _operationsWindow = null; Refresh(); };
-        App.ShowQuiet(_operationsWindow);
-        StatusText.Text = "OPERATIONS opened · operators, audit, failover, backups, monitoring, rollouts, rehearsal";
+        OpenSurface(_operationsWindow,
+            () => new OperationsWindow(_catalog, _engine, _venue, _operations, _theme, _showFiles, _collaboration),
+            window => _operationsWindow = window,
+            "OPERATIONS opened · operators, audit, failover, backups, monitoring, rollouts, rehearsal");
     }
 
     void DisplayStudio_Click(object sender, RoutedEventArgs e)
     {
-        if (_displayStudio is { IsVisible: true }) { App.ActivateQuiet(_displayStudio); return; }
-        _displayStudio = new ScorebugEditorWindow(_catalog, _engine, _playback, _theme, _automation, _nodes) { Owner = this };
-        _displayStudio.Closed += (_, _) => { _displayStudio = null; Refresh(); };
-        App.ShowQuiet(_displayStudio);
-        StatusText.Text = "DISPLAY STUDIO opened in its own window.";
+        OpenSurface(_displayStudio,
+            () => new ScorebugEditorWindow(_catalog, _engine, _playback, _theme, _automation, _nodes),
+            window => _displayStudio = window,
+            "DISPLAY STUDIO opened in its own window.");
     }
 
     void ContentStudio_Click(object sender, RoutedEventArgs e)
     {
-        if (_contentStudio is { IsVisible: true }) { App.ActivateQuiet(_contentStudio); return; }
-        _contentStudio = new ContentStudioWindow(_catalog, _engine, _theme, _nodes) { Owner = this };
-        _contentStudio.Closed += (_, _) => { _contentStudio = null; Refresh(); };
-        App.ShowQuiet(_contentStudio);
-        StatusText.Text = "CONTENT STUDIO opened in its own window.";
+        OpenSurface(_contentStudio,
+            () => new ContentStudioWindow(_catalog, _engine, _theme, _nodes),
+            window => _contentStudio = window,
+            "CONTENT STUDIO opened in its own window.");
     }
 
     void Show_Click(object sender, RoutedEventArgs e)
     {
         if (_openShow is null) { StatusText.Text = "Open SHOW from the main console."; return; }
-        _openShow(this);
+        // Owner the Show with the main console, not the room, so the Show stays open when the
+        // Control Room closes. A null owner lets the host choose its own main window.
+        _openShow(_ownerWindow!);
         StatusText.Text = "SHOW opened in its own live-book window.";
     }
 
     void LiveSwitch_Click(object sender, RoutedEventArgs e)
     {
-        if (_liveSwitch is { IsVisible: true }) { App.ActivateQuiet(_liveSwitch); return; }
-        _liveSwitch = new LiveSwitchWindow(_catalog, _engine, _theme, _venue.Store, _session, _booth, _automation) { Owner = this };
-        _liveSwitch.Closed += (_, _) => { _liveSwitch = null; Refresh(); };
-        App.ShowQuiet(_liveSwitch);
-        StatusText.Text = "LIVE SWITCH opened in its own window.";
+        OpenSurface(_liveSwitch,
+            () => new LiveSwitchWindow(_catalog, _engine, _theme, _venue.Store, _session, _booth, _automation),
+            window => _liveSwitch = window,
+            "LIVE SWITCH opened in its own window.");
     }
 
     void LiveClips_Click(object sender, RoutedEventArgs e)
     {
-        if (_liveClips is { IsVisible: true }) { App.ActivateQuiet(_liveClips); return; }
-        _liveClips = new LiveClipsWindow(_session, _playback, _venue.Store, _catalog, _engine) { Owner = this };
-        _liveClips.Closed += (_, _) => { _liveClips = null; Refresh(); };
-        App.ShowQuiet(_liveClips);
-        StatusText.Text = "LIVE CLIPS opened in its own window.";
+        OpenSurface(_liveClips,
+            () => new LiveClipsWindow(_session, _playback, _venue.Store, _catalog, _engine),
+            window => _liveClips = window,
+            "LIVE CLIPS opened in its own window.");
     }
 
     void ReplayBooth_Click(object sender, RoutedEventArgs e)
@@ -288,57 +306,56 @@ public partial class ControlRoomWindow : Window
             StatusText.Text = "REPLAY BOOTH · no replay controller is attached";
             return;
         }
-        var booth = new ReplayBoothWindow(_booth, PreferencesStore.Load()) { Owner = this };
-        App.ShowQuiet(booth);
-        StatusText.Text = "REPLAY BOOTH opened · mark in/out, rate and save";
+        OpenSurface(_replayBooth,
+            () => new ReplayBoothWindow(_booth, PreferencesStore.Load()),
+            window => _replayBooth = window,
+            "REPLAY BOOTH opened · mark in/out, rate and save");
     }
 
     void LiveBook_Click(object sender, RoutedEventArgs e)
     {
-        if (_liveBook is { IsVisible: true }) { App.ActivateQuiet(_liveBook); return; }
-        // A hidden Stream Studio may still be pushing to a provider: reopen that one, never a second
-        // stream.
-        if (_liveBook is { } kept) { kept.Show(); kept.Activate(); return; }
-        NoticeWindow.Tell(this, "Stream Studio Disclaimer",
-            "Stream Studio is very broken and should only be used for testing.", warning: true);
-        _liveBook = new LiveBookWindow(_catalog, _engine, _playback, _session, _venue.Store, _theme, OpenGraphicsWindow) { Owner = this };
-        _liveBook.Closed += (_, _) => { _liveBook = null; Refresh(); };
-        App.ShowQuiet(_liveBook);
-        StatusText.Text = "STREAM STUDIO opened · channels, displays and provider output";
+        // A hidden Stream Studio may still be pushing to a provider: OpenSurface shows that one
+        // instead of creating a second stream.
+        OpenSurface(_liveBook,
+            () =>
+            {
+                NoticeWindow.Tell(this, "Stream Studio Disclaimer",
+                    "Stream Studio is very broken and should only be used for testing.", warning: true);
+                return new LiveBookWindow(_catalog, _engine, _playback, _session, _venue.Store, _theme, OpenGraphicsWindow);
+            },
+            window => _liveBook = window,
+            "STREAM STUDIO opened · channels, displays and provider output");
     }
 
     void CameraSwitch_Click(object sender, RoutedEventArgs e)
     {
-        if (_cameraSwitch is { IsVisible: true }) { App.ActivateQuiet(_cameraSwitch); return; }
-        _cameraSwitch = new CameraSwitchWindow(_session, _playback, _catalog, _venue.Store) { Owner = this };
-        _cameraSwitch.Closed += (_, _) => { _cameraSwitch = null; Refresh(); };
-        App.ShowQuiet(_cameraSwitch);
-        StatusText.Text = "CAMERA SWITCH opened · camera-only Fill A / Fill B";
+        OpenSurface(_cameraSwitch,
+            () => new CameraSwitchWindow(_session, _playback, _catalog, _venue.Store),
+            window => _cameraSwitch = window,
+            "CAMERA SWITCH opened · camera-only Fill A / Fill B");
     }
 
     void ReplaySwitch_Click(object sender, RoutedEventArgs e)
     {
-        if (_replaySwitch is { IsVisible: true }) { App.ActivateQuiet(_replaySwitch); return; }
-        _replaySwitch = new ReplaySwitchWindow(_session, _playback, _booth, _catalog) { Owner = this };
-        _replaySwitch.Closed += (_, _) => { _replaySwitch = null; Refresh(); };
-        App.ShowQuiet(_replaySwitch);
-        StatusText.Text = "REPLAY SWITCH opened · replay-only Fill A / Fill B";
+        OpenSurface(_replaySwitch,
+            () => new ReplaySwitchWindow(_session, _playback, _booth, _catalog),
+            window => _replaySwitch = window,
+            "REPLAY SWITCH opened · replay-only Fill A / Fill B");
     }
 
     void Multiview_Click(object sender, RoutedEventArgs e)
     {
         if (_openMultiview is null) { StatusText.Text = "Open MULTIVIEW from the main console."; return; }
-        _openMultiview(this);
+        _openMultiview(_ownerWindow!);
         StatusText.Text = "MULTIVIEW opened · every source on one wall";
     }
 
     void FeedManager_Click(object sender, RoutedEventArgs e)
     {
-        if (_feedManager is { IsVisible: true }) { App.ActivateQuiet(_feedManager); return; }
-        _feedManager = new FeedManagerWindow(_catalog, _session, _theme) { Owner = this };
-        _feedManager.Closed += (_, _) => { _feedManager = null; Refresh(); };
-        App.ShowQuiet(_feedManager);
-        StatusText.Text = "FEED MANAGER opened · feeds, sources and PGM buses";
+        OpenSurface(_feedManager,
+            () => new FeedManagerWindow(_catalog, _session, _theme),
+            window => _feedManager = window,
+            "FEED MANAGER opened · feeds, sources and PGM buses");
     }
 
     void SwitcherConsole_Click(object sender, RoutedEventArgs e)
@@ -350,107 +367,98 @@ public partial class ControlRoomWindow : Window
 
     void BroadcastCore_Click(object sender, RoutedEventArgs e)
     {
-        if (_broadcastCore is { IsVisible: true }) { App.ActivateQuiet(_broadcastCore); return; }
-        _broadcastCore = new BroadcastCoreWindow(_catalog, _engine, _venue, _session, _theme) { Owner = this };
-        _broadcastCore.Closed += (_, _) => { _broadcastCore = null; Refresh(); };
-        App.ShowQuiet(_broadcastCore);
-        StatusText.Text = "BROADCAST CORE opened · frame clock, genlock, latency, redundant recording and replay controllers";
+        OpenSurface(_broadcastCore,
+            () => new BroadcastCoreWindow(_catalog, _engine, _venue, _session, _theme),
+            window => _broadcastCore = window,
+            "BROADCAST CORE opened · frame clock, genlock, latency, redundant recording and replay controllers");
     }
 
     void VenueCanvas_Click(object sender, RoutedEventArgs e)
     {
-        if (_venueCanvas is { IsVisible: true }) { App.ActivateQuiet(_venueCanvas); return; }
-        _venueCanvas = new VenueCanvasWindow(_venue.Store, _catalog, _theme) { Owner = this };
-        _venueCanvas.Closed += (_, _) => { _venueCanvas = null; Refresh(); };
-        App.ShowQuiet(_venueCanvas);
-        StatusText.Text = "VENUE CANVAS opened · LED boards, ribbons, rotation, aspect and tiles";
+        OpenSurface(_venueCanvas,
+            () => new VenueCanvasWindow(_venue.Store, _catalog, _theme),
+            window => _venueCanvas = window,
+            "VENUE CANVAS opened · LED boards, ribbons, rotation, aspect and tiles");
     }
 
     void ShowControl_Click(object sender, RoutedEventArgs e)
     {
-        if (_showControl is { IsVisible: true }) { App.ActivateQuiet(_showControl); return; }
-        _showControl = new ShowControlWindow(_venue.Store, _catalog, _venue, _session, VenueControlRuntime.Current, _theme) { Owner = this };
-        _showControl.Closed += (_, _) => { _showControl = null; Refresh(); };
-        App.ShowQuiet(_showControl);
-        StatusText.Text = "SHOW CONTROL opened · rundowns, preview and one-button GO";
+        OpenSurface(_showControl,
+            () => new ShowControlWindow(_venue.Store, _catalog, _venue, _session, VenueControlRuntime.Current, _theme),
+            window => _showControl = window,
+            "SHOW CONTROL opened · rundowns, preview and one-button GO");
     }
 
     void GameDayBridge_Click(object sender, RoutedEventArgs e)
     {
-        if (_gameDayBridge is { IsVisible: true }) { App.ActivateQuiet(_gameDayBridge); return; }
-        _gameDayBridge = new GameDayBridgeWindow(_venue.Store, _engine, _theme) { Owner = this };
-        _gameDayBridge.Closed += (_, _) => { _gameDayBridge = null; Refresh(); };
-        App.ShowQuiet(_gameDayBridge);
-        StatusText.Text = "GAME-DAY BRIDGE opened · scoreboard and shot clock inputs";
+        OpenSurface(_gameDayBridge,
+            () => new GameDayBridgeWindow(_venue.Store, _engine, _theme),
+            window => _gameDayBridge = window,
+            "GAME-DAY BRIDGE opened · scoreboard and shot clock inputs");
     }
 
     void VenueSafety_Click(object sender, RoutedEventArgs e)
     {
-        if (_venueSafety is { IsVisible: true }) { App.ActivateQuiet(_venueSafety); return; }
-        _venueSafety = new VenueSafetyWindow(_venue.Store, _catalog, VenueControlRuntime.Current, _theme) { Owner = this };
-        _venueSafety.Closed += (_, _) => { _venueSafety = null; Refresh(); };
-        App.ShowQuiet(_venueSafety);
-        StatusText.Text = "SAFETY & COMPLIANCE opened · fallback, sponsor limits, rules checklist";
+        OpenSurface(_venueSafety,
+            () => new VenueSafetyWindow(_venue.Store, _catalog, VenueControlRuntime.Current, _theme),
+            window => _venueSafety = window,
+            "SAFETY & COMPLIANCE opened · fallback, sponsor limits, rules checklist");
     }
 
     void VenueRedundancy_Click(object sender, RoutedEventArgs e)
     {
-        if (_venueRedundancy is { IsVisible: true }) { App.ActivateQuiet(_venueRedundancy); return; }
-        _venueRedundancy = new VenueRedundancyWindow(_venue.Store, _catalog, _theme) { Owner = this };
-        _venueRedundancy.Closed += (_, _) => { _venueRedundancy = null; Refresh(); };
-        App.ShowQuiet(_venueRedundancy);
-        StatusText.Text = "VENUE REDUNDANCY opened · failover, processor health and offline cache";
+        OpenSurface(_venueRedundancy,
+            () => new VenueRedundancyWindow(_venue.Store, _catalog, _theme),
+            window => _venueRedundancy = window,
+            "VENUE REDUNDANCY opened · failover, processor health and offline cache");
     }
 
     /// <summary>Stage 3: officiating review, data overlay, highlights, federation and compliance.</summary>
     void LeagueOps_Click(object sender, RoutedEventArgs e)
     {
         if (_leagueOps is null) { StatusText.Text = "LEAGUE OPERATIONS · no league operations document attached"; return; }
-        if (_leagueOpsWindow is { IsVisible: true }) { App.ActivateQuiet(_leagueOpsWindow); return; }
-        _leagueOpsWindow = new LeagueOpsWindow(_leagueOps, _operations, _catalog, _engine, _venue, _theme) { Owner = this };
-        _leagueOpsWindow.Closed += (_, _) => { _leagueOpsWindow = null; Refresh(); };
-        App.ShowQuiet(_leagueOpsWindow);
-        StatusText.Text = "LEAGUE OPERATIONS opened · officiating, data overlay, highlights, federation, compliance";
+        OpenSurface(_leagueOpsWindow,
+            () => new LeagueOpsWindow(_leagueOps, _operations, _catalog, _engine, _venue, _theme),
+            window => _leagueOpsWindow = window,
+            "LEAGUE OPERATIONS opened · officiating, data overlay, highlights, federation, compliance");
     }
 
     void GraphicsOutput_Click(object sender, RoutedEventArgs e) => OpenGraphicsWindow();
 
     void OpenGraphicsWindow()
     {
-        if (_graphics is { IsVisible: true }) { App.ActivateQuiet(_graphics); return; }
-        _graphics = new GraphicsOutputWindow(_catalog, _engine, _playback, _venue.Store, _theme) { Owner = this };
-        _graphics.Closed += (_, _) => { _graphics = null; Refresh(); };
-        App.ShowQuiet(_graphics);
-        StatusText.Text = "GRAPHICS OUTPUT opened · fill + key";
+        OpenSurface(_graphics,
+            () => new GraphicsOutputWindow(_catalog, _engine, _playback, _venue.Store, _theme),
+            window => _graphics = window,
+            "GRAPHICS OUTPUT opened · fill + key");
     }
 
     void AnimationMaker_Click(object sender, RoutedEventArgs e)
     {
-        if (_animationMaker is { IsVisible: true }) { App.ActivateQuiet(_animationMaker); return; }
-        _animationMaker = new MotionMakerWindow(MotionKind.Animation, _catalog, _engine, _theme,
-            layoutId: _catalog.Layout.Id) { Owner = this };
-        _animationMaker.Closed += (_, _) => { _animationMaker = null; Refresh(); };
-        App.ShowQuiet(_animationMaker);
-        StatusText.Text = "ANIMATION MAKER opened · keyframes, easing and the graph editor";
+        OpenSurface(_animationMaker,
+            () => new MotionMakerWindow(MotionKind.Animation, _catalog, _engine, _theme,
+                layoutId: _catalog.Layout.Id),
+            window => _animationMaker = window,
+            "ANIMATION MAKER opened · keyframes, easing and the graph editor",
+            window => window.Title.Contains("Animation Maker", StringComparison.Ordinal));
     }
 
     void TransitionMaker_Click(object sender, RoutedEventArgs e)
     {
-        if (_transitionMaker is { IsVisible: true }) { App.ActivateQuiet(_transitionMaker); return; }
-        _transitionMaker = new MotionMakerWindow(MotionKind.Transition, _catalog, _engine, _theme,
-            layoutId: _catalog.Layout.Id) { Owner = this };
-        _transitionMaker.Closed += (_, _) => { _transitionMaker = null; Refresh(); };
-        App.ShowQuiet(_transitionMaker);
-        StatusText.Text = "TRANSITION BUILDER opened · exit and enter legs on one timeline";
+        OpenSurface(_transitionMaker,
+            () => new MotionMakerWindow(MotionKind.Transition, _catalog, _engine, _theme,
+                layoutId: _catalog.Layout.Id),
+            window => _transitionMaker = window,
+            "TRANSITION BUILDER opened · exit and enter legs on one timeline",
+            window => window.Title.Contains("Transition Builder", StringComparison.Ordinal));
     }
 
     void LiveChannel_Click(object sender, RoutedEventArgs e)
     {
-        if (_liveChannel is { IsVisible: true }) { App.ActivateQuiet(_liveChannel); return; }
-        _liveChannel = new LiveChannelWindow(_catalog, _engine, _playback, _automation, _theme, _venue.Store) { Owner = this };
-        _liveChannel.Closed += (_, _) => { _liveChannel = null; Refresh(); };
-        App.ShowQuiet(_liveChannel);
-        StatusText.Text = "LIVE CHANNEL opened in its own window.";
+        OpenSurface(_liveChannel,
+            () => new LiveChannelWindow(_catalog, _engine, _playback, _automation, _theme, _venue.Store),
+            window => _liveChannel = window,
+            "LIVE CHANNEL opened in its own window.");
     }
 
     void VenueControl_Click(object sender, RoutedEventArgs e)
@@ -463,7 +471,7 @@ public partial class ControlRoomWindow : Window
     void Venue_Click(object sender, RoutedEventArgs e)
     {
         if (_openVenue is null) { StatusText.Text = "Open VENUE from the main console."; return; }
-        _openVenue(this);
+        _openVenue(_ownerWindow!);
         StatusText.Text = "VENUE opened in its own window.";
     }
 }

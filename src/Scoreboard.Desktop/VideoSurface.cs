@@ -106,6 +106,7 @@ public sealed class VideoSurface : Grid
         CompositionTarget.Rendering += handler;
     }
     FrameworkElement? _switchOverlay;
+    Action? _cancelSwitchOverlay;
     int _switchToken;
     string? _loadedPath;
     bool _playing;
@@ -810,6 +811,24 @@ public sealed class VideoSurface : Grid
     }
 
     /// <summary>
+    /// Takes down any switch overlay still on screen and stops the decoder/timers behind a video
+    /// hand-over. Every new take calls this first, so an old fade or switch clip can never keep
+    /// painting a second picture beside the incoming one.
+    /// </summary>
+    void ClearSwitchOverlay()
+    {
+        _switchToken++;
+        var cancel = _cancelSwitchOverlay;
+        _cancelSwitchOverlay = null;
+        if (cancel is not null) { try { cancel(); } catch { } }
+        if (_switchOverlay is not null)
+        {
+            if (Children.Contains(_switchOverlay)) Children.Remove(_switchOverlay);
+            _switchOverlay = null;
+        }
+    }
+
+    /// <summary>
     /// Plays the cue's own switch video over this box. A replay is decoded frames, not a media
     /// player, so its switch cannot borrow the player: a clip is painted on top of the incoming
     /// picture through a VideoDrawing instead. False when the cue carries no usable clip, so the
@@ -841,13 +860,7 @@ public sealed class VideoSurface : Grid
         }
         FitVideo();
         var startSeconds = Math.Clamp(double.IsFinite(incoming.SwitchVideoStartSeconds) ? incoming.SwitchVideoStartSeconds : 0, 0, 3600);
-        player.MediaOpened += (_, _) =>
-        {
-            FitVideo();
-            if (startSeconds <= 0.001) return;
-            try { player.Position = TimeSpan.FromSeconds(startSeconds); } catch { }
-            try { player.Play(); } catch { }
-        };
+        var cutSeconds = Math.Clamp(incoming.SwitchVideoCutSeconds, 0, 30);
         var cover = new Rectangle { Fill = brush, IsHitTestVisible = false };
         // A keyed switch clip paints its keyed colors out instead of covering the replay with a
         // solid rectangle. With no keys the cover stays the bare rectangle.
@@ -857,27 +870,65 @@ public sealed class VideoSurface : Grid
         Children.Add(overlay);
         _switchOverlay = overlay;
         var token = ++_switchToken;
+        DispatcherTimer? cutTimer = null;
+        DispatcherTimer? guardTimer = null;
+        void StopTimers()
+        {
+            cutTimer?.Stop(); cutTimer = null;
+            guardTimer?.Stop(); guardTimer = null;
+        }
+        void Cleanup()
+        {
+            StopTimers();
+            if (ReferenceEquals(_switchOverlay, overlay))
+            {
+                if (Children.Contains(overlay)) Children.Remove(overlay);
+                _switchOverlay = null;
+            }
+            if (ReferenceEquals(_cancelSwitchOverlay, Cleanup)) _cancelSwitchOverlay = null;
+            try { player.Stop(); player.Close(); } catch { }
+        }
         void Finish()
         {
             if (token != _switchToken || !ReferenceEquals(_switchOverlay, overlay)) return;
-            Children.Remove(overlay);
-            _switchOverlay = null;
-            try { player.Stop(); player.Close(); } catch { }
+            Cleanup();
         }
+        void StartGuard(double seconds)
+        {
+            guardTimer?.Stop();
+            guardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Clamp(seconds, 2, 125)) };
+            guardTimer.Tick += (_, _) => { guardTimer?.Stop(); guardTimer = null; Finish(); };
+            guardTimer.Start();
+        }
+        _cancelSwitchOverlay = Cleanup;
+        player.MediaOpened += (_, _) =>
+        {
+            if (token != _switchToken || !ReferenceEquals(_switchOverlay, overlay)) return;
+            FitVideo();
+            if (startSeconds > 0.001)
+            {
+                try { player.Position = TimeSpan.FromSeconds(startSeconds); } catch { }
+            }
+            try { player.Play(); } catch { Finish(); return; }
+            // The cut beat is measured from when the clip actually starts, not from the file open.
+            guardTimer?.Stop(); guardTimer = null;
+            if (cutSeconds > 0.001)
+            {
+                cutTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(cutSeconds) };
+                cutTimer.Tick += (_, _) => { cutTimer?.Stop(); cutTimer = null; Finish(); };
+                cutTimer.Start();
+                StartGuard(cutSeconds + 2);
+            }
+            else if (player.NaturalDuration.HasTimeSpan)
+                StartGuard(player.NaturalDuration.TimeSpan.TotalSeconds + 2);
+            else StartGuard(30);
+        };
         // A clip that never opens must never leave the replay covered in black.
         player.MediaFailed += (_, _) => Finish();
         player.MediaEnded += (_, _) => Finish();
-        try { player.Open(new Uri(path)); if (startSeconds <= 0.001) player.Play(); }
+        StartGuard(20);
+        try { player.Open(new Uri(path)); }
         catch { Finish(); return false; }
-        var cutSeconds = Math.Clamp(incoming.SwitchVideoCutSeconds, 0, 30);
-        // The operator's cut beat reveals the replay early; with zero the clip plays to its end.
-        // The guard clears a decoder that opens but never reports its end.
-        var timer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(cutSeconds > 0.001 ? cutSeconds : 20)
-        };
-        timer.Tick += (_, _) => { timer.Stop(); Finish(); };
-        timer.Start();
         return true;
     }
 
@@ -892,12 +943,7 @@ public sealed class VideoSurface : Grid
         var seconds = MediaLibrary.NormalizeTransitionSeconds(incoming?.TransitionSeconds ?? MediaLibrary.DefaultTransitionSeconds);
         // A new cut always replaces an animation that has not finished yet. A Cut then shows the
         // incoming source immediately instead of letting the old fade linger over it.
-        if (_switchOverlay is not null)
-        {
-            Children.Remove(_switchOverlay);
-            _switchOverlay = null;
-            _switchToken++;
-        }
+        ClearSwitchOverlay();
         // A replay can carry its own hand-over video; it covers the incoming picture until its cut
         // beat, so the ordinary still-over-still animation is not used for that cue. A Cut never
         // plays a switch video: it reveals the incoming picture at once.
@@ -1040,8 +1086,7 @@ public sealed class VideoSurface : Grid
         HideLiveCamera();
         _playing = false;
         _opened = false;
-        _switchToken++;
-        if (_switchOverlay is not null) { Children.Remove(_switchOverlay); _switchOverlay = null; }
+        ClearSwitchOverlay();
         try { _player.Stop(); _player.Close(); } catch { }
     }
 }
