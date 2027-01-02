@@ -19,17 +19,29 @@ public static class ScoreboardTemplates
     /// </summary>
     static readonly Regex SportToken = new(@"\{\{SPORT:(?<id>[^}]+)\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    public static string Bind(string content, GameState state, string? periodFormat = null, bool downCaps = false, bool playClockColon = false, bool gameClockLeadingZero = true, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null, GameClockFinalStyle gameClockFinalStyle = GameClockFinalStyle.Final) =>
-        PlayerToken.Replace(StatToken.Replace(SportToken.Replace(ReplaceFixed(content, state, periodFormat, downCaps, playClockColon, gameClockLeadingZero, clockDecimals, recordIncludesDivision, playClockLeadingZero, periodLowercase, timecodeFormat, gameClockFinalStyle), match =>
+    /// <summary>Calculated team stat, e.g. <c>{{TEAM:Total yards}}</c> or <c>{{TEAM:HOME:Total yards}}</c>.</summary>
+    static readonly Regex TeamToken = new(@"\{\{TEAM:(?<spec>[^}]+)\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Drive stat, e.g. <c>{{DRIVE:Yards}}</c>, <c>{{DRIVE:LAST:Result}}</c> or <c>{{DRIVE:HOME:2:Yards}}</c>.</summary>
+    static readonly Regex DriveToken = new(@"\{\{DRIVE:(?<spec>[^}]+)\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static string Bind(string content, GameState state, string? periodFormat = null, bool downCaps = false, bool playClockColon = false, bool gameClockLeadingZero = true, int clockDecimals = 0, bool recordIncludesDivision = false, bool playClockLeadingZero = false, bool periodLowercase = false, string? timecodeFormat = null, GameClockFinalStyle gameClockFinalStyle = GameClockFinalStyle.Final)
+    {
+        var bound = ReplaceFixed(content, state, periodFormat, downCaps, playClockColon, gameClockLeadingZero, clockDecimals, recordIncludesDivision, playClockLeadingZero, periodLowercase, timecodeFormat, gameClockFinalStyle);
+        bound = SportToken.Replace(bound, match =>
         {
             var control = SportValues.FindControl(state, match.Groups["id"].Value.Trim());
             return control is null ? string.Empty : SportValues.Display(state, control);
-        }), match =>
+        });
+        bound = StatToken.Replace(bound, match =>
         {
             var name = match.Groups["name"].Value.Trim();
             var stat = state.Stats.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
             return stat is null ? string.Empty : stat.Display;
-        }), match =>
+        });
+        bound = TeamToken.Replace(bound, match => StatDataFields.ReadTeam(state, match.Groups["spec"].Value));
+        bound = DriveToken.Replace(bound, match => StatDataFields.ReadDrive(state, match.Groups["spec"].Value));
+        return PlayerToken.Replace(bound, match =>
         {
             var home = match.Groups["side"].Value.Equals("HOME", StringComparison.OrdinalIgnoreCase);
             var field = match.Groups["field"].Value;
@@ -47,6 +59,7 @@ public static class ScoreboardTemplates
             var player = home ? state.HomePlayer : state.AwayPlayer;
             return player?.Field(field, state.SportId) ?? string.Empty;
         });
+    }
 
     static string FormatDivisionRecord(string? division, bool parentheses)
     {

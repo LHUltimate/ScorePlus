@@ -27,13 +27,12 @@ public sealed class MicrophoneFeed : IDisposable
     string? _outputDeviceId;
     double _volume = 1;
     bool _running;
-    // The input peak meter. A microphone is an input, so a loopback capture of it reads silence;
-    // measuring the samples as they arrive is the only honest level for its own bar.
-    readonly object _levelGate = new();
-    float _levelHeld;
-    double _level;
-    DateTime _levelAt = DateTime.UtcNow;
+    // The input meter. A microphone is an input, so a loopback capture of it reads silence;
+    // measuring the samples as they arrive is the only honest level for its own bar. It keeps the
+    // same stereo peak/RMS/hold shape as the output meters.
+    readonly SoundMeterBuffer _meterState = new();
     bool _floats = true;
+    int _captureChannels = 2;
     // A microphone's level has to be readable while it is only sitting in the multiview, not just
     // while it is being monitored: a camera's sound bar asks for one whether or not the mic is
     // cued, and a cued camera never opens its microphone. This silent capture measures the input
@@ -42,6 +41,7 @@ public sealed class MicrophoneFeed : IDisposable
     WasapiCapture? _meter;
     MMDeviceEnumerator? _meterEnumerator;
     bool _meterFloats = true;
+    int _meterChannels = 2;
     DateTime _meterReadAt = DateTime.UtcNow;
     Timer? _meterIdle;
 
@@ -106,6 +106,7 @@ public sealed class MicrophoneFeed : IDisposable
             var captureDevice = Resolve(DataFlow.Capture, _index);
             _capture = captureDevice is null ? new WasapiCapture() : new WasapiCapture(captureDevice);
             _floats = _capture.WaveFormat.BitsPerSample == 32;
+            _captureChannels = Math.Max(1, _capture.WaveFormat.Channels);
             _buffer = new BufferedWaveProvider(_capture.WaveFormat)
             {
                 DiscardOnBufferOverflow = true,
@@ -134,8 +135,7 @@ public sealed class MicrophoneFeed : IDisposable
     void OnData(object? sender, WaveInEventArgs e)
     {
         if (e.BytesRecorded <= 0) return;
-        var peak = Peak(e.Buffer, e.BytesRecorded, _floats);
-        lock (_levelGate) { if (peak > _levelHeld) _levelHeld = peak; }
+        _meterState.Add(e.Buffer, e.BytesRecorded, _floats, _captureChannels);
         // The monitor level is applied to the captured samples, so the level the room hears is the
         // one set on the dock and nothing downstream has to know about it.
         var buffer = e.Buffer;
@@ -148,29 +148,6 @@ public sealed class MicrophoneFeed : IDisposable
         try { _buffer?.AddSamples(buffer, 0, e.BytesRecorded); } catch { }
     }
 
-    /// <summary>The loudest sample in a capture buffer, 0–1. WASAPI mix formats are 32-bit float.</summary>
-    static float Peak(byte[] buffer, int bytes, bool floats)
-    {
-        var peak = 0f;
-        if (floats)
-        {
-            for (var offset = 0; offset + 4 <= bytes; offset += 4)
-            {
-                var sample = Math.Abs(BitConverter.ToSingle(buffer, offset));
-                if (sample > peak) peak = sample;
-            }
-        }
-        else
-        {
-            for (var offset = 0; offset + 2 <= bytes; offset += 2)
-            {
-                var sample = Math.Abs(BitConverter.ToInt16(buffer, offset) / 32768f);
-                if (sample > peak) peak = sample;
-            }
-        }
-        return Math.Min(1, peak);
-    }
-
     /// <summary>
     /// The microphone's own input level, 0–1, with the same fast rise and slow fall as the output
     /// meters. It measures the device even while the microphone is not cued or on air, because a
@@ -179,26 +156,20 @@ public sealed class MicrophoneFeed : IDisposable
     public double ReadLevel()
     {
         if (!_running) EnsureMeter();
-        lock (_levelGate)
-        {
-            var now = DateTime.UtcNow;
-            var seconds = Math.Clamp((now - _levelAt).TotalSeconds, 0, 1);
-            _levelAt = now;
-            // A microphone bar is read far more often than the output meters, and a slow fall made
-            // it look a beat behind the room, so it releases faster.
-            var decayed = _level * Math.Pow(0.10, seconds / 0.35);
-            _level = Math.Max(Math.Min(1, _levelHeld), decayed);
-            _levelHeld = 0;
-            return _level < 0.002 ? 0 : _level;
-        }
+        return ReadMetering().LoudestPeak;
+    }
+
+    /// <summary>The microphone's stereo peak, RMS, hold and clip reading. Mono inputs read on both sides.</summary>
+    public SoundMeterReading ReadMetering()
+    {
+        if (!_running) EnsureMeter();
+        // A microphone bar is read far more often than the output meters, and a slow fall made
+        // it look a beat behind the room, so it releases faster.
+        return _meterState.Read(false, 0.35, 0.55, 1.4);
     }
 
     void OnMeterData(object? sender, WaveInEventArgs e)
-    {
-        if (e.BytesRecorded <= 0) return;
-        var peak = Peak(e.Buffer, e.BytesRecorded, _meterFloats);
-        lock (_levelGate) { if (peak > _levelHeld) _levelHeld = peak; }
-    }
+        => _meterState.Add(e.Buffer, e.BytesRecorded, _meterFloats, _meterChannels);
 
     /// <summary>Opens the level-only capture when the microphone is not being monitored already.</summary>
     void EnsureMeter()
@@ -216,6 +187,7 @@ public sealed class MicrophoneFeed : IDisposable
                 var device = Resolve(enumerator, DataFlow.Capture, _index);
                 capture = device is null ? new WasapiCapture() : new WasapiCapture(device);
                 _meterFloats = capture.WaveFormat.BitsPerSample == 32;
+                _meterChannels = Math.Max(1, capture.WaveFormat.Channels);
                 capture.DataAvailable += OnMeterData;
                 capture.StartRecording();
             }
@@ -270,7 +242,7 @@ public sealed class MicrophoneFeed : IDisposable
             try { capture.Dispose(); } catch { }
         }
         try { enumerator?.Dispose(); } catch { }
-        lock (_levelGate) _levelHeld = 0;
+        _meterState.Reset();
     }
 
     /// <summary>Scales a capture buffer in place; WASAPI mix formats are 32-bit float, 16-bit is the fallback.</summary>
@@ -310,7 +282,7 @@ public sealed class MicrophoneFeed : IDisposable
     public void Stop()
     {
         _running = false;
-        lock (_levelGate) { _levelHeld = 0; _level = 0; _levelAt = DateTime.UtcNow; }
+        _meterState.Reset();
         if (_capture is not null)
         {
             _capture.DataAvailable -= OnData;

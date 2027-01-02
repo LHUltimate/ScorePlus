@@ -78,10 +78,12 @@ public sealed class ReplaySwitchWindow : Window
     bool _syncingGoTo;
     FillClipboard? _fillClipboard;
     DateTime _lastLoopAt;
-    // Dragging a rewind bar seeks the booth's shared playhead, which reopens its feeds. A short
-    // settle timer keeps one drag to one seek instead of one seek per pixel.
-    readonly DispatcherTimer _rewindPreview = new() { Interval = TimeSpan.FromMilliseconds(140) };
+    // Dragging a rewind bar reopens the fill's preview at the chosen moment. The timer runs while
+    // the operator drags and applies the latest value at a steady rate, then stops after they let
+    // go, so the picture follows the bar without one decoder reopen per pixel.
+    readonly DispatcherTimer _rewindPreview = new() { Interval = TimeSpan.FromMilliseconds(100) };
     Fill? _rewinding;
+    DateTime _rewindingChangedAt;
     // A marked range is written to the failover journal as it is made, debounced so dragging the
     // start bar keeps one journal entry for the settled moment instead of one per pixel.
     readonly DispatcherTimer _markJournal = new() { Interval = TimeSpan.FromMilliseconds(350) };
@@ -489,8 +491,18 @@ public sealed class ReplaySwitchWindow : Window
         _autoUpdateAt = DateTime.UtcNow;
         _rewindPreview.Tick += (_, _) =>
         {
-            _rewindPreview.Stop();
-            ShowRewound(_rewinding);
+            if (_rewinding is not { } fill)
+            {
+                _rewindPreview.Stop();
+                return;
+            }
+            ShowRewound(fill);
+            // Keep showing the latest point while the bar moves; stop shortly after the last change.
+            if ((DateTime.UtcNow - _rewindingChangedAt).TotalMilliseconds >= 220)
+            {
+                _rewindPreview.Stop();
+                if (ReferenceEquals(_rewinding, fill)) _rewinding = null;
+            }
         };
         _markJournal.Tick += (_, _) => FlushMarkJournal();
         if (_catalog is not null) _catalog.Changed += CatalogChanged;
@@ -2463,8 +2475,8 @@ public sealed class ReplaySwitchWindow : Window
         fill.ScrubLocked = true;
         DetachLive(fill);
         _rewinding = fill;
-        _rewindPreview.Stop();
-        _rewindPreview.Start();
+        _rewindingChangedAt = DateTime.UtcNow;
+        if (!_rewindPreview.IsEnabled) _rewindPreview.Start();
         ScheduleMarkJournal(fill);
     }
 
@@ -4050,10 +4062,40 @@ public sealed class ReplaySwitchWindow : Window
         {
             case "rswitch.targetA": SelectTarget(0); return true;
             case "rswitch.targetB": SelectTarget(1); return true;
+            case "rswitch.targetC": SelectTarget(2); return true;
+            case "rswitch.targetD": SelectTarget(3); return true;
+            case "rswitch.targetE": SelectTarget(4); return true;
+            case "rswitch.targetF": SelectTarget(5); return true;
+            case "rswitch.targetG": SelectTarget(6); return true;
+            case "rswitch.targetH": SelectTarget(7); return true;
+            case "rswitch.targetI": SelectTarget(8); return true;
+            case "rswitch.targetJ": SelectTarget(9); return true;
+            case "rswitch.targetK": SelectTarget(10); return true;
+            case "rswitch.targetL": SelectTarget(11); return true;
             case "rswitch.takeA": Take(0); return true;
             case "rswitch.cutA": Take(0, cut: true); return true;
             case "rswitch.takeB": Take(1); return true;
             case "rswitch.cutB": Take(1, cut: true); return true;
+            case "rswitch.takeC": Take(2); return true;
+            case "rswitch.cutC": Take(2, cut: true); return true;
+            case "rswitch.takeD": Take(3); return true;
+            case "rswitch.cutD": Take(3, cut: true); return true;
+            case "rswitch.takeE": Take(4); return true;
+            case "rswitch.cutE": Take(4, cut: true); return true;
+            case "rswitch.takeF": Take(5); return true;
+            case "rswitch.cutF": Take(5, cut: true); return true;
+            case "rswitch.takeG": Take(6); return true;
+            case "rswitch.cutG": Take(6, cut: true); return true;
+            case "rswitch.takeH": Take(7); return true;
+            case "rswitch.cutH": Take(7, cut: true); return true;
+            case "rswitch.takeI": Take(8); return true;
+            case "rswitch.cutI": Take(8, cut: true); return true;
+            case "rswitch.takeJ": Take(9); return true;
+            case "rswitch.cutJ": Take(9, cut: true); return true;
+            case "rswitch.takeK": Take(10); return true;
+            case "rswitch.cutK": Take(10, cut: true); return true;
+            case "rswitch.takeL": Take(11); return true;
+            case "rswitch.cutL": Take(11, cut: true); return true;
             case "rswitch.nextcamera": LoadNextCamera(1); return true;
             case "rswitch.previouscamera": LoadNextCamera(-1); return true;
             case "rswitch.playpause": ToggleTransport(_fills[_target]); return true;

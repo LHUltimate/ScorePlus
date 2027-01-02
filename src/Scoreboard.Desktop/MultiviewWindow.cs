@@ -484,8 +484,8 @@ public sealed class MultiviewWindow : Window
     bool _maximized;
     /// <summary>Off after Escape, so the wall is a clean picture with no green outline on it.</summary>
     bool _showSelection = true;
-    // Sound bars beside camera tiles. Each entry is a camera item and the fill it drives.
-    readonly List<(MediaEntry Camera, Border Fill)> _meters = [];
+    // Sound meters beside camera tiles. Each entry is a camera item and its stereo meter.
+    readonly List<(MediaEntry Camera, TileSoundMeter Meter)> _meters = [];
 
     // Replay is a single view that can be moved between tiles; recreating it mid-replay dropped
     // the decoded frame and made the preview go black.
@@ -4015,59 +4015,222 @@ public sealed class MultiviewWindow : Window
         _cameraHandlers.Add((feed, handler));
     }
 
-    /// <summary>A thin vertical meter pinned to a camera tile's right edge.</summary>
+    /// <summary>A compact stereo peak/RMS/hold meter pinned to a camera tile's right edge.</summary>
     Border SoundBar(MediaEntry camera)
     {
-        var fill = new Border
-        {
-            VerticalAlignment = VerticalAlignment.Bottom,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Background = Solid("#38D7A3"),
-            Height = 0,
-            CornerRadius = new CornerRadius(2)
-        };
-        ThemeManager.SetSkipTheme(fill, true);
-        var track = new Border
-        {
-            Width = 12,
-            Margin = new Thickness(4),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            Background = new SolidColorBrush(Color.FromArgb(0x90, 0, 0, 0)),
-            // An edge keeps the meter readable against a bright camera picture even at silence.
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(3),
-            Padding = new Thickness(2),
-            Child = fill,
-            ToolTip = _session.MicrophoneFor(camera) is { } microphone
-                ? $"{camera.Label} · {microphone.Label}"
-                : $"{camera.Label} · no microphone linked · master mix"
-        };
-        ThemeManager.SetSkipTheme(track, true);
-        _meters.Add((camera, fill));
-        return track;
+        var source = _session.MicrophoneFor(camera) is { } microphone
+            ? microphone.Label
+            : "no microphone linked · master mix";
+        var meter = new TileSoundMeter(camera.Label, source);
+        _meters.Add((camera, meter));
+        return meter.Visual;
     }
 
-    /// <summary>Moves every camera sound bar to the level of the microphone behind it.</summary>
+    /// <summary>Moves every camera sound meter to the level of the microphone behind it.</summary>
     void UpdateMeters()
     {
-        foreach (var (camera, fill) in _meters)
+        foreach (var (camera, meter) in _meters)
         {
             var microphone = _session.MicrophoneFor(camera);
-            var level = microphone is null ? SoundLevelMeter.ReadMaster() : _session.LevelFor(microphone);
-            // The bar's parent is the track; its height comes from the available space.
-            var height = fill.Parent is FrameworkElement track && track.ActualHeight > 4
-                ? Math.Max(0, (track.ActualHeight - 4) * Math.Max(0, level))
-                : 0;
-            // At twenty reads a second, setting the same height or a fresh brush every time would
-            // invalidate layout and allocate for nothing. Move them only when they actually change.
-            if (Math.Abs(fill.Height - height) > 0.5) fill.Height = height;
-            var color = level > 0.92 ? "#FF6B6B" : level > 0.78 ? "#E8B23A" : "#38D7A3";
-            if (fill.Tag as string != color)
+            if (microphone is null)
             {
-                fill.Tag = color;
-                fill.Background = Solid(color);
+                meter.Update(SoundLevelMeter.ReadMasterMetering());
+                continue;
+            }
+            // The microphone feed measures its own input with the same stereo peak/RMS/hold shape.
+            meter.Update(MicrophoneFeed.Get(microphone.MicrophoneIndex).ReadMetering());
+        }
+    }
+
+    /// <summary>
+    /// One camera tile's compact stereo meter: two vertical segmented columns (L/R) with a thin
+    /// RMS bar, slow peak-hold markers, a subtle dBFS tick scale, and a red frame plus hold markers
+    /// when either channel clips.
+    /// </summary>
+    sealed class TileSoundMeter
+    {
+        static readonly Brush Unlit = Solid("#1B2430");
+        static readonly Brush Green = Solid("#38D7A3");
+        static readonly Brush Amber = Solid("#E8B23A");
+        static readonly Brush Red = Solid("#FF6B6B");
+        static readonly Brush NormalBorder = new SolidColorBrush(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+        readonly MeterChannel _left = new();
+        readonly MeterChannel _right = new();
+        readonly Border _frame;
+        bool _clipped;
+
+        public Border Visual => _frame;
+
+        public TileSoundMeter(string cameraLabel, string source)
+        {
+            NormalBorder.Freeze();
+            var grid = new Grid { ClipToBounds = true };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _left.Host.Margin = new Thickness(0, 0, 1, 0);
+            _right.Host.Margin = new Thickness(1, 0, 0, 0);
+            grid.Children.Add(_left.Host);
+            Grid.SetColumn(_right.Host, 1);
+            grid.Children.Add(_right.Host);
+
+            var scale = new Canvas { IsHitTestVisible = false };
+            scale.SizeChanged += (_, _) => BuildScale(scale);
+            grid.Children.Add(scale);
+
+            _frame = new Border
+            {
+                Width = 26,
+                Margin = new Thickness(4),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Background = new SolidColorBrush(Color.FromArgb(0xA8, 0, 0, 0)),
+                BorderBrush = NormalBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(3),
+                Child = grid,
+                ToolTip = $"{cameraLabel} · {source} · stereo peak/RMS, peak hold, clip"
+            };
+            ThemeManager.SetSkipTheme(_frame, true);
+        }
+
+        public void Update(SoundMeterReading reading)
+        {
+            _left.Update(reading.PeakLeft, reading.RmsLeft, reading.HoldLeft, reading.ClipLeft);
+            _right.Update(reading.PeakRight, reading.RmsRight, reading.HoldRight, reading.ClipRight);
+            var clipped = reading.Clipped;
+            if (clipped == _clipped) return;
+            _clipped = clipped;
+            _frame.BorderBrush = clipped ? Red : NormalBorder;
+            _frame.BorderThickness = new Thickness(clipped ? 2 : 1);
+        }
+
+        void BuildScale(Canvas canvas)
+        {
+            canvas.Children.Clear();
+            var width = canvas.ActualWidth;
+            var height = canvas.ActualHeight;
+            if (width < 4 || height < 8) return;
+            // Mark -48, -36, -24 and -12 dBFS so the bar reads as a scale, not a bare strip.
+            foreach (var db in new[] { -48.0, -36.0, -24.0, -12.0 })
+            {
+                var fraction = (db + 60) / 60;
+                var line = new Border
+                {
+                    Width = width,
+                    Height = 1,
+                    Background = Brushes.White,
+                    Opacity = 0.28,
+                    IsHitTestVisible = false
+                };
+                ThemeManager.SetSkipTheme(line, true);
+                Canvas.SetLeft(line, 0);
+                Canvas.SetTop(line, Math.Clamp(height * (1 - fraction), 0, Math.Max(0, height - 1)));
+                canvas.Children.Add(line);
+            }
+        }
+
+        internal static double LevelFraction(double level)
+        {
+            if (level <= 0.0005) return 0;
+            return Math.Clamp((SoundLevelMeter.Decibels(level) + 60) / 60, 0, 1);
+        }
+
+        sealed class MeterChannel
+        {
+            const int SegmentCount = 16;
+            readonly Border[] _segments = new Border[SegmentCount];
+            readonly Border _rms;
+            readonly Border _hold;
+            int _lit = -1;
+            double _rmsHeight = -1;
+            double _holdBottom = -1;
+
+            public Grid Host { get; } = new() { ClipToBounds = true };
+
+            public MeterChannel()
+            {
+                var stack = new UniformGrid
+                {
+                    Rows = SegmentCount,
+                    Columns = 1,
+                    VerticalAlignment = VerticalAlignment.Stretch
+                };
+                for (var index = 0; index < SegmentCount; index++)
+                {
+                    var fraction = (SegmentCount - index) / (double)SegmentCount;
+                    var brush = fraction > 0.95 ? Red : fraction > 0.80 ? Amber : Green;
+                    var segment = new Border
+                    {
+                        Background = Unlit,
+                        CornerRadius = new CornerRadius(1),
+                        Margin = new Thickness(0, 0, 0, 1),
+                        Tag = brush
+                    };
+                    ThemeManager.SetSkipTheme(segment, true);
+                    _segments[index] = segment;
+                    stack.Children.Add(segment);
+                }
+                Host.Children.Add(stack);
+                _rms = new Border
+                {
+                    Width = 2,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Background = Brushes.White,
+                    Opacity = 0.85,
+                    IsHitTestVisible = false,
+                    Visibility = Visibility.Collapsed
+                };
+                ThemeManager.SetSkipTheme(_rms, true);
+                Host.Children.Add(_rms);
+                _hold = new Border
+                {
+                    Height = 2,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Background = Brushes.White,
+                    IsHitTestVisible = false,
+                    Visibility = Visibility.Collapsed
+                };
+                ThemeManager.SetSkipTheme(_hold, true);
+                Host.Children.Add(_hold);
+            }
+
+            public void Update(double peak, double rms, double hold, bool clip)
+            {
+                var lit = (int)Math.Round(TileSoundMeter.LevelFraction(peak) * SegmentCount);
+                if (lit != _lit)
+                {
+                    _lit = lit;
+                    for (var index = 0; index < _segments.Length; index++)
+                        _segments[index].Background = index >= SegmentCount - lit ? (Brush)_segments[index].Tag : Unlit;
+                }
+                var height = Host.ActualHeight;
+                if (height <= 4) return;
+                var rmsHeight = Math.Round(height * TileSoundMeter.LevelFraction(rms));
+                if (Math.Abs(_rmsHeight - rmsHeight) > 0.5)
+                {
+                    _rmsHeight = rmsHeight;
+                    _rms.Height = rmsHeight;
+                    _rms.Visibility = rmsHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
+                if (hold <= 0)
+                {
+                    if (_hold.Visibility != Visibility.Collapsed) _hold.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    var bottom = Math.Clamp(Math.Round(height * TileSoundMeter.LevelFraction(hold)) - 1, 0, Math.Max(0, height - 2));
+                    if (Math.Abs(_holdBottom - bottom) > 0.5 || _hold.Visibility != Visibility.Visible)
+                    {
+                        _holdBottom = bottom;
+                        _hold.Margin = new Thickness(0, 0, 0, bottom);
+                        _hold.Visibility = Visibility.Visible;
+                    }
+                }
+                var holdBrush = clip ? Red : Brushes.White;
+                if (!ReferenceEquals(_hold.Background, holdBrush)) _hold.Background = holdBrush;
             }
         }
     }

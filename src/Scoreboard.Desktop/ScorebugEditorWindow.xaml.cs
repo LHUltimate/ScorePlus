@@ -4783,58 +4783,31 @@ public partial class ScorebugEditorWindow : Window
     }
 
     /// <summary>
-    /// Player data: a value read from whoever is selected for a side in the Rosters tab. Every
-    /// element added here follows the selection, so switching players reprints them all.
+    /// Stat data: player values that follow the selected player, calculated team stats and drive
+    /// stats. Every element added here is a normal text element bound to a {{TOKEN}}.
     /// </summary>
-    void AddPlayerData_Click(object sender,RoutedEventArgs e)
+    void AddStatData_Click(object sender,RoutedEventArgs e)
     {
-        var choices=new List<(string Label,string Token)>();
-        void Side(bool home,string label)
-        {
-            var prefix=home?"HOME":"AWAY";
-            var selected=home?_engine.State.HomePlayer:_engine.State.AwayPlayer;
-            var roster=RosterStore.Book.Find(home?_engine.State.HomeRosterId:_engine.State.AwayRosterId);
-            var who=selected is null?"none on the graphic"
-                :selected.Number>0?$"#{selected.Number} {selected.Name}":selected.Name;
-            foreach(var field in new[]{"Name","Number","Position"})
-                choices.Add(($"{label} · {field}  ({who})",$"{{{{PLAYER:{prefix}:{field}}}}}"));
-            var stats=(selected?.Stats.Select(s=>s.Name)??Enumerable.Empty<string>())
-                .Concat(roster?.StatNames()??[])
-                .Concat(RosterStore.Book.StatNames())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name=>name,StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            foreach(var stat in stats)
-                choices.Add(($"{label} · {stat}  ({who})",$"{{{{PLAYER:{prefix}:{stat}}}}}"));
-            // Calculated rows are formulas over the stat columns (completion %, yards per catch,
-            // passer rating...). The token carries the "calc:" prefix so the binding knows to
-            // evaluate the formula instead of reading a raw stat column.
-            foreach(var calc in PlayerFields.All(roster,_engine.State.SportId)
-                .Where(field=>field.StartsWith("calc:",StringComparison.OrdinalIgnoreCase)))
-                choices.Add(($"{label} · {calc[5..]} (calculated)  ({who})",$"{{{{PLAYER:{prefix}:{calc}}}}}"));
-        }
-        Side(true,"Selected player · home");
-        Side(false,"Selected player · visitors");
-        choices.Add(("Portrait photo — follows the selected player's uploaded picture",PlayerPhotoToken));
+        var choices=StatDataFields.All(_engine.State);
 
-        var picker=new Window{Title="Add player data",Width=470,Height=540,Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var picker=new Window{Title="Add stat data",Width=520,Height=600,Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner};
         var list=new ListBox{ItemsSource=choices.Select(x=>x.Label).ToArray(),Margin=new Thickness(10,6,10,4)};
         // The first value is ready to add, so the button never sits there doing nothing.
         if(list.Items.Count>0)list.SelectedIndex=0;
         var add=new Button{Content="Add selected data",IsDefault=true,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,10,10)};
-        (string Label,string Token)? chosen=null;
+        StatDataOption? chosen=null;
         add.Click+=(_,_)=>{if(list.SelectedIndex<0)return;chosen=choices[list.SelectedIndex];picker.DialogResult=true;picker.Close();};
         var hint=new TextBlock
         {
-            Text="These follow the player selected for that side in the Rosters tab, so switching players reprints the element. To pin one exact player instead, add it and choose them under PLAYER DATA in the properties panel.",
+            Text="Player values follow the player selected for that side in the Rosters tab, so switching players reprints the element. To pin one exact player instead, add it and choose them under PLAYER DATA in the properties panel.",
             TextWrapping=TextWrapping.Wrap,FontSize=10,Opacity=0.7,Margin=new Thickness(10,0,10,4)
         };
         var note=new TextBlock
         {
-            Text="Need a value that is not listed? Add it as a stat column in the ROSTERS tab, or as a custom value on the console — every one of those appears here. Calculated stats are worked out from those columns.",
+            Text="Team and drive stats come from the GAME tab and follow the live game. Need a player value that is not listed? Add it as a stat column in the ROSTERS tab, or add a custom value on the console.",
             TextWrapping=TextWrapping.Wrap,FontSize=10,Opacity=0.7,Margin=new Thickness(10,0,10,8)
         };
-        var intro=new TextBlock{Text="Pick the value this element prints. Name, Number and Position come with every roster; the rest are that team's stat columns, followed by its calculated stats (marked 'calculated').",TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=0.8,Margin=new Thickness(10,10,10,2)};
+        var intro=new TextBlock{Text="Pick the value this element prints: selected-player data, calculated team stats (combined and per side), current and last drive values, recorded drives, and drive totals.",TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=0.8,Margin=new Thickness(10,10,10,2)};
         var bottom=new StackPanel();
         bottom.Children.Add(hint); bottom.Children.Add(note); bottom.Children.Add(add);
         var dock=new DockPanel{LastChildFill=true};
@@ -4845,12 +4818,9 @@ public partial class ScorebugEditorWindow : Window
         if(chosen is not {} pick)return;
         // The portrait lives here rather than on a toolbar button of its own: it is the one player
         // value that is a picture, so it belongs beside Name, Number and the stats.
-        if(pick.Token==PlayerPhotoToken){AddPlayerPhoto();return;}
+        if(pick.Token==StatDataFields.PlayerPhotoToken){AddPlayerPhoto();return;}
         Add(new ScorebugElement{Name=pick.Label,Content=pick.Token,X=420,Y=470,TransparentBackground=true});
     }
-
-    /// <summary>The marker that makes the player-data picker add a portrait instead of a value.</summary>
-    const string PlayerPhotoToken = "__player_photo__";
 
     /// <summary>A video box that only shows clips carrying its tag.</summary>
     /// <summary>A box the operator fills with HTML/CSS; a browser engine draws it on every screen.</summary>

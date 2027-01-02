@@ -5,6 +5,14 @@ working tree for the version below.
 
 ## b1.3
 
+### On-air team and drive stats, advanced sound meters, live replay scrubbing and fill C–L keybinds
+
+- **STAT DATA + and on-air team/drive stats.** Display Studio's **PLAYER DATA +** button is now **STAT DATA +**. Its picker keeps every selected-player value and portrait and adds all calculated team stats (combined, HOME and AWAY), current drive fields, last drive fields, every recorded drive, and drive totals/averages. New Core tokens bind them straight from the live game: `{{TEAM:Total yards}}`, `{{TEAM:HOME:Total yards}}`, `{{TEAM:AWAY:Total yards}}`, `{{DRIVE:Yards}}`, `{{DRIVE:LAST:Result}}`, `{{DRIVE:HOME:2:Yards}}`, `{{DRIVE:COUNT}}`, `{{DRIVE:HOME:COUNT}}`, `{{DRIVE:HOME:AVG_YARDS}}` and aliases. No new saved fields are needed: `GameState.Analytics` already saves with the game and travels in Work Together and node packages.
+- **New Roster capitalization.** The roster header button, prompt title, tooltips and default new-roster name now read **New Roster**.
+- **Replay Switch rewind updates while dragging.** Dragging a fill's rewind bar now refreshes that fill's replay preview while the bar is moving (steady 100 ms updates) instead of waiting for release; the final point still shows after release and the mark journal stays debounced.
+- **Advanced sound meters.** `SoundLevelMeter` and `MicrophoneFeed` now expose stereo L/R peak, RMS, slow peak hold and a clip latch. The main rail's **MASTER SOUND** meter and `SoundMeterView` show two segmented dBFS bars with inner RMS bars, peak-hold markers, clip badges, scale ticks and numeric L/R peak/RMS readings. Multiview camera tile bars are now compact stereo meters with segmented colour bands, RMS overlay, peak-hold markers, dB ticks and clip highlighting. Hardware audio was not tested.
+- **Fill C–L keybinds.** Settings · Keybinds now lists target, take, cut and clear actions for Camera Switch fills C–L, and target, take and cut actions for Replay Switch fills C–L. Target C–L default to `3 4 5 6 7 8 9 - = /`; take/cut/clear C–L start unbound so the operator can assign them. Keybind file version 2 adds the new target defaults once to an older `keybinds.json`.
+
 ### New Panel removed, remote custom value sync and no remote timeout clock
 
 - **New Panel feature removed.** The main-window top-bar `⧉` **New panel** button is gone, along with `MainWindow.OpenControlPanel`/`OpenNewPanel`, the control-panel list and its sync loops, the `panel.new` remote action, and `GameControlWindow`'s New Panel chain. `GameControlWindow` stays only as the UI smoke test host for `ControlPanelView`.

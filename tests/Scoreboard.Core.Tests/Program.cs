@@ -4226,6 +4226,26 @@ Check(periodStatsEngine.SetTeamStats(120, 85, 1, 2, 3, 4, 12, 15, 900, 720)
     && periodStatsEngine.Analytics.TotalPlays == 27 && periodStatsEngine.Analytics.HomePossessionSeconds == 900
     && periodStatsEngine.Analytics.AwayPossessionSeconds == 720,
     "team totals, drives, plays and possession can be edited by hand");
+var statTeam = ScoreboardTemplates.Bind("{{TEAM:Total yards}}|{{TEAM:HOME:Total yards}}|{{TEAM:AWAY:Total yards}}", periodStatsEngine.State);
+var statPlays = ScoreboardTemplates.Bind("{{TEAM:HOME:Plays}}|{{TEAM:AWAY:Plays}}", periodStatsEngine.State);
+var statDrives = ScoreboardTemplates.Bind("{{TEAM:Drives}}|{{TEAM:HOME:Drives}}|{{TEAM:AWAY:Drives}}", periodStatsEngine.State);
+var statPeriod = ScoreboardTemplates.Bind("{{TEAM:Yards · Quarter 1}}|{{TEAM:HOME:Yards · Quarter 1}}", periodStatsEngine.State);
+Check(statTeam == "HOME 120 · AWAY 85|120|85"
+    && statPlays == "12|15"
+    && statDrives == "HOME 3 · AWAY 4|3|4"
+    && statPeriod == "HOME 12 · AWAY 0|12",
+    "team stat tokens print the combined value and each side's value, including per-period rows");
+var statDrive = ScoreboardTemplates.Bind("{{DRIVE:HOME:1:Yards}}|{{DRIVE:HOME:1:Result}}|{{DRIVE:HOME:1:Plays}}|{{DRIVE:HOME:1:StartClock}}", periodStatsEngine.State);
+var statDriveTotals = ScoreboardTemplates.Bind("{{DRIVE:COUNT}}|{{DRIVE:HOME:COUNT}}|{{DRIVE:AWAY:COUNT}}|{{DRIVE:HOME:AVG_YARDS}}", periodStatsEngine.State);
+var statDriveList = StatDataFields.All(periodStatsEngine.State);
+Check(statDrive == "44|Touchdown|5|11:40"
+    && statDriveTotals.StartsWith("7|3|4|", StringComparison.Ordinal)
+    && ScoreboardTemplates.Bind("{{DRIVE:home:1:notes}}", periodStatsEngine.State).Contains("film")
+    && statDriveList.Any(option => option.Token == "{{TEAM:HOME:Total yards}}" && option.Label.Contains("Team"))
+    && statDriveList.Any(option => option.Token == "{{DRIVE:Yards}}" && option.Label.Contains("Current drive"))
+    && statDriveList.Any(option => option.Token == "{{DRIVE:HOME:1:Yards}}" && option.Label.Contains("Drive 1"))
+    && statDriveList.Any(option => option.Token == "{{PLAYER:HOME:Name}}"),
+    "drive tokens print current, recorded and total drive values, and Stat Data lists team, drive and player choices");
 var manualDrive = new GameDriveRecord { Sequence = 9, HomeHasBall = false, StartPeriod = 2, EndPeriod = 2, Plays = 3, Yards = 25, Result = "Punt" };
 Check(periodStatsEngine.SaveDrive(manualDrive) && periodStatsEngine.Analytics.Drives.Any(drive => drive.Sequence == 9 && drive.Result == "Punt")
     && periodStatsEngine.RemoveDrive(manualDrive.Id) && !periodStatsEngine.Analytics.Drives.Any(drive => drive.Id == manualDrive.Id),
@@ -4446,7 +4466,7 @@ Check(PlayerFields.Read(calcPlayer, "calc:Completion %", "football") == "66.7%"
     && calcEngine.State.HomePlayer.Field("calc:Completion %", "football") == "66.7%"
     && ScoreboardTemplates.Bind("{{PLAYER:HOME:calc:Completion %}}", calcEngine.State) == "66.7%"
     && calcFields.Contains("calc:Completion %") && calcFields.Contains("calc:Yards per carry"),
-    "calculated player stats print through player bindings and appear in the Player Data + field list");
+    "calculated player stats print through player bindings and appear in the Stat Data + field list");
 
 // Stage 2 venue show control checks: canvases, rundowns, game-day bridge, safety and redundancy.
 {

@@ -67,8 +67,8 @@
           <Button Content="SHAPE +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddShape_Click"/>
           <Button Content="SPORT DATA +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddData_Click"
                   ToolTip="A live sport value from the game"/>
-          <Button Content="PLAYER DATA +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddPlayerData_Click"
-                  ToolTip="A value from the player currently on the graphic, set in the Rosters tab"/>
+          <Button Content="STAT DATA +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddStatData_Click"
+                  ToolTip="Player values for the selected player, plus every calculated team stat and drive stat"/>
           <Button Content="VIDEO +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddVideo_Click"/>
           <Button Content="HTML +" Style="{StaticResource ToolButton}" FontWeight="SemiBold" Click="AddHtml_Click"
                   ToolTip="A live HTML/CSS widget, drawn by a browser engine on every screen"/>

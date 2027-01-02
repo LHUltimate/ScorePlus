@@ -825,7 +825,7 @@ public static class GameStatCalculator
     static bool RushCounts(GamePlayRecord play, bool passing, bool rushing) =>
         (rushing && !passing) || (rushing && passing && !string.IsNullOrWhiteSpace(play.RusherName));
 
-    static string PeriodName(GameState state, int period)
+    internal static string PeriodName(GameState state, int period)
     {
         var label = (state.PeriodLabel ?? "").Trim();
         if (label.Length == 0) label = "Period";
@@ -878,7 +878,7 @@ public static class GameStatCalculator
         rows.Add(new CalculatedStat(label, $"{home} · {away}", "Home · Visitors"));
     }
 
-    static string TeamLabel(string? abbreviation, string? name, string fallback)
+    internal static string TeamLabel(string? abbreviation, string? name, string fallback)
     {
         var clean = (abbreviation ?? "").Trim();
         if (clean.Length == 0) clean = (name ?? "").Trim();

@@ -173,7 +173,7 @@ public partial class RosterPanel : UserControl
         if (_roster is null)
         {
             RosterSummary.Text = "no roster loaded";
-            RosterSummary.ToolTip = "Press New roster… in the header to create one, or Import… to add a .spr file";
+            RosterSummary.ToolTip = "Press New Roster… in the header to create one, or Import… to add a .spr file";
             return;
         }
         var players = _roster.Players.Count;
@@ -203,7 +203,7 @@ public partial class RosterPanel : UserControl
         var index = _roster is null ? -1 : all.ToList().FindIndex(r => r.Id == _roster.Id);
         RosterBox.SelectedIndex = index;
         RosterBox.ToolTip = _roster is null
-            ? "No roster yet — press New roster… in the header"
+            ? "No roster yet — press New Roster… in the header"
             : $"{_roster.Name} · {_roster.Players.Count} player{(_roster.Players.Count == 1 ? "" : "s")}";
     }
 
@@ -239,7 +239,7 @@ public partial class RosterPanel : UserControl
             var empty = new TextBlock
             {
                 Text = _roster is null
-                    ? "Choose a roster above, or create one with New roster…"
+                    ? "Choose a roster above, or create one with New Roster…"
                     : _roster.Players.Count == 0
                         ? "No players in this roster yet — press Add player"
                         : "No players match this search. Clear it to see the roster again.",
@@ -892,7 +892,7 @@ public partial class RosterPanel : UserControl
         {
             NoticeWindow.Tell(Window.GetWindow(this),
                 "No roster to export",
-                "Load or create a roster before exporting. New roster… in the header makes one.");
+                "Load or create a roster before exporting. New Roster… in the header makes one.");
             return;
         }
         var choice = AskExportTarget(Window.GetWindow(this));
@@ -1005,11 +1005,11 @@ public partial class RosterPanel : UserControl
         return cleaned.Length == 0 ? "roster" : cleaned;
     }
 
-    /// <summary>Creates a roster for this side. Also the green header's New roster button.</summary>
+    /// <summary>Creates a roster for this side. Also the green header's New Roster button.</summary>
     public void CreateRoster()
     {
         if (_engine is null) return;
-        var name = TextPromptWindow.Ask(Window.GetWindow(this), "New roster", "Roster Name",
+        var name = TextPromptWindow.Ask(Window.GetWindow(this), "New Roster", "Roster Name",
             _home ? "Home roster" : "Visitors roster");
         if (name is null) return;
         var roster = RosterStore.Book.Add(name);

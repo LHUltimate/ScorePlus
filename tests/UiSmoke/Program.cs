@@ -2850,6 +2850,35 @@ internal static class Program
                 throw new Exception("FAIL: Live Switch's Take fired in the Display Studio");
             if (!WindowKeys.Defaults().ContainsKey(WindowKeys.DisplayStudio) || WindowKeys.All.Count < 4)
                 throw new Exception("FAIL: the per-window shortcut lists are missing");
+            // Fill C-L actions exist for both desks and are offered in Settings · Keybinds.
+            var replayKeyIds = WindowKeys.Find(WindowKeys.ReplaySwitch)!.Actions.Select(action => action.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var cameraKeyIds = WindowKeys.Find(WindowKeys.CameraSwitch)!.Actions.Select(action => action.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var fill in "CDEFGHIJKL")
+            {
+                foreach (var prefix in new[] { "target", "take", "cut" })
+                {
+                    if (!replayKeyIds.Contains($"rswitch.{prefix}{fill}"))
+                        throw new Exception($"FAIL: Replay Switch has no rswitch.{prefix}{fill} keybind");
+                    if (!cameraKeyIds.Contains($"cswitch.{prefix}{fill}"))
+                        throw new Exception($"FAIL: Camera Switch has no cswitch.{prefix}{fill} keybind");
+                }
+                if (!cameraKeyIds.Contains($"cswitch.clear{fill}"))
+                    throw new Exception($"FAIL: Camera Switch has no cswitch.clear{fill} keybind");
+            }
+            if (!WindowKeys.Defaults()[WindowKeys.ReplaySwitch].ContainsKey("rswitch.targetL")
+                || !WindowKeys.Defaults()[WindowKeys.CameraSwitch].ContainsKey("cswitch.targetF"))
+                throw new Exception("FAIL: fill C-L target keys are missing from the defaults");
+            var deskKeyEditor = new KeybindsWindow(new KeybindSettings(), windowScope: WindowKeys.ReplaySwitch);
+            ShowForSmoke(deskKeyEditor);
+            deskKeyEditor.UpdateLayout();
+            if (!FindAll<ListBox>(deskKeyEditor).First().Items.Cast<object>()
+                    .Any(item => (item.ToString() ?? "").Contains("Make FILL L the target", StringComparison.Ordinal)))
+                throw new Exception("FAIL: the keybind editor does not offer the Replay Switch fill C-L actions");
+            deskKeyEditor.Close();
+            var meterProbe = new SoundMeterReading(0.5, 0.25, 0.1, 0.05, 0.75, 0.5, false, true);
+            if (Math.Abs(meterProbe.LoudestPeak - 0.5) > 0.0001 || !meterProbe.Clipped
+                || Math.Abs(SoundLevelMeter.Decibels(0.5) + 6.0206) > 0.01)
+                throw new Exception("FAIL: sound meter reading helpers are wrong");
             var windowEditor = new KeybindsWindow(new KeybindSettings(), windowScope: WindowKeys.DisplayStudio);
             ShowForSmoke(windowEditor);
             windowEditor.UpdateLayout();
@@ -3265,7 +3294,7 @@ internal static class Program
                 ShowForSmoke(addEditor);
                 addEditor.UpdateLayout();
                 // Studio buttons read as capitals with a plus: SPORT DATA +, not "Add sport data".
-                foreach (var label in new[] { "TEXT +", "LOGO +", "SHAPE +", "SPORT DATA +", "PLAYER DATA +", "VIDEO +", "HTML +", "PARTS +" })
+                foreach (var label in new[] { "TEXT +", "LOGO +", "SHAPE +", "SPORT DATA +", "STAT DATA +", "VIDEO +", "HTML +", "PARTS +" })
                     if (!FindAll<Button>(addEditor).Any(b => (b.Content as string) == label))
                         throw new Exception($"FAIL: the studio has no \"{label}\" button");
                 var addText = FindAll<Button>(addEditor).First(b => (b.Content as string) == "TEXT +");
@@ -7157,8 +7186,8 @@ internal static class Program
                 var studio = new ScorebugEditorWindow(rosterCatalog, rosterEngine);
                 ShowForSmoke(studio);
                 studio.UpdateLayout();
-                if (!FindAll<Button>(studio).Any(b => (b.Content as string) == "PLAYER DATA +"))
-                    throw new Exception("FAIL: the studio has no Add player data button");
+                if (!FindAll<Button>(studio).Any(b => (b.Content as string) == "STAT DATA +"))
+                    throw new Exception("FAIL: the studio has no Add stat data button");
                 studio.Close();
                 var rosterMain = new MainWindow();
 

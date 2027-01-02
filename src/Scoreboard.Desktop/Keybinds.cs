@@ -110,10 +110,40 @@ public static class WindowKeys
         [
             new("rswitch.targetA", "Fills", "Make FILL A the target"),
             new("rswitch.targetB", "Fills", "Make FILL B the target"),
+            new("rswitch.targetC", "Fills", "Make FILL C the target"),
+            new("rswitch.targetD", "Fills", "Make FILL D the target"),
+            new("rswitch.targetE", "Fills", "Make FILL E the target"),
+            new("rswitch.targetF", "Fills", "Make FILL F the target"),
+            new("rswitch.targetG", "Fills", "Make FILL G the target"),
+            new("rswitch.targetH", "Fills", "Make FILL H the target"),
+            new("rswitch.targetI", "Fills", "Make FILL I the target"),
+            new("rswitch.targetJ", "Fills", "Make FILL J the target"),
+            new("rswitch.targetK", "Fills", "Make FILL K the target"),
+            new("rswitch.targetL", "Fills", "Make FILL L the target"),
             new("rswitch.takeA", "Fills", "Take FILL A to air"),
             new("rswitch.cutA", "Fills", "Cut FILL A to air"),
             new("rswitch.takeB", "Fills", "Take FILL B to air"),
             new("rswitch.cutB", "Fills", "Cut FILL B to air"),
+            new("rswitch.takeC", "Fills", "Take FILL C to air"),
+            new("rswitch.cutC", "Fills", "Cut FILL C to air"),
+            new("rswitch.takeD", "Fills", "Take FILL D to air"),
+            new("rswitch.cutD", "Fills", "Cut FILL D to air"),
+            new("rswitch.takeE", "Fills", "Take FILL E to air"),
+            new("rswitch.cutE", "Fills", "Cut FILL E to air"),
+            new("rswitch.takeF", "Fills", "Take FILL F to air"),
+            new("rswitch.cutF", "Fills", "Cut FILL F to air"),
+            new("rswitch.takeG", "Fills", "Take FILL G to air"),
+            new("rswitch.cutG", "Fills", "Cut FILL G to air"),
+            new("rswitch.takeH", "Fills", "Take FILL H to air"),
+            new("rswitch.cutH", "Fills", "Cut FILL H to air"),
+            new("rswitch.takeI", "Fills", "Take FILL I to air"),
+            new("rswitch.cutI", "Fills", "Cut FILL I to air"),
+            new("rswitch.takeJ", "Fills", "Take FILL J to air"),
+            new("rswitch.cutJ", "Fills", "Cut FILL J to air"),
+            new("rswitch.takeK", "Fills", "Take FILL K to air"),
+            new("rswitch.cutK", "Fills", "Cut FILL K to air"),
+            new("rswitch.takeL", "Fills", "Take FILL L to air"),
+            new("rswitch.cutL", "Fills", "Cut FILL L to air"),
             new("rswitch.nextcamera", "Cameras", "Load the next camera into the target fill"),
             new("rswitch.previouscamera", "Cameras", "Load the previous camera into the target fill"),
             new("rswitch.playpause", "Replay", "Play / pause the target fill's replay"),
@@ -144,12 +174,52 @@ public static class WindowKeys
         [
             new("cswitch.targetA", "Fills", "Make FILL A the target"),
             new("cswitch.targetB", "Fills", "Make FILL B the target"),
+            new("cswitch.targetC", "Fills", "Make FILL C the target"),
+            new("cswitch.targetD", "Fills", "Make FILL D the target"),
+            new("cswitch.targetE", "Fills", "Make FILL E the target"),
+            new("cswitch.targetF", "Fills", "Make FILL F the target"),
+            new("cswitch.targetG", "Fills", "Make FILL G the target"),
+            new("cswitch.targetH", "Fills", "Make FILL H the target"),
+            new("cswitch.targetI", "Fills", "Make FILL I the target"),
+            new("cswitch.targetJ", "Fills", "Make FILL J the target"),
+            new("cswitch.targetK", "Fills", "Make FILL K the target"),
+            new("cswitch.targetL", "Fills", "Make FILL L the target"),
             new("cswitch.takeA", "Fills", "Take FILL A to programme"),
             new("cswitch.cutA", "Fills", "Cut FILL A to programme"),
             new("cswitch.takeB", "Fills", "Take FILL B to programme"),
             new("cswitch.cutB", "Fills", "Cut FILL B to programme"),
+            new("cswitch.takeC", "Fills", "Take FILL C to programme"),
+            new("cswitch.cutC", "Fills", "Cut FILL C to programme"),
+            new("cswitch.takeD", "Fills", "Take FILL D to programme"),
+            new("cswitch.cutD", "Fills", "Cut FILL D to programme"),
+            new("cswitch.takeE", "Fills", "Take FILL E to programme"),
+            new("cswitch.cutE", "Fills", "Cut FILL E to programme"),
+            new("cswitch.takeF", "Fills", "Take FILL F to programme"),
+            new("cswitch.cutF", "Fills", "Cut FILL F to programme"),
+            new("cswitch.takeG", "Fills", "Take FILL G to programme"),
+            new("cswitch.cutG", "Fills", "Cut FILL G to programme"),
+            new("cswitch.takeH", "Fills", "Take FILL H to programme"),
+            new("cswitch.cutH", "Fills", "Cut FILL H to programme"),
+            new("cswitch.takeI", "Fills", "Take FILL I to programme"),
+            new("cswitch.cutI", "Fills", "Cut FILL I to programme"),
+            new("cswitch.takeJ", "Fills", "Take FILL J to programme"),
+            new("cswitch.cutJ", "Fills", "Cut FILL J to programme"),
+            new("cswitch.takeK", "Fills", "Take FILL K to programme"),
+            new("cswitch.cutK", "Fills", "Cut FILL K to programme"),
+            new("cswitch.takeL", "Fills", "Take FILL L to programme"),
+            new("cswitch.cutL", "Fills", "Cut FILL L to programme"),
             new("cswitch.clearA", "Fills", "Clear FILL A"),
             new("cswitch.clearB", "Fills", "Clear FILL B"),
+            new("cswitch.clearC", "Fills", "Clear FILL C"),
+            new("cswitch.clearD", "Fills", "Clear FILL D"),
+            new("cswitch.clearE", "Fills", "Clear FILL E"),
+            new("cswitch.clearF", "Fills", "Clear FILL F"),
+            new("cswitch.clearG", "Fills", "Clear FILL G"),
+            new("cswitch.clearH", "Fills", "Clear FILL H"),
+            new("cswitch.clearI", "Fills", "Clear FILL I"),
+            new("cswitch.clearJ", "Fills", "Clear FILL J"),
+            new("cswitch.clearK", "Fills", "Clear FILL K"),
+            new("cswitch.clearL", "Fills", "Clear FILL L"),
             new("cswitch.nextcamera", "Cameras", "Load the next camera into the target fill"),
             new("cswitch.previouscamera", "Cameras", "Load the previous camera into the target fill"),
             new("cswitch.live", "Programme", "Return the programme to the live layout")
@@ -189,6 +259,11 @@ public static class WindowKeys
                 ("replay.back", "A"), ("replay.forward", "D")),
             [ReplaySwitch] = Bindings(
                 ("rswitch.targetA", "1"), ("rswitch.targetB", "2"),
+                ("rswitch.targetC", "3"), ("rswitch.targetD", "4"),
+                ("rswitch.targetE", "5"), ("rswitch.targetF", "6"),
+                ("rswitch.targetG", "7"), ("rswitch.targetH", "8"),
+                ("rswitch.targetI", "9"), ("rswitch.targetJ", "-"),
+                ("rswitch.targetK", "="), ("rswitch.targetL", "/"),
                 ("rswitch.takeA", "Ctrl+Enter"), ("rswitch.cutA", "Ctrl+Space"),
                 ("rswitch.takeB", "Ctrl+Shift+Enter"), ("rswitch.cutB", "Ctrl+Shift+Space"),
                 ("rswitch.nextcamera", "PageDown"), ("rswitch.previouscamera", "PageUp"),
@@ -203,6 +278,11 @@ public static class WindowKeys
                 ("review.report", "Ctrl+R"), ("review.pregame", "Ctrl+P"), ("review.publish", "Ctrl+Shift+P")),
             [CameraSwitch] = Bindings(
                 ("cswitch.targetA", "1"), ("cswitch.targetB", "2"),
+                ("cswitch.targetC", "3"), ("cswitch.targetD", "4"),
+                ("cswitch.targetE", "5"), ("cswitch.targetF", "6"),
+                ("cswitch.targetG", "7"), ("cswitch.targetH", "8"),
+                ("cswitch.targetI", "9"), ("cswitch.targetJ", "-"),
+                ("cswitch.targetK", "="), ("cswitch.targetL", "/"),
                 ("cswitch.takeA", "Ctrl+Enter"), ("cswitch.cutA", "Ctrl+Space"),
                 ("cswitch.takeB", "Ctrl+Shift+Enter"), ("cswitch.cutB", "Ctrl+Shift+Space"),
                 ("cswitch.clearA", "Ctrl+Backspace"), ("cswitch.clearB", "Ctrl+Shift+Backspace"),
@@ -514,20 +594,45 @@ public static class KeybindStore
         "rswitch.liveedge", "rswitch.slower", "rswitch.faster", "rswitch.speedreset"
     ];
 
+    /// <summary>The fill C-L target shortcuts added in keybind file version 2.</summary>
+    static readonly string[] FillTargetCToLActions =
+    [
+        "rswitch.targetC", "rswitch.targetD", "rswitch.targetE", "rswitch.targetF",
+        "rswitch.targetG", "rswitch.targetH", "rswitch.targetI", "rswitch.targetJ",
+        "rswitch.targetK", "rswitch.targetL",
+        "cswitch.targetC", "cswitch.targetD", "cswitch.targetE", "cswitch.targetF",
+        "cswitch.targetG", "cswitch.targetH", "cswitch.targetI", "cswitch.targetJ",
+        "cswitch.targetK", "cswitch.targetL"
+    ];
+
     /// <summary>Adds the broadcast desk shortcuts once to a keybind file written before they
     /// existed. A key the operator cleared after this version stays cleared because the saved
     /// Version is already current.</summary>
     static KeybindSettings Migrate(KeybindSettings settings)
     {
-        const int currentVersion = 1;
+        const int currentVersion = 2;
         if (settings.Version < currentVersion)
         {
-            if (settings.Windows.TryGetValue(WindowKeys.ReplaySwitch, out var replay) && replay is not null
-                && WindowKeys.Defaults().TryGetValue(WindowKeys.ReplaySwitch, out var defaults))
+            var defaults = WindowKeys.Defaults();
+            if (settings.Version < 1
+                && settings.Windows.TryGetValue(WindowKeys.ReplaySwitch, out var replay) && replay is not null
+                && defaults.TryGetValue(WindowKeys.ReplaySwitch, out var replayDefaults))
             {
                 foreach (var id in ReplaySwitchNewActions)
-                    if (!replay.ContainsKey(id) && defaults.TryGetValue(id, out var gesture))
+                    if (!replay.ContainsKey(id) && replayDefaults.TryGetValue(id, out var gesture))
                         replay[id] = gesture;
+            }
+            if (settings.Version < 2)
+            {
+                foreach (var window in new[] { WindowKeys.ReplaySwitch, WindowKeys.CameraSwitch })
+                {
+                    if (!settings.Windows.TryGetValue(window, out var bindings) || bindings is null) continue;
+                    if (!defaults.TryGetValue(window, out var windowDefaults)) continue;
+                    var prefix = window == WindowKeys.ReplaySwitch ? "rswitch." : "cswitch.";
+                    foreach (var id in FillTargetCToLActions.Where(id => id.StartsWith(prefix, StringComparison.Ordinal)))
+                        if (!bindings.ContainsKey(id) && windowDefaults.TryGetValue(id, out var gesture))
+                            bindings[id] = gesture;
+                }
             }
             settings.Version = currentVersion;
         }
@@ -661,7 +766,8 @@ public static class KeybindStore
     }
 
     /// <summary>No shortcuts out of the box: every binding is the operator's own choice.</summary>
-    public static KeybindSettings Defaults() => new() { Version = 1 };
+    public static KeybindSettings Defaults() => new() { Version = 2 };
+
 }
 
 /// <summary>

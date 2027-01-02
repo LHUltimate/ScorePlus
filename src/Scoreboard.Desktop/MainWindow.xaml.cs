@@ -33,10 +33,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     // Every fifteen seconds, not five: a recovery point that overwrites the newest file within the
     // minute gains nothing from being written three times as often, and each write is a stall.
     readonly DispatcherTimer _autosave = new() { Interval = TimeSpan.FromSeconds(15) };
-    // The rail's peak meter, redrawn a few times a second; the level itself is shared by every window.
-    readonly DispatcherTimer _meterTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
-    readonly Border[] _meterBars = new Border[22];
-    int _meterLit = -1;
     readonly ControlPanelView _panel;
     // This window's own display choice and staged layouts. Another panel can stage a different
     // display at the same time; only Update Output sends anything to an audience.
@@ -205,9 +201,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         _hardware.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         _boards.Status += message => Dispatcher.BeginInvoke(new Action(() => StatusText.Text = message));
         ThemeManager.Apply(this, _preferences.Theme);
-        BuildSoundMeter();
-        _meterTimer.Tick += (_, _) => UpdateSoundMeter();
-        _meterTimer.Start();
         DisplayTiming.Apply(_preferences);
         _quickMedia = new QuickMediaBar(_session, _preferences.Theme);
         _quickMedia.Status += message => StatusText.Text = message;
@@ -1132,58 +1125,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
     }
 
     void RefreshSports() => SportSelector.ItemsSource = _engine.Sports.All;
-
-    /// <summary>
-    /// Builds the rail's peak meter once: a column of segments whose fills the tick only repaints.
-    /// Green up to a healthy level, amber near the top, red at full scale.
-    /// </summary>
-    void BuildSoundMeter()
-    {
-        var unlit = new SolidColorBrush(Color.FromRgb(0x1B, 0x24, 0x30));
-        unlit.Freeze();
-        for (var index = 0; index < _meterBars.Length; index++)
-        {
-            var fraction = (index + 1) / (double)_meterBars.Length;
-            var color = fraction > 0.92 ? Color.FromRgb(0xFF, 0x6B, 0x6B)
-                : fraction > 0.78 ? Color.FromRgb(0xE8, 0xB2, 0x3A)
-                : Color.FromRgb(0x38, 0xD7, 0xA3);
-            var bar = new Border
-            {
-                Background = unlit,
-                CornerRadius = new CornerRadius(1),
-                Margin = new Thickness(1, 0, 1, 0),
-                ToolTip = fraction > 0.92 ? "Full scale — the output is clipping" : null
-            };
-            bar.Tag = color;
-            ThemeManager.SetSkipTheme(bar, true);
-            _meterBars[index] = bar;
-            SoundMeterSegments.Children.Add(bar);
-        }
-    }
-
-    /// <summary>
-    /// Repaints the rail's peak meter from the sound the machine is actually putting out.
-    /// </summary>
-    void UpdateSoundMeter()
-    {
-        if (_meterBars[0] is null) return;
-        var level = SoundLevelMeter.Read();
-        // A square-root scale so quiet speech still moves the bar, the way a real meter does.
-        var lit = (int)Math.Round(Math.Sqrt(level) * _meterBars.Length);
-        if (lit != _meterLit)
-        {
-            _meterLit = lit;
-            var unlit = (Brush)new BrushConverter().ConvertFromString("#1B2430")!;
-            for (var index = 0; index < _meterBars.Length; index++)
-                _meterBars[index].Background = index < lit ? new SolidColorBrush((Color)_meterBars[index].Tag) : unlit;
-        }
-        // The reading beside the bar, in decibels, so the level is a number and not only a shape.
-        SoundLevelText.Text = SoundLevelMeter.Suppressed
-            ? "off"
-            : level <= 0
-                ? (SoundLevelMeter.Available ? "−∞ dB" : "no out")
-                : $"{SoundLevelMeter.Decibels(level):0} dB";
-    }
 
     void ApplyHintVisibility()
     {
@@ -3861,7 +3802,6 @@ public partial class MainWindow : Window, IControlPanelHost, IRemoteDisplayHost
         // else down.
         _timer.Stop();
         _autosave.Stop();
-        _meterTimer.Stop();
         _redundancyTimer.Stop();
         _dataDock.Stop();
         try { if (_gameStarted) AutoSave(); } catch { }

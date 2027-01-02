@@ -86,7 +86,7 @@
                   ToolTip="Add a ScorePlus Roster (.spr) to the library, or a ScorePlus Player (.spp) to this side's roster"/>
           <Button Style="{StaticResource HeaderPill}" Content="Export…" Click="Export_Click"
                   ToolTip="Save this side's roster as a .spr file, or the highlighted player as a .spp file"/>
-          <Button Style="{StaticResource HeaderPill}" Content="New roster…" Click="NewRoster_Click"
+          <Button Style="{StaticResource HeaderPill}" Content="New Roster…" Click="NewRoster_Click"
                   ToolTip="Create a roster in the library for this team"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

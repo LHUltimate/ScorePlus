@@ -61,7 +61,7 @@ public sealed class Roster : INotifyPropertyChanged
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
-    string _name = "New roster";
+    string _name = "New Roster";
 
     /// <summary>
     /// The roster's name. It notifies, because the name is bound wherever the roster is picked or
@@ -82,7 +82,7 @@ public sealed class Roster : INotifyPropertyChanged
 
     public List<RosterPlayer> Players { get; set; } = [];
 
-    public static Roster Create(string name) => new() { Name = name.Trim() is { Length: > 0 } trimmed ? trimmed : "New roster" };
+    public static Roster Create(string name) => new() { Name = name.Trim() is { Length: > 0 } trimmed ? trimmed : "New Roster" };
 
     public RosterPlayer AddPlayer()
     {
