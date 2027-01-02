@@ -1986,6 +1986,14 @@ internal static class Program
                 throw new Exception($"FAIL: the media sidebar runs past the dock ({railBottom:0} of {dock.ActualHeight:0})");
             if (!FindAll<TextBlock>(shell).Any(label => label.Text == "MASTER SOUND"))
                 throw new Exception("FAIL: the master sound bar has no label");
+            var masterSoundMeter = FindAll<MasterSoundMeter>(shell).FirstOrDefault()
+                ?? throw new Exception("FAIL: the main window has no master sound meter");
+            var masterMeterLabels = FindAll<TextBlock>(masterSoundMeter).Select(label => label.Text).ToList();
+            foreach (var expected in new[] { "0", "-10", "-20", "-30", "-40", "-50", "-60" })
+                if (!masterMeterLabels.Contains(expected))
+                    throw new Exception($"FAIL: the master sound meter has no {expected} dB scale label");
+            if (FindAll<TextBlock>(masterSoundMeter).Any(label => label.Text == "CLIP" && label.IsVisible))
+                throw new Exception("FAIL: the master sound meter shows an empty CLIP box beside the title");
             if (dock.FindName("ReplayButton") is not Button replayButton || dock.FindName("StartReplayButton") is not Button startReplayButton)
                 throw new Exception("FAIL: the media dock is missing its replay controls");
             if (dock.FindName("TransitionSecondsBox") is not TextBox switchSecondsBox

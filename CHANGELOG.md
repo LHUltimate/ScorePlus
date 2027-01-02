@@ -5,6 +5,13 @@ working tree for the version below.
 
 ## b1.3
 
+### Sound meter 10 dB scale, Multiview L/R labels and hidden empty CLIP badge
+
+- **10 dB sound meter scale.** `MasterSoundMeter` now marks its dBFS scale in 10 dB steps: **0, -10, -20, -30, -40, -50, -60**.
+- **Multiview meter labels.** Each multiview camera tile's stereo meter now shows **L** and **R** above its two channel bars and prints the dBFS scale labels **0, -10, -20, -30, -40, -50, -60** beside the bars. The meter frame is wider to fit the labels.
+- **Empty CLIP box removed.** The main-window master sound meter hides its CLIP badge when no channel is clipping, so there is no empty box beside **MASTER SOUND**. The red CLIP badge still appears while a channel clips.
+- **Verification note.** See build, test and harness results reported with this change; the meters were checked by a temporary WPF harness, not by eye.
+
 ### Replay switching fixes, per-layout MASTER A/B, Show clip fills and CLEAR ALL
 
 - **Replay CrossFade and switch animations.** A layout with full-screen MASTER A/B on no longer draws its layout video boxes tagged MASTER A/B, so a replay is no longer painted twice when a layout places one of those boxes. `VideoSurface` now clears any old switch overlay and stops its decoder/timers before starting a new take; video hand-over cut timing starts when the clip opens and a guard timer clears media that never opens. Cut, Fade, Slide, Zoom, CrossFade, DoorOpen, DoorClose, Flip and Wipe were checked with a temporary WPF harness; the Desktop Debug build passes.

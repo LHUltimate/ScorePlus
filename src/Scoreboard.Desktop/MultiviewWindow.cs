@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -4043,9 +4044,9 @@ public sealed class MultiviewWindow : Window
     }
 
     /// <summary>
-    /// One camera tile's compact stereo meter: two vertical segmented columns (L/R) with a thin
-    /// RMS bar, slow peak-hold markers, a subtle dBFS tick scale, and a red frame plus hold markers
-    /// when either channel clips.
+    /// One camera tile's compact stereo meter: labelled L and R vertical segmented columns with a
+    /// thin RMS bar, slow peak-hold markers, a dBFS scale labelled every 10 dB and a red frame plus
+    /// hold markers when either channel clips.
     /// </summary>
     sealed class TileSoundMeter
     {
@@ -4065,21 +4066,52 @@ public sealed class MultiviewWindow : Window
         {
             NormalBorder.Freeze();
             var grid = new Grid { ClipToBounds = true };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _left.Host.Margin = new Thickness(0, 0, 1, 0);
-            _right.Host.Margin = new Thickness(1, 0, 0, 0);
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+            foreach (var (text, column) in new[] { ("L", 0), ("R", 2) })
+            {
+                var channelName = new TextBlock
+                {
+                    Text = text,
+                    FontSize = 7,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = Brushes.White,
+                    Opacity = 0.85,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                ThemeManager.SetSkipTheme(channelName, true);
+                Grid.SetRow(channelName, 0);
+                Grid.SetColumn(channelName, column);
+                grid.Children.Add(channelName);
+            }
+            Grid.SetRow(_left.Host, 1);
+            Grid.SetColumn(_left.Host, 0);
             grid.Children.Add(_left.Host);
-            Grid.SetColumn(_right.Host, 1);
+            Grid.SetRow(_right.Host, 1);
+            Grid.SetColumn(_right.Host, 2);
             grid.Children.Add(_right.Host);
 
             var scale = new Canvas { IsHitTestVisible = false };
-            scale.SizeChanged += (_, _) => BuildScale(scale);
+            Grid.SetRow(scale, 1);
+            Grid.SetColumn(scale, 0);
+            Grid.SetColumnSpan(scale, 3);
             grid.Children.Add(scale);
+            var scaleLabels = new Canvas { IsHitTestVisible = false };
+            Grid.SetRow(scaleLabels, 1);
+            Grid.SetColumn(scaleLabels, 4);
+            grid.Children.Add(scaleLabels);
+            scale.SizeChanged += (_, _) => BuildScale(scale, scaleLabels);
+            scaleLabels.SizeChanged += (_, _) => BuildScale(scale, scaleLabels);
 
             _frame = new Border
             {
-                Width = 26,
+                Width = 53,
                 Margin = new Thickness(4),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Stretch,
@@ -4089,7 +4121,7 @@ public sealed class MultiviewWindow : Window
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(3),
                 Child = grid,
-                ToolTip = $"{cameraLabel} · {source} · stereo peak/RMS, peak hold, clip"
+                ToolTip = $"{cameraLabel} · {source} · stereo L/R peak/RMS, peak hold, clip, 10 dB scale"
             };
             ThemeManager.SetSkipTheme(_frame, true);
         }
@@ -4105,14 +4137,15 @@ public sealed class MultiviewWindow : Window
             _frame.BorderThickness = new Thickness(clipped ? 2 : 1);
         }
 
-        void BuildScale(Canvas canvas)
+        void BuildScale(Canvas ticks, Canvas labels)
         {
-            canvas.Children.Clear();
-            var width = canvas.ActualWidth;
-            var height = canvas.ActualHeight;
+            ticks.Children.Clear();
+            labels.Children.Clear();
+            var width = ticks.ActualWidth;
+            var height = ticks.ActualHeight;
             if (width < 4 || height < 8) return;
-            // Mark -48, -36, -24 and -12 dBFS so the bar reads as a scale, not a bare strip.
-            foreach (var db in new[] { -48.0, -36.0, -24.0, -12.0 })
+            // Mark every 10 dBFS on the L/R bars and print the value beside the scale.
+            foreach (var db in new[] { 0.0, -10.0, -20.0, -30.0, -40.0, -50.0, -60.0 })
             {
                 var fraction = (db + 60) / 60;
                 var line = new Border
@@ -4126,7 +4159,27 @@ public sealed class MultiviewWindow : Window
                 ThemeManager.SetSkipTheme(line, true);
                 Canvas.SetLeft(line, 0);
                 Canvas.SetTop(line, Math.Clamp(height * (1 - fraction), 0, Math.Max(0, height - 1)));
-                canvas.Children.Add(line);
+                ticks.Children.Add(line);
+            }
+            var labelHeight = labels.ActualHeight;
+            if (labelHeight < 8) return;
+            foreach (var db in new[] { 0.0, -10.0, -20.0, -30.0, -40.0, -50.0, -60.0 })
+            {
+                var fraction = (db + 60) / 60;
+                var text = new TextBlock
+                {
+                    Text = ((int)db).ToString(CultureInfo.InvariantCulture),
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 7,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = Brushes.White,
+                    Opacity = 0.8,
+                    IsHitTestVisible = false
+                };
+                ThemeManager.SetSkipTheme(text, true);
+                Canvas.SetLeft(text, 1);
+                Canvas.SetTop(text, Math.Clamp(height * (1 - fraction) - 4.5, 0, Math.Max(0, labelHeight - 9)));
+                labels.Children.Add(text);
             }
         }
 

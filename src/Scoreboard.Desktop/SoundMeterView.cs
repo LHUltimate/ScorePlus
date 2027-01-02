@@ -61,6 +61,8 @@ public sealed class MasterSoundMeter : Grid
         ThemeManager.SetSkipTheme(_clipBadge, true);
         ThemeManager.SetSkipTheme(_clipText, true);
         _clipText.Foreground = Unlit;
+        // The clip badge appears only while a channel is clipping; otherwise it is an empty box.
+        _clipBadge.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(_clipBadge, Dock.Right);
         header.Children.Add(_clipBadge);
         var caption = new TextBlock
@@ -131,6 +133,7 @@ public sealed class MasterSoundMeter : Grid
         _clipped = clipped;
         _clipBadge.Background = clipped ? ClipFill : Unlit;
         _clipText.Foreground = clipped ? White : Unlit;
+        _clipBadge.Visibility = clipped ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void BuildScale()
@@ -138,7 +141,7 @@ public sealed class MasterSoundMeter : Grid
         var width = _scale.ActualWidth;
         _scale.Children.Clear();
         if (width < 20) return;
-        foreach (var (db, label) in new[] { (0.0, "0"), (-6.0, "-6"), (-12.0, "-12"), (-24.0, "-24"), (-36.0, "-36"), (-48.0, "-48"), (FloorDb, "-60") })
+        foreach (var (db, label) in new[] { (0.0, "0"), (-10.0, "-10"), (-20.0, "-20"), (-30.0, "-30"), (-40.0, "-40"), (-50.0, "-50"), (FloorDb, "-60") })
         {
             var fraction = Math.Clamp((db - FloorDb) / -FloorDb, 0, 1);
             var x = fraction * width;
