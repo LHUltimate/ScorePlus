@@ -138,6 +138,7 @@ Operator documentation is deliberately kept out of this README. The wiki is the 
 | --- | --- |
 | [Getting Started](https://github.com/lhultimate/ScorePlus/wiki/Getting-Started) | The intended first-run flow and the vocabulary the UI uses |
 | [The Console](https://github.com/lhultimate/ScorePlus/wiki/Console) | Every control and the live-versus-staged model |
+| [Control Room](https://github.com/lhultimate/ScorePlus/wiki/Control-Room) | Hub for every Control Room window and its feature page |
 | [Display Studio](https://github.com/lhultimate/ScorePlus/wiki/Display-Studio) | How layouts, elements, transitions and parts behave |
 | [Studio Reference](https://github.com/lhultimate/ScorePlus/wiki/Studio-Reference) | Element types, properties and keyboard controls |
 | [Media, Cameras and Replay](https://github.com/lhultimate/ScorePlus/wiki/Media-and-Replay) | Tags, speaker routing, capture and staged replay |

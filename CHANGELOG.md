@@ -5,6 +5,13 @@ working tree for the version below.
 
 ## b1.3
 
+### Control Room wiki, refreshed screenshots and website feature pages
+
+- **Wiki Control Room section.** The wiki now has a [Control Room](https://github.com/lhultimate/ScorePlus/wiki/Control-Room) overview and one dedicated page for each of the 27 Control Room windows, from Display Studio and Content Studio to Camera Switch, Replay Switch, Broadcast Core, venue tools, League Operations and Operations. Existing pages were updated for current b1.3 behaviour, including 10 dB sound meters, Multiview meter labels, layer locks, per-layout MASTER A/B, the Visitors roster default, Control Room window independence and fill C–L keybinds. The home page, sidebar and Window Gallery link the new pages and current screenshots.
+- **Refreshed screenshot set.** `tests/Screenshots` now captures every Control Room window with the seeded Portland vs Seattle show, writes to `site/assets` by default, seeds a venue canvas and rundown, and exits cleanly after writing. Screenshots include the refreshed main console, Display Studio, Show/Macros, Multiview, Replay Booth, Statistics, Media and all 27 Control Room surfaces plus the hub. `CameraFeed` gains a test-only synthetic camera mode (`SCOREPLUS_SYNTHETIC_CAMERA=1`) used by the screenshot tool, so generated public images never capture real webcam frames.
+- **Website feature tours.** The website home page now points to seven static feature pages: `control-room.html`, `broadcast.html`, `venue.html`, `league-ops.html`, `studio.html`, `stats.html` and `media.html`. Shared styling was extended for the new page layouts, screenshot panels and navigation while `script.js` stayed unchanged.
+- **Verification note.** The screenshot generator was built in Release and ran to completion, writing all PNGs; the generated images were inspected for camera privacy and blank frames. Wiki and website internal links, anchors and asset references were checked with a script; the website pages were not opened in a browser.
+
 ### Display Studio layer lock buttons stay visible
 
 - **Layer lock buttons no longer hide behind scroll bars.** The Display Studio layer list now disables its horizontal scroll bar and keeps vertical scrolling only. Long layer names trim with an ellipsis, so every row fits the panel and the lock button stays visible beside the vertical scroll bar.

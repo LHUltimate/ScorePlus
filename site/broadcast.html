@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - Broadcast &amp; Switcher</title>
+  <meta name="description" content="ScorePlus Broadcast Core, Production Switcher, T-bar crossfades, replay controllers, Camera Switch, Replay Switch, Live Clips and the Show page.">
+  <meta property="og:title" content="ScorePlus — Broadcast &amp; Switcher">
+  <meta property="og:description" content="Broadcast Core, hardware switcher profiles, replay control and live media desks.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/broadcast-core.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html" aria-current="page">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">Broadcast / Core &amp; switcher</p>
+        <h1>Clocks locked.<br><span class="outline">Cameras live.</span></h1>
+        <p class="lede">Broadcast Core watches the reference clock, latency paths, redundant recording and replay controllers. The Production Switcher turns hardware panels and native switchers into ScorePlus controls. Replay Switch, Camera Switch, Live Clips and Show keep every fill and monitor in one workflow.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="control-room.html"><span>Back to Control Room</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="media.html"><span>Media, replay &amp; sound</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>Genlock &amp; drift alarms</span><span>Latency budgets</span><span>Mirrored recording</span><span>MIDI · Loupedeck · Stream Deck</span><span>ATEM · GVG · K-Frame</span><span>T-bar crossfade</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#core">Broadcast Core</a>
+          <a href="#switcher">Production Switcher</a>
+          <a href="#hardware">Hardware &amp; native network</a>
+          <a href="#controllers">Replay controllers</a>
+          <a href="#replay">Replay &amp; camera desks</a>
+          <a href="#show">Show &amp; Live Clips</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight" id="core">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Broadcast Core</p>
+            <h2>Know the signal<br><span class="muted-word">before the show.</span></h2>
+            <p>Broadcast Core is the engineering view of the broadcast. It shows venue timecode, genlock source and thresholds, camera clock readings and drift alarms, the four latency budget paths, recording status and the active replay controller.</p>
+            <p>Hops without a sensor read <strong>NOT MEASURED</strong> instead of an invented number. Replay-to-PGM is measured only while a replay is on air, and PGM-to-stream only while the headend runs.</p>
+            <ul class="check-list">
+              <li><b>Reference clock &amp; genlock.</b> Camera drift warnings and alarms against configurable thresholds.</li>
+              <li><b>Latency budget.</b> Camera → replay, replay → PGM, PGM → stream and PGM → videoboard.</li>
+              <li><b>Redundant recording.</b> Primary and mirror writers per camera; a mirror failure never stops the primary.</li>
+              <li><b>Replay controllers.</b> Profile picker, button map, connected devices and validation.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">BROADCAST CORE / REFERENCE &amp; LATENCY</span><span class="shot-state">MONITOR</span></div>
+            <img src="assets/broadcast-core.png" alt="Broadcast Core with venue timecode, genlock, four latency paths, per-camera redundant recording and replay controller profiles." width="1440" height="960" loading="lazy">
+            <figcaption>Broadcast Core · clocks, latency, mirrored recording and replay controllers</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="switcher">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Production Switcher</p>
+            <h2>Your panel.<br><span class="muted-word">Your bindings.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Open the console from the Control Room, pick a profile and map buttons, faders and encoders to live ScorePlus actions. The on-screen console and physical panels use the same bindings.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">PRODUCTION SWITCHER / CONSOLE</span><span class="shot-state">CONSOLE</span></div>
+            <img src="assets/switcher-console.png" alt="The Production Switcher console with LED-labelled buttons, faders, T-bar, show board strip and binding editor." width="1440" height="960" loading="lazy">
+            <figcaption>Production Switcher · LED plates, faders, T-bar and binding editor</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">SWITCHER / BINDINGS</span><span class="shot-state shot-state--quiet">LEARN</span></div>
+            <img src="assets/live-switch.png" alt="Live Switch showing the staged layout and preview monitor used by switcher layout takes." width="1480" height="940" loading="lazy">
+            <figcaption>Switcher takes drive Live Switch preview and publish</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Profiles</span>
+            <h3>Ready-made panels</h3>
+            <p>Blackmagic Design ATEM Mini, Extreme/Television and Advanced; Grass Valley Karrera/Kayenne, Lever and generic; Elgato Stream Deck; Behringer X-Touch Mini; Novation Launchpad; Korg nanoKONTROL; Akai APC Mini; generic MIDI mixer; keyboard/on-screen.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Bindings</span>
+            <h3>Any control action</h3>
+            <p>Cameras, layouts, transitions, macros, Update Output, talkback, lighting, venue device levels, moments, playlists, venue takeover/release, opening Control Room windows, clips, Stop Media and Stream Start/Stop.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">T-bar</span>
+            <h3>Real crossfade</h3>
+            <p>A fader or T-bar bound to a layout take blends the live and staged layouts while the transition is Fade. At the top the take completes and the previously live layout becomes the new preview. Non-Fade transitions take at the top.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">LED labels</span>
+            <h3>Names on the panel</h3>
+            <p>Each binding has a 24-character LED/LCD label shown on the on-screen plates, sent as line-protocol <code>LABEL</code> text, ATEM input names, MIDI display SysEx and Stream Deck key images.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Show board</span>
+            <h3>Macros at hand</h3>
+            <p>The console has a quick strip with every macro plus talkback, venue takeover, blackout and lighting buttons. Learn mode adds unbound MIDI, line-protocol and native controls.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Faders &amp; sweeps</span>
+            <h3>Continuous movement</h3>
+            <p>Transition seconds and device levels sweep with fader position using <strong>Sweep max</strong>. Learned MIDI CC controls act as faders with no profile entry. Bindings can skip preview with Direct.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="hardware">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Inputs &amp; native network</p>
+            <h2>More than MIDI.<br><span class="muted-word">One console.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">ScorePlus talks to the panels and switchers already in the booth. Hardware protocols were not tested on every physical device, so use the validation and test controls before a show.</p>
+        </div>
+        <div class="feature-grid feature-grid--two">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">MIDI &amp; line protocol</span>
+            <h3>MIDI, serial and TCP</h3>
+            <ul class="check-list">
+              <li>Opens every winmm MIDI input with a device picker (All inputs or one device).</li>
+              <li>Learns notes, CC, pitch bend and generic line commands (<code>BUTTON</code>, <code>PAD</code>, <code>FADER</code>, <code>KEY</code>, <code>NOTE</code>, <code>CC</code>).</li>
+              <li>Optional TCP line-protocol listener (default port 8795) and serial port.</li>
+              <li>MIDI LED feedback, X-Touch/Mackie MCU character displays and Stream Deck USB panels.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">USB panels &amp; keys</span>
+            <h3>Loupedeck, HID and keyboards</h3>
+            <ul class="check-list">
+              <li><b>Loupedeck Live / Live S / CT and Razer Stream Controller:</b> buttons, touch zones, dial turns, labels, brightness and haptics.</li>
+              <li><b>Generic USB HID</b> boxes, pedals and gamepads become <code>hid:btn:n</code> and up to four axes.</li>
+              <li><b>Keyboard-class panels</b> work through global key capture while a ScorePlus window is in front.</li>
+              <li>Stream Deck Original/MK.2/Mini/XL/Plus/Neo work over USB HID with key labels.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Blackmagic</span>
+            <h3>ATEM native</h3>
+            <p>Connects over UDP 9910 and learns program, preview, T-bar, key on-air, downstream keys, fade to black, transition preview and transitions. ATEM inputs show the binding's LED label as the source name.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Grass Valley</span>
+            <h3>GVG-100 and K-Frame CPL</h3>
+            <p>The GVG-100 editor protocol runs over TCP 12345 for crosspoints and lever. The K-Frame CPL client adds TCP 5000 session framing, crosspoints, keyers, macros, AUX, E-MEM, panel memory and source/macro names.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="controllers">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">REPLAY CONTROLLERS / PROFILE MAP</span><span class="shot-state shot-state--quiet">REPLAY</span></div>
+            <img src="assets/broadcast-core.png" alt="Broadcast Core replay controller section with profile picker, button map and connected device validation." width="1440" height="960" loading="lazy">
+            <figcaption>Replay controller profiles live in Broadcast Core</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Replay controllers</p>
+            <h2>Pad maps for<br><span class="muted-word">the replay desk.</span></h2>
+            <p>Replay controllers use named profiles with a 1-based button map. Generic HID, EVS LSM-VIA, Evertz DreamCatcher, Sony PWS-4500 and Grass Valley K2 profiles ship as starting points. Validation reports missing required actions and device hints before the show.</p>
+            <ul class="check-list">
+              <li><b>Actions:</b> PlayPause, Take, Clear, FrameBack, FrameForward, ReturnToLive, MarkIn, MarkOut, Loop, GoToTC, Slower, Faster and SpeedReset.</li>
+              <li><b>Saved input:</b> profile id in <code>replay-controller.json</code>; connected devices are checked against vendor hints.</li>
+              <li><b>Desk link:</b> replay pad actions call the Replay Switch controls and marks work with the Replay Booth.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="replay">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Camera Switch &amp; Replay Switch</p>
+            <h2>Fills A–L.<br><span class="muted-word">Direct to air.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Both desks start with Fill A and Fill B and open C–L in pairs with the <strong>+</strong> button. Every fill has its own source, destination, preview and take controls.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">CAMERA SWITCH / FILLS</span><span class="shot-state">CAMERA</span></div>
+            <img src="assets/camera-switch.png" alt="Camera Switch with camera tiles, destination pickers and per-fill TAKE, CUT and CLEAR buttons." width="1440" height="960" loading="lazy">
+            <figcaption>Camera Switch · direct camera takes to Feed Manager destinations</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">REPLAY SWITCH / FILLS</span><span class="shot-state">REPLAY</span></div>
+            <img src="assets/replay-switch.png" alt="Replay Switch with replay camera source wall, fill cards, rewind bars, take and cut buttons." width="1440" height="960" loading="lazy">
+            <figcaption>Replay Switch · per-fill rewind, speed, loop and destination</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Camera Switch</span>
+            <h3>Raw cameras, direct take</h3>
+            <ul class="check-list">
+              <li>Camera wall of raw capture cameras and reported devices, 8 per page.</li>
+              <li>Each fill carries its own destination picker built from Feed Manager feeds and sources.</li>
+              <li>TAKE and CUT play the camera directly on its destination.</li>
+              <li>Remove a camera tile with <strong>×</strong>; RESTORE HIDDEN brings removed cameras back.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Replay Switch</span>
+            <h3>Two moments at once</h3>
+            <ul class="check-list">
+              <li>Replay camera wall from Feed Manager sources resolving to a camera, with add, move and remove controls.</li>
+              <li>Each fill decodes its own picture, rewind start, speed, output destination, transition and loop.</li>
+              <li>Rewind preview updates while dragging; COPY/PASTE copies a fill to another fill.</li>
+              <li>GO TO TC accepts <code>HH:MM:SS:FF</code> or seconds back and remembers the recent history.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Replay Switch</span>
+            <h3>Auto Clip &amp; Return to Live</h3>
+            <ul class="check-list">
+              <li>Auto Clip records the on-air replay range and exports an AVI in the background.</li>
+              <li>RETURN TO LIVE finishes Auto Clip while the replay moment is valid and returns to the layout.</li>
+              <li>Loaded sources, cameras, rewind points, speed, transition and loop stay ready for another take.</li>
+              <li>Dragging the rewind bar updates the preview steadily; marks stay debounced.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Keybinds</span>
+            <h3>Fills A–L on keys</h3>
+            <p>Settings · Keybinds lists target, take, cut and clear actions for Camera Switch A–L and target, take and cut for Replay Switch A–L. Target C–L default to <code>3 4 5 6 7 8 9 - = /</code>; take, cut and clear C–L start unbound so you can assign the keys you want.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Switch fixes</span>
+            <h3>No double replay picture</h3>
+            <p>A layout with full-screen MASTER A/B on no longer draws its layout video boxes tagged MASTER A/B. Mismatched overlays are cleared before a new take, so CrossFade, Fade, Slide, Zoom, Flip, Wipe and Door animations do not stack two live pictures.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">CLEAR ALL</span>
+            <h3>One button off air</h3>
+            <p>Camera Switch, Replay Switch, Show and Live Clips each have a <strong>CLEAR ALL</strong> header button. It stops clips, images, replays on air or staged, background audio, cameras and microphones on every output while keeping the library, playlists, fills and published layout.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="show">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Show &amp; Live Clips</p>
+            <h2>Clips where<br><span class="muted-word">you want them.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">The Show page keeps the macro board, live programme, working preview and two clip monitors on one screen.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">SHOW / CLIP MONITORS</span><span class="shot-state">FILL A–L</span></div>
+            <img src="assets/macros.png" alt="The Show window with macro buttons, two clip monitors, programme and preview monitors, and CLIP 1 / CLIP 2 fill pickers in the header." width="1440" height="960" loading="lazy">
+            <figcaption>Show · CLIP 1 and CLIP 2 pickers choose any fill A–L</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">LIVE CLIPS / SOURCE WALL</span><span class="shot-state">CLIPS</span></div>
+            <img src="assets/live-clips.png" alt="Live Clips with the Feed Manager source wall, clip fills and programme controls." width="1440" height="960" loading="lazy">
+            <figcaption>Live Clips · Feed Manager sources, fills A–L and header CLEAR ALL</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid feature-grid--two page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Show page</span>
+            <h3>Clip monitors follow your fills</h3>
+            <ul class="check-list">
+              <li><b>CLIP 1</b> and <b>CLIP 2</b> pickers list FILL A to FILL L.</li>
+              <li>Headings update to <code>CLIPS · FILL C</code>, pictures and captions follow the chosen fill.</li>
+              <li>The choice is kept on the shared macro board while the app runs and defaults to Fill A and Fill B.</li>
+              <li>The <b>CLEAR ALL</b> button in the Show header clears all live outputs.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Live Clips</span>
+            <h3>Sources, not just files</h3>
+            <ul class="check-list">
+              <li>Lists Feed Manager sources; picking a source loads its media or camera and sets the fill destination.</li>
+              <li>Fills A–B open first; <strong>+</strong> opens C–D, E–F, G–H, I–J and K–L.</li>
+              <li>STOP and CLEAR stop the clip on air and return the audience to the published layout.</li>
+              <li>Header CLEAR ALL clears every live output without removing loaded fills.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="control-room.html"><span>Back</span><b>Control Room tour →</b></a>
+          <a href="media.html"><span>More</span><b>Media, replay &amp; sound →</b></a>
+          <a href="venue.html"><span>Next tour</span><b>Venue Show Control →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

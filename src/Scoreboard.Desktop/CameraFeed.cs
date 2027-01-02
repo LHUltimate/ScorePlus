@@ -363,6 +363,10 @@ public sealed class CameraFeed : IDisposable, ILiveSource
     /// <summary>Which capture device this feed opens.</summary>
     public int CameraIndex => _index;
 
+    /// <summary>Test mode for the screenshot tool: one synthetic camera that never opens real hardware.</summary>
+    public static bool SyntheticSource =>
+        Environment.GetEnvironmentVariable("SCOREPLUS_SYNTHETIC_CAMERA") == "1";
+
     public bool CanRecord => !_recordingFailed && !_diskFull && _recording;
 
     /// <summary>Per-camera settings currently in force.</summary>
@@ -827,6 +831,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
     /// </summary>
     public static IReadOnlyList<CameraDevice> NamedDevices()
     {
+        if (SyntheticSource) return [new CameraDevice(0, "ScorePlus Test Camera")];
         if (_namedDevices is { } cached) return cached;
         List<CameraDevice> devices = [];
         try { devices = EnumerateVideoInputs().Select((name, index) => new CameraDevice(index, name)).ToList(); }
@@ -905,6 +910,7 @@ public sealed class CameraFeed : IDisposable, ILiveSource
 
     void CaptureLoop()
     {
+        if (SyntheticSource) { RunSyntheticCapture(); return; }
         VideoCapture? capture = null;
         var attempts = 0;
         try
@@ -1054,6 +1060,75 @@ public sealed class CameraFeed : IDisposable, ILiveSource
             if (_captureState != CameraCaptureState.Failed)
                 SetCaptureHealth(CameraCaptureState.Stopped, $"Camera {_index + 1} stopped", null, false);
         }
+    }
+
+    void RunSyntheticCapture()
+    {
+        const int width = 960, height = 540;
+        _frameWidth = width;
+        _frameHeight = height;
+        _recordFps = FallbackFramesPerSecond;
+        lock (_healthGate) _measuredFps = _recordFps;
+        SetCaptureHealth(CameraCaptureState.Live, $"Camera {_index + 1} live — synthetic test signal", null, false);
+        try
+        {
+            var tick = 0;
+            while (_wanted)
+            {
+                using (var frame = SyntheticFrame(width, height, tick++))
+                {
+                    var now = CaptureNow;
+                    Interlocked.Exchange(ref _lastFrameTicks, now.UtcTicks);
+                    Interlocked.Increment(ref _framesCaptured);
+                    RecordFrame(frame);
+                    PublishFrame(frame);
+                }
+                SleepInterruptible(1000 / (int)Math.Round(FallbackFramesPerSecond));
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Camera {_index + 1}: {ex.Message}";
+            SetCaptureHealth(CameraCaptureState.Failed, $"Camera {_index + 1} failed — {ex.Message}", ex.Message, true);
+        }
+        finally
+        {
+            lock (_gate) CloseWriter();
+            _wanted = false;
+            if (_captureState != CameraCaptureState.Failed)
+                SetCaptureHealth(CameraCaptureState.Stopped, $"Camera {_index + 1} stopped", null, false);
+        }
+    }
+
+    static Mat SyntheticFrame(int width, int height, int tick)
+    {
+        var frame = new Mat(height, width, MatType.CV_8UC3, new Scalar(24, 17, 11));
+        // BGR palette matching the app's dark theme and team colours.
+        var edge = new Scalar(45, 58, 68);
+        var orange = new Scalar(58, 107, 242);
+        var teal = new Scalar(163, 215, 56);
+        var white = new Scalar(240, 245, 250);
+        var muted = new Scalar(150, 165, 182);
+        Cv2.Rectangle(frame, new OpenCvSharp.Rect(0, 0, width, 64), new Scalar(31, 22, 14), -1);
+        Cv2.Line(frame, new OpenCvSharp.Point(0, 64), new OpenCvSharp.Point(width, 64), edge, 1, LineTypes.AntiAlias);
+        Cv2.Rectangle(frame, new OpenCvSharp.Rect(0, height - 58, width, 58), new Scalar(31, 22, 14), -1);
+        Cv2.Line(frame, new OpenCvSharp.Point(0, height - 58), new OpenCvSharp.Point(width, height - 58), edge, 1, LineTypes.AntiAlias);
+        Cv2.Rectangle(frame, new OpenCvSharp.Rect(0, 0, 10, height), orange, -1);
+        Cv2.Rectangle(frame, new OpenCvSharp.Rect(width - 10, 0, 10, height), teal, -1);
+        for (var x = 80; x < width - 60; x += 80)
+            Cv2.Line(frame, new OpenCvSharp.Point(x, 80), new OpenCvSharp.Point(x, height - 76), new Scalar(34, 27, 21), 1);
+        for (var y = 100; y < height - 70; y += 80)
+            Cv2.Line(frame, new OpenCvSharp.Point(36, y), new OpenCvSharp.Point(width - 36, y), new Scalar(34, 27, 21), 1);
+        Cv2.PutText(frame, "SCOREPLUS", new OpenCvSharp.Point(74, 43), HersheyFonts.HersheySimplex, 0.9, white, 2, LineTypes.AntiAlias);
+        Cv2.PutText(frame, "LIVE PREVIEW", new OpenCvSharp.Point(width - 220, 42), HersheyFonts.HersheySimplex, 0.62, teal, 2, LineTypes.AntiAlias);
+        Cv2.PutText(frame, "CAMERA 1", new OpenCvSharp.Point(80, 245), HersheyFonts.HersheySimplex, 2.2, white, 5, LineTypes.AntiAlias);
+        Cv2.PutText(frame, "SYNTHETIC TEST SIGNAL", new OpenCvSharp.Point(84, 305), HersheyFonts.HersheySimplex, 0.85, muted, 2, LineTypes.AntiAlias);
+        Cv2.PutText(frame, "NO CAPTURE HARDWARE IN USE", new OpenCvSharp.Point(84, 348), HersheyFonts.HersheySimplex, 0.55, muted, 1, LineTypes.AntiAlias);
+        var markerX = 84 + (tick * 11) % Math.Max(1, width - 168);
+        Cv2.Line(frame, new OpenCvSharp.Point(84, height - 28), new OpenCvSharp.Point(width - 84, height - 28), new Scalar(52, 44, 36), 3);
+        Cv2.Circle(frame, new OpenCvSharp.Point(markerX, height - 28), 7, orange, -1, LineTypes.AntiAlias);
+        Cv2.PutText(frame, "960 x 540  /  15 FPS", new OpenCvSharp.Point(84, height - 40), HersheyFonts.HersheySimplex, 0.5, muted, 1, LineTypes.AntiAlias);
+        return frame;
     }
 
     static int Backoff(int attempt)

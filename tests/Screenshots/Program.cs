@@ -12,15 +12,28 @@ namespace Screenshots;
 
 internal static class Program
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
     [STAThread]
     static int Main(string[] args)
     {
-        var output = args.Length > 0
-            ? Path.GetFullPath(args[0])
-            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "site", "assets"));
+        var defaultOutput = Path.Combine(Directory.GetCurrentDirectory(), "site", "assets");
+        if (!Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(), "site")))
+        {
+            var folder = new DirectoryInfo(AppContext.BaseDirectory);
+            while (folder is not null && !Directory.Exists(Path.Combine(folder.FullName, "site")))
+                folder = folder.Parent;
+            if (folder is not null) defaultOutput = Path.Combine(folder.FullName, "site", "assets");
+        }
+        var output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.GetFullPath(defaultOutput);
         Directory.CreateDirectory(output);
 
         Environment.SetEnvironmentVariable("SCOREPLUS_SMOKE", "1");
+        Environment.SetEnvironmentVariable("SCOREPLUS_SYNTHETIC_CAMERA", "1");
         var appData = Path.Combine(Path.GetTempPath(), $"scoreplus-shots-{Guid.NewGuid():N}");
         AppPaths.UseRoot(appData);
         PreferencesStore.UsePath(Path.Combine(appData, "preferences.json"));
@@ -118,6 +131,31 @@ internal static class Program
             {
                 Field = AutomationField.Period, Operator = AutomationOperator.GreaterOrEqual, Value = 3
             });
+            venueStore.State.Canvases.Add(new VenueCanvas
+            {
+                Name = "Main LED ribbon", DisplayId = catalog.ActiveDisplay.Id,
+                LayoutId = catalog.ActiveDisplay.Layouts[0].Id, WidthPx = 3840, HeightPx = 384,
+                PixelAspect = 2, TilesX = 4, TilesY = 1, Mapping = VenueCanvasMapping.Fill
+            });
+            var venueRundown = new ShowRundown { Name = "Rivalry Night rundown" };
+            venueRundown.Cues.Add(new ShowRundownCue
+            {
+                Label = "Open scorebar", Kind = ShowRundownKind.Layout,
+                DisplayId = catalog.ActiveDisplay.Id, LayoutId = catalog.ActiveDisplay.Layouts[0].Id
+            });
+            venueRundown.Cues.Add(new ShowRundownCue
+            {
+                Label = "Timeout sponsor", Kind = ShowRundownKind.Media,
+                MediaPath = @"C:\ScorePlus\Media\Sponsors\Spot 04.mp4"
+            });
+            venueRundown.Cues.Add(new ShowRundownCue
+            {
+                Label = "Wait for officials", Kind = ShowRundownKind.Wait, Seconds = 5
+            });
+            venueRundown.Normalize();
+            venueStore.State.ShowLists.Add(venueRundown);
+            venueStore.State.ActiveShowListId = venueRundown.Id;
+            venueStore.Save();
             var venueEngine = new VenueEngine(catalog, engine, venueStore);
             venueEngine.BeginPlaylist(venuePlaylist.Id, DateTimeOffset.Now);
             var venueRoom = new VenueWindow(venueEngine, catalog, engine)
@@ -194,8 +232,12 @@ internal static class Program
             Capture(new AboutWindow("Dark"), Path.Combine(output, "about.png"), 760, 540, borderless: true);
 
             SaveOnAir(catalog, engine, Path.Combine(output, "on-air.png"));
-            CaptureWindows(output, catalog, engine);
+            CaptureWindows(output, catalog, engine, venueStore, venueEngine);
             Console.WriteLine($"Screenshots written to {output}");
+            // Some hardware listeners started by venue/bridge windows use foreground threads or
+            // finalizers; terminate this throwaway capture process with exit code 0 so the
+            // generator always returns to the caller once every file is written.
+            TerminateProcess(GetCurrentProcess(), 0);
             return 0;
         }
         catch (Exception ex)
@@ -361,7 +403,7 @@ internal static class Program
         view.Dispose();
     }
 
-    static void CaptureWindows(string output, ScorebugCatalog catalog, GameEngine engine)
+    static void CaptureWindows(string output, ScorebugCatalog catalog, GameEngine engine, VenueStore venueStore, VenueEngine venueEngine)
     {
         var preferences = new UserPreferences { Theme = "Dark" };
         var session = new MediaSession(preferences);
@@ -433,6 +475,58 @@ internal static class Program
         Click(statsShell, "RosterTab_Click");
         Pump(350);
         Capture(statsShell, Path.Combine(output, "stats.png"), 1440, 960);
+        statsShell.Close();
+
+        // Every surface behind a Control Room card, captured with the same seeded show.
+        Capture(new LiveClipsWindow(session, session.Playback, venueStore, catalog, engine, preferences),
+            Path.Combine(output, "live-clips.png"), 1480, 940);
+        Capture(new CameraSwitchWindow(session, session.Playback, catalog, venueStore, preferences),
+            Path.Combine(output, "camera-switch.png"), 1480, 940);
+        Capture(new ReplaySwitchWindow(session, session.Playback, booth, catalog, preferences),
+            Path.Combine(output, "replay-switch.png"), 1480, 940);
+        Capture(new GraphicsOutputWindow(catalog, engine, session.Playback, venueStore, "Dark"),
+            Path.Combine(output, "graphics-output.png"), 1440, 900);
+        Capture(new LiveBookWindow(catalog, engine, session.Playback, session, venueStore, "Dark"),
+            Path.Combine(output, "stream-studio.png"), 1400, 900);
+        Capture(new FeedManagerWindow(catalog, session, "Dark"),
+            Path.Combine(output, "feed-manager.png"), 1320, 860);
+        Capture(new BroadcastCoreWindow(catalog, engine, venueEngine, session, "Dark"),
+            Path.Combine(output, "broadcast-core.png"), 1440, 920);
+
+        using var venueControl = new VenueControlRuntime(catalog, engine, session, venueEngine);
+        Capture(new VenueControlWindow(venueControl, catalog, "Dark"),
+            Path.Combine(output, "venue-control.png"), 1440, 920);
+        Capture(new VenueCanvasWindow(venueStore, catalog, "Dark"),
+            Path.Combine(output, "venue-canvas.png"), 1320, 880);
+        Capture(new ShowControlWindow(venueStore, catalog, venueEngine, session, venueControl, "Dark"),
+            Path.Combine(output, "show-control.png"), 1380, 900);
+        Capture(new GameDayBridgeWindow(venueStore, engine, "Dark"),
+            Path.Combine(output, "game-day-bridge.png"), 1320, 860);
+        Capture(new VenueSafetyWindow(venueStore, catalog, venueControl, "Dark"),
+            Path.Combine(output, "venue-safety.png"), 1320, 880);
+        Capture(new VenueRedundancyWindow(venueStore, catalog, "Dark"),
+            Path.Combine(output, "venue-redundancy.png"), 1320, 880);
+
+        var operations = new OperationsStore(AppPaths.Combine("operations-shots.json"));
+        Capture(new OperationsWindow(catalog, engine, venueEngine, operations, "Dark",
+                () => new[] { catalog.FilePath, venueStore.FilePath }),
+            Path.Combine(output, "operations.png"), 1480, 940);
+        var leagueOps = new LeagueOpsStore(AppPaths.Combine("league-ops-shots.json"));
+        Capture(new LeagueOpsWindow(leagueOps, operations, catalog, engine, venueEngine, "Dark"),
+            Path.Combine(output, "league-ops.png"), 1520, 940);
+
+        using var switcher = new SwitcherConsoleService();
+        Capture(new SwitcherConsoleWindow(switcher, switcher.Actions, "Dark"),
+            Path.Combine(output, "switcher-console.png"), 1520, 940);
+
+        var review = ReviewHub.Attach(engine, session);
+        try
+        {
+            try { review.LogCurrent(); } catch { }
+            Capture(new CutupsWindow(review, "Dark"),
+                Path.Combine(output, "review-library.png"), 1440, 920);
+        }
+        finally { ReviewHub.Detach(review); }
     }
 
     static void SeedMedia(MediaSession session)

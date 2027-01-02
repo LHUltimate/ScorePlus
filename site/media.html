@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - Media, Cameras, Replay &amp; Sound</title>
+  <meta name="description" content="ScorePlus media, cameras and replay: library and playlists, Replay Booth, Multiview labels, Camera Switch, Replay Switch, Live Clips, Show fills, CLEAR ALL and 10 dB sound meters.">
+  <meta property="og:title" content="ScorePlus — Media, Cameras, Replay &amp; Sound">
+  <meta property="og:description" content="Clips, cameras, replay fills, Multiview and clean stereo sound meters.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/multiview.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html" aria-current="page">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">Media / Cameras / Replay / Sound</p>
+        <h1>Every picture.<br><span class="outline">Every sound.</span></h1>
+        <p class="lede">The MEDIA tab is the cue deck; the Control Room adds dedicated Camera Switch, Replay Switch, Live Clips and Replay Booth windows. Multiview watches every source at once with labelled L/R tile meters, and the master sound meter reads a clean 10 dB scale.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="broadcast.html"><span>Replay &amp; broadcast desks</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="control-room.html"><span>Back to Control Room</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>10 dB master meter</span><span>L/R Multiview labels</span><span>Fills A–L</span><span>CLEAR ALL</span><span>Auto Clip</span><span>Show fill pickers</span><span>Replay CrossFade fix</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#library">Library &amp; sources</a>
+          <a href="#booth">Replay Booth</a>
+          <a href="#multiview">Multiview</a>
+          <a href="#desks">Camera, Replay &amp; Live Clips</a>
+          <a href="#show">Show clip fills</a>
+          <a href="#sound">Sound meters</a>
+          <a href="#clear">CLEAR ALL &amp; keys</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight" id="library">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Library, folders &amp; sources</p>
+            <h2>Organise once.<br><span class="muted-word">Cue fast.</span></h2>
+            <p>Import clips and images, group them in nested folders and playlists, then route them by tag or source. A clip tagged <code>Ads</code> only plays inside a video box watching <code>Ads</code>; <code>ANY</code> takes whatever is cued. Images can be put on air without opening a video player.</p>
+            <ul class="check-list">
+              <li><b>Folder export.</b> Export a whole folder as one <code>.spf</code>; search across clips, folders and playlists.</li>
+              <li><b>Per-clip control.</b> Loop, volume, speaker bus and optional audio device per item.</li>
+              <li><b>Camera, microphone and speaker entries</b> live in the same library with their own routes.</li>
+              <li><b>Feed Manager sources.</b> Built-in MASTER A, MASTER B and PGM 1 plus custom feeds and sources, shared by Live Clips, Camera Switch and Replay Switch.</li>
+              <li><b>Ad log.</b> Each clip's impressions and run time are recorded for playback history.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">MEDIA / LIBRARY</span><span class="shot-state">MEDIA</span></div>
+            <img src="assets/media.png" alt="The ScorePlus MEDIA tab with clip library, folders, playlists, cameras, microphones, speaker buses, tag routing and transport controls." width="1440" height="960" loading="lazy">
+            <figcaption>MEDIA tab · library, folders, playlists and transport</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="booth">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">REPLAY BOOTH / CAMERAS &amp; CLOCKS</span><span class="shot-state">BOOTH</span></div>
+            <img src="assets/replay-booth.png" alt="Replay Booth with camera wall, recorded clocks, marks and replay transport." width="1340" height="860" loading="lazy">
+            <figcaption>Replay Booth · camera wall, recorded clocks and replay transport</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Replay Booth &amp; replay data</p>
+            <h2>Review the play.<br><span class="muted-word">Keep the moment.</span></h2>
+            <p>The Replay Booth is the referee review hub for scrubbing, frame steps, fields, shuttles and marks. It keeps the shared playhead and stores its desk settings in <code>replay-booth.json</code> and sequences in <code>replay-sequences.json</code>.</p>
+            <ul class="check-list">
+              <li><b>Replays in the library.</b> Saved replay clips carry rating, tags, game clock, period and score into the media library for search and cutups.</li>
+              <li><b>Auto Clip.</b> Replay Switch tracks the on-air replay range and exports an AVI in the background, then imports it with <code>REPLAY, AUTO CLIP</code> source labels.</li>
+              <li><b>Return to live.</b> Finishes Auto Clip while the replay moment is valid, clears scrub locks and keeps every fill's source, rewind point, speed, transition and loop.</li>
+              <li><b>Replay controllers.</b> Broadcast Core holds the pad profiles and button maps for physical replay panels.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="multiview">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Multiview</p>
+            <h2>See every source.<br><span class="muted-word">Read every level.</span></h2>
+            <p>Multiview is the wall for programme, audience, cameras, replay previews, clip fills and text tiles. Show any fill A–L of Live Clips, Replay Switch or Camera Switch as its own tile to see what each desk is preparing before a physical console takes it.</p>
+            <ul class="check-list">
+              <li><b>Camera sound meters.</b> Each camera tile carries a compact stereo meter with segmented colours, inner RMS bar, peak hold and clip highlighting.</li>
+              <li><b>L and R labels.</b> The two channel bars are labelled <strong>L</strong> and <strong>R</strong> above the meter.</li>
+              <li><b>10 dB labels.</b> The meter prints <strong>0, -10, -20, -30, -40, -50, -60</strong> beside the bars, with tick lines at the same steps.</li>
+              <li><b>Text tiles.</b> Add text with colour, size, bold, background and font; optionally pin it as a full-width bottom banner.</li>
+              <li><b>Wall controls.</b> Border thickness/colour/photo, label font/size/position, custom tile names, drag reorder and a browser <code>/multiview</code> wall.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">MULTIVIEW / WALL</span><span class="shot-state">WALL</span></div>
+            <img src="assets/multiview.png" alt="Multiview wall with programme, audience, replay preview and camera tiles, each camera tile carrying an L/R labelled 10 dB sound meter." width="1320" height="820" loading="lazy">
+            <figcaption>Multiview · camera tiles with L/R and 10 dB meter labels</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="desks">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Camera Switch · Replay Switch · Live Clips</p>
+            <h2>Fills A–L.<br><span class="muted-word">Ready to go.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Every desk opens with Fill A and Fill B and adds C–L with the <strong>+</strong> button. Fills hold their own source, destination, preview and take state.</p>
+        </div>
+        <div class="page-gallery page-gallery--three">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">CAMERA SWITCH</span><span class="shot-state">CAMERA</span></div>
+            <img src="assets/camera-switch.png" alt="Camera Switch with camera wall, destination pickers and per-fill controls." width="1440" height="960" loading="lazy">
+            <figcaption>Camera Switch · direct camera takes to Feed Manager destinations</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">REPLAY SWITCH</span><span class="shot-state">REPLAY</span></div>
+            <img src="assets/replay-switch.png" alt="Replay Switch with source wall, fill cards, rewind controls and CLEAR ALL." width="1440" height="960" loading="lazy">
+            <figcaption>Replay Switch · per-fill rewind, GO TO TC, Auto Clip and CLEAR ALL</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="2">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">LIVE CLIPS</span><span class="shot-state">CLIPS</span></div>
+            <img src="assets/live-clips.png" alt="Live Clips with Feed Manager source wall, clip fills and programme controls." width="1440" height="960" loading="lazy">
+            <figcaption>Live Clips · Feed Manager sources, fills A–L and header CLEAR ALL</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Camera Switch</span>
+            <h3>Raw cameras, direct take</h3>
+            <p>Pick from raw capture cameras and reported devices. Each fill has its own destination picker built from Feed Manager feeds and sources. TAKE and CUT play the camera directly. Remove a tile with <strong>×</strong>; RESTORE HIDDEN brings it back.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Replay Switch</span>
+            <h3>Two moments at once</h3>
+            <p>Each fill decodes its own picture, rewind start, speed, output destination, transition and loop. GO TO TC accepts <code>HH:MM:SS:FF</code> or seconds back and remembers recent entries. The rewind bar previews while you drag; COPY/PASTE moves a fill setup to another fill.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Live Clips</span>
+            <h3>Sources, not just files</h3>
+            <p>The wall lists Feed Manager sources; picking one loads its media or camera and sets the fill destination. STOP and CLEAR stop the clip on air and return the audience to the published layout.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Replay switching</span>
+            <h3>Clean hand-over animations</h3>
+            <p>A layout with full-screen MASTER A/B on no longer draws duplicate layout MASTER A/B video boxes. Each new take clears the old switch overlay and its decoder/timers first, so CrossFade, Fade, Slide, Zoom, Flip, Wipe and Door animations do not show two replay pictures cutting into each other.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Replay Switch</span>
+            <h3>Fills A–L on keys</h3>
+            <p>Settings · Keybinds lists target, take, cut and clear for Camera Switch A–L and target, take and cut for Replay Switch A–L. Target C–L default to <code>3 4 5 6 7 8 9 - = /</code>; take, cut and clear start unbound.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Multiview</span>
+            <h3>Individual fill previews</h3>
+            <p>Any fill A–L from Live Clips, Replay Switch or Camera Switch can be a Multiview tile, so the wall shows exactly what each fill is preparing before it goes on air.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="show">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Show page</p>
+            <h2>Clip monitors<br><span class="muted-word">you choose.</span></h2>
+            <p>The Show window keeps the macro board, live programme, working preview and two clip monitors on one page. The two clip monitors can now point at any Live Clips fill, not only Fill A and Fill B.</p>
+            <ul class="check-list">
+              <li><b>CLIP 1 and CLIP 2 pickers.</b> Both list FILL A through FILL L in the Show header.</li>
+              <li><b>Headings follow the choice.</b> A monitor shows <code>CLIPS · FILL C</code>, and its picture and caption come from that fill.</li>
+              <li><b>Kept on the shared board.</b> Close and reopen Show and the chosen fills are still there for the session; reopening starts on Fill A and Fill B.</li>
+              <li><b>CLEAR ALL.</b> The Show header has a CLEAR ALL button for every live output.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">SHOW / CLIP MONITORS</span><span class="shot-state">LIVE BOOK</span></div>
+            <img src="assets/macros.png" alt="Show window with macro board, CLIP 1 and CLIP 2 pickers in the header and clip, programme and preview monitors." width="1440" height="960" loading="lazy">
+            <figcaption>Show · CLIP 1 / CLIP 2 pickers choose any fill A–L</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="sound">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">CONSOLE / MASTER SOUND</span><span class="shot-state shot-state--quiet">10 dB</span></div>
+            <img src="assets/console.png" alt="The ScorePlus console with the MASTER SOUND meter marked in 10 dB steps from 0 to -60 and no empty CLIP box." width="1440" height="960" loading="lazy">
+            <figcaption>Master sound meter · 10 dB scale and hidden empty CLIP badge</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Sound meters</p>
+            <h2>Clean scales.<br><span class="muted-word">Clearer levels.</span></h2>
+            <p>The main rail's MASTER SOUND meter now marks its dBFS scale in 10 dB steps: <strong>0, -10, -20, -30, -40, -50, -60</strong>. Both L/R segmented peak bars, the inner RMS bar, slow peak-hold markers and the clip latch still use the full -60 to 0 dBFS range.</p>
+            <p>When nothing is clipping, the CLIP badge is hidden instead of showing an empty box beside MASTER SOUND. The red CLIP badge still appears while a channel clips.</p>
+            <ul class="check-list">
+              <li><b>Stereo detail.</b> Peak, RMS, peak hold and clip state per channel plus numeric L/R peak/RMS readouts.</li>
+              <li><b>Same meter on detached panels.</b> The console rail and SoundMeterView read the shared master mix.</li>
+              <li><b>Multiview tile meters.</b> Camera tiles show L/R labels, 10 dB labels, RMS, peak hold and red clip frame.</li>
+              <li><b>Microphone or master mix.</b> A tile with a linked microphone reads that microphone; other tiles read the master mix.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="clear">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">CLEAR ALL &amp; shared media state</p>
+            <h2>One button.<br><span class="muted-word">Nothing left on air.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">CLEAR ALL in Camera Switch, Replay Switch, Show and Live Clips runs the same live-output reset on every desk.</p>
+        </div>
+        <div class="feature-grid feature-grid--two">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">CLEAR ALL</span>
+            <h3>What it clears</h3>
+            <ul class="check-list">
+              <li>Every clip, image and tagged file cue on every output.</li>
+              <li>Replays on air and replays staged in preview.</li>
+              <li>Background audio, live cameras and live microphones.</li>
+              <li>Playback, preview and staged cues across the session.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">CLEAR ALL</span>
+            <h3>What it keeps</h3>
+            <ul class="check-list">
+              <li>The media library, folders and playlists.</li>
+              <li>Loaded fills and sources in Camera Switch, Replay Switch and Live Clips.</li>
+              <li>Macros and the published layout on screen.</li>
+              <li>Existing per-target and per-replay CLEAR buttons still work on their own.</li>
+            </ul>
+          </article>
+        </div>
+        <p class="page-note"><strong>Control Room stays optional:</strong> closing the Control Room leaves the media, replay and switcher windows open. Reopening the hub focuses the existing window instead of opening a second copy.</p>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="stats.html"><span>Previous tour</span><b>Rosters, drives &amp; tokens →</b></a>
+          <a href="control-room.html"><span>Hub</span><b>Control Room tour →</b></a>
+          <a href="index.html#download"><span>Get it</span><b>Download ScorePlus →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

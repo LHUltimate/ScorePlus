@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - League Operations</title>
+  <meta name="description" content="ScorePlus League Operations: officiating review, data overlay confidence, auto highlights and rights, multi-venue federation, compliance holds and reporting.">
+  <meta property="og:title" content="ScorePlus — League Operations">
+  <meta property="og:description" content="Officiating, data overlay, highlights, federation and compliance in one themed desk.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/league-ops.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html" aria-current="page">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">League Operations / Five pages</p>
+        <h1>Call it right.<br><span class="outline">Keep the proof.</span></h1>
+        <p class="lede">League Operations is the Control Room desk for officiating review, validated data overlays, auto highlights and rights, multi-venue federation, and compliance holds and reporting. Every change is saved in <code>league-ops.json</code> with history and Work Together sync.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="control-room.html"><span>Back to Control Room</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="stats.html"><span>Rosters, plays &amp; reports</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>Officiating review</span><span>Overlay confidence</span><span>Highlight rights</span><span>Federation sign-in</span><span>Compliance holds</span><span>Audit history</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#officiating">Officiating</a>
+          <a href="#overlay">Data Overlay</a>
+          <a href="#highlights">Highlights</a>
+          <a href="#federation">Federation</a>
+          <a href="#compliance">Compliance</a>
+          <a href="#audit">Audit &amp; files</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">One desk, five tabs</p>
+            <h2>Built for the<br><span class="muted-word">league office.</span></h2>
+            <p>The <strong>LEAGUE OPERATIONS</strong> card in Control Room opens a themed window with tab buttons for OFFICIATING, DATA OVERLAY, HIGHLIGHTS, FEDERATION and COMPLIANCE. The card shows a compact status line, and the desk records every mutation in its history.</p>
+            <p>Data stays local and portable. The storage layer supports atomic save, backup recovery and peer apply, and Work Together carries the league operations section between machines.</p>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">LEAGUE OPERATIONS / DESK</span><span class="shot-state">LEAGUE</span></div>
+            <img src="assets/league-ops.png" alt="League Operations window with Officiating, Data Overlay, Highlights, Federation and Compliance tabs." width="1440" height="960" loading="lazy">
+            <figcaption>League Operations · five themed pages over league-ops.json</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="officiating">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">OFFICIATING</p>
+            <h2>Review with<br><span class="muted-word">a paper trail.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Reviewer roles, cases, synced camera and frame marks, decisions with rule references, protected evidence exports and a central gateway outbox.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Roles</span>
+            <h3>Who can do what</h3>
+            <p>Named reviewers carry roles: Reviewer, Senior Reviewer, Evidence Custodian and Coordinator. Capability checks decide who can mark, decide or export evidence.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Cases &amp; marks</span>
+            <h3>Frame-accurate evidence</h3>
+            <p>Each case carries a synced camera and frame and frame-accurate marks per camera. Decisions record the rule reference and who made the call.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Evidence</span>
+            <h3>Signed and verifiable</h3>
+            <p>Evidence export writes a SHA-256 manifest and verifies it afterwards. With a shared gateway token, the manifest is also HMAC-SHA256 signed.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Gateway</span>
+            <h3>Offline outbox</h3>
+            <p><code>CentralReplayGateway</code> keeps signed envelopes in an outbox and retries later, so a disconnected venue queues submissions without losing them. No live central network call is made by the module.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="overlay">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">DATA OVERLAY / CONFIDENCE</span><span class="shot-state shot-state--quiet">DATA</span></div>
+            <img src="assets/league-ops.png" alt="League Operations Data Overlay page with sources, fields, readings and confidence states." width="1440" height="960" loading="lazy">
+            <figcaption>Data Overlay · sources, fields, readings and confidence</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">DATA OVERLAY</p>
+            <h2>Trust the number<br><span class="muted-word">or print nothing.</span></h2>
+            <p>The Data Overlay engine tracks where each value came from, when it arrived, whether it passes validation and how fresh it is. Confirmed values reach layouts through <code>{{DATA:KEY}}</code> tokens.</p>
+            <ul class="check-list">
+              <li><b>Sources and fields.</b> Tracking, scoreboard, league and manual sources with refresh and stale limits.</li>
+              <li><b>Validation.</b> Empty, any, nonempty, number, integer, bool, ranged numbers and regex rules.</li>
+              <li><b>Freshness confidence.</b> Confidence decays with age and reports HIGH, MEDIUM or LOW with a state of Ok, Missing, Stale, Invalid or OutOfRange.</li>
+              <li><b>Safe output.</b> An invalid or missing field prints empty instead of bad data; <code>{{DATA_CONFIDENCE}}</code> prints the on-screen indicator.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="highlights">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">HIGHLIGHTS</p>
+            <h2>Find the play.<br><span class="muted-word">Clear the rights.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Build highlight candidates from the review library or live replay and PGM events, check rights tags, approve them, then export only approved clips.</p>
+        </div>
+        <div class="feature-grid feature-grid--two">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Candidate queue</span>
+            <h3>From plays and events</h3>
+            <p><code>HighlightQueue.DetectFromPlays</code> turns review-library plays with clips, marked ranges, ratings or tags into candidates, one per play. <code>SubmitEvent</code> adds replay or PGM events by hand.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Rights</span>
+            <h3>Blocked, review or cleared</h3>
+            <p>Rights tags evaluate each candidate as Cleared, Review or Blocked. Approve and reject form the review queue; blocked candidates cannot be exported without approval.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Export</span>
+            <h3>Copied clip and manifest</h3>
+            <p>Export publishes only approved candidates to Social, Stream or Archive folders. The clip is copied with a JSON manifest carrying metadata, rights and approval. Export Approved processes the whole approved queue.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="federation">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">FEDERATION</p>
+            <h2>Many venues.<br><span class="muted-word">One package.</span></h2>
+            <p>Federation covers multi-venue operations: the venue registry from House, shared show packages, a failover journal and offline recovery for a disconnected machine. It is the data and verification layer; it does not open network connections by itself.</p>
+            <ul class="check-list">
+              <li><b>Shared show packages.</b> Hash show files, sizes, missing list and package digest, then verify before a remote venue uses them.</li>
+              <li><b>Signed requests.</b> HMAC-SHA256 per-venue tokens over method, path, body, unix timestamp and nonce with skew and replay checks.</li>
+              <li><b>Failover journal.</b> Append and merge numbered events without duplicates.</li>
+              <li><b>Offline recovery.</b> Write and merge packages, journal and registry on a machine without a network, then recover later.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">FEDERATION / PACKAGES</span><span class="shot-state shot-state--quiet">MULTI-VENUE</span></div>
+            <img src="assets/league-ops.png" alt="League Operations Federation page with venues, shared show packages, failover journal and offline recovery." width="1440" height="960" loading="lazy">
+            <figcaption>Federation · venues, packages, journal and offline recovery</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="compliance">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">COMPLIANCE / HOLDS &amp; REPORTS</span><span class="shot-state shot-state--quiet">COMPLIANCE</span></div>
+            <img src="assets/league-ops.png" alt="League Operations Compliance page with league profile, content holds, incident log and operations report." width="1440" height="960" loading="lazy">
+            <figcaption>Compliance · profile, holds, incidents and post-game report</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">COMPLIANCE</p>
+            <h2>Hold a board.<br><span class="muted-word">Write the report.</span></h2>
+            <p>Compliance keeps the league rule profile, scoped content holds and blackouts, the incident log and the post-game operations report. Holds can target everything, a display, a channel or a sponsor, with an optional end time.</p>
+            <ul class="check-list">
+              <li><b>Scoped holds.</b> <code>All</code>, <code>Display:id</code>, <code>Channel:id</code> or <code>Sponsor:name</code>, active until released or expired.</li>
+              <li><b>Incident log.</b> Log and resolve incidents with timestamps and notes.</li>
+              <li><b>Operations report.</b> Gathers play/cutup/publish counts, checklist state, retention, active controls and incidents.</li>
+              <li><b>Printable HTML.</b> Escaped standalone report saved as <code>ops-report-&lt;stamp&gt;.html</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="audit">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Audit &amp; related desks</p>
+            <h2>Nothing<br><span class="muted-word">disappears.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">League Operations writes its own history. Operations, Review Library and Feed Manager cover the rest of the game-day record.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">OPERATIONS / AUDIT &amp; BACKUP</span><span class="shot-state">OPS</span></div>
+            <img src="assets/operations.png" alt="Operations window with operators, audit trail, failover, backups, monitoring, rollouts and rehearsal." width="1440" height="960" loading="lazy">
+            <figcaption>Operations · operators, audit, failover, backups, monitoring and rehearsal</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">REVIEW LIBRARY / PLAYS &amp; CUTUPS</span><span class="shot-state">REVIEW</span></div>
+            <img src="assets/review-library.png" alt="Review Library with plays, cutups and reports tabs." width="1440" height="960" loading="lazy">
+            <figcaption>Review Library · log plays, build cutups, publish packs and build reports</figcaption>
+          </figure>
+        </div>
+        <p class="page-note"><strong>Note:</strong> League Operations does not contact a central replay center, league feed provider, social/stream destination or remote venue itself. Package signing, request verification and recovery run locally with the data you provide.</p>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="venue.html"><span>Previous tour</span><b>Venue Show Control →</b></a>
+          <a href="control-room.html"><span>Hub</span><b>Control Room tour →</b></a>
+          <a href="studio.html"><span>Next tour</span><b>Display Studio &amp; Content →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

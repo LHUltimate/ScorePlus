@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - Rosters, Stats &amp; Drives</title>
+  <meta name="description" content="ScorePlus Rosters and Stats: Visitors default, stat sheets, GAME tab plays and drives, down conversions, calculated stats, STAT DATA + tokens and game reports.">
+  <meta property="og:title" content="ScorePlus — Rosters, Stats &amp; Drives">
+  <meta property="og:description" content="Player stats, live drives, team totals and calculated values on the graphic.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/stats.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html" aria-current="page">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">Stats / Rosters &amp; drives</p>
+        <h1>Every player.<br><span class="outline">Every drive.</span></h1>
+        <p class="lede">The STATS tab opens on the Visitors roster. Switch to Home for the other side or open GAME for plays, drives, possession and scoring. Stat values bind to the live graphic by selecting a player or using STAT DATA + tokens.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="studio.html"><span>Studio &amp; STAT DATA +</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="league-ops.html"><span>League Operations</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>Opens on Visitors</span><span>New Roster</span><span>GAME tab</span><span>Drives &amp; TOP</span><span>3rd/4th down conversions</span><span>Calculated stats</span><span>Game report</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#rosters">Rosters</a>
+          <a href="#game">GAME tab</a>
+          <a href="#calc">Calculated stats</a>
+          <a href="#tokens">Team &amp; drive tokens</a>
+          <a href="#export">Teams, files &amp; reports</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight" id="rosters">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Rosters</p>
+            <h2>Pick a player.<br><span class="muted-word">The graphic follows.</span></h2>
+            <p>Each sport opens with its stat columns already in place — 27 for American football and more than 20 for the other sports. No player needs a stat invented before the game starts.</p>
+            <ul class="check-list">
+              <li><b>Visitors opens first.</b> The side tabs switch to Home and back; every entry to the tab starts on the visitors' roster.</li>
+              <li><b>New Roster.</b> Add a squad, group players by Offense, Defense or Special Teams, and search the list.</li>
+              <li><b>Select player.</b> Picking a roster only fills the desk; <strong>Select player</strong> puts the name, number, position or any stat column on the graphic live.</li>
+              <li><b>Pin a player.</b> Keep the player of the game on a strip while another player is selected for the live look.</li>
+              <li><b>Class and groups.</b> Player details include number, name, position, class and group; editing the player on the graphic refreshes every view at once.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">STATS / VISITORS</span><span class="shot-state">ROSTER</span></div>
+            <img src="assets/stats.png" alt="The Stats tab opened on the Visitors roster with grouped player rows, the selected player on air and the football stat sheet." width="1440" height="960" loading="lazy">
+            <figcaption>Stats · opens on Visitors with the full sport stat sheet</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="game">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">GAME tab</p>
+            <h2>Plays that build<br><span class="muted-word">the whole game.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">The GAME tab has a third side tab beside Visitors and Home. Auto-play tracking records downs as you run the console; manual plays, drives and scoring edits all undo and redo with the game.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Plays</span>
+            <h3>Auto or manual</h3>
+            <p>With Auto on, down and distance changes record plays and the clock tick accumulates possession time. Add Play works with Auto on or off; every play row has EDIT and can be removed with the score and timeline reversed.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Drives</span>
+            <h3>Drive records &amp; totals</h3>
+            <p>The DRIVES card adds, edits and removes drives: team, drive number, start/end period and clock, possession time, plays, yards, passing/rushing yards, result and notes. Drives rebuild automatically from plays for non-edited drives.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Downs</span>
+            <h3>Conversions &amp; series</h3>
+            <p>Team stats add 3rd and 4th down conversions with fractions and percentages. New Series records the previous down when Auto is on; changing possession on 4th down is not a conversion attempt.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Possession</span>
+            <h3>Time of possession</h3>
+            <p>Per-period possession tracks home and away seconds as the clock runs. Team calculations include TOP totals, per-period splits and average possession per drive.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Undo</span>
+            <h3>Every edit is reversible</h3>
+            <p>Plays, drives, team stat totals, scoring events and timeline rows undo and redo with the game snapshot while live possession counters stay current.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Edit Stats</span>
+            <h3>Team totals by hand</h3>
+            <p>The Edit Stats dialog adjusts team totals such as yards, turnovers, drives, plays and time of possession, and recalculates the team values on the graphic.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="calc">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">STATS / CALCULATED STATS</span><span class="shot-state shot-state--quiet">CALC</span></div>
+            <img src="assets/studio.png" alt="Display Studio properties where calculated player and team stat tokens can be added to elements." width="1892" height="1004" loading="lazy">
+            <figcaption>Calculated values are available as tokens in Display Studio</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Calculated stats</p>
+            <h2>Totals that<br><span class="muted-word">add themselves up.</span></h2>
+            <p>Every roster panel shows a read-only CALCULATED section under each player's editable stats. The same formulas feed Display Studio tokens through the STAT DATA + picker.</p>
+            <ul class="check-list">
+              <li><b>Football:</b> completion %, yards/attempt, yards/catch, passer rating, average YAC, yards/carry, tackles, field-goal %.</li>
+              <li><b>Basketball:</b> FG, 3PT, FT, effective field goal, true shooting and points per shot.</li>
+              <li><b>Other sports:</b> soccer, hockey, baseball, Australian football, cricket and more have their own formulas.</li>
+              <li><b>Base columns:</b> football adds Yards after catch and Field goal attempts so the formulas have real inputs.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="tokens">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">STAT DATA +</p>
+            <h2>Team and drive values<br><span class="muted-word">on the graphic.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">STAT DATA + replaces the old player-only picker with player values, portraits, calculated team stats, drive fields and recorded drives.</p>
+        </div>
+        <div class="feature-grid feature-grid--two">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Team tokens</span>
+            <h3>Combined, HOME and AWAY</h3>
+            <ul class="check-list">
+              <li><code>{{TEAM:Total yards}}</code>, <code>{{TEAM:HOME:Total yards}}</code>, <code>{{TEAM:AWAY:Total yards}}</code>.</li>
+              <li>Per-period values such as <code>{{TEAM:Yards · Quarter 1}}</code>.</li>
+              <li>Team rows for plays, scoring plays, passing, rushing and possession.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Drive tokens</span>
+            <h3>Current, last and recorded</h3>
+            <ul class="check-list">
+              <li><code>{{DRIVE:Yards}}</code>, <code>{{DRIVE:Team}}</code>, <code>{{DRIVE:Result}}</code> for the current drive.</li>
+              <li><code>{{DRIVE:LAST:Result}}</code> for the last drive.</li>
+              <li><code>{{DRIVE:HOME:2:Yards}}</code>, <code>{{DRIVE:AWAY:1:Result}}</code> for stored drives.</li>
+              <li><code>{{DRIVE:COUNT}}</code>, <code>{{DRIVE:HOME:COUNT}}</code>, <code>{{DRIVE:HOME:AVG_YARDS}}</code> and other totals.</li>
+            </ul>
+          </article>
+        </div>
+        <p class="page-note"><strong>No extra files:</strong> these values read <code>GameState.Analytics</code>, which already saves in <code>.spg</code>, syncs in Work Together's game section and travels in the node package.</p>
+      </div>
+    </section>
+
+    <section class="page-section" id="export">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Teams, files &amp; reports</p>
+            <h2>Take it with you.<br><span class="muted-word">Keep the record.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Team identity sets names, mascots, logos and colours once. Rosters travel as files, and the game report keeps every zero.</p>
+        </div>
+        <div class="split-grid split-grid--top">
+          <div class="split-copy" data-reveal>
+            <ul class="check-list">
+              <li><b>Team identity.</b> Names, abbreviations, colours, record, ranking, division record and logo for each side. Team colours feed element colour sources automatically.</li>
+              <li><b>Roster files.</b> Export a roster as <code>.spr</code> or a player as <code>.spp</code>; numbers, names, positions and stat columns travel, stat values do not.</li>
+              <li><b>Game report.</b> Printable report with every roster, every player and every stat column, calculated team stats, drives, scoring timeline, play-by-play, player play summaries and calculated player stats.</li>
+              <li><b>Autosaves and packages.</b> The game, design and venue save in <code>.spg</code>; autosaves keep recovery points, and a node package carries game state plus referenced media.</li>
+              <li><b>Review library link.</b> Logging a play from the game puts it into the Review Library for cutups and reports.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">TEAM IDENTITY / PORTLAND</span><span class="shot-state shot-state--quiet">TEAM</span></div>
+            <img src="assets/team-identity.png" alt="Team Identity window with Portland name, abbreviation, colours, record and logo." width="1200" height="900" loading="lazy">
+            <figcaption>Team Identity · names, colours, record and logo</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="studio.html"><span>Previous tour</span><b>Display Studio &amp; Content →</b></a>
+          <a href="control-room.html"><span>Hub</span><b>Control Room tour →</b></a>
+          <a href="media.html"><span>Next tour</span><b>Cameras, replay &amp; sound →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - Venue Show Control</title>
+  <meta name="description" content="ScorePlus venue tools: Venue, Venue Control, Venue Canvas, Show Control, Game-Day Bridge, Safety &amp; Compliance and Venue Redundancy.">
+  <meta property="og:title" content="ScorePlus — Venue Show Control">
+  <meta property="og:description" content="Run LED canvases, rundowns, scoreboard feeds and venue safety from the ScorePlus console.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/venue.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html" aria-current="page">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">Venue / Show control</p>
+        <h1>Every board.<br><span class="outline">Every cue.</span></h1>
+        <p class="lede">ScorePlus runs the room as well as the broadcast. Venue channels and playlists, LED and ribbon canvases, ordered rundowns, scoreboard feeds and safety checks all live in windows opened from the Control Room.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="control-room.html"><span>Back to Control Room</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="league-ops.html"><span>League Operations</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>Venue channels &amp; playlists</span><span>LED canvas mapping</span><span>One-button GO</span><span>Serial · TCP · UDP · GPIO</span><span>Safety checklists</span><span>Backup machines</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#venue">Venue</a>
+          <a href="#control">Venue Control</a>
+          <a href="#canvas">Venue Canvas</a>
+          <a href="#rundown">Show Control</a>
+          <a href="#bridge">Game-Day Bridge</a>
+          <a href="#safety">Safety &amp; Redundancy</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight" id="venue">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Venue</p>
+            <h2>Channels, playlists<br><span class="muted-word">and schedules.</span></h2>
+            <p>The Venue window manages venue channels, playlists and schedules. Give a playlist a target display, add layout or media items with seconds and sponsors, then let the schedule fire at a time, day or game condition such as period 3 or later.</p>
+            <p>Venue files stay in <code>venue.json</code> and travel in <code>.spg</code> shows and Work Together's venue section.</p>
+            <ul class="check-list">
+              <li><b>Sponsor rotation.</b> Sponsor items run through the playlist with proof lines for what played.</li>
+              <li><b>Schedules and conditions.</b> Start/end times, weekday selection and rule conditions.</li>
+              <li><b>Shared with broadcast.</b> The same engine drives venue channels and the audience outputs.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">VENUE / CHANNELS &amp; PLAYLISTS</span><span class="shot-state">VENUE</span></div>
+            <img src="assets/venue.png" alt="The Venue window with venue channels, halftime playlist and schedule controls." width="1480" height="920" loading="lazy">
+            <figcaption>Venue · channels, playlists and schedules</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="control">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">VENUE CONTROL / DEVICES</span><span class="shot-state">LIVE</span></div>
+            <img src="assets/venue-control.png" alt="Venue Control with venue devices, lighting cues, audio, moments and emergency controls." width="1440" height="960" loading="lazy">
+            <figcaption>Venue Control · devices, lighting, audio, moments and emergency</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Venue Control</p>
+            <h2>The room,<br><span class="muted-word">on your panel.</span></h2>
+            <p>Venue Control brings the non-broadcast show devices together: venue devices, lighting cues and blackout, audio levels, moments and emergency buttons. It shares its runtime with the switcher, Game-Day Bridge and Show Control.</p>
+            <ul class="check-list">
+              <li><b>Devices and lighting.</b> Fire cues, set device levels and blackout from the window or a switcher binding.</li>
+              <li><b>Moments and playlists.</b> Trigger venue moments and playlist control from one place.</li>
+              <li><b>Emergency fire/release.</b> Run the emergency action and release it safely through the venue runtime.</li>
+              <li><b>Broadcast link.</b> Switcher bindings can reach venue takeover, release and moments.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="canvas">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Venue Canvas</p>
+            <h2>Any LED board.<br><span class="muted-word">Any shape.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Venue Canvas manages LED and ribbon canvases with channel or display binding, rotation, pixel aspect, tile grids and Fill/Fit/Tile/Crop mapping.</p>
+        </div>
+        <div class="split-grid split-grid--top">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">VENUE CANVAS / MAPPING</span><span class="shot-state shot-state--quiet">LED</span></div>
+            <img src="assets/venue-canvas.png" alt="Venue Canvas with LED and ribbon canvases, rotation, pixel aspect, tiles and mapping options." width="1440" height="960" loading="lazy">
+            <figcaption>Venue Canvas · boards, ribbons, rotation, tiles and mapping</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <h3>Geometry that fits the board</h3>
+            <p>ScorePlus swaps the output on quarter turns, widens the corrected source for non-square pixels, builds tile grids for cabinets and marks 4K, 8K and ribbon surfaces. <strong>Apply to channel</strong> writes the canvas layout and display back to the matching venue channel.</p>
+            <ul class="check-list">
+              <li><b>Fill, Fit, Crop and Tile.</b> Tile repeats along the longer corrected axis, capped at 256.</li>
+              <li><b>Rotation and pixel aspect.</b> 0, 90, 180 and 270 degree boilerplate with aspect correction.</li>
+              <li><b>Live presenters.</b> Canvas geometry wraps audience output, channel previews, MJPEG streams and node output.</li>
+              <li><b>Not hardware-tested.</b> Direct LED processor protocols are not used; the jumbotron path is PC video output wired to the processor.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="rundown">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">SHOW CONTROL / RUNDOWN</span><span class="shot-state">GO</span></div>
+            <img src="assets/show-control.png" alt="Show Control with ordered rundown cues, standby preview and one-button GO." width="1440" height="960" loading="lazy">
+            <figcaption>Show Control · rundown, standby preview and one-button GO</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Show Control</p>
+            <h2>Build the rundown.<br><span class="muted-word">Press GO.</span></h2>
+            <p>Show Control holds an ordered rundown of cues. Cue types cover layouts, media, live video, lighting, audio, venue devices, moments, wayfinding and waits. The standby preview shows the next cue before you fire it.</p>
+            <ul class="check-list">
+              <li><b>One-button GO.</b> A cue goes live only when its action succeeds; disabled cues are skipped.</li>
+              <li><b>Wait and Loop.</b> Wait holds the rundown and advances on the timer; Loop wraps back to the first cue.</li>
+              <li><b>Safe failure.</b> If a cue fails, the live state stays where it was and the desk reports why.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="bridge">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Game-Day Bridge</p>
+            <h2>Scoreboard feeds,<br><span class="muted-word">without a console.</span></h2>
+            <p>Game-Day Bridge listens to Serial, TCP, UDP or GPIO inputs. It parses <code>keyvalue</code>, <code>csv</code>, <code>json</code> and <code>gpio</code> lines and injects readings through the normal hardware path, so the same score, clock and live publish rules apply.</p>
+            <ul class="check-list">
+              <li><b>Versatile input.</b> Inputs can arrive on network ports or serial lines.</li>
+              <li><b>GPIO edges.</b> Make edges fire score, clock, period, shot-clock reset or horn actions.</li>
+              <li><b>Screen readout.</b> <code>GameDayBridgeRules.ScreenReadout</code> shows <code>TC … · SHOT …</code> for venue screens.</li>
+              <li><b>Startup option.</b> The main window starts the bridge at launch when Game-Day is enabled.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">GAME-DAY BRIDGE / INPUTS</span><span class="shot-state">BRIDGE</span></div>
+            <img src="assets/game-day-bridge.png" alt="Game-Day Bridge with serial, TCP, UDP and GPIO inputs, line formats and mapped scoreboard actions." width="1440" height="960" loading="lazy">
+            <figcaption>Game-Day Bridge · serial, TCP, UDP and GPIO inputs</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="safety">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">Safety &amp; Redundancy</p>
+            <h2>Ready for<br><span class="muted-word">the bad minute.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Safety &amp; Compliance checks the league profile before a board goes live. Venue Redundancy watches machines and LED processors and can fail over automatically.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">SAFETY &amp; COMPLIANCE</span><span class="shot-state">CHECKLIST</span></div>
+            <img src="assets/venue-safety.png" alt="Safety and Compliance window with league profile, checklist, safe fallback, emergency and sponsor limits." width="1440" height="960" loading="lazy">
+            <figcaption>Safety &amp; Compliance · checklist gate, fallback, emergency and sponsor limits</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">VENUE REDUNDANCY</span><span class="shot-state">FAILOVER</span></div>
+            <img src="assets/venue-redundancy.png" alt="Venue Redundancy window with primary and backup machines, LED processors, channel health and offline cache." width="1440" height="960" loading="lazy">
+            <figcaption>Venue Redundancy · primary/backup machines, processor probes and offline cache</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid feature-grid--two page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Safety &amp; Compliance</span>
+            <h3>Checklist before output</h3>
+            <ul class="check-list">
+              <li>League profiles: Generic, NFL, CFB, NBA and MLB rule checklists.</li>
+              <li>Require checklist gate blocks board output until required rules are checked.</li>
+              <li>Safe fallback layout and text applied to every enabled channel; emergency fire and release.</li>
+              <li>Sponsor limits: hourly seconds cap and minimum gap; over-limit items are held with a proof line.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Venue Redundancy</span>
+            <h3>Fail over safely</h3>
+            <ul class="check-list">
+              <li>Primary and backup playback machines with heartbeats and output stamps.</li>
+              <li>LED processor profiles: Generic, Brompton Tessera, NovaStar and Other, with TCP probes.</li>
+              <li>Channel evaluation and automatic failover to the healthy backup, or back again when it recovers.</li>
+              <li>Offline cache builder verifies <code>show-export.json</code>, manifest and copied playlist media.</li>
+            </ul>
+          </article>
+        </div>
+        <p class="page-note"><strong>Note:</strong> live hardware input, LED processors, playback machines and real failover were not tested on physical hardware. Use the built-in validation and checks before a show.</p>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="broadcast.html"><span>Previous tour</span><b>Broadcast &amp; switcher →</b></a>
+          <a href="control-room.html"><span>Hub</span><b>Control Room tour →</b></a>
+          <a href="league-ops.html"><span>Next tour</span><b>League Operations →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

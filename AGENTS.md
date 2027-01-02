@@ -43,6 +43,9 @@ dotnet run --project tests/Scoreboard.Core.Tests/Scoreboard.Core.Tests.csproj -c
 dotnet build tests/UiSmoke/UiSmoke.csproj -c Debug
 dotnet run --project tests/UiSmoke/UiSmoke.csproj -c Debug --no-build
 
+# The public screenshot set (writes site/assets/*.png)
+dotnet run --project tests/Screenshots/Screenshots.csproj -c Release
+
 # The release artifacts (about 13 minutes, run it in the background)
 ./scripts/build-release.sh b1.3
 ```
@@ -71,6 +74,8 @@ These three checks depend on WPF timing and fail now and then on a busy machine.
 - The app and its windows: `src/Scoreboard.Desktop/`
 - Models, engines and rules (no WPF): `src/Scoreboard.Core/`
 - Tests: `tests/Scoreboard.Core.Tests/` and `tests/UiSmoke/`
+- Public screenshots: `tests/Screenshots/Program.cs` renders the current show state into `site/assets/*.png`. It sets `SCOREPLUS_SYNTHETIC_CAMERA=1`, which switches `CameraFeed` to a deterministic test-signal camera so public captures never include real webcam frames. Copy `site/assets/*.png` into the wiki clone's `assets/` folder when refreshing wiki images.
+- Website and wiki: `site/` holds the static GitHub Pages site and its shared `site/styles.css`; the wiki is a separate repository (`LHUltimate/ScorePlus.wiki`). Every Control Room card needs `Control-Room-<Name>.md`, a link in `Control-Room.md` and `_Sidebar.md`, a `Window-Gallery.md` entry and a screenshot.
 
 ## 7. Windows and controls
 

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b0e">
+  <title>ScorePlus - Display Studio &amp; Content Studio</title>
+  <meta name="description" content="ScorePlus Display Studio and Content Studio: layouts, elements, layers and locks, per-layout MASTER A/B, STAT DATA +, states, transitions, motions, brand kit and storyboard.">
+  <meta property="og:title" content="ScorePlus — Display Studio &amp; Content Studio">
+  <meta property="og:description" content="Design the scorebug, build the motion and keep every layout organized.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/studio.png">
+  <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ScorePlus home">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <span class="brand-word">SCOREPLUS</span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="index.html#console">Console</a>
+        <a href="studio.html" aria-current="page">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="index.html#macros">Macros</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
+        <a href="index.html#download">Download</a>
+      </nav>
+      <a class="header-cta" href="index.html#download" data-download="installer">
+        <span>Get Beta</span><span aria-hidden="true">↓</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" id="top">
+      <div class="container">
+        <p class="eyebrow">Studio / Display &amp; Content</p>
+        <h1>Your graphic.<br><span class="outline">Every pixel.</span></h1>
+        <p class="lede">Display Studio builds layouts on a real pixel canvas — text, logos, shapes, images, HTML, video boxes and nested layouts. Content Studio adds the template gallery, brand kit, storyboard and sponsor inventory around it.</p>
+        <div class="page-actions">
+          <a class="button button--primary" href="control-room.html"><span>Back to Control Room</span><span class="button-arrow" aria-hidden="true">→</span></a>
+          <a class="button button--quiet" href="stats.html"><span>Stat tokens &amp; stats</span><span aria-hidden="true">→</span></a>
+        </div>
+        <div class="page-chips">
+          <span>Per-layout MASTER A/B</span><span>Visible layer locks</span><span>Grouped layers</span><span>STAT DATA +</span><span>Saved states</span><span>Motion &amp; transitions</span><span>Brand kit</span>
+        </div>
+        <div class="page-index" aria-label="On this page">
+          <a href="#display">Display Studio</a>
+          <a href="#layers">Layers &amp; locks</a>
+          <a href="#master">MASTER A/B</a>
+          <a href="#data">STAT DATA +</a>
+          <a href="#motion">States &amp; motion</a>
+          <a href="#content">Content Studio</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight" id="display">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Display Studio</p>
+            <h2>Design on the<br><span class="muted-word">real canvas.</span></h2>
+            <p>Pick HD, Full HD, QHD, 4K or a custom vertical size. Type exact positions and sizes, bind live values with tokens, pull colours and logos from team identity, and style every element independently.</p>
+            <ul class="check-list">
+              <li><b>Element types.</b> Text, logo, shape, image, video, live HTML, layout feed, ticker, timecode and player photo.</li>
+              <li><b>Transitions and motion.</b> Per-element transitions, animation loops, score celebrations and layout hand-over clips.</li>
+              <li><b>Saved states.</b> Main plus any number of looks; Ctrl-click or Shift-click selects several states to edit together.</li>
+              <li><b>Undo, redo and export.</b> 100-step history, copy/paste, and export a layout <code>.spl</code> or display <code>.spd</code>.</li>
+              <li><b>Linked parts.</b> Copies of a part stay linked across layouts; break the link when a copy needs to diverge.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">DISPLAY STUDIO / LAYOUT</span><span class="shot-state shot-state--quiet">DESIGN</span></div>
+            <img src="assets/studio.png" alt="Display Studio with the Broadcast Classic scorebar layout, layer list, design canvas and element properties." width="1892" height="1004" loading="lazy">
+            <figcaption>Display Studio · canvas, layer list and element properties</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="layers">
+      <div class="container">
+        <div class="split-grid split-grid--reverse">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">DISPLAY STUDIO / LAYERS</span><span class="shot-state shot-state--quiet">LOCK</span></div>
+            <img src="assets/studio.png" alt="The layer list in Display Studio with lock buttons visible beside the vertical scroll bar." width="1892" height="1004" loading="lazy">
+            <figcaption>Layer list · lock and unlock rows, group and reorder</figcaption>
+          </figure>
+          <div class="split-copy" data-reveal data-delay="1">
+            <p class="eyebrow">Layers, locks &amp; groups</p>
+            <h2>Lock it down.<br><span class="muted-word">Still find it.</span></h2>
+            <p>Locking a layer freezes it and its group so it cannot be selected, moved or deleted. The lock button lives on every row, so a locked layer can always be unlocked again.</p>
+            <p>The layer list no longer scrolls sideways. Long names trim with an ellipsis, which keeps every lock button visible beside the vertical scroll bar instead of hiding it under scroll bars.</p>
+            <ul class="check-list">
+              <li><b>Groups.</b> Group several layers to select and move them as one; lock applies to the whole group.</li>
+              <li><b>Order.</b> Front of the picture is at the top; move up/down or send all the way to front/back.</li>
+              <li><b>Multi-select.</b> Ctrl-click rows, Shift-click for a range, then arrange, group or remove.</li>
+              <li><b>Keys.</b> Arrow keys nudge, Shift+arrow moves 10 px, Delete removes unlocked layers, Ctrl+Z/Y undo and redo.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="master">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">MASTER A/B</p>
+            <h2>The full-screen choice<br><span class="muted-word">belongs to the layout.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">MASTER A/B full-screen is now a layout setting, not a display setting. That lets one display hold a full-frame master layout and a windowed lower-third layout with different rules.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">LAYOUT bar</span>
+            <h3>One checkbox per layout</h3>
+            <p><strong>MASTER A/B fills this layout's whole screen</strong> sits in Display Studio's LAYOUT bar. It loads and saves with the layout through undo/redo.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">On</span>
+            <h3>One master covers the screen</h3>
+            <p>When on, MASTER A or MASTER B covers this layout's whole screen behind the artwork. Only the newest cued master stays on video: taking MASTER A takes MASTER B off, and the other way round.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="2">
+            <span class="feature-tag">Off</span>
+            <h3>Video boxes show both</h3>
+            <p>When off, put layout video boxes tagged MASTER A or MASTER B where they should show. Both masters can then appear at once. While the layout setting is on, those layout video boxes are skipped so a replay is not painted twice.</p>
+          </article>
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Persistence</span>
+            <h3>Travels with the layout</h3>
+            <p>The setting saves in <code>scorebug.json</code>, <code>.spl</code>, <code>.spd</code>, <code>.spg</code> and Work Together's design document. Duplicating a layout copies the setting.</p>
+          </article>
+        </div>
+        <p class="page-note"><strong>Replay switching:</strong> a layout with full-screen MASTER A/B on no longer draws duplicate layout MASTER A/B boxes. Switch overlays clean up their old decoder and timers before a new take, so CrossFade and the other switch animations do not cut into each other.</p>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="data">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">STAT DATA + &amp; tokens</p>
+            <h2>Live values,<br><span class="muted-word">one picker away.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">The STAT DATA + button opens every selected-player value and portrait, plus calculated team and drive values, as ready-to-bind tokens.</p>
+        </div>
+        <div class="feature-grid feature-grid--two">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">Team stats</span>
+            <h3>Combined, HOME and AWAY</h3>
+            <ul class="check-list">
+              <li><code>{{TEAM:Total yards}}</code>, <code>{{TEAM:HOME:Total yards}}</code>, <code>{{TEAM:AWAY:Total yards}}</code>.</li>
+              <li>Per-period rows such as <code>{{TEAM:Yards · Quarter 1}}</code>.</li>
+              <li>Scoring, plays, time of possession and down conversions.</li>
+            </ul>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Drives</span>
+            <h3>Current, last and every drive</h3>
+            <ul class="check-list">
+              <li><code>{{DRIVE:Yards}}</code>, <code>{{DRIVE:Team}}</code>, <code>{{DRIVE:Result}}</code> for the current drive.</li>
+              <li><code>{{DRIVE:LAST:Result}}</code> for the last drive.</li>
+              <li><code>{{DRIVE:HOME:2:Yards}}</code>, <code>{{DRIVE:AWAY:1:Result}}</code> for recorded drives.</li>
+              <li><code>{{DRIVE:COUNT}}</code>, <code>{{DRIVE:HOME:AVG_YARDS}}</code> and other drive totals and averages.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section" id="motion">
+      <div class="container">
+        <div class="page-section-head">
+          <div data-reveal>
+            <p class="eyebrow">States &amp; motion</p>
+            <h2>Make it move.<br><span class="muted-word">Only what changed.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Main and saved states give one layout several looks. States hand over with their own transition and sound, and changed-only animation leaves unchanged elements still.</p>
+        </div>
+        <div class="page-gallery">
+          <figure class="shot" data-reveal>
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">ANIMATION MAKER</span><span class="shot-state shot-state--quiet">KEYFRAMES</span></div>
+            <img src="assets/animation-maker.png" alt="Animation Maker with keyframes, easing and the graph editor." width="1440" height="920" loading="lazy">
+            <figcaption>Animation Maker · keyframes, easing and graph editing</figcaption>
+          </figure>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">TRANSITION BUILDER</span><span class="shot-state shot-state--quiet">HAND-OVER</span></div>
+            <img src="assets/transition-builder.png" alt="Transition Builder with exit and enter legs on a layout transition timeline." width="1440" height="920" loading="lazy">
+            <figcaption>Transition Builder · exit and enter legs on one timeline</figcaption>
+          </figure>
+        </div>
+        <div class="feature-grid feature-grid--two page-gallery--offset">
+          <article class="feature-card" data-reveal>
+            <span class="feature-tag">States</span>
+            <h3>Multi-state editing</h3>
+            <p>Click state chips to select more than one; edits save into every selected state. Each state keeps its own hand-over and sound. Hold Shift during a normal edit to copy a change to Main and every saved state.</p>
+          </article>
+          <article class="feature-card" data-reveal data-delay="1">
+            <span class="feature-tag">Automation</span>
+            <h3>Layout conditionals</h3>
+            <p>Layout rules react to the clock, period, score and other fields. Actions can change element values, clock decimals, layout objects and more; the original design returns when the rule clears.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tint" id="content">
+      <div class="container">
+        <div class="split-grid">
+          <div class="split-copy" data-reveal>
+            <p class="eyebrow">Content Studio</p>
+            <h2>Start from a<br><span class="muted-word">brand, not a blank.</span></h2>
+            <p>Content Studio is the gallery around Display Studio. Pick a template such as a full screen, sponsor, comparison or lineup, and it builds a layout using your brand colours and slots.</p>
+            <ul class="check-list">
+              <li><b>Template gallery.</b> Full screen, sponsor, comparison, lineup, stat panel and custom slots.</li>
+              <li><b>Brand kit.</b> Colours, logos and reusable pieces stay consistent across layouts.</li>
+              <li><b>Storyboard.</b> Ordered scenes and transitions for the show; Live Switch and switcher takes publish scenes.</li>
+              <li><b>Sponsor inventory.</b> Track sponsor assets alongside the show.</li>
+              <li><b>Shared with Display Studio.</b> Editing a layout from the gallery uses the same undo history and save files.</li>
+            </ul>
+          </div>
+          <figure class="shot" data-reveal data-delay="1">
+            <div class="shot-chrome"><span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-path">CONTENT STUDIO / GALLERY</span><span class="shot-state shot-state--quiet">BRAND</span></div>
+            <img src="assets/content-studio.png" alt="Content Studio with layout templates, brand kit, storyboard and sponsor inventory." width="1520" height="950" loading="lazy">
+            <figcaption>Content Studio · templates, brand kit, storyboard and sponsors</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page-section page-section--tight">
+      <div class="container">
+        <div class="page-next">
+          <a href="league-ops.html"><span>Previous tour</span><b>League Operations →</b></a>
+          <a href="control-room.html"><span>Hub</span><b>Control Room tour →</b></a>
+          <a href="stats.html"><span>Next tour</span><b>Rosters, drives &amp; tokens →</b></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <span class="brand-mark"><img src="assets/scoreplus-logo.png" alt="" width="149" height="108"></span>
+        <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
+      </div>
+      <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
+        <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
+        <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
+        <a href="https://github.com/lhultimate/ScorePlus/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MysteriousJose/ScorePlus-Linux" target="_blank" rel="noreferrer">Linux Port</a>
+      </div>
+      <p class="footer-note">Early Beta · © <span id="year">2026</span> ScorePlus · Windows 10/11, 64-bit</p>
+    </div>
+    <a class="back-top" href="#top" aria-label="Back to top">↑</a>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>

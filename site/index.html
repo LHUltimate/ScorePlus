@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#070b0e">
   <title>ScorePlus - Home</title>
-  <meta name="description" content="ScorePlus is an early-beta Windows scoreboard and broadcast graphics system. Run the score, clocks, media and every display from one console — with a graphic you design yourself.">
+  <meta name="description" content="ScorePlus is an early-beta Windows scoreboard and broadcast graphics system. Run the score, clocks, media, replay, Display Studio, Control Room, broadcast core, venue control, league operations and every display from one console.">
   <meta property="og:title" content="ScorePlus — The whole show. One screen.">
-  <meta property="og:description" content="An Early Beta Windows scoreboard and broadcast graphics system built for live production.">
+  <meta property="og:description" content="An Early Beta Windows scoreboard and broadcast production system built for live production.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="assets/on-air.png">
   <link rel="icon" href="assets/scoreplus-logo.png" type="image/png">
@@ -26,11 +26,14 @@
       </a>
       <nav class="site-nav" aria-label="Main navigation">
         <a href="#console">Console</a>
-        <a href="#studio">Studio</a>
-        <a href="#media">Media</a>
-        <a href="#stats">Stats</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
         <a href="#macros">Macros</a>
-        <a href="#features">Features</a>
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
         <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki</a>
         <a href="#download">Download</a>
       </nav>
@@ -48,14 +51,14 @@
         <div class="hero-copy" data-reveal>
           <p class="eyebrow"><span class="beta-chip">Early Beta</span><span class="status-dot"></span> Native Windows · Built for live production</p>
           <h1>The whole show.<br><span class="outline">One screen.</span></h1>
-          <p class="lede">ScorePlus is a scoreboard and broadcast graphics system in one window. Drive the score, clocks, media and every display from a single console — with a graphic you design yourself.</p>
+          <p class="lede">ScorePlus is a scoreboard and broadcast production system in one window. Drive the score, clocks, media, replay and every display from one console — then open the Control Room for every desk from Display Studio to Broadcast Core, venue control and League Operations.</p>
           <div class="hero-actions">
             <a class="button button--primary" href="#download" data-download="installer">
               <span>Download for Windows</span><span class="button-arrow" aria-hidden="true">↓</span>
             </a>
             <a class="button button--quiet" href="#console">See the Console <span aria-hidden="true">→</span></a>
           </div>
-          <p class="hero-footnote">Early Beta software · Windows 10 / 11 · 64-bit · No runtime install · Works offline · <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Setup guide &amp; manual ↗</a></p>
+          <p class="hero-footnote">Early Beta software · Windows 10 / 11 · 64-bit · No runtime install · Works offline · <a href="control-room.html">Tour the Control Room ↗</a> · <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Setup guide &amp; manual ↗</a></p>
           <dl class="hero-stats" aria-label="ScorePlus at a glance">
             <div><dt>Sports</dt><dd>12<span>+</span></dd></div>
             <div><dt>Displays</dt><dd>∞</dd></div>
@@ -89,10 +92,10 @@
     <div class="ticker" aria-hidden="true">
       <div class="ticker-track">
         <div class="ticker-set">
-          <span>Early Beta · frequent builds</span><b>◆</b><span>One console</span><b>◆</b><span>Live + staged</span><b>◆</b><span>Unlimited displays</span><b>◆</b><span>100-step undo</span><b>◆</b><span>Autosave every 15 seconds</span><b>◆</b><span>No internet required</span><b>◆</b>
+          <span>Early Beta · frequent builds</span><b>◆</b><span>One console</span><b>◆</b><span>Live + staged</span><b>◆</b><span>Control Room windows stay open</span><b>◆</b><span>Unlimited displays</span><b>◆</b><span>100-step undo</span><b>◆</b><span>Autosave every 15 seconds</span><b>◆</b><span>No internet required</span><b>◆</b>
         </div>
         <div class="ticker-set">
-          <span>Early Beta · frequent builds</span><b>◆</b><span>One console</span><b>◆</b><span>Live + staged</span><b>◆</b><span>Unlimited displays</span><b>◆</b><span>100-step undo</span><b>◆</b><span>Autosave every 15 seconds</span><b>◆</b><span>No internet required</span><b>◆</b>
+          <span>Early Beta · frequent builds</span><b>◆</b><span>One console</span><b>◆</b><span>Live + staged</span><b>◆</b><span>Control Room windows stay open</span><b>◆</b><span>Unlimited displays</span><b>◆</b><span>100-step undo</span><b>◆</b><span>Autosave every 15 seconds</span><b>◆</b><span>No internet required</span><b>◆</b>
         </div>
       </div>
     </div>
@@ -101,10 +104,10 @@
       <div class="container">
         <div class="section-head">
           <div data-reveal>
-            <p class="eyebrow">01 / Control room</p>
+            <p class="eyebrow">01 / The console</p>
             <h2>Everything is already<br>on the glass.</h2>
           </div>
-          <p class="section-copy" data-reveal data-delay="1">Both teams, every clock, down and distance, possession, timeouts and your custom values — one page, no tabs, no hunting mid-play.</p>
+          <p class="section-copy" data-reveal data-delay="1">Both teams, every clock, down and distance, possession, timeouts, your custom values and a stereo master sound meter with a 10 dB scale — one page, no tabs, no hunting mid-play.</p>
         </div>
 
         <div class="console-grid">
@@ -147,12 +150,13 @@
             <h2>Your graphic.<br><span class="muted-word">Every pixel.</span></h2>
             <p class="section-copy">Build the scorebug from scratch on a canvas that can be HD, Full HD, QHD, 4K or vertical. Type exact positions, pull team colors from the game, and animate anything independently.</p>
             <ul class="feature-list">
-              <li><span>01</span>Text, logos, shapes, images, live HTML and video boxes.</li>
-              <li><span>02</span>Per-element transitions, motion loops and score celebrations.</li>
-              <li><span>03</span>Linked parts keep matching plates aligned across layouts.</li>
-              <li><span>04</span>Export a layout or a whole display with its artwork intact.</li>
+              <li><span>01</span>Text, logos, shapes, images, live HTML, nested layouts and video boxes.</li>
+              <li><span>02</span>Per-element transitions, motion loops, score celebrations and saved states.</li>
+              <li><span>03</span>Lock and group layers: lock buttons stay visible beside the layer scroll bar.</li>
+              <li><span>04</span>MASTER A/B fills this layout's whole screen is saved per layout, not per display.</li>
+              <li><span>05</span>Content Studio, STAT DATA +, live team and drive tokens, and export to .spl / .spd.</li>
             </ul>
-            <a class="text-link" href="https://github.com/lhultimate/ScorePlus/wiki/Display-Studio" target="_blank" rel="noreferrer">Read the studio manual <span aria-hidden="true">↗</span></a>
+            <a class="text-link" href="studio.html">Explore Display Studio <span aria-hidden="true">↗</span></a>
           </div>
 
           <figure class="shot shot--studio" data-reveal data-delay="1">
@@ -177,10 +181,11 @@
             <p class="section-copy">The <strong>MEDIA</strong> tab is a full-size cue deck for clips, cameras, microphones and replay. Import once, tag it, then send it to a video box, a speaker bus or a quick-media button without leaving the show.</p>
             <ul class="capability-list">
               <li><span>01</span><div><b>One library, folders and playlists.</b> Search across every clip, folder and playlist, nest folders, then export a whole folder as one <code>.spf</code>.</div></li>
-              <li><span>02</span><div><b>Tags route the picture.</b> A clip tagged <code>Ads</code> plays only inside the video element watching <code>Ads</code>; <code>ANY</code> takes whatever is cued.</div></li>
-              <li><span>03</span><div><b>Live cameras and staged replay.</b> Rewind a two-minute buffer in the program preview, find the frame, then cut the replay to air.</div></li>
-              <li><span>04</span><div><b>Sound goes where it should.</b> Per-clip volume, speaker buses and per-element audio outputs — with the program meter on the console.</div></li>
-              <li><span>05</span><div><b>The ad log counts what aired.</b> Each clip's impressions and run time are recorded, so the playback history is already there when you need it.</div></li>
+              <li><span>02</span><div><b>Tags and feeds route the picture.</b> A clip tagged <code>Ads</code> plays only inside the video element watching <code>Ads</code>; <code>ANY</code> takes whatever is cued.</div></li>
+              <li><span>03</span><div><b>Camera Switch, Replay Switch and Live Clips.</b> Fills A–L open as needed, with replay previews, GO TO TC, Auto Clip, fill C–L keybinds and a header <b>CLEAR ALL</b>.</div></li>
+              <li><span>04</span><div><b>Stereo master sound.</b> L/R peak bars, RMS, peak hold and clip latch on a 10 dB scale (0 to -60). The unused CLIP badge stays hidden until clipping.</div></li>
+              <li><span>05</span><div><b>The Show page owns its clip monitors.</b> Point CLIP 1 and CLIP 2 at any fill A–L; headings update to <code>CLIPS · FILL C</code> and so on.</div></li>
+              <li><span>06</span><div><b>Replay and cameras stay in step.</b> Multiview tile meters show L/R labels and the 10 dB scale; Auto Clip exports the on-air replay range.</div></li>
             </ul>
             <p class="mini-note">12 quick-media slots on the console and every detached panel.</p>
           </div>
@@ -204,24 +209,25 @@
           <figure class="shot capability-shot" data-reveal>
             <div class="shot-chrome">
               <span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span class="shot-path">ROSTERS / HOME</span>
+              <span class="shot-path">STATS / VISITORS</span>
               <span class="shot-state">REAL INTERFACE</span>
             </div>
-            <img src="assets/stats.png" alt="The real ScorePlus ROSTERS tab, showing the Portland home roster with grouped players, a selected player on air and the full football stat sheet." width="1440" height="1000" loading="lazy">
-            <figcaption>Real ROSTERS tab · home squad and stat sheet</figcaption>
+            <img src="assets/stats.png" alt="The real ScorePlus STATS tab opening on the Visitors roster with grouped players, a selected player on air and the full football stat sheet." width="1440" height="1000" loading="lazy">
+            <figcaption>Real STATS tab · opens on Visitors by default</figcaption>
           </figure>
 
           <div class="capability-copy" data-reveal data-delay="1">
-            <p class="eyebrow">04 / Stat tracking</p>
+            <p class="eyebrow">04 / Stats &amp; drives</p>
             <h2>Every player.<br><span class="muted-word">Every column.</span></h2>
-            <p class="section-copy">Rosters are real stat sheets. Each sport opens with <strong>20+ columns</strong> — 27 for American football — so nobody has to invent a stat before the game starts.</p>
+            <p class="section-copy">The stats tab opens on the <strong>Visitors</strong> roster and switches to Home or GAME in one click. Each sport opens with <strong>20+ columns</strong> — 27 for American football — and the GAME tab records plays, drives, possession and scoring.</p>
             <ul class="capability-list">
               <li><span>01</span><div><b>Select a player. The graphic follows.</b> Name, number, position or any roster column can reprint on every monitor and audience output without an Update Output.</div></li>
-              <li><span>02</span><div><b>Pin the player of the game.</b> Keep one specific player on a strip while somebody else is selected for the live graphic. Groups and search keep a long roster readable.</div></li>
-              <li><span>03</span><div><b>Move rosters, not totals.</b> Export a roster as <code>.spr</code> or a player as <code>.spp</code>; numbers, names, positions and stat columns travel. Stat values do not.</div></li>
-              <li><span>04</span><div><b>The report keeps every zero.</b> The printable game report includes every roster, every player and every stat column — so the bench is never invisible.</div></li>
+              <li><span>02</span><div><b>GAME tab and drives.</b> Log and edit plays, rebuild drives, track time of possession, down conversions and new-series plays, with 100-step undo.</div></li>
+              <li><span>03</span><div><b>Calculated stats on the graphic.</b> STAT DATA + exposes team totals (combined, HOME, AWAY), current/last/recorded drives and drive averages as live tokens.</div></li>
+              <li><span>04</span><div><b>Move rosters, not totals.</b> Export a roster as <code>.spr</code> or a player as <code>.spp</code>; numbers, names, positions and stat columns travel. Stat values do not.</div></li>
+              <li><span>05</span><div><b>The report keeps every zero.</b> The printable game report includes rosters, players, stat columns, drives, scoring timeline and play-by-play.</div></li>
             </ul>
-            <div class="stat-chips"><span>20+ columns per sport</span><span>27 for football</span><span>Zeros included</span></div>
+            <div class="stat-chips"><span>Opens on Visitors</span><span>GAME tab · drives</span><span>STAT DATA +</span><span>27 football columns</span></div>
           </div>
         </div>
       </div>
@@ -233,25 +239,67 @@
           <figure class="shot capability-shot" data-reveal>
             <div class="shot-chrome">
               <span class="monitor-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span class="shot-path">MACROS / RIVALRY NIGHT</span>
+              <span class="shot-path">SHOW / RIVALRY NIGHT</span>
               <span class="shot-state">REAL INTERFACE</span>
             </div>
-            <img src="assets/macros.png" alt="The real ScorePlus MACROS tab with a board of colored show-sequence buttons and the step editor open on a timeout macro." width="1440" height="960" loading="lazy">
-            <figcaption>Real MACROS tab · one press, several changes</figcaption>
+            <img src="assets/macros.png" alt="The real ScorePlus Show window with colored macro buttons, clip monitors and live status." width="1440" height="960" loading="lazy">
+            <figcaption>Real Show window · macro board, clip monitors and CLEAR ALL</figcaption>
           </figure>
 
           <div class="capability-copy" data-reveal data-delay="1">
-            <p class="eyebrow">05 / Macro board</p>
+            <p class="eyebrow">05 / Show &amp; macro board</p>
             <h2>One press.<br><span class="muted-word">Every change.</span></h2>
-            <p class="section-copy">Turn a recurring sequence into a single button. A macro runs its steps in order against the current game — then <strong>Update Output</strong> takes the result to air.</p>
+            <p class="section-copy">Turn a recurring sequence into a single button. The Show window runs macros against the current game and shows two clip fills, the live programme and the working preview.</p>
             <ul class="capability-list">
-              <li><span>01</span><div><b>Every control is a step.</b> Scores, clocks, downs, possession, custom values, console buttons, layouts, media, roster stats and waits.</div></li>
-              <li><span>02</span><div><b>Build a board, not a script.</b> Name and color each card, drag it into any cell, and add pages for the next part of the show. It all saves with the game.</div></li>
-              <li><span>03</span><div><b>Media fires immediately.</b> A timeout can stop the clock, set the timeout count, wait, then play the sponsor card without another click.</div></li>
-              <li><span>04</span><div><b>Stage or publish, step by step.</b> Leave a step held for Update Output or let it bypass and hit the audience at once.</div></li>
+              <li><span>01</span><div><b>Every control is a step.</b> Scores, clocks, downs, possession, custom values, console buttons, layouts, media, roster stats, layout objects and waits.</div></li>
+              <li><span>02</span><div><b>Clip monitors choose any fill.</b> CLIP 1 and CLIP 2 pickers point each monitor at FILL A–L; headings update to <code>CLIPS · FILL C</code> and pictures and captions follow.</div></li>
+              <li><span>03</span><div><b>CLEAR ALL on the Show header.</b> Takes every clip, replay, camera and microphone off every live output while keeping the library, fills and published layout.</div></li>
+              <li><span>04</span><div><b>Automate the board.</b> Enable a macro and add up to 12 triggers on cameras taken or transitions used, with duplicate, search and pages for the next part of the show.</div></li>
             </ul>
-            <div class="stat-chips"><span>One press</span><span>Every control</span><span>Saved with the game</span></div>
+            <div class="stat-chips"><span>Clip fills A–L</span><span>CLEAR ALL</span><span>Automation triggers</span><span>Saved with the game</span></div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-stack" id="explore">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <div>
+            <p class="eyebrow">06 / Explore the stack</p>
+            <h2>More desks.<br><span class="outline outline--small">Separate tours.</span></h2>
+          </div>
+          <p class="section-copy" data-reveal data-delay="1">Control Room opens every desk in its own window. Each tour below shows the real screens for that part of the show.</p>
+        </div>
+        <div class="stack-grid">
+          <a class="stack-card stack-card--wide" href="control-room.html" data-reveal>
+            <div class="stack-thumb"><img src="assets/show-control-map.png" alt="The ScorePlus Control Room hub with cards for every desk and window." width="1260" height="790" loading="lazy"></div>
+            <div class="stack-body"><span>Hub · 27 windows</span><h3>Control Room</h3><p>Every desk, studio, switcher and venue tool one click away. Windows stay open when the hub closes.</p><b>Open the Control Room tour <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="broadcast.html" data-reveal data-delay="1">
+            <div class="stack-thumb"><img src="assets/broadcast-core.png" alt="The Broadcast Core window showing clocks, latency, redundant recording and replay controllers." width="1440" height="960" loading="lazy"></div>
+            <div class="stack-body"><span>Broadcast</span><h3>Core &amp; switcher</h3><p>Broadcast Core, Production Switcher, T-bar crossfades, cameras, replay and Live Clips.</p><b>Open broadcast <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="venue.html" data-reveal data-delay="2">
+            <div class="stack-thumb"><img src="assets/venue.png" alt="The Venue window with venue channels, playlists and show control." width="1480" height="920" loading="lazy"></div>
+            <div class="stack-body"><span>Venue</span><h3>Show Control</h3><p>Venue Canvas, Show Control, Game-Day Bridge, Safety &amp; Compliance and Redundancy.</p><b>Open venue <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="league-ops.html" data-reveal>
+            <div class="stack-thumb"><img src="assets/league-ops.png" alt="The League Operations window with Officiating, Data Overlay, Highlights, Federation and Compliance tabs." width="1440" height="960" loading="lazy"></div>
+            <div class="stack-body"><span>League</span><h3>League Operations</h3><p>Officiating review, data overlay confidence, auto highlights, federation and compliance.</p><b>Open league ops <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="studio.html" data-reveal data-delay="1">
+            <div class="stack-thumb"><img src="assets/content-studio.png" alt="The Content Studio gallery and brand kit with layout templates." width="1520" height="950" loading="lazy"></div>
+            <div class="stack-body"><span>Design</span><h3>Studio &amp; Content</h3><p>Display Studio, per-layout MASTER A/B, visible layer locks, states and Content Studio.</p><b>Open studio <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="stats.html" data-reveal data-delay="2">
+            <div class="stack-thumb"><img src="assets/stats.png" alt="The Stats tab on the Visitors roster with player stat sheet." width="1440" height="960" loading="lazy"></div>
+            <div class="stack-body"><span>Stats</span><h3>Rosters &amp; Drives</h3><p>Visitors opens first, the GAME tab tracks plays and drives, STAT DATA + binds team tokens.</p><b>Open stats <i aria-hidden="true">↗</i></b></div>
+          </a>
+          <a class="stack-card" href="media.html" data-reveal>
+            <div class="stack-thumb"><img src="assets/multiview.png" alt="The Multiview wall with labelled L/R sound meters on camera tiles." width="1320" height="820" loading="lazy"></div>
+            <div class="stack-body"><span>Media</span><h3>Cameras, Replay &amp; Sound</h3><p>Camera Switch, Replay Switch, Live Clips, Multiview labels, 10 dB meters and CLEAR ALL.</p><b>Open media &amp; replay <i aria-hidden="true">↗</i></b></div>
+          </a>
         </div>
       </div>
     </section>
@@ -260,7 +308,7 @@
       <div class="container">
         <div class="section-head section-head--compact">
           <div data-reveal>
-            <p class="eyebrow">06 / Built for the booth</p>
+            <p class="eyebrow">07 / Built for the booth</p>
             <h2>Fast hands.<br>No surprises.</h2>
           </div>
           <p class="section-copy" data-reveal data-delay="1">The details that matter when the clock is running and everybody is watching.</p>
@@ -352,7 +400,7 @@
     <section class="section section-sports">
       <div class="container sports-inner">
         <div data-reveal>
-          <p class="eyebrow">07 / Any game day</p>
+          <p class="eyebrow">08 / Any game day</p>
           <h2>One workflow.<br><span class="outline outline--small">Every sport.</span></h2>
         </div>
         <div class="sport-list" aria-label="Supported sports" data-reveal data-delay="1">
@@ -364,17 +412,21 @@
     <section class="section section-docs" id="docs">
       <div class="container docs-grid">
         <div class="docs-copy" data-reveal>
-          <p class="eyebrow">08 / Operator manual</p>
+          <p class="eyebrow">09 / Operator manual</p>
           <h2>Read it before<br><span class="outline outline--small">the doors open.</span></h2>
           <p class="section-copy">The <strong>ScorePlus Wiki</strong> is the full manual: setup, every control, the studio, media and replay, hardware, data tokens and the fixes that save a show. The README now stays focused on building and releasing the app.</p>
           <a class="button button--primary" href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer"><span>Open the Wiki</span><span class="button-arrow" aria-hidden="true">↗</span></a>
         </div>
         <div class="docs-links" data-reveal data-delay="1">
           <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Getting-Started" target="_blank" rel="noreferrer"><span>Start here</span><b>Getting Started</b><em>Install, first launch and the first game</em><i aria-hidden="true">↗</i></a>
-          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Console" target="_blank" rel="noreferrer"><span>Control room</span><b>The Console</b><em>Every control and every clock</em><i aria-hidden="true">↗</i></a>
+          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Console" target="_blank" rel="noreferrer"><span>The console</span><b>The Console</b><em>Every control and every clock</em><i aria-hidden="true">↗</i></a>
+          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Control-Room" target="_blank" rel="noreferrer"><span>Hub</span><b>Control Room</b><em>Every window and desk explained</em><i aria-hidden="true">↗</i></a>
           <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Display-Studio" target="_blank" rel="noreferrer"><span>Design</span><b>Display Studio</b><em>Build the scorebug and motion</em><i aria-hidden="true">↗</i></a>
           <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Media-and-Replay" target="_blank" rel="noreferrer"><span>Show sources</span><b>Media &amp; Replay</b><em>Clips, cameras, tags and replay</em><i aria-hidden="true">↗</i></a>
           <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Macros" target="_blank" rel="noreferrer"><span>Automation</span><b>Macros</b><em>One press for a whole sequence</em><i aria-hidden="true">↗</i></a>
+          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Control-Room-Broadcast-Core" target="_blank" rel="noreferrer"><span>Broadcast</span><b>Broadcast Core</b><em>Clocks, latency, recording and switchers</em><i aria-hidden="true">↗</i></a>
+          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Control-Room-Venue-Canvas" target="_blank" rel="noreferrer"><span>Venue</span><b>Venue Show Control</b><em>Canvases, rundowns, bridge and safety</em><i aria-hidden="true">↗</i></a>
+          <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Control-Room-League-Operations" target="_blank" rel="noreferrer"><span>League</span><b>League Operations</b><em>Officiating, overlays, highlights, compliance</em><i aria-hidden="true">↗</i></a>
           <a class="docs-link" href="https://github.com/lhultimate/ScorePlus/wiki/Troubleshooting" target="_blank" rel="noreferrer"><span>When time is short</span><b>Troubleshooting</b><em>The venue fixes that save a show</em><i aria-hidden="true">↗</i></a>
         </div>
       </div>
@@ -383,7 +435,7 @@
     <section class="section section-download" id="download">
       <div class="container download-grid">
         <div class="download-copy" data-reveal>
-          <p class="eyebrow">09 / Get ScorePlus</p>
+          <p class="eyebrow">10 / Get ScorePlus</p>
           <h2>Ready when<br>the whistle is.</h2>
           <p class="section-copy">The buttons below resolve the newest build published on GitHub — beta prereleases included. The installer adds a Start Menu shortcut and update checks; the portable build is one self-contained file you can run from anywhere.</p>
           <div class="download-actions">
@@ -430,6 +482,13 @@
         <div><b>SCOREPLUS</b><span>Built for the booth.</span></div>
       </div>
       <div class="footer-links">
+        <a href="control-room.html">Control Room</a>
+        <a href="broadcast.html">Broadcast</a>
+        <a href="venue.html">Venue</a>
+        <a href="league-ops.html">League Ops</a>
+        <a href="studio.html">Studio</a>
+        <a href="media.html">Media</a>
+        <a href="stats.html">Stats</a>
         <a href="https://lhultimate.github.io/" target="_blank" rel="noreferrer">Home Site</a>
         <a href="https://github.com/lhultimate/ScorePlus" target="_blank" rel="noreferrer">GitHub</a>
         <a href="https://github.com/lhultimate/ScorePlus/wiki" target="_blank" rel="noreferrer">Wiki &amp; Manual</a>
